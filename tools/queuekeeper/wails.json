@@ -1,0 +1,15 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "QueueKeeper",
+  "outputfilename": "QueueKeeper.exe",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "info": {
+    "companyName": "QueueKeeper",
+    "productName": "QueueKeeper",
+    "productVersion": "0.1.0",
+    "copyright": "GPL-3.0",
+    "comments": "Codex queue and keepalive desktop application"
+  }
+}
