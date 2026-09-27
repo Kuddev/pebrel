@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(matching_sections(" FONT ", en), vec![1]);
         assert_eq!(matching_sections("字体", zh), vec![1]);
         assert_eq!(matching_sections("quick terminal", en), vec![7]);
-        assert!(matching_sections("clod backup", en).is_empty());
+        assert_eq!(matching_sections("clod backup", en), vec![9]);
         assert_eq!(matching_sections("webdav", en), vec![9]);
         assert_eq!(matching_sections("123", zh), vec![9]);
         assert_eq!(matching_sections("手机", zh), vec![MOBILE_SECTION]);
