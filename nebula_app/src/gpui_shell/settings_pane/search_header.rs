@@ -189,10 +189,12 @@ mod tests {
         assert!(matching_sections("clod backup", en).is_empty());
         assert_eq!(matching_sections("webdav", en), vec![9]);
         assert_eq!(matching_sections("123", zh), vec![9]);
+        assert_eq!(matching_sections("手机", zh), vec![MOBILE_SECTION]);
+        assert_eq!(matching_sections("pairing", en), vec![MOBILE_SECTION]);
         assert_eq!(matching_sections("透度", zh).first(), Some(&1));
         assert!(matching_sections("no such setting", en).is_empty());
         assert_eq!(matching_sections("", en), visible_nav_sections().collect::<Vec<_>>());
-        assert!(!matching_sections("AI", en).contains(&3));
+        assert!(matching_sections("AI", en).contains(&3));
     }
 
     #[test]

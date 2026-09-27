@@ -84,6 +84,7 @@ mod markdown;
 mod math;
 mod message_bar;
 mod migrate;
+mod mobile_connection;
 mod motion;
 mod mux;
 mod nebula_history;
