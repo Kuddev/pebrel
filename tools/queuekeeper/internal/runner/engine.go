@@ -25,6 +25,8 @@ type View struct {
 	QueueRequests     uint64    `json:"queueRequests"`
 	KeepaliveRequests uint64    `json:"keepaliveRequests"`
 	Successes         uint64    `json:"successes"`
+	PolicySuccesses   uint64    `json:"policySuccesses"`
+	SuccessKind       string    `json:"successKind"`
 	Cycles            uint64    `json:"cycles"`
 	Reused            uint64    `json:"reused"`
 	RPS               float64   `json:"rps"`
@@ -198,6 +200,7 @@ func (e *Engine) Start(id string) error {
 		j.active, j.admitted, j.epoch = true, false, j.epoch+1
 		j.view.State, j.view.StartedAt = "queuing", time.Now()
 		j.view.Detail, j.view.Code, j.view.HTTP = "等待发送", "", 0
+		j.view.SuccessKind = ""
 		j.next, j.deadline, j.failures, j.busy = time.Time{}, time.Time{}, 0, 0
 		j.counts = [60]bucket{}
 		if e.config.DurationHours > 0 {
@@ -370,15 +373,23 @@ func (e *Engine) accept(reply reply) {
 		e.cooldown = maxTime(e.cooldown, now.Add(r.RetryAfter))
 	}
 	switch r.Kind {
-	case "success":
-		j.view.Successes++
+	case "success", "policy_success":
+		admission := "200 模型验证成功"
+		if r.Kind == "policy_success" {
+			j.view.PolicySuccesses++
+			j.view.SuccessKind = "http_400_policy"
+			admission = "400 规则成功（本次未取得模型输出）"
+		} else {
+			j.view.Successes++
+			j.view.SuccessKind = "model_response"
+		}
 		j.view.LastSuccessAt = now
 		j.failures, j.busy = 0, 0
 		if !j.admitted {
 			j.admitted = true
 			j.view.Cycles++
 			e.cancelJob(j)
-			e.event("admitted", j.channel.Name, fmt.Sprintf("已确认可用，进入 %.2g 秒保活", e.config.KeepaliveSeconds))
+			e.event("admitted", j.channel.Name, fmt.Sprintf("%s，进入 %.2g 秒保活", admission, e.config.KeepaliveSeconds))
 		}
 		j.view.State = "keeping_alive"
 		j.next = now.Add(time.Duration(e.config.KeepaliveSeconds * float64(time.Second)))
@@ -390,6 +401,7 @@ func (e *Engine) accept(reply reply) {
 			j.next = now.Add(min(time.Second, time.Duration(e.config.KeepaliveSeconds*float64(time.Second))))
 			if j.busy >= 3 {
 				j.admitted, j.view.State = false, "queuing"
+				j.view.SuccessKind = ""
 				e.cancelJob(j)
 				e.event("requeued", j.channel.Name, "连续三次容量失败，重新排队")
 			}

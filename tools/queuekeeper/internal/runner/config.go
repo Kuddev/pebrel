@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+const (
+	Rule400  = "rule_400"
+	Model200 = "model_200"
+)
+
 type Channel struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -31,6 +36,7 @@ type MailConfig struct {
 type Config struct {
 	BaseURL          string     `json:"baseUrl"`
 	Model            string     `json:"model"`
+	AdmissionRule    string     `json:"admissionRule"`
 	ProxyURL         string     `json:"proxyUrl"`
 	KeyRPS           float64    `json:"keyRps"`
 	TotalRPS         float64    `json:"totalRps"`
@@ -49,7 +55,7 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{BaseURL: "https://anyrouter.top/v1", Model: "gpt-6-astra", KeyRPS: 20, TotalRPS: 60,
+	return Config{BaseURL: "https://anyrouter.top/v1", Model: "gpt-6-astra", AdmissionRule: Rule400, KeyRPS: 20, TotalRPS: 60,
 		Concurrency: 2, MaxInflight: 12, KeepaliveSeconds: 2, TimeoutSeconds: 20, MaxOutputTokens: 256,
 		DesktopNotify: true, KeepAwake: true, Channels: []Channel{}, Mail: MailConfig{Port: 465, Security: "tls"}}
 }
@@ -89,6 +95,13 @@ func (c *Config) Validate() error {
 		base += "/v1"
 	}
 	c.BaseURL = base
+	// 旧设置没有此字段；按已选择的业务规则升级，不改动凭据和其他调度参数。
+	if c.AdmissionRule == "" {
+		c.AdmissionRule = Rule400
+	}
+	if c.AdmissionRule != Rule400 && c.AdmissionRule != Model200 {
+		return errors.New("入场判定应为 400 规则或 200 模型验证")
+	}
 	c.Model = strings.TrimSpace(c.Model)
 	if strings.TrimSpace(c.Model) == "" || len(c.Model) > 120 {
 		return errors.New("请填写模型名称")

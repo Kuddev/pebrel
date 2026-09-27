@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,42 +30,87 @@ func finish(e *Engine, index int, r Result) {
 }
 
 func TestAdmissionCancelsAndIgnoresStaleQueueReply(t *testing.T) {
-	e := fixtureEngine()
-	j := e.jobs[0]
-	var cancelled bool
-	old := &work{id: 100, jobID: "a", epoch: 1, cancel: func() { cancelled = true }}
-	e.flight[old.id] = old
-	j.view.Pending++
-	finish(e, 0, Result{Kind: "success"})
-	e.accept(reply{old, Result{Kind: "fatal", HTTP: 401}})
-	if !cancelled || j.view.State != "keeping_alive" || !j.active || j.view.Pending != 0 {
-		t.Fatalf("%+v", j.view)
-	}
-	if e.jobs[1].admitted || e.jobs[1].view.State != "queuing" {
-		t.Fatal("keys share admission state")
-	}
-	finish(e, 0, Result{Kind: "success"})
-	if j.view.Cycles != 1 {
-		t.Fatal("keepalive created duplicate admission notification")
+	for _, kind := range []string{"success", "policy_success"} {
+		t.Run(kind, func(t *testing.T) {
+			e := fixtureEngine()
+			j := e.jobs[0]
+			var cancelled bool
+			old := &work{id: 100, jobID: "a", epoch: 1, cancel: func() { cancelled = true }}
+			e.flight[old.id] = old
+			j.view.Pending++
+			finish(e, 0, Result{Kind: kind})
+			e.accept(reply{old, Result{Kind: "fatal", HTTP: 401}})
+			if !cancelled || j.view.State != "keeping_alive" || !j.active || j.view.Pending != 0 {
+				t.Fatalf("%+v", j.view)
+			}
+			if e.jobs[1].admitted || e.jobs[1].view.State != "queuing" {
+				t.Fatal("keys share admission state")
+			}
+			finish(e, 0, Result{Kind: kind})
+			if j.view.Cycles != 1 {
+				t.Fatal("keepalive created duplicate admission notification")
+			}
+			admitted := 0
+			for _, event := range e.events {
+				if event.Kind == "admitted" {
+					admitted++
+					if kind == "policy_success" && (!strings.Contains(event.Message, "400 规则成功") || strings.Contains(event.Message, "200 模型验证成功")) {
+						t.Fatal("policy notification misstates model evidence")
+					}
+				}
+			}
+			if admitted != 1 || j.next.Sub(j.view.LastSuccessAt) != 2*time.Second {
+				t.Fatal("admission notification count or seconds-based keepalive changed")
+			}
+			if kind == "policy_success" && (j.view.PolicySuccesses != 2 || j.view.Successes != 0 || j.view.SuccessKind != "http_400_policy") {
+				t.Fatalf("policy matches counted as model responses: %+v", j.view)
+			}
+		})
 	}
 }
 
 func TestKeepaliveBusyRequeuesButNetworkFailureDoesNotInventAdmissionLoss(t *testing.T) {
+	for _, kind := range []string{"success", "policy_success"} {
+		t.Run(kind, func(t *testing.T) {
+			e := fixtureEngine()
+			finish(e, 0, Result{Kind: kind})
+			finish(e, 0, Result{Kind: "retry"})
+			if !e.jobs[0].admitted || e.jobs[0].view.State != "recovering" {
+				t.Fatal("network transition")
+			}
+			for i := 0; i < 3; i++ {
+				finish(e, 0, Result{Kind: "busy"})
+			}
+			if e.jobs[0].admitted || e.jobs[0].view.State != "queuing" {
+				t.Fatal("busy transition")
+			}
+			if e.jobs[0].view.SuccessKind != "" {
+				t.Fatal("requeue retained current admission evidence")
+			}
+			finish(e, 0, Result{Kind: kind})
+			if e.jobs[0].view.Cycles != 2 {
+				t.Fatal("re-admission missing")
+			}
+		})
+	}
+}
+
+func TestPolicyKeepaliveTracksActualModelResponsesSeparately(t *testing.T) {
 	e := fixtureEngine()
-	finish(e, 0, Result{Kind: "success"})
-	finish(e, 0, Result{Kind: "retry"})
-	if !e.jobs[0].admitted || e.jobs[0].view.State != "recovering" {
-		t.Fatal("network transition")
+	finish(e, 0, Result{Kind: "policy_success", HTTP: 400})
+	finish(e, 0, Result{Kind: "success", HTTP: 200})
+	v := e.jobs[0].view
+	if v.SuccessKind != "model_response" || v.Successes != 1 || v.PolicySuccesses != 1 || v.Cycles != 1 {
+		t.Fatalf("model evidence transition: %+v", v)
 	}
-	for i := 0; i < 3; i++ {
-		finish(e, 0, Result{Kind: "busy"})
+	finish(e, 0, Result{Kind: "policy_success", HTTP: 400})
+	v = e.jobs[0].view
+	if v.SuccessKind != "http_400_policy" || v.Successes != 1 || v.PolicySuccesses != 2 || v.Cycles != 1 {
+		t.Fatalf("latest policy response misrepresents model availability: %+v", v)
 	}
-	if e.jobs[0].admitted || e.jobs[0].view.State != "queuing" {
-		t.Fatal("busy transition")
-	}
-	finish(e, 0, Result{Kind: "success"})
-	if e.jobs[0].view.Cycles != 2 {
-		t.Fatal("re-admission missing")
+	finish(e, 0, Result{Kind: "fatal", HTTP: 401})
+	if e.jobs[0].active || e.jobs[0].admitted || e.jobs[0].view.State != "failed" {
+		t.Fatal("policy keepalive continued after authentication failure")
 	}
 }
 

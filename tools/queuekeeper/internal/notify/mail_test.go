@@ -40,7 +40,11 @@ func TestMailTLSAndSTARTTLSFixture(t *testing.T) {
 			c := runner.MailConfig{Enabled: true, Host: host, Port: port, Security: security, Username: "user", Password: "PASSWORD", From: "from@example.test", To: "to@example.test"}
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			err = sendMail(ctx, c, runner.Event{At: time.Now(), Channel: "开发渠道", Message: "已确认可用"}, &tls.Config{RootCAs: pool, ServerName: host, MinVersion: tls.VersionTLS12})
+			text := "400 规则成功（本次未取得模型输出），进入 2 秒保活"
+			if security == "starttls" {
+				text = "200 模型验证成功，进入 2 秒保活"
+			}
+			err = sendMail(ctx, c, runner.Event{At: time.Now(), Channel: "开发渠道", Message: text}, &tls.Config{RootCAs: pool, ServerName: host, MinVersion: tls.VersionTLS12})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +56,7 @@ func TestMailTLSAndSTARTTLSFixture(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, _ := io.ReadAll(base64.NewDecoder(base64.StdEncoding, message.Body))
-			if !strings.Contains(string(body), "开发渠道") || !strings.Contains(string(body), "已确认可用") || strings.Contains(string(body), "PASSWORD") {
+			if !strings.Contains(string(body), "开发渠道") || !strings.Contains(string(body), text) || strings.Contains(string(body), "PASSWORD") {
 				t.Fatal("message content")
 			}
 		})

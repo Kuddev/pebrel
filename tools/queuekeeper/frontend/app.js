@@ -74,7 +74,7 @@ function createRow(id) {
   const row = document.createElement("tr");
   // 静态骨架仅创建一次；刷新只更新文本，保留用户的焦点和操作按钮。
   row.innerHTML = `<td><div class="channel-name"></div><span class="key-mask"></span><span class="row-meta duration"></span></td>
-    <td><span class="state"></span><span class="last-response"></span></td>
+    <td><span class="state"></span><span class="last-response"></span><span class="row-meta admission-evidence"></span></td>
     <td class="numeric"><strong class="request-count"></strong><span class="row-meta queue-count"></span><span class="row-meta keep-count"></span></td>
     <td class="numeric"><span class="rate"></span><span class="row-meta latency"></span><span class="row-meta reuse"></span></td>
     <td><button class="key-select" aria-pressed="false"></button><span class="row-meta next"></span></td>
@@ -104,14 +104,15 @@ function renderChannel(ch, local, busy) {
   text(".duration", runningStates.has(ch.state) ? `本轮 ${elapsed(ch.startedAt)}` : "任务未运行");
   const status = row.querySelector(".state");
   status.className = `state ${ch.state}`;
-  const label = ch.state === "failed" && ch.http === 400
-    ? ch.code === "invalid_responses_request" ? "请求不兼容" : "请求未通过"
-    : stateLabels[ch.state] || ch.state;
+  let label = stateLabels[ch.state] || ch.state;
+  if (ch.state === "keeping_alive") label = ch.successKind === "http_400_policy" ? "400 规则保活" : "模型验证保活";
+  if (ch.state === "failed" && ch.http === 400) label = ch.code === "invalid_responses_request" ? "请求不兼容" : "请求未通过";
   setText(status, label);
   const detail = ch.detail || "等待开始";
   const prefix = ch.http && !detail.startsWith(`HTTP ${ch.http}`) ? `HTTP ${ch.http} · ` : "";
   text(".last-response", prefix + detail);
   row.querySelector(".last-response").title = ch.code || "";
+  text(".admission-evidence", ch.policySuccesses || ch.successes ? `400 规则 ${count.format(ch.policySuccesses)} 次 · 模型验证 ${count.format(ch.successes)} 次` : "");
   text(".request-count", count.format(ch.requests));
   text(".queue-count", `排队 ${count.format(ch.queueRequests)}`);
   text(".keep-count", `保活 ${count.format(ch.keepaliveRequests)}`);
@@ -122,7 +123,7 @@ function renderChannel(ch, local, busy) {
   if (select.dataset.busy !== "1") setText(select, selected ? "● 当前配置" : ch.state === "keeping_alive" ? "切换使用" : "待就绪");
   select.setAttribute("aria-pressed", String(selected));
   select.setAttribute("aria-label", selected ? `${ch.name}，本地 Codex 当前配置` : `切换本地 Codex 到 ${ch.name}`);
-  select.title = local.switchable ? "仅切换已确认可用的 Key" : local.message;
+  select.title = local.switchable ? (ch.successKind === "http_400_policy" ? "该 Key 按 400 规则保活；本次未取得模型输出" : "仅切换已入场且正在保活的 Key") : local.message;
   lock(select, selected || !local.switchable || ch.state !== "keeping_alive");
   text(".next", ch.state === "keeping_alive" ? `保活 ${ch.nextSeconds.toFixed(1)}s 后` : ch.state === "recovering" ? `重试 ${ch.nextSeconds.toFixed(1)}s 后` : "");
   const toggle = row.querySelector(".toggle-task");
@@ -151,6 +152,7 @@ function render(data) {
   dashboard = data;
   $("active-base").textContent = data.baseUrl;
   $("active-model").textContent = data.model;
+  $("active-rule").textContent = data.admissionRule === "rule_400" ? "400 规则 / 有效模型响应" : "200 模型验证";
   $("data-dir").textContent = data.dataDir;
   const hostname = new URL(data.baseUrl).hostname;
   $("connection-kind").textContent = ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? "请求地址 · 本机联调" : "请求地址";
@@ -161,6 +163,8 @@ function render(data) {
   for (const ch of s.channels) renderChannel(ch, data.local, busy);
   const ready = s.channels.filter((ch) => ch.state === "keeping_alive").length;
   $("metric-ready").textContent = String(ready);
+  const policyReady = s.channels.filter((ch) => ch.state === "keeping_alive" && ch.successKind === "http_400_policy").length;
+  $("metric-ready-kind").textContent = `400 规则 ${policyReady} · 模型验证 ${ready - policyReady}`;
   $("metric-queue").textContent = String(s.channels.filter((ch) => ["queuing", "recovering"].includes(ch.state)).length);
   $("metric-active").textContent = `${s.running} 个任务运行中`;
   $("metric-requests").textContent = count.format(s.channels.reduce((sum, ch) => sum + ch.requests, 0));
@@ -211,7 +215,7 @@ async function refresh() {
 }
 
 const connectionFields = {
-  "base-url": "baseUrl", model: "model", "proxy-url": "proxyUrl", "timeout-seconds": "timeoutSeconds", "max-output-tokens": "maxOutputTokens",
+  "base-url": "baseUrl", model: "model", "admission-rule": "admissionRule", "proxy-url": "proxyUrl", "timeout-seconds": "timeoutSeconds", "max-output-tokens": "maxOutputTokens",
   "key-rps": "keyRps", "total-rps": "totalRps", concurrency: "concurrency", "max-inflight": "maxInflight", "keepalive-seconds": "keepaliveSeconds", "duration-hours": "durationHours"
 };
 

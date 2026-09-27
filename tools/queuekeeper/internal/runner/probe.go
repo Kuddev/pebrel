@@ -83,7 +83,7 @@ func NewProbe(c Config) (Probe, func()) {
 		defer resp.Body.Close()
 		// 读至 EOF 才能复用 HTTP/1.1 连接；总超时和字节预算约束异常长流。
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 262145))
-		result := ParseResponse(resp.StatusCode, resp.Header.Get("Content-Type"), body)
+		result := ParseResponse(resp.StatusCode, resp.Header.Get("Content-Type"), body, c.AdmissionRule)
 		if len(body) > 262144 || readErr != nil {
 			result = Result{Kind: "retry", HTTP: resp.StatusCode, Code: "incomplete_stream", Detail: "响应中断或超出预算"}
 		}
@@ -153,7 +153,7 @@ func safeErrorDetail(detail, key string) string {
 	return detail
 }
 
-func failure(status int, r response) Result {
+func failure(status int, r response, accept400 bool) Result {
 	result := Result{Kind: "fatal", HTTP: status, Detail: fmt.Sprintf("HTTP %d：请检查凭据、额度或请求参数", status)}
 	if status == http.StatusBadRequest {
 		result.Detail = "请求校验未通过，Key 可用性尚未确认"
@@ -168,34 +168,44 @@ func failure(status int, r response) Result {
 			result.Code = r.Error.Code
 		}
 	}
-	for _, term := range []string{"insufficient_quota", "invalid_api_key", "authentication_error", "permission_denied", "quota exceeded", "额度不足", "令牌无效", "令牌已过期"} {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return result
+	}
+	for _, term := range []string{"insufficient_quota", "insufficient_balance", "invalid_api_key", "authentication_error", "permission_denied", "quota exceeded", "额度不足", "余额不足", "令牌无效", "令牌已过期"} {
 		if strings.Contains(message, term) {
 			return result
 		}
 	}
 	if status == 500 && r.Error != nil && r.Error.Code == "get_channel_failed" && r.Error.Type == "new_api_error" {
 		result.Kind, result.Detail = "busy", "当前可用渠道负载已达上限，继续排队"
-	} else if status == 429 {
+	} else if status == 429 || strings.Contains(message, "rate_limit_exceeded") || strings.Contains(message, "rate_limit_error") {
 		result.Kind, result.Detail = "limited", "上游限流，等待后重试"
+	} else if status == http.StatusBadRequest && accept400 && r.Error != nil && strings.TrimSpace(message) != "" {
+		// 400 是指定的业务入场信号，不是模型输出；鉴权、额度与限流始终优先处理。
+		result.Kind, result.Detail = "policy_success", "命中 400 规则，保活中；本次未取得模型输出"
+		if strings.TrimSpace(r.Error.Message) != "" {
+			result.Detail += "：" + r.Error.Message
+		}
 	} else if status >= 500 || status == 408 || status == 409 {
 		result.Kind, result.Detail = "retry", "上游暂时异常，退避重试"
 	}
 	return result
 }
 
-func ParseResponse(status int, contentType string, body []byte) Result {
+func ParseResponse(status int, contentType string, body []byte, admissionRule string) Result {
 	invalid := Result{Kind: "retry", HTTP: status, Code: "incomplete_response", Detail: "尚未取得完整有效模型文本"}
 	var r response
 	if status != http.StatusOK || !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
 		err := json.Unmarshal(body, &r)
 		if status != http.StatusOK {
-			return failure(status, r)
+			// 仅完整的 API 错误对象参与 400 规则，代理 HTML 或截断 JSON 不构成入场证据。
+			return failure(status, r, err == nil && admissionRule == Rule400)
 		}
 		if err != nil {
 			return invalid
 		}
 		if r.Error != nil {
-			return failure(status, r)
+			return failure(status, r, false)
 		}
 		if r.Status == "completed" && r.Error == nil && r.hasText() {
 			return Result{Kind: "success", HTTP: status, Code: "model_response", Detail: "有效模型响应，保活中"}
@@ -223,7 +233,7 @@ func ParseResponse(status int, contentType string, body []byte) Result {
 			if r.Response != nil {
 				r = *r.Response
 			}
-			return failure(500, r)
+			return failure(500, r, false)
 		case "response.incomplete":
 			invalid.Code, invalid.Detail = "response_incomplete", "响应未完成，请检查输出预算"
 			return invalid

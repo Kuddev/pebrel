@@ -13,6 +13,7 @@ import (
 
 const completed = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}`
 const busyResponse = `{"error":{"code":"get_channel_failed","type":"new_api_error","message":"当前可用渠道负载已达上限，请稍后重试"}}`
+const codex400 = `{"error":{"code":"invalid_responses_request","message":"invalid codex request"}}`
 
 func TestAdmissionRequiresCompletedModelText(t *testing.T) {
 	for _, tc := range []struct {
@@ -35,10 +36,67 @@ func TestAdmissionRequiresCompletedModelText(t *testing.T) {
 		{"SSE auth error", 200, "text/event-stream", "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_api_key\"}}}\n\n", "fatal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ParseResponse(tc.status, tc.contentType, []byte(tc.body)); got.Kind != tc.kind {
+			if got := ParseResponse(tc.status, tc.contentType, []byte(tc.body), Model200); got.Kind != tc.kind {
 				t.Fatalf("got %+v, want %s", got, tc.kind)
 			}
 		})
+	}
+}
+
+func Test400RuleDistinguishesPolicyFromModelSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, rule string
+		status     int
+		body, kind string
+	}{
+		{"codex request", Rule400, 400, codex400, "policy_success"},
+		{"other API request error", Rule400, 400, `{"error":{"type":"invalid_request_error","message":"invalid request"}}`, "policy_success"},
+		{"model-only rule", Model200, 400, codex400, "fatal"},
+		{"model response", Rule400, 200, completed, "success"},
+		{"capacity", Rule400, 500, busyResponse, "busy"},
+		{"invalid key in 400", Rule400, 400, `{"error":{"code":"invalid_api_key"}}`, "fatal"},
+		{"auth type in 400", Rule400, 400, `{"error":{"type":"authentication_error"}}`, "fatal"},
+		{"permission in 400", Rule400, 400, `{"error":{"code":"permission_denied"}}`, "fatal"},
+		{"quota in 400", Rule400, 400, `{"error":{"code":"insufficient_quota"}}`, "fatal"},
+		{"balance in 400", Rule400, 400, `{"error":{"message":"余额不足"}}`, "fatal"},
+		{"auth status", Rule400, 401, codex400, "fatal"},
+		{"permission status", Rule400, 403, `{"error":{"code":"rate_limit_exceeded"}}`, "fatal"},
+		{"rate limit in 400", Rule400, 400, `{"error":{"code":"rate_limit_exceeded"}}`, "limited"},
+		{"rate limit status", Rule400, 429, codex400, "limited"},
+		{"empty object", Rule400, 400, `{}`, "fatal"},
+		{"empty error", Rule400, 400, `{"error":{}}`, "fatal"},
+		{"proxy HTML", Rule400, 400, `<html>Bad Request</html>`, "fatal"},
+		{"truncated JSON", Rule400, 400, strings.TrimSuffix(codex400, "}"), "fatal"},
+		{"invalid suffix", Rule400, 400, codex400 + "broken", "fatal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseResponse(tc.status, "application/json", []byte(tc.body), tc.rule)
+			if got.Kind != tc.kind || got.HTTP != tc.status {
+				t.Fatalf("got %+v, want %s", got, tc.kind)
+			}
+			if tc.kind == "policy_success" && !strings.Contains(got.Detail, "本次未取得模型输出") {
+				t.Fatal("policy match was presented as a valid model response")
+			}
+		})
+	}
+}
+
+func TestAdmissionRuleDefaultsAndValidation(t *testing.T) {
+	c := Defaults()
+	if c.AdmissionRule != Rule400 || c.Public().AdmissionRule != Rule400 {
+		t.Fatal("400 rule is not the visible default")
+	}
+	c.AdmissionRule = ""
+	if err := c.Validate(); err != nil || c.AdmissionRule != Rule400 {
+		t.Fatal("legacy settings did not select the 400 rule", err)
+	}
+	c.AdmissionRule = Model200
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.AdmissionRule = "unknown"
+	if err := c.Validate(); err == nil {
+		t.Fatal("unknown rule accepted")
 	}
 }
 
@@ -130,24 +188,29 @@ func TestPublicConfigHidesCredentials(t *testing.T) {
 	}
 }
 
-func TestInvalidResponsesExplainsRequestFailureWithoutExposingKey(t *testing.T) {
+func TestInvalidResponsesExplainsBothRulesWithoutExposingKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(400)
-		fmt.Fprint(w, `{"error":{"code":"invalid_responses_request","message":"Unsupported parameter: max_output_tokens; credential=TOKEN"}}`)
+		fmt.Fprint(w, `{"error":{"code":"invalid_responses_request","message":"invalid codex request; credential=TOKEN"}}`)
 	}))
 	defer server.Close()
-	c := Defaults()
-	c.BaseURL = server.URL
-	probe, closeTransport := NewProbe(c)
-	defer closeTransport()
-	r := probe(context.Background(), Channel{Key: "TOKEN"})
-	if r.Kind != "fatal" || r.Code != "invalid_responses_request" || !strings.Contains(r.Detail, "Unsupported parameter") || strings.Contains(r.Detail, "TOKEN") {
-		t.Fatalf("request error classification or redaction: %+v", r)
-	}
-	if !strings.Contains(r.Detail, "Key 可用性尚未确认") {
-		t.Fatal("400 must describe a request failure rather than an invalid key")
+	for _, rule := range []string{Model200, Rule400} {
+		t.Run(rule, func(t *testing.T) {
+			c := Defaults()
+			c.BaseURL, c.AdmissionRule = server.URL, rule
+			probe, closeTransport := NewProbe(c)
+			defer closeTransport()
+			r := probe(context.Background(), Channel{Key: "TOKEN"})
+			kind, detail := "fatal", "Key 可用性尚未确认"
+			if rule == Rule400 {
+				kind, detail = "policy_success", "命中 400 规则"
+			}
+			if r.Kind != kind || r.Code != "invalid_responses_request" || !strings.Contains(r.Detail, "invalid codex request") || strings.Contains(r.Detail, "TOKEN") || !strings.Contains(r.Detail, detail) {
+				t.Fatalf("request classification or redaction: %+v", r)
+			}
+		})
 	}
 }
 

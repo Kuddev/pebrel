@@ -30,6 +30,11 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 			fmt.Fprint(w, `{"error":{"code":"get_channel_failed","type":"new_api_error"}}`)
 			return
 		}
+		if r.Header.Get("Authorization") == "Bearer TOKEN_B" {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"code":"invalid_responses_request","message":"invalid codex request"}}`)
+			return
+		}
 		fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}`)
 	}))
 	defer server.Close()
@@ -39,7 +44,12 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 	c.CodexHome = home
 	c.KeepaliveSeconds = .2
 	c.Channels = []runner.Channel{{ID: "a", Name: "A", Key: "TOKEN_A"}, {ID: "b", Name: "B", Key: "TOKEN_B"}}
-	if err := storage.WriteJSON(filepath.Join(dir, "settings.dpapi"), c); err != nil {
+	// 复现更新前的设置：新增入场规则缺省时默认启用 400，既有 Key 保持不变。
+	data, _ := json.Marshal(c)
+	var legacy map[string]any
+	_ = json.Unmarshal(data, &legacy)
+	delete(legacy, "admissionRule")
+	if err := storage.WriteJSON(filepath.Join(dir, "settings.dpapi"), legacy); err != nil {
 		t.Fatal(err)
 	}
 	config := "model_provider='custom'\nmodel='gpt-6-astra'\n[model_providers.custom]\nbase_url='" + c.BaseURL + "'\nwire_api='responses'\nrequires_openai_auth=true\n"
@@ -55,7 +65,7 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 	}
 	defer a.close()
 	initial := a.GetDashboard()
-	if initial.BaseURL != c.BaseURL || initial.Model != c.Model || initial.DataDir != dir {
+	if initial.BaseURL != c.BaseURL || initial.Model != c.Model || initial.DataDir != dir || initial.AdmissionRule != runner.Rule400 {
 		t.Fatal("dashboard must identify the actual request and settings context")
 	}
 	if initial.Local.CurrentID != "a" {
@@ -79,6 +89,22 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 	if s.Runner.Channels[0].KeepaliveRequests < 2 || s.Runner.Channels[1].KeepaliveRequests < 2 {
 		t.Fatal("queue did not become keepalive")
 	}
+	if s.Runner.Channels[0].SuccessKind != "model_response" || s.Runner.Channels[0].PolicySuccesses != 0 ||
+		s.Runner.Channels[1].SuccessKind != "http_400_policy" || s.Runner.Channels[1].Successes != 0 || s.Runner.Channels[1].PolicySuccesses < 2 {
+		t.Fatal("API 400 and actual model response evidence were conflated")
+	}
+	admissions := 0
+	for _, event := range s.Runner.Events {
+		if event.Kind == "admitted" {
+			admissions++
+			if event.Channel == "B" && !strings.Contains(event.Message, "400 规则成功") {
+				t.Fatal("policy admission did not produce an accurate notification event")
+			}
+		}
+	}
+	if admissions != 2 {
+		t.Fatal("missing or duplicate admission notifications")
+	}
 	current, err := a.SwitchCodex("b")
 	if err != nil || current.CurrentID != "b" {
 		t.Fatalf("switch: %v", err)
@@ -95,6 +121,11 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 	if _, err := a.SaveConfig(public); err == nil {
 		t.Fatal("connection modified during active work")
 	}
+	public = a.GetConfig()
+	public.AdmissionRule = runner.Model200
+	if _, err := a.SaveConfig(public); err == nil {
+		t.Fatal("admission policy modified during active work")
+	}
 	payload, _ := json.Marshal(a.GetConfig())
 	if strings.Contains(string(payload), "TOKEN_A") || strings.Contains(string(payload), "TOKEN_B") {
 		t.Fatal("bridge exposed secret")
@@ -105,7 +136,7 @@ func TestAppLocalKeysAdmissionSwitchAndSettings(t *testing.T) {
 	a.Stop("")
 	a.close()
 	var saved runner.Config
-	if err := storage.ReadJSON(filepath.Join(dir, "settings.dpapi"), &saved); err != nil || saved.Channels[1].Key != "TOKEN_B" {
+	if err := storage.ReadJSON(filepath.Join(dir, "settings.dpapi"), &saved); err != nil || saved.Channels[1].Key != "TOKEN_B" || saved.AdmissionRule != runner.Rule400 {
 		t.Fatal("redacted UI save erased key", err)
 	}
 	actual, _ := os.ReadFile(filepath.Join(home, "config.toml"))

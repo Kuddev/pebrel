@@ -30,12 +30,13 @@ type LocalStatus struct {
 }
 
 type Dashboard struct {
-	Runner    runner.Snapshot `json:"runner"`
-	Local     LocalStatus     `json:"local"`
-	TrayReady bool            `json:"trayReady"`
-	BaseURL   string          `json:"baseUrl"`
-	Model     string          `json:"model"`
-	DataDir   string          `json:"dataDir"`
+	Runner        runner.Snapshot `json:"runner"`
+	Local         LocalStatus     `json:"local"`
+	TrayReady     bool            `json:"trayReady"`
+	BaseURL       string          `json:"baseUrl"`
+	Model         string          `json:"model"`
+	AdmissionRule string          `json:"admissionRule"`
+	DataDir       string          `json:"dataDir"`
 }
 
 type App struct {
@@ -148,7 +149,7 @@ func (a *App) GetDashboard() Dashboard {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Dashboard{Runner: a.engine.Snapshot(), Local: a.localStatus(), TrayReady: a.trayReady.Load(),
-		BaseURL: a.config.BaseURL, Model: a.config.Model, DataDir: a.dataDir}
+		BaseURL: a.config.BaseURL, Model: a.config.Model, AdmissionRule: a.config.AdmissionRule, DataDir: a.dataDir}
 }
 
 func (a *App) save(c runner.Config) error {
@@ -266,7 +267,7 @@ func (a *App) SwitchCodex(id string) (LocalStatus, error) {
 		}
 	}
 	if !ready {
-		return LocalStatus{}, errors.New("该 Key 尚未确认可用，或正在恢复连接；请等保活成功后切换")
+		return LocalStatus{}, errors.New("该 Key 尚未命中入场规则，或正在恢复连接；请等保活成功后切换")
 	}
 	for _, ch := range a.config.Channels {
 		if ch.ID != id {

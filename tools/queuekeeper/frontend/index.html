@@ -26,15 +26,16 @@
       <div id="feedback" role="status" aria-live="polite" hidden></div>
       <section id="page-dashboard" class="page">
         <header class="page-heading">
-          <div><h1>排队与保活</h1><p>每个 Key 独立运行，可用后自动转入秒级保活。</p></div>
+          <div><h1>排队与保活</h1><p>每个 Key 独立运行，命中入场规则后自动转入秒级保活。</p></div>
           <div class="actions"><button id="background">挂到后台</button><button id="stop-all">停止全部</button><button id="start-all" class="primary">开始全部</button></div>
         </header>
         <div class="connection-summary" aria-label="当前请求配置">
           <div><span id="connection-kind" class="label">请求地址</span><code id="active-base">正在读取…</code><button data-go="connection" class="quiet">修改连接</button></div>
           <div><span class="label">请求模型</span><code id="active-model">—</code></div>
+          <div><span class="label">入场判定</span><span id="active-rule">—</span></div>
         </div>
         <div class="metrics" aria-label="运行概况">
-          <div><span>保活中</span><strong id="metric-ready">0</strong><small>最近已确认可用</small></div>
+          <div><span>保活中</span><strong id="metric-ready">0</strong><small id="metric-ready-kind">400 规则 0 · 模型验证 0</small></div>
           <div><span>排队 / 恢复</span><strong id="metric-queue">0</strong><small id="metric-active">0 个任务运行中</small></div>
           <div><span>累计请求</span><strong id="metric-requests">0</strong><small>排队与保活合计</small></div>
           <div><span>实时发送速率</span><strong><span id="metric-rps">0.0</span><em>req/s</em></strong><small id="metric-inflight">0 个请求在途</small></div>
@@ -61,6 +62,7 @@
               <label>代理 URL（可选）<input id="proxy-url" placeholder="http://127.0.0.1:PORT" spellcheck="false"><small>留空使用进程的标准代理环境变量。</small></label>
               <label>请求超时（秒）<input id="timeout-seconds" type="number" min="1" max="120" step="1" required></label>
               <label>最大输出 Token<input id="max-output-tokens" type="number" min="16" max="4096" step="1" required><small>用于极短模型探测，包含模型的推理输出预算。</small></label>
+              <label class="full">入场判定<select id="admission-rule" aria-describedby="admission-rule-hint"><option value="rule_400">400 规则（默认，同时接受有效模型响应）</option><option value="model_200">200 模型验证（只接受有效模型响应）</option></select><small id="admission-rule-hint">400 规则接受完整的 API 400 错误响应；鉴权、额度和限流单独处理。命中后通知并保活，模型验证结果另行记录。</small></label>
             </div>
           </fieldset>
           <fieldset id="schedule-fields">
@@ -81,10 +83,10 @@
           </fieldset>
           <div class="form-actions"><button type="submit" class="primary">保存连接与调度</button><span id="connection-lock" class="muted">修改连接和渠道前，请先停止全部任务。</span></div>
         </form>
-        <div class="explanation"><h2>怎样判定挤入？</h2><p>收到完成状态和有效模型文本后才标记可用；普通 HTTP 400 不算成功。成功后不再发送排队流量，只做保活。连续三次明确的容量失败会重新排队；鉴权或额度失败会停止该 Key 并通知。</p></div>
+        <div class="explanation"><h2>怎样判定挤入？</h2><p>默认按 400 规则入场：收到完整的 API 400 错误响应后，记为“400 规则成功”并进入秒级保活；本次没有模型输出，不记作模型验证成功。200 模型验证要求完成状态与有效文本；两类结果分别计数。</p><p>入场时发送系统通知和已启用的邮件，取消多余排队请求，只做保活。连续三次明确的容量失败会重新排队；鉴权或额度失败会停止该 Key 并通知；限流按上游要求等待。</p></div>
       </section>
       <section id="page-notifications" class="page settings-page" hidden>
-        <header class="page-heading"><div><h1>通知提醒</h1><p>首次可用、重新排队和任务失败时提醒；正常保活不重复打扰。</p></div></header>
+        <header class="page-heading"><div><h1>通知提醒</h1><p>每轮入场、重新排队和任务失败时提醒；文案区分 400 规则与模型验证，正常保活不重复打扰。</p></div></header>
         <form id="notifications-form">
           <fieldset><legend>系统通知</legend><div class="form-row"><label class="check"><input id="desktop-notify" type="checkbox">启用 Windows 通知</label><button id="test-desktop" type="button">发送测试通知</button></div><p class="help">邮件与系统通知分别投递，SMTP 超时不会拖慢系统提醒或网络调度。</p></fieldset>
           <fieldset><legend>邮件通知</legend>

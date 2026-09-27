@@ -4,6 +4,8 @@
 
 Implemented; review pending.
 
+Superseded by [400 业务入场与模型验证的证据分离](2026-09-27-rule-400-admission-evidence.md) for Decision 3 only.
+
 ## Context
 
 当前需求同时包含多 Key 网络调度、秒级保活、通知、托盘以及本地 Codex 凭据切换。
