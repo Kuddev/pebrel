@@ -81,6 +81,7 @@ pub(super) enum BackupCompletion {
 
 #[derive(Clone, Debug)]
 pub(super) enum BackupStatus {
+    Notice(crate::i18n::Message),
     PassphraseTooShort,
     SelectionRequired,
     Processing,
@@ -106,6 +107,7 @@ impl BackupStatus {
 
     pub(in crate::gpui_shell) fn text(&self, language: crate::display::UiLanguage) -> String {
         match self {
+            Self::Notice(message) => language.text(*message).into(),
             Self::PassphraseTooShort => language
                 .pick("备份密码至少 8 位", "The backup password must be at least 8 characters")
                 .into(),

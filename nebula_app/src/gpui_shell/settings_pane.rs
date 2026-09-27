@@ -1309,7 +1309,7 @@ impl SettingsPane {
             7 => self.section_keymap(cx),
             8 => self.section_advanced(cx),
             10 => self.section_agents(cx),
-            _ => self.section_backup(cx),
+            _ => self.section_backup(window, cx),
         }
         .into_any_element()
     }
@@ -1440,6 +1440,7 @@ impl Render for SettingsPane {
         let appearance_picker_modal = self.appearance_picker_modal(window, cx);
         let theme_editor_modal = self.theme_editor_modal(window, cx);
         let theme_transfer_modal = self.theme_transfer_modal(window, cx);
+        let backup_drawer = self.backup_drawer(window, cx);
         let application_page = self.active_section == 0;
 
         div()
@@ -1553,6 +1554,7 @@ impl Render for SettingsPane {
                             ),
                     ),
             )
+            .when_some(backup_drawer, |root, drawer| root.child(drawer))
             .when_some(ssh_editor_modal, |root, modal| root.child(modal))
             .when_some(appearance_picker_modal, |root, modal| root.child(modal))
             .when_some(theme_editor_modal, |root, modal| root.child(modal))
