@@ -1,0 +1,34 @@
+# 复制到 tmp/codex-retry/automation.toml 后填写；凭据只放环境变量。
+# 不监听邮件时可保留或移除 [mailbox]，只有 --wait-mail 才会启用它。
+
+[notifications]
+events = ["active", "completed", "stopped"]
+timeout = 8
+
+[notifications.smtp]
+host = "HOST"                       # 邮箱服务商的 SMTP 主机
+port = 465
+security = "ssl"                     # 或 starttls（通常使用 587）
+sender = "sender@example.com"
+recipients = ["recipient@example.com"]
+username_env = "CODEX_RETRY_MAIL_USER"
+password_env = "CODEX_RETRY_MAIL_PASSWORD"
+
+# 使用托管机器人时取消下面的注释；只要机器人通知时，删除上面的 SMTP 表。
+# [notifications.webhook]
+# url_env = "CODEX_RETRY_WEBHOOK_URL"
+# format = "generic"                 # generic / feishu / dingtalk / wecom
+
+[mailbox]
+host = "HOST"                       # 邮箱服务商的 IMAP 主机
+port = 993
+folder = "INBOX"
+username_env = "CODEX_RETRY_MAIL_USER"
+password_env = "CODEX_RETRY_MAIL_PASSWORD"
+sender = "queue-sender@example.com"   # 填实际成功邮件的发件地址
+subject_contains = "排队成功"         # 按真实成功邮件填写，避免同时匹配失败通知
+body_contains = "CHANNEL_IDENTIFIER" # 能区分具体 Key/渠道的正文标识；无需正文过滤时删除此项
+channel = "CHANNEL_NAME"             # 必须与 channels.toml 中的 name 完全一致
+poll_seconds = 15
+timeout = 10
+wait_timeout = 86400
