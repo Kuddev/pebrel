@@ -12,7 +12,11 @@ pub(super) fn panel(cx: &App) -> gpui::Div {
 }
 
 pub(super) fn caption(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
-    div().text_size(px(13.0)).text_color(cx.theme().muted_foreground).child(text.into())
+    div()
+        .text_size(px(12.5))
+        .line_height(gpui::relative(1.6))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
 }
 
 pub(super) fn provider(config: &BackupRemoteConfig) -> Message {
@@ -105,7 +109,7 @@ impl SettingsPane {
                         ),
                 )
             })
-            .child(if off { self.backup_wizard(cx) } else { self.backup_dashboard(cx) })
+            .child(if off { self.backup_wizard(window, cx) } else { self.backup_dashboard(cx) })
             .when(!off, |d| d.children(self.backup_status_view(cx)))
             .when(!off, |d| d.child(self.backup_encryption_row(cx)))
             .when(!off, |d| d.child(self.backup_file_rows(cx)))
@@ -216,12 +220,9 @@ impl SettingsPane {
                         .items_center()
                         .flex_wrap()
                         .child(
-                            Icon::new(if self.backup_remote.protocol == BackupProtocol::Folder {
-                                IconName::Folder
-                            } else {
-                                IconName::Globe
-                            })
-                            .size(px(16.0)),
+                            Icon::default()
+                                .path(super::setup::provider_icon(&self.backup_remote))
+                                .size(px(16.0)),
                         )
                         .child(div().font_medium().child(l.text(provider(&self.backup_remote))))
                         .child(caption(path, cx).flex_1().min_w_0().truncate())

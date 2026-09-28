@@ -1,37 +1,32 @@
 //! 首次四步引导与抽屉共用的存储表单、内容选择。
 use super::view::{caption, panel, provider, size_text};
 use super::*;
+use crate::gpui_shell::assets::backup as icons;
 use gpui_component::menu::PopupMenuItem;
 
-const PROVIDERS: [(BackupProtocol, bool, Message, Message, IconName); 5] = [
+const PROVIDERS: [(BackupProtocol, bool, Message, Message, &'static str); 5] = [
     (
         BackupProtocol::WebDav,
         true,
         Message::CloudNutstore,
         Message::BackupFlowNutstoreHint,
-        IconName::Globe,
+        icons::CLOUD,
     ),
     (
         BackupProtocol::WebDav,
         false,
         Message::CloudWebdav,
         Message::BackupFlowWebdavHint,
-        IconName::Globe,
+        icons::GLOBE,
     ),
-    (BackupProtocol::S3, false, Message::CloudS3, Message::BackupFlowS3Hint, IconName::Folder),
-    (
-        BackupProtocol::Sftp,
-        false,
-        Message::CloudSftp,
-        Message::BackupFlowSftpHint,
-        IconName::SquareTerminal,
-    ),
+    (BackupProtocol::S3, false, Message::CloudS3, Message::BackupFlowS3Hint, icons::DATABASE),
+    (BackupProtocol::Sftp, false, Message::CloudSftp, Message::BackupFlowSftpHint, icons::SERVER),
     (
         BackupProtocol::Folder,
         false,
         Message::CloudFolder,
         Message::BackupFlowFolderHint,
-        IconName::Folder,
+        icons::FOLDER,
     ),
 ];
 
@@ -47,8 +42,16 @@ const CONTENTS: [(BackupCategory, Message, Message); 9] = [
     (BackupCategory::CommandHistory, Message::CloudCommands, Message::BackupFlowCommandsHint),
 ];
 
+pub(super) fn provider_icon(config: &BackupRemoteConfig) -> &'static str {
+    PROVIDERS
+        .iter()
+        .find(|entry| entry.2 == provider(config))
+        .map(|entry| entry.4)
+        .unwrap_or(icons::DRIVE)
+}
+
 impl SettingsPane {
-    pub(super) fn backup_wizard(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn backup_wizard(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let l = crate::gpui_shell::config::ui_language(cx);
         let step = self.backup_ui.step;
         let steps = [
@@ -93,9 +96,13 @@ impl SettingsPane {
                                 d.bg(cx.theme().primary).text_color(cx.theme().primary_foreground)
                             })
                             .child(if i + 1 < step {
-                                "✓".to_owned()
+                                Icon::default()
+                                    .path(icons::CHECK)
+                                    .size(px(14.0))
+                                    .text_color(cx.theme().primary)
+                                    .into_any_element()
                             } else {
-                                (i + 1).to_string()
+                                div().child((i + 1).to_string()).into_any_element()
                             }),
                     )
                     .child(l.text(label))
@@ -114,13 +121,35 @@ impl SettingsPane {
             3 => (Message::BackupFlowSetPassword, Message::BackupFlowSetPasswordHint),
             _ => (Message::BackupFlowChooseContents, Message::BackupFlowChooseContentsHint),
         };
+        let title = if step == 2 {
+            l.format(
+                Message::BackupFlowConnectProvider,
+                &[("provider", l.text(provider(&self.backup_ui.draft)))],
+            )
+        } else {
+            l.text(title).to_owned()
+        };
         let mut body = v_flex()
             .w_full()
             .min_h(px(380.0))
             .p_6()
-            .gap_4()
-            .child(div().text_size(px(17.0)).font_semibold().child(l.text(title)))
-            .child(caption(l.text(lead), cx));
+            .gap(px(14.0))
+            .when(step == 3, |d| d.items_center().gap_5())
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .debug_selector(|| "backup-wizard-heading".into())
+                    .when(step == 3, |d| d.items_center().text_center())
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .line_height(px(26.0))
+                            .font_semibold()
+                            .child(title),
+                    )
+                    .child(caption(l.text(lead), cx).max_w(px(520.0))),
+            );
         body = match step {
             1 => body.child(v_flex().gap_2().children(PROVIDERS.into_iter().enumerate().map(
                 |(i, (protocol, nutstore, title, hint, icon))| {
@@ -134,7 +163,7 @@ impl SettingsPane {
                         .ghost()
                         .selected(provider(&self.backup_ui.draft) == title)
                         .disabled(self.backup_busy)
-                        .child(Icon::new(icon).size(px(18.0)).flex_shrink_0())
+                        .child(Icon::default().path(icon).size(px(18.0)).flex_shrink_0())
                         .child(
                             v_flex()
                                 .flex_1()
@@ -145,34 +174,67 @@ impl SettingsPane {
                                 .child(caption(l.text(hint), cx)),
                         )
                         .when(provider(&self.backup_ui.draft) == title, |b| {
-                            b.child(Icon::new(IconName::Check).size(px(16.0)))
+                            b.child(Icon::default().path(icons::CHECK).size(px(16.0)))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_backup_protocol(protocol, nutstore, window, cx)
                         }))
                 },
             ))),
-            2 => body.child(self.backup_storage_fields(false, cx)),
+            2 => {
+                body.child(self.backup_storage_fields(window.viewport_size().width < px(960.0), cx))
+            },
             3 => body
                 .child(
                     v_flex()
+                        .debug_selector(|| "backup-password-form".into())
+                        .text_size(px(13.0))
                         .max_w(px(360.0))
                         .w_full()
                         .gap_2()
                         .child(l.text(Message::CloudPassphrase))
                         .child(
                             Input::new(&self.backup_pass_input)
-                                .h(px(34.0))
+                                .aria_label(l.text(Message::CloudPassphrase))
+                                .text_size(px(13.0))
+                                .h(px(30.0))
                                 .disabled(self.backup_busy),
                         )
                         .child(div().mt_3().child(l.text(Message::BackupFlowConfirmPassword)))
                         .child(
                             Input::new(self.backup_ui.confirm.as_ref().unwrap())
-                                .h(px(34.0))
+                                .aria_label(l.text(Message::BackupFlowConfirmPassword))
+                                .text_size(px(13.0))
+                                .h(px(30.0))
                                 .disabled(self.backup_busy),
                         ),
                 )
-                .child(caption(l.text(Message::BackupFlowPasswordHint), cx)),
+                .child(
+                    h_flex()
+                        .w_full()
+                        .max_w(px(520.0))
+                        .items_start()
+                        .gap(px(10.0))
+                        .debug_selector(|| "backup-password-note".into())
+                        .p(px(14.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(crate::gpui_shell::theme::settings_panel_bg(cx))
+                        .child(
+                            Icon::default()
+                                .path(icons::LOCK)
+                                .size(px(15.0))
+                                .mt(px(2.0))
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            caption(l.text(Message::BackupFlowPasswordNotice), cx)
+                                .flex_1()
+                                .min_w_0(),
+                        ),
+                ),
             _ => body
                 .child(self.backup_content_picker(true, false, cx))
                 .child(caption(l.text(Message::BackupFlowExcluded), cx)),
@@ -300,115 +362,6 @@ impl SettingsPane {
                 }
                 menu
             })
-    }
-
-    pub(super) fn backup_storage_fields(&self, stacked: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let l = crate::gpui_shell::config::ui_language(cx);
-        let protocol = self.backup_ui.draft.protocol;
-        let labels: &[Message] = match protocol {
-            BackupProtocol::Folder => &[Message::CloudFolderPath],
-            BackupProtocol::WebDav => &[Message::CloudAddress, Message::CloudUsername],
-            BackupProtocol::S3 => &[
-                Message::CloudS3Address,
-                Message::CloudRegion,
-                Message::CloudBucket,
-                Message::CloudAccessKey,
-            ],
-            BackupProtocol::Sftp => &[Message::CloudSshHost, Message::CloudRemotePath],
-            BackupProtocol::Off => &[],
-        };
-        let mut fields = v_flex().w_full().gap_4();
-        for (index, label) in labels.iter().enumerate() {
-            let mut control = h_flex().gap_2().min_w(px(180.0)).flex_1();
-            if protocol == BackupProtocol::Sftp && index == 0 {
-                let hosts = self.ssh_hosts.merged_with_labels();
-                let owner = cx.entity().downgrade();
-                let selected = self.backup_remote_inputs[0].read(cx).value();
-                control = control.child(
-                    Button::new("backup-ssh-host")
-                        .flex_1()
-                        .min_w_0()
-                        .dropdown_caret(true)
-                        .label(if selected.is_empty() {
-                            l.text(Message::CloudSshHost).into()
-                        } else {
-                            selected
-                        })
-                        .disabled(self.backup_busy || hosts.is_empty())
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (destination, label) in &hosts {
-                                let owner = owner.clone();
-                                let destination = destination.clone();
-                                let label = if label.is_empty() {
-                                    destination.clone()
-                                } else {
-                                    format!("{label} · {destination}")
-                                };
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, window, cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.backup_remote_inputs[0].update(cx, |input, cx| {
-                                                input.set_value(destination.clone(), window, cx)
-                                            });
-                                            this.backup_ui.tested = false;
-                                            cx.notify();
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                );
-            } else {
-                control = control.child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.backup_remote_inputs[index])
-                            .h(px(34.0))
-                            .disabled(self.backup_busy),
-                    ),
-                );
-            }
-            if protocol == BackupProtocol::Folder {
-                control = control.child(
-                    Button::new("backup-browse")
-                        .label(l.text(Message::BackupFlowBrowse))
-                        .small()
-                        .disabled(self.backup_busy)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.pick_backup_folder(window, cx)),
-                        ),
-                );
-            }
-            fields = fields.child(
-                div()
-                    .flex()
-                    .w_full()
-                    .gap_2()
-                    .when(stacked, |d| d.flex_col())
-                    .when(!stacked, |d| d.flex_row().flex_wrap().items_center())
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .when(!stacked, |d| d.w(px(150.0)))
-                            .child(l.text(*label)),
-                    )
-                    .child(control),
-            );
-        }
-        if matches!(protocol, BackupProtocol::WebDav | BackupProtocol::S3) {
-            fields = fields.child(
-                v_flex()
-                    .gap_2()
-                    .child(l.text(Message::CloudCredential))
-                    .child(
-                        Input::new(&self.backup_secret_input)
-                            .h(px(34.0))
-                            .disabled(self.backup_busy),
-                    )
-                    .child(caption(l.text(Message::BackupFlowCredentialHint), cx)),
-            );
-        }
-        fields
     }
 
     pub(super) fn backup_content_picker(

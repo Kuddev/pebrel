@@ -1,6 +1,6 @@
 //! 本仓库自带的图标资源，叠在组件库资源之上。
 //!
-//! 只补 lucide 缺的那几个，不另起一套。
+//! 补充项目专用图标，并固定已确认原型所需的 Lucide 路径与描边。
 //!
 //! 试过"统一圆角外壳 + 内部挖空骨架"的自绘方案，实机否掉了：外壳吃掉大半视觉
 //! 重量后内部只剩 12×10px，20px 显示下无论画什么都糊成"方框里几个点"，反而
@@ -30,6 +30,14 @@ const NEBULA_ICONS: &[(&str, &[u8])] = icons![
     "layout-grid",
     "mouse-pointer",
     "sliders",
+    "backup-drive",
+    "backup-cloud",
+    "backup-globe",
+    "backup-database",
+    "backup-server",
+    "backup-folder",
+    "backup-lock",
+    "backup-check",
     "pin",
     "pencil",
     "trash-2",
@@ -109,4 +117,16 @@ pub mod nav {
     pub const VCS_HISTORY: &str = "icons/nebula-vcs-history.svg";
     /// 两侧分支汇入结果并在交点标出冲突：三栏冲突解决入口。
     pub const VCS_CONFLICT: &str = "icons/nebula-vcs-conflict.svg";
+}
+
+/// Backup icons share the approved settings prototype geometry.
+pub mod backup {
+    pub const DRIVE: &str = "icons/nebula-backup-drive.svg";
+    pub const CLOUD: &str = "icons/nebula-backup-cloud.svg";
+    pub const GLOBE: &str = "icons/nebula-backup-globe.svg";
+    pub const DATABASE: &str = "icons/nebula-backup-database.svg";
+    pub const SERVER: &str = "icons/nebula-backup-server.svg";
+    pub const FOLDER: &str = "icons/nebula-backup-folder.svg";
+    pub const LOCK: &str = "icons/nebula-backup-lock.svg";
+    pub const CHECK: &str = "icons/nebula-backup-check.svg";
 }

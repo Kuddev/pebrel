@@ -56,7 +56,7 @@ impl SettingsPane {
                     .cleanable(true)
                     .prefix(
                         Icon::new(IconName::Search)
-                            .xsmall()
+                            .size(px(SETTINGS_NAV_ICON_SIZE))
                             .text_color(cx.theme().muted_foreground),
                     )
                     .aria_label(language.pick("在全部设置中搜索", "Search all settings")),

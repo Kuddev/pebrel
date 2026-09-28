@@ -51,6 +51,7 @@ fn prototype_ssh_rows_keep_icon_anchors_and_compact_filter(cx: &mut gpui::TestAp
         let icon = cx.debug_bounds("ssh-host-icon-0").expect("card anchor");
         assert_eq!(icon.size, gpui::size(px(32.0), px(32.0)));
         let first = cx.debug_bounds("ssh-host-row-0").unwrap();
+        assert!(cx.debug_bounds("ssh-host-time-0").is_none(), "unknown time column is removed");
         // A one-pixel bottom divider shifts the content center by half a pixel.
         assert!((f32::from(icon.center().y - first.center().y)).abs() <= 0.5);
         let next = cx.debug_bounds("ssh-host-row-1").unwrap();
@@ -75,7 +76,20 @@ fn prototype_ssh_rows_keep_icon_anchors_and_compact_filter(cx: &mut gpui::TestAp
         }
     }
     let more = cx.debug_bounds("ssh-more-1").unwrap();
+    let connect_before = cx.debug_bounds("ssh-connect-1").unwrap();
+    let hovered_row = cx.debug_bounds("ssh-host-row-1").unwrap();
+    cx.simulate_mouse_move(hovered_row.center(), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(cx.debug_bounds("ssh-connect-1").unwrap(), connect_before);
     cx.simulate_click(more.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    // Move away from the row into the menu area; the open dropdown owns its
+    // visibility and keyboard navigation must continue to work.
+    cx.simulate_mouse_move(gpui::point(px(10.0), px(10.0)), None, gpui::Modifiers::default());
     cx.run_until_parked();
     // The third menu item copies this row into the existing editor.
     cx.simulate_keystrokes("down down down enter");

@@ -123,7 +123,7 @@ pub(super) fn section_icon(index: usize) -> SharedString {
         6 => crate::gpui_shell::assets::nav::MOUSE_POINTER.into(),
         7 => crate::gpui_shell::assets::nav::KEYMAP.into(),
         8 => crate::gpui_shell::assets::nav::SLIDERS.into(),
-        9 => IconName::HardDrive.path(),
+        9 => crate::gpui_shell::assets::backup::DRIVE.into(),
         10 => IconName::Bot.path(),
         MOBILE_SECTION => crate::gpui_shell::assets::nav::PHONE.into(),
         _ => IconName::Inbox.path(),

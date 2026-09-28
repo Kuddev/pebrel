@@ -11,6 +11,50 @@ mod tests;
 // Virtual rows share the prototype panel separators; hit testing uses the full row.
 const HOST_ROW_HEIGHT: f32 = 61.0;
 
+/// Keep the dropdown's own selected state authoritative while revealing the
+/// trigger for row hover or keyboard focus. Opacity preserves its tab stop and
+/// fixed hit area, so showing the menu never shifts the Connect button.
+#[derive(IntoElement)]
+struct HostMoreTrigger {
+    button: Button,
+    hover_group: SharedString,
+}
+
+impl gpui::Styled for HostMoreTrigger {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.button.style()
+    }
+}
+
+impl gpui::InteractiveElement for HostMoreTrigger {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.button.interactivity()
+    }
+}
+
+impl gpui_component::Selectable for HostMoreTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.button = self.button.selected(selected);
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.button.is_selected()
+    }
+}
+
+impl gpui_component::menu::DropdownMenu for HostMoreTrigger {}
+
+impl gpui::RenderOnce for HostMoreTrigger {
+    fn render(self, _window: &mut Window, _cx: &mut gpui::App) -> impl IntoElement {
+        let open = self.button.is_selected();
+        self.button
+            .opacity(if open { 1.0 } else { 0.0 })
+            .group_hover(self.hover_group, |style| style.opacity(1.0))
+            .focus(|style| style.opacity(1.0))
+    }
+}
+
 /// Center the glyph's ink, not its monospace advance or the surrounding text line.
 fn host_icon(glyph: char, family: SharedString, color: gpui::Hsla) -> impl IntoElement {
     gpui::canvas(
@@ -483,6 +527,7 @@ impl SettingsPane {
         let context_owner = owner.clone();
         let context_host = host.clone();
         let menu_host = host.clone();
+        let hover_group: SharedString = format!("ssh-host-actions-{ix}").into();
         let connect_host = host.clone();
         let delete_host = host;
         let chip = |label: String| {
@@ -554,23 +599,26 @@ impl SettingsPane {
                 .gap(px(4.0))
                 .flex_shrink_0()
                 .child(
-                    Button::new(SharedString::from(format!("ssh-more-{ix}")))
-                        .debug_selector(move || format!("ssh-more-{ix}"))
-                        .icon(IconName::Ellipsis)
-                        .ghost()
-                        .small()
-                        .size(px(32.0))
-                        .tooltip(language.text(Message::HostsMore))
-                        .dropdown_menu(move |menu, _, _| {
-                            host_actions(
-                                menu,
-                                owner.clone(),
-                                menu_host.clone(),
-                                pinned,
-                                from_config,
-                                language,
-                            )
-                        }),
+                    HostMoreTrigger {
+                        hover_group: hover_group.clone(),
+                        button: Button::new(SharedString::from(format!("ssh-more-{ix}")))
+                            .debug_selector(move || format!("ssh-more-{ix}"))
+                            .icon(IconName::Ellipsis)
+                            .ghost()
+                            .small()
+                            .size(px(32.0))
+                            .tooltip(language.text(Message::HostsMore)),
+                    }
+                    .dropdown_menu(move |menu, _, _| {
+                        host_actions(
+                            menu,
+                            owner.clone(),
+                            menu_host.clone(),
+                            pinned,
+                            from_config,
+                            language,
+                        )
+                    }),
                 )
                 .child(
                     Button::new(SharedString::from(format!("ssh-connect-{ix}")))
@@ -585,22 +633,6 @@ impl SettingsPane {
                         })),
                 )
         };
-        // The store has no connection timestamps; prototype dates are not user data.
-        let time = div()
-            .id(SharedString::from(format!("ssh-host-time-{ix}")))
-            .debug_selector(move || format!("ssh-host-time-{ix}"))
-            .w(px(84.0))
-            .flex_shrink_0()
-            .text_right()
-            .text_size(px(12.5))
-            .text_color(muted)
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(
-                    language.text(Message::HostsConnectionTimeUnknown),
-                )
-                .build(window, cx)
-            })
-            .child("—");
         let icon = div()
             .id(SharedString::from(format!("ssh-host-icon-{ix}")))
             .debug_selector(move || format!("ssh-host-icon-{ix}"))
@@ -619,6 +651,7 @@ impl SettingsPane {
         h_flex()
             .id(SharedString::from(format!("ssh-host-row-{ix}")))
             .debug_selector(move || format!("ssh-host-row-{ix}"))
+            .group(hover_group)
             .h(px(HOST_ROW_HEIGHT))
             .w_full()
             .px(px(14.0))
@@ -649,7 +682,6 @@ impl SettingsPane {
                         .child(detail),
                 ),
             )
-            .child(time)
             .child(actions)
             .into_any_element()
     }

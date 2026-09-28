@@ -8,6 +8,7 @@ use crate::i18n::Message;
 use zeroize::Zeroizing;
 
 mod drawer;
+mod form;
 mod operations;
 mod setup;
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -110,10 +111,36 @@ impl SettingsPane {
     }
 
     fn fill_backup_fields(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let fields = form::storage_fields(&self.backup_ui.draft);
         for (index, input) in self.backup_remote_inputs.iter().enumerate() {
             let value = self.backup_ui.draft.slot(index).unwrap_or_default().to_owned();
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
+            let placeholder = fields
+                .get(index)
+                .filter(|field| !field.secret)
+                .and_then(|field| field.placeholder)
+                .map(|id| language.text(id))
+                .unwrap_or("");
+            input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+                input.set_value(value, window, cx);
+            });
         }
+        let secret_placeholder = fields
+            .iter()
+            .find(|field| field.secret)
+            .and_then(|field| field.placeholder)
+            .map(|id| language.text(id))
+            .unwrap_or("");
+        self.backup_secret_input
+            .update(cx, |input, cx| input.set_placeholder(secret_placeholder, window, cx));
+        self.backup_pass_input.update(cx, |input, cx| {
+            input.set_placeholder(
+                language.text(Message::BackupFlowNewPasswordPlaceholder),
+                window,
+                cx,
+            )
+        });
     }
 
     fn select_backup_protocol(

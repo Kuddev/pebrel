@@ -329,10 +329,7 @@ impl SettingsPane {
         }
         self.settings_search_input.update(cx, |state, cx| {
             state.set_placeholder(
-                language.pick(
-                    "搜索全部设置，例如「字号」「透明度」「更新」",
-                    "Search all settings, e.g. font, opacity, update",
-                ),
+                language.text(crate::i18n::Message::CommonSearchSettings),
                 window,
                 cx,
             )

@@ -545,10 +545,8 @@ impl SettingsPane {
         subscriptions.push(cx.intercept_keystrokes(appearance_interceptor));
 
         let settings_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(language.pick(
-                "搜索全部设置，例如「字号」「透明度」「更新」",
-                "Search all settings, e.g. font, opacity, update",
-            ))
+            InputState::new(window, cx)
+                .placeholder(language.text(crate::i18n::Message::CommonSearchSettings))
         });
         subscriptions.push(cx.subscribe_in(
             &settings_search_input,

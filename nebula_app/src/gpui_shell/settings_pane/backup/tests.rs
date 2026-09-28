@@ -140,3 +140,69 @@ fn backup_drawer_keeps_scope_off_dashboard_and_cancel_discards_draft(
     assert_eq!(pane.read_with(cx, |p, _| p.backup_selection), recommended());
     assert_eq!(pane.read_with(cx, |p, _| p.backup_remote.selection), recommended());
 }
+
+#[gpui::test]
+fn backup_form_columns_and_password_group_follow_prototype(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+    });
+    let mut pane = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SettingsPane::new(window, cx));
+        view.update(cx, |p, _| {
+            p.backup_remote = BackupRemoteConfig::default();
+            p.active_section = 9;
+        });
+        pane = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let pane = pane.unwrap();
+    cx.simulate_resize(gpui::size(px(1280.0), px(1400.0)));
+    draw(cx);
+    click(cx, "backup-provider-1");
+    click(cx, "backup-next");
+    for width in [1280.0, 800.0] {
+        cx.simulate_resize(gpui::size(px(width), px(1400.0)));
+        draw(cx);
+        let first = cx.debug_bounds("backup-field-control-0").unwrap();
+        for (control, label) in [
+            ("backup-field-control-0", "backup-field-label-0"),
+            ("backup-field-control-1", "backup-field-label-1"),
+            ("backup-field-control-2", "backup-field-label-2"),
+        ] {
+            let control = cx.debug_bounds(control).unwrap();
+            let label = cx.debug_bounds(label).unwrap();
+            assert!((control.left() - first.left()).abs() <= px(1.0));
+            assert!((control.right() - first.right()).abs() <= px(1.0));
+            if width >= 960.0 {
+                assert!(label.right() < control.left());
+                assert_eq!(control.size.width, px(300.0));
+            } else {
+                assert!(label.bottom() <= control.top());
+            }
+        }
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                p.backup_ui.step = 3;
+                cx.notify();
+            })
+        });
+        draw(cx);
+        let wizard = cx.debug_bounds("backup-wizard").unwrap();
+        for selector in ["backup-wizard-heading", "backup-password-form", "backup-password-note"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!((bounds.center().x - wizard.center().x).abs() <= px(1.0));
+            assert!(bounds.left() >= wizard.left() && bounds.right() <= wizard.right());
+        }
+        click(cx, "backup-next");
+        assert_eq!(pane.read_with(cx, |p, _| p.backup_ui.step), 3);
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                p.backup_ui.step = 2;
+                cx.notify();
+            })
+        });
+    }
+}
