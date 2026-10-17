@@ -206,6 +206,7 @@ pub(in crate::gpui_shell) enum SshStatus {
     LibraryImported { added: usize, skipped: usize },
     LibraryImportedPartial { added: usize, error: String },
     Saved(String),
+    Copied(String),
     Pinned,
     Imported(usize),
     Opening(String),
@@ -258,6 +259,7 @@ impl SshStatus {
             Self::Saved(destination) => {
                 format!("{} {destination}", language.pick("已保存", "Saved"))
             },
+            Self::Copied(label) => language.format(crate::i18n::Message::HostsCopied, &[("name", label)]),
             Self::Pinned => language.pick("置顶状态已更新", "Pin status updated").into(),
             Self::Imported(count) => format!(
                 "{} {count} {}",

@@ -1655,3 +1655,132 @@ fn measure_scan_and_compile_cost() {
         println!("compile {head:<30} {per_compile:?} cold (cache hit is a map lookup)");
     }
 }
+
+#[test]
+fn complete_algebra_chains_and_grouped_physics_are_detected_and_compile() {
+    for source in ["a+b+c", "a+b=123", "a=b=c", "(a+b)^2", "E=mc^{123}", "-x+y"] {
+        assert_eq!(sources(&[&format!("${source}$")]), vec![(source.into(), false)]);
+        compile_formula(source, false, 18.0, 1.0, DEFAULT_LIMITS)
+            .expect("the new detection evidence must lead to a real math layout");
+    }
+    for source in
+        ["key=value123", "KEY=value", "folder1/file2", "foo^bar", "x^2+", "x^2+*y", "a^^b", "(a+b]"]
+    {
+        assert!(sources(&[&format!("${source}$")]).is_empty(), "literal or incomplete: {source}");
+    }
+}
+
+#[test]
+fn inline_code_only_protects_its_own_cells() {
+    assert!(sources(&["`$x^2$`", "`` $y^2$ ``"]).is_empty());
+    assert_eq!(sources(&["Use `code` then $x^2$."]), vec![("x^2".into(), false)]);
+    assert_eq!(sources(&["`$x^2$` then $y^2$."]), vec![("y^2".into(), false)]);
+    assert_eq!(sources(&["`unfinished note $x^2$"]), vec![("x^2".into(), false)]);
+    assert_eq!(sources(&[r"\`literal\` $x^2$"]), vec![("x^2".into(), false)]);
+}
+
+#[test]
+fn matched_backtick_lengths_and_soft_wrapped_code_keep_outside_math() {
+    assert_eq!(sources(&["``code ` $x^2$`` and $y^2$"]), vec![("y^2".into(), false)]);
+    let mut grid = TextGrid::from_rows(&["`code $x^2", "$` and $y^2$"]);
+    grid.wrapped[0] = true;
+    let actual: Vec<_> = scan_grid(&grid).into_iter().map(|f| f.source.to_string()).collect();
+    assert_eq!(actual, vec!["y^2"]);
+}
+
+#[test]
+fn explicit_code_fences_protect_inline_display_and_bare_formulas() {
+    for fence in ["```", "~~~", "````"] {
+        let rows = [fence, "$x^2$", "$$", r"\frac{a}{b}", "$$", r"(\sqrt{x})", fence, "$y^2$"];
+        assert_eq!(sources(&rows), vec![("y^2".into(), false)]);
+    }
+    assert_eq!(
+        sources(&["````text", "$x^2$", "```", "$y^2$", "````", "$z^2$"]),
+        vec![("z^2".into(), false)]
+    );
+    assert!(sources(&["```text", "$x^2$", "```more", "$y^2$"]).is_empty());
+    // CLI indentation is not enough to prove code: preserve existing formula recovery.
+    assert_eq!(sources(&["    $$x^2$$"]), vec![("x^2".into(), true)]);
+}
+
+#[test]
+fn formulas_cannot_pair_through_proven_code() {
+    let rows = ["$$", "```text", "x^2", "```", "$$", "", "$$y^2$$"];
+    let formulas = sources(&rows);
+    assert!(!formulas.iter().any(|(source, _)| source.contains("```")));
+    assert!(formulas.iter().any(|(source, _)| source == "y^2"));
+}
+
+#[test]
+fn a_new_fence_retires_an_unchanged_persisted_formula() {
+    let mut state = TerminalMathState::default();
+    let initial = grid_at(&["before        ", "$x^2$         ", "after         "], 100, 0);
+    let fenced = grid_at(&["```text       ", "$x^2$         ", "```           "], 100, 0);
+    assert_eq!(initial.columns, fenced.columns);
+    state.synchronize_grid(&initial);
+    state.scan_visible_grid(&initial, None);
+    assert_eq!(state.visible_overlays(&initial).len(), 1);
+    state.synchronize_grid(&fenced);
+    state.scan_visible_grid(&fenced, None);
+    assert!(state.visible_overlays(&fenced).is_empty());
+    assert!(state.formulas.is_empty());
+}
+
+#[test]
+fn indexed_closers_keep_escape_and_neighbor_rules() {
+    let rows =
+        [r"escaped \$x^2\$ then $y^2$", "variables $HOME $USER then $z^2$", "$$a+b$$ and $x^2$"];
+    let formulas = sources(&rows);
+    assert!(formulas.iter().any(|(source, _)| source == "y^2"));
+    assert!(formulas.iter().any(|(source, _)| source == "z^2"));
+    assert!(!formulas.iter().any(|(source, _)| source.contains("HOME") || source.contains("USER")));
+    let mut wrapped = TextGrid::from_rows(&["$x^2", "+y^2$"]);
+    wrapped.wrapped[0] = true;
+    assert_eq!(scan_grid(&wrapped).len(), 1);
+    wrapped.wrapped[0] = false;
+    assert!(scan_grid(&wrapped).is_empty());
+    let mut adjacent = TextGrid::from_rows(&["$x$", "$  "]);
+    adjacent.wrapped[0] = true;
+    assert!(
+        scan_grid(&adjacent).is_empty(),
+        "a wrap must not split a double dollar into an inline closer"
+    );
+    adjacent.wrapped[0] = false;
+    assert_eq!(scan_grid(&adjacent).len(), 1, "a hard newline ends dollar adjacency");
+    assert_eq!(sources(&["$x$", "abc"]), vec![("x".into(), false)]);
+}
+
+#[test]
+fn an_indexed_bracket_closer_still_recovers_its_history_opener() {
+    let mut state = TerminalMathState::default();
+    let visible = grid_at(&[r"\]", "tail"], 42, 0);
+    state.synchronize_grid(&visible);
+    assert!(state.scan_visible_grid(&visible, None).is_none());
+    assert!(state.scan_visible_grid(&visible, None).is_some());
+    let history = grid_at(&[r"\[", "x^2", r"\]", "tail"], 40, 0);
+    assert!(state.complete_pending_from_history(&history));
+    assert_eq!(state.visible_overlays(&visible).len(), 1);
+}
+
+#[test]
+fn unicode_chains_implicit_products_and_ascii_arrows_keep_native_layout() {
+    for source in ["α+β+γ", "E=μc^{123}", "a_n=a_1+(n-1)d", "x^2->0"] {
+        assert_eq!(sources(&[&format!("${source}$")]), vec![(source.into(), false)]);
+        compile_formula(source, false, 18.0, 1.0, DEFAULT_LIMITS)
+            .expect("native math supports this source");
+    }
+    assert!(sources(&["$x^2- >0$"]).is_empty());
+}
+
+#[test]
+fn soft_wrap_escape_and_tex_text_backticks_do_not_become_markdown_code() {
+    let mut grid = TextGrid::from_rows(&["abc\\", "`$x$", "`   "]);
+    grid.wrapped[0] = true;
+    grid.wrapped[1] = true;
+    assert_eq!(scan_grid(&grid).iter().map(|f| f.source.as_ref()).collect::<Vec<_>>(), vec!["x"]);
+    let source = r"\text{`a`}+x";
+    assert_eq!(sources(&[&format!("${source}$")]), vec![(source.into(), false)]);
+    compile_formula(source, false, 18.0, 1.0, DEFAULT_LIMITS)
+        .expect("text backticks are literal glyphs");
+    assert!(sources(&[r"`$\text{`a`}+x$`"]).is_empty());
+}

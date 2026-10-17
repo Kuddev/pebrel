@@ -18,9 +18,9 @@ pub(crate) struct Options {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
-    /// Validate package metadata and entry paths without executing Lua.
+    /// Validate package metadata and entry paths without executing plugin code.
     Check { path: PathBuf },
-    /// Invoke one declared native or Lua command; no resident plugin is started.
+    /// Invoke one declared native, Lua or Wasm command; no resident plugin is started.
     Run {
         path: PathBuf,
         command: String,
@@ -64,8 +64,10 @@ fn execute(command: &Command) -> super::Result<Value> {
         Command::Check { .. } => Ok(json!({
             "manifest": package.manifest,
             "lua_executed": false,
+            "code_executed": false,
             "validation": "manifest_and_entry_paths",
             "host_runtime_methods": super::boundary::RUNTIME_METHODS,
+            "wasm_host_callbacks": [],
         })),
         Command::Run { command, args, timeout_ms, .. } => {
             if args.len() > MAX_JSON_BYTES {

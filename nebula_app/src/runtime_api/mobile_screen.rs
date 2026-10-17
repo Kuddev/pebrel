@@ -41,7 +41,10 @@ impl ScreenBaseline {
                 .filter(|(index, row)| previous["rows"][*index] != **row)
                 .map(|(index, row)| json!([index, row]))
                 .collect();
-            let delta = json!({"base":base,"rows":rows,"cursor":screen["cursor"],"palette":screen["palette"]});
+            let mut delta = json!({"base":base,"rows":rows,"cursor":screen["cursor"],"palette":screen["palette"]});
+            if let Some(wrapped) = screen.get("wrapped") {
+                delta["wrapped"] = wrapped.clone();
+            }
             // During a full redraw the normal snapshot can be smaller than indexed rows.
             if serde_json::to_vec(&delta).unwrap().len()
                 < serde_json::to_vec(&screen).unwrap().len()

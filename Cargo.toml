@@ -9,6 +9,7 @@ members = [
     "nebula_gpui",
     "nebula_settings",
     "nebula_split",
+    "nebula_plugin_host",
     "mobile/link",
 ]
 resolver = "2"
@@ -188,5 +189,5 @@ gpui = { git = "https://github.com/Kuddev/zed", rev = "7c662384cd77c1d1e15662069
 # Native inputs share rendered text's device-pixel line height and expose a
 # post-paint point lookup. Window selection ends on release even when a child
 # consumes MouseUp or the platform reports the next move without a held button.
-gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "f46ecbb06de5907af9700f3f6e2b5b0845459188", version = "=0.5.2" }
-gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "f46ecbb06de5907af9700f3f6e2b5b0845459188", version = "=0.5.1" }
+gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "0f0322794e2e8054a838c045eccc9bf3b512a6fe", version = "=0.5.2" }
+gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "0f0322794e2e8054a838c045eccc9bf3b512a6fe", version = "=0.5.1" }

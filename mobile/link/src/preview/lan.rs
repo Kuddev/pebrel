@@ -57,6 +57,24 @@ impl LanCredentials {
         Ok(zeroize::Zeroizing::new(serde_json::to_vec(self).map_err(io::Error::other)?))
     }
 
+    /// 换网只更新证书的 SAN；保留 SPKI、房间和令牌，让已配对手机继续验证原电脑。
+    pub fn relocate(&mut self, address: IpAddr, port: u16) -> io::Result<()> {
+        if self.address != address {
+            let key = rcgen::KeyPair::from_pem(&self.key)
+                .map_err(|_| io::Error::other("invalid_lan_credentials"))?;
+            let certificate = rcgen::CertificateParams::new(vec![address.to_string()])
+                .and_then(|params| params.self_signed(&key))
+                .map_err(|_| io::Error::other("certificate_generation_failed"))?;
+            self.certificate = certificate.pem();
+            self.address = address;
+        }
+        // 自动端口重启时仍优先沿用上次端口，避免每次恢复都改变手机保存的端点。
+        if port != 0 {
+            self.port = port;
+        }
+        Ok(())
+    }
+
     pub fn parse(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > 4096 {
             return Err(io::Error::other("invalid_lan_credentials"));

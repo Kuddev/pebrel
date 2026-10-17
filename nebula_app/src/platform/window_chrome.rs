@@ -4,6 +4,9 @@
 
 use gpui::{Window, WindowOptions};
 
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 48.0;
+pub(crate) const CONTROL_EDGE_INSET: f32 = 12.0;
+
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -12,8 +15,8 @@ pub(crate) fn configure_options(options: WindowOptions) -> WindowOptions {
     {
         let mut options = options;
         if let Some(titlebar) = options.titlebar.as_mut() {
-            // A manual position makes GPUI rewrite AppKit's titlebar container,
-            // breaking the native toolbar layout.
+            // 先保留原生按钮尺寸，开窗后再按共享标题栏高度定位；
+            // 不继承组件默认的 9px 偏移，也不挂空工具栏撑大外圆角。
             titlebar.traffic_light_position = None;
         }
         options.app_owns_titlebar_drag = true;

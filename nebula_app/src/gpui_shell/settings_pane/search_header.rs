@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::gpui_shell::motion::FocusUnderline as SearchFocus;
 
 impl SettingsPane {
     pub(super) fn matching_settings_sections(&self, cx: &App) -> Vec<usize> {
@@ -27,18 +28,15 @@ impl SettingsPane {
 
     pub(super) fn render_nav_search(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let language = crate::gpui_shell::config::ui_language(cx);
-        let focused = self.settings_search_input.read(cx).focus_handle(cx).is_focused(window);
-        let line =
-            if focused { cx.theme().link } else { crate::gpui_shell::theme::settings_hairline(cx) };
         div()
+            .relative()
             .mx_1()
             .mb(px(12.0))
-            .border_b_1()
-            .border_color(line)
+            .pb(px(1.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -61,6 +59,16 @@ impl SettingsPane {
                     )
                     .aria_label(language.pick("在全部设置中搜索", "Search all settings")),
             )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(1.0))
+                    .bg(crate::gpui_shell::theme::settings_hairline(cx)),
+            )
+            .child(self.settings_search_focus.underline(cx.theme().link))
             .into_any_element()
     }
 }
@@ -194,7 +202,7 @@ mod tests {
         assert_eq!(matching_sections("透度", zh).first(), Some(&1));
         assert!(matching_sections("no such setting", en).is_empty());
         assert_eq!(matching_sections("", en), visible_nav_sections().collect::<Vec<_>>());
-        assert!(matching_sections("AI", en).contains(&3));
+        assert!(!matching_sections("AI", en).contains(&3));
     }
 
     #[test]

@@ -84,6 +84,15 @@ fn title_bar_frame() -> gpui::Div {
     })
 }
 
+fn with_native_title_bar_layout(bar: TitleBar, layout: Option<(f32, f32)>) -> TitleBar {
+    if let Some((height, inset)) = layout {
+        // macOS 右端没有系统窗口按钮替应用挡边，必须给整组命中区域留白。
+        bar.h(px(height)).pl(px(inset)).pr(px(crate::platform::window_chrome::CONTROL_EDGE_INSET))
+    } else {
+        bar
+    }
+}
+
 impl NebulaWorkspace {
     pub(super) fn render_window_title_bar(
         &self,
@@ -95,7 +104,7 @@ impl NebulaWorkspace {
         let native_layout = crate::platform::window_chrome::layout(window);
         let bar = TitleBar::new()
             // Leave 8px above and below the existing 32px controls.
-            .h(px(48.0))
+            .h(px(crate::platform::window_chrome::TITLE_BAR_HEIGHT))
             .when(!settings_active, |bar| bar.bg(gpui::transparent_black()).border_b_0())
             .when(settings_active, |bar| {
                 bar.border_b_1().border_color(crate::gpui_shell::theme::settings_hairline(cx))
@@ -117,13 +126,8 @@ impl NebulaWorkspace {
                 ))
             });
 
-        // AppKit owns both the control group and its geometry. Read the live
-        // frames so system layout, resize and full-screen transitions agree.
-        let bar = if let Some((height, inset)) = native_layout {
-            bar.h(px(height)).pl(px(inset))
-        } else {
-            bar
-        };
+        // Read live native button frames so resize and full-screen transitions agree.
+        let bar = with_native_title_bar_layout(bar, native_layout);
 
         title_bar_frame()
             .when(!settings_active, |title| title.child(self.titlebar_background.element()))
@@ -150,6 +154,58 @@ mod tests {
                     .child(TextView::new(&self.0).selectable(true)),
             )
         }
+    }
+
+    struct InsetsWindow(Rc<std::cell::Cell<usize>>);
+
+    impl Render for InsetsWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bar = |id: &'static str, layout| {
+                let clicks = self.0.clone();
+                with_native_title_bar_layout(
+                    TitleBar::new().h(px(crate::platform::window_chrome::TITLE_BAR_HEIGHT)).child(
+                        h_flex().size_full().justify_end().child(
+                            title_bar_panel_controls()
+                                .debug_selector(move || id.to_owned())
+                                .gap_2()
+                                .child(Button::new((id, 0usize)).icon(IconName::Settings).ghost())
+                                .child(
+                                    Button::new((id, 1usize))
+                                        .icon(IconName::PanelRight)
+                                        .ghost()
+                                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                                ),
+                        ),
+                    ),
+                    layout,
+                )
+            };
+            v_flex().size_full().children([
+                bar("titlebar-default-inset", None),
+                bar("titlebar-native-inset", Some((48.0, 96.0))),
+            ])
+        }
+    }
+
+    #[gpui::test]
+    fn native_title_bar_insets_the_whole_right_control_group(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| InsetsWindow(clicks.clone()));
+            Root::new(view, window, cx)
+        });
+        let original = cx.debug_bounds("titlebar-default-inset").unwrap();
+        let native = cx.debug_bounds("titlebar-native-inset").unwrap();
+        assert_eq!(native.size, original.size);
+        assert_eq!(
+            original.right() - native.right(),
+            px(crate::platform::window_chrome::CONTROL_EDGE_INSET),
+        );
+        // 点按钮边缘而非图标中心，确保留白移动了整个点击区，而不是只挪图标。
+        let edge = point(native.right() - px(2.0), native.center().y);
+        cx.simulate_click(edge, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
     }
 
     #[gpui::test]

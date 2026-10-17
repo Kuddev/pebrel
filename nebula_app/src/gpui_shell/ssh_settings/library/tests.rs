@@ -91,23 +91,17 @@ fn prototype_ssh_rows_keep_icon_anchors_and_compact_filter(cx: &mut gpui::TestAp
     // visibility and keyboard navigation must continue to work.
     cx.simulate_mouse_move(gpui::point(px(10.0), px(10.0)), None, gpui::Modifiers::default());
     cx.run_until_parked();
-    // The third menu item copies this row into the existing editor.
+    // 复制失败也不能退回编辑弹窗；用明确的加载错误阻止测试触碰用户凭据和磁盘。
+    pane.update(cx, |pane, _| pane.ssh_hosts.load_error = Some("fixture load failure".into()));
     cx.simulate_keystrokes("down down down enter");
     cx.run_until_parked();
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         pane.update(cx, |pane, cx| {
-            let editor = pane.ssh_editor.as_ref().expect("copied host draft");
-            assert!(editor.original_destination.is_none());
-            assert!(
-                editor
-                    .jump_choices
-                    .iter()
-                    .any(|(host, label)| host == "nebula-test" && label == "Alpha"),
-                "the copied-from host remains available as a jump host"
-            );
-            assert_eq!(pane.ssh_destination_input.read(cx).value(), "");
-            assert_eq!(pane.ssh_label_input.read(cx).value(), "Alpha 1");
-            pane.close_ssh_editor(window, cx);
+            assert!(pane.ssh_editor.is_none(), "copy does not open an editor");
+            assert_eq!(pane.ssh_hosts.profiles.destinations().count(), 1);
+            assert!(matches!(&pane.ssh_status, Some(SshStatus::Error(error)) if error == "fixture load failure"));
+            pane.ssh_hosts.load_error = None;
+            cx.notify();
         });
     });
 

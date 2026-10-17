@@ -89,6 +89,19 @@ fn point_in_rect((rx, ry, rw, rh): (f32, f32, f32, f32), x: f32, y: f32) -> bool
     x >= rx && y >= ry && x < rx + rw && y < ry + rh
 }
 
+fn tabs_scroll_thumb(bar: &OverlayScrollbar, color: gpui::Hsla) -> gpui::Div {
+    // 滑块只负责绘制，命中由独立轨道处理；遮挡父列表会形成 hover 显隐反馈循环。
+    div()
+        .debug_selector(|| "sidebar-tabs-scroll-thumb".to_owned())
+        .absolute()
+        .left(px(bar.thumb.0))
+        .top(px(bar.thumb.1))
+        .w(px(bar.thumb.2))
+        .h(px(bar.thumb.3))
+        .rounded_full()
+        .bg(color)
+}
+
 struct TabsWindow {
     scroll: usize,
     show: usize,
@@ -256,17 +269,7 @@ impl NebulaWorkspace {
             )
             .child(v_flex().w_full().gap_2().children(items))
             .when_some(bar.filter(|_| show_thumb), |list, bar| {
-                list.child(
-                    div()
-                        .absolute()
-                        .left(px(bar.thumb.0))
-                        .top(px(bar.thumb.1))
-                        .w(px(bar.thumb.2))
-                        .h(px(bar.thumb.3))
-                        .rounded_full()
-                        .bg(thumb_color)
-                        .occlude(),
-                )
+                list.child(tabs_scroll_thumb(&bar, thumb_color))
             })
             .when_some(bar, |list, bar| {
                 list.child(
@@ -396,5 +399,89 @@ mod tests {
         assert_eq!(apply_wheel(0, 5, -1), 0);
         assert_eq!(apply_wheel(5, 5, 1), 5);
         assert_eq!(apply_wheel(2, 5, 1), 3);
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    mod hover {
+        use super::super::{tabs_scroll_thumb, widgets};
+        use gpui::prelude::*;
+        use gpui::{Context, MouseButton, Render, TestAppContext, Window, div, point, px};
+
+        #[derive(Default)]
+        struct ScrollHoverProbe {
+            hovered: bool,
+            presses: usize,
+            hover_transitions: usize,
+        }
+
+        impl Render for ScrollHoverProbe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let bar =
+                    widgets::overlay_scrollbar((0.0, 0.0, 200.0, 200.0), 200.0, 800.0, 0.0, 1.0)
+                        .unwrap();
+                div()
+                    .id("tabs-hover-probe")
+                    .relative()
+                    .w(px(200.0))
+                    .h(px(200.0))
+                    .on_hover(cx.listener(|this, hovered, _, cx| {
+                        if this.hovered != *hovered {
+                            this.hovered = *hovered;
+                            this.hover_transitions += 1;
+                            // 本场景只进出列表各一次；直接拦住反馈循环，避免回归时挂住测试。
+                            assert!(
+                                this.hover_transitions <= 2,
+                                "ancestor hover keeps oscillating"
+                            );
+                            cx.notify();
+                        }
+                    }))
+                    .when(self.hovered, |list| list.child(tabs_scroll_thumb(&bar, gpui::black())))
+                    .child(
+                        div()
+                            .id("tabs-hover-track")
+                            .absolute()
+                            .left(px(bar.hit.0))
+                            .top(px(bar.hit.1))
+                            .w(px(bar.hit.2))
+                            .h(px(bar.hit.3))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.presses += 1;
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+            }
+        }
+
+        #[gpui::test]
+        fn thumb_keeps_parent_hover_stable_and_track_clickable(cx: &mut TestAppContext) {
+            let (probe, cx) = cx.add_window_view(|_, _| ScrollHoverProbe::default());
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            };
+            cx.simulate_mouse_move(point(px(195.0), px(190.0)), None, Default::default());
+            draw(cx);
+            let thumb = cx.debug_bounds("sidebar-tabs-scroll-thumb").expect("hover shows thumb");
+            cx.simulate_mouse_move(thumb.center(), None, Default::default());
+            // 鼠标保持不动、连续重绘，复现遮挡父 hover 导致的显示/隐藏反馈循环。
+            for frame in 0..8 {
+                draw(cx);
+                assert!(probe.read_with(cx, |probe, _| probe.hovered), "frame {frame}");
+                assert_eq!(cx.debug_bounds("sidebar-tabs-scroll-thumb"), Some(thumb));
+            }
+            cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(thumb.center(), MouseButton::Left, Default::default());
+            assert_eq!(probe.read_with(cx, |probe, _| probe.presses), 1);
+            cx.simulate_mouse_move(point(px(220.0), px(100.0)), None, Default::default());
+            draw(cx);
+            assert!(!probe.read_with(cx, |probe, _| probe.hovered));
+            assert!(cx.debug_bounds("sidebar-tabs-scroll-thumb").is_none());
+        }
     }
 }

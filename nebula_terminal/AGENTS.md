@@ -6,3 +6,4 @@
 - 热路径变更提供代表性成本证据；分配、吞吐或内存结论限定到实际测量的内容、尺寸、平台和构建配置。
 - 不为 UI 需求在终端核心增加产品概念。确需新接口时，公开最小命令/结果并保持状态私有。
 - 重大协议、缓冲、线程、所有权或兼容性决策写入 `architecture/notes/nebula_terminal/<capability>/`；普通回归修复只需测试和变更说明。
+- 命令输出的 epoch、分块预算和完成后覆盖校验见[有界只读查询](../architecture/notes/nebula_terminal/reading/2026-10-03-bounded-command-output.md)；不得以旧行号仍可解析为由跳过内容守卫。

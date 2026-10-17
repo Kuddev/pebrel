@@ -1,0 +1,23 @@
+[package]
+name = "nebula-plugin-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["runtime"]
+runtime = ["dep:extism"]
+
+[[bin]]
+name = "pebrel-plugin-host"
+path = "src/main.rs"
+required-features = ["runtime"]
+
+[dependencies]
+base64 = "0.22.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 禁止 HTTP、文件路径注册及默认 WASI 能力；模块仅以已验证字节进入独立进程。
+extism = { version = "=1.30.0", default-features = false, optional = true }

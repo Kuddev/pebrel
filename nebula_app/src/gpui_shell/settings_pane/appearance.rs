@@ -11,7 +11,7 @@ fn appearance_copy(
         .flex_1()
         .text_left()
         .gap(px(4.0))
-        .child(div().text_size(px(14.0)).font_semibold().child(title))
+        .child(div().text_size(px(14.0)).font_medium().child(title))
         .child(div().text_size(px(12.0)).text_color(colors.secondary).child(description))
 }
 

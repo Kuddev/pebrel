@@ -110,13 +110,16 @@ impl TextGrid {
     }
 
     pub(super) fn is_escaped(&self, position: GridPosition) -> bool {
-        let mut column = position.column;
+        let mut cursor = position;
         let mut slashes = 0usize;
-        while column > 0
-            && self.character(GridPosition { row: position.row, column: column - 1 }) == Some('\\')
-        {
+        while let Some(previous) = self.previous(cursor) {
+            if (previous.row != cursor.row && !self.wrapped[previous.row])
+                || self.character(previous) != Some('\\')
+            {
+                break;
+            }
             slashes += 1;
-            column -= 1;
+            cursor = previous;
         }
         slashes % 2 == 1
     }
@@ -267,30 +270,6 @@ impl TextGrid {
         let body = text.trim_start_matches(['-', '+', '*']).trim_start();
         body.len() != text.len()
             && (implicit_product_operand(body) || standard_formula_source(body, true))
-    }
-
-    /// Closing search for **inline** delimiters. Inline TeX may cross a
-    /// terminal's physical row only when that row was produced by a soft wrap:
-    /// a real newline still ends the span, so two separate terminal lines can
-    /// never accidentally become one formula.
-    pub(super) fn find_closing_soft_wrap(
-        &self,
-        mut position: GridPosition,
-        delimiter: &[char],
-    ) -> Option<GridPosition> {
-        loop {
-            if position.row >= self.rows.len() {
-                return None;
-            }
-            if self.starts_with(position, delimiter) && !self.is_escaped(position) {
-                return Some(position);
-            }
-            let previous_row = position.row;
-            position = self.next(position)?;
-            if position.row != previous_row && !self.wrapped[previous_row] {
-                return None;
-            }
-        }
     }
 
     /// Closing search with an explicit row budget **and** a frame-wide cell
@@ -615,16 +594,19 @@ pub(super) fn scan_grid_with_hints(grid: &TextGrid) -> Vec<FormulaOverlay> {
 pub(super) struct GridScanResult {
     pub(super) overlays: Vec<FormulaOverlay>,
     pub(super) unmatched_display: Option<(GridPosition, DisplayDelimiterKind)>,
+    pub(super) code: CodeRanges,
 }
 
 pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
     let mut overlays = Vec::new();
     let mut unmatched_display = None;
-    let mut position = GridPosition { row: 0, column: 0 };
+    let mut context = ScanContext::new(grid);
+    let mut candidate_index = 0usize;
     // 只有裸定界符消费它：其余四类各自有 O(1) 前置闸。
     let mut bare_budget = BARE_SEARCH_CELL_BUDGET;
 
-    while position.row < grid.rows.len() && overlays.len() < MAX_VISIBLE_FORMULAS {
+    while candidate_index < context.candidates.len() && overlays.len() < MAX_VISIBLE_FORMULAS {
+        let position = context.candidates[candidate_index];
         let (candidate, incomplete_display) =
             if grid.starts_with(position, &['$', '$']) && !grid.is_escaped(position) {
                 let candidate = find_formula(
@@ -633,6 +615,7 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
                     &['$', '$'],
                     &['$', '$'],
                     DelimiterKind::DollarDisplay,
+                    &context,
                 );
                 (candidate, Some(DisplayDelimiterKind::Dollars))
             } else if grid.starts_with(position, &['\\', '[']) && !grid.is_escaped(position) {
@@ -642,6 +625,7 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
                     &['\\', '['],
                     &['\\', ']'],
                     DelimiterKind::BracketDisplay,
+                    &context,
                 );
                 (candidate, Some(DisplayDelimiterKind::Brackets))
             } else if grid.starts_with(position, &['\\', ']']) && !grid.is_escaped(position) {
@@ -654,6 +638,7 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
                         &['\\', '('],
                         &['\\', ')'],
                         DelimiterKind::Parenthesized,
+                        &context,
                     ),
                     None,
                 )
@@ -662,28 +647,26 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
             } else if grid.character(position) == Some('(') && !grid.is_escaped(position) {
                 (find_bare_paren_formula(grid, position, &mut bare_budget), None)
             } else if grid.character(position) == Some('$') && !grid.is_escaped(position) {
-                (find_dollar_formula(grid, position), None)
+                (find_dollar_formula(grid, position, &context), None)
             } else {
                 (None, None)
             };
 
+        let candidate = candidate.filter(|(overlay, after)| {
+            context.code.permits_formula(grid, position, *after, &overlay.source)
+        });
         if let Some((overlay, after)) = candidate {
             overlays.push(overlay);
-            position = after;
-        } else if let Some(next) = grid.next(position) {
-            if let Some(kind) = incomplete_display {
-                unmatched_display = Some((position, kind));
-            }
-            position = next;
+            candidate_index = context.candidates.partition_point(|position| *position < after);
         } else {
             if let Some(kind) = incomplete_display {
                 unmatched_display = Some((position, kind));
             }
-            break;
+            candidate_index += 1;
         }
     }
 
-    GridScanResult { overlays, unmatched_display }
+    GridScanResult { overlays, unmatched_display, code: context.code }
 }
 
 pub(super) fn find_formula(
@@ -692,6 +675,7 @@ pub(super) fn find_formula(
     opening: &[char],
     closing: &[char],
     kind: DelimiterKind,
+    context: &ScanContext,
 ) -> Option<(FormulaOverlay, GridPosition)> {
     let source_start = grid.after(open, opening.len());
     // A display delimiter owns the rows between it and its closer, so it may
@@ -707,7 +691,7 @@ pub(super) fn find_formula(
     let close = if kind.is_display() && opens_a_block(grid, open) {
         grid.find_closing(open, source_start, closing)?
     } else {
-        grid.find_closing_soft_wrap(source_start, closing)?
+        context.inline_closer(source_start, kind)?
     };
     let after = grid.after(close, closing.len());
     let source = grid.extract(source_start, close)?;
@@ -734,6 +718,7 @@ pub(super) fn opens_a_block(grid: &TextGrid, open: GridPosition) -> bool {
 pub(super) fn find_dollar_formula(
     grid: &TextGrid,
     open: GridPosition,
+    context: &ScanContext,
 ) -> Option<(FormulaOverlay, GridPosition)> {
     let source_start = grid.after(open, 1);
     let first = grid.character(source_start)?;
@@ -744,20 +729,9 @@ pub(super) fn find_dollar_formula(
     }
 
     let mut search = source_start;
-    while let Some(close) = find_inline_dollar_closing(grid, search) {
-        // TeX never puts a space right before the closing `$`, while a shell
-        // line routinely does (`$HOME $USER`). A following identifier
-        // character means this `$` opens the *next* variable rather than
-        // closing ours.
-        let previous = grid.previous(close).and_then(|position| grid.character(position));
-        let next = grid.next(close).and_then(|position| grid.character(position));
-        if previous.is_some_and(char::is_whitespace)
-            || next.is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
-        {
-            search = grid.after(close, 1);
-            continue;
-        }
-
+    while let Some(close) = context.dollar_closer(search) {
+        // The index already checked escapes, whitespace and identifiers in
+        // this logical line; a hard newline cannot join neighboring dollars.
         let after = grid.after(close, 1);
         let source = grid.extract(source_start, close)?;
         if standard_formula_source(&source, false) {
@@ -769,35 +743,6 @@ pub(super) fn find_dollar_formula(
         search = after;
     }
     None
-}
-
-/// Find a single-dollar closer without borrowing either character from a
-/// `$$` display delimiter, and without leaving the logical line: an inline
-/// formula may follow a soft wrap, but a real newline ends it. An unmatched
-/// shell/currency dollar must not reach across rows to consume another one.
-pub(super) fn find_inline_dollar_closing(
-    grid: &TextGrid,
-    mut position: GridPosition,
-) -> Option<GridPosition> {
-    loop {
-        if position.row >= grid.rows.len() {
-            return None;
-        }
-        if grid.character(position) == Some('$') && !grid.is_escaped(position) {
-            let previous_is_dollar =
-                grid.previous(position).and_then(|previous| grid.character(previous)) == Some('$');
-            let next_is_dollar =
-                grid.next(position).and_then(|next| grid.character(next)) == Some('$');
-            if !previous_is_dollar && !next_is_dollar {
-                return Some(position);
-            }
-        }
-        let previous_row = position.row;
-        position = grid.next(position)?;
-        if position.row != previous_row && !grid.wrapped[previous_row] {
-            return None;
-        }
-    }
 }
 
 /// Markdown-unescaped display block: some AI CLIs run their answer through a
@@ -884,12 +829,13 @@ pub(super) fn span_is_blank_or_markdown_list_marker(
     row: usize,
     end: usize,
 ) -> bool {
-    if grid.span_is_blank(row, 0, end) {
-        return true;
+    let Some(cells) = grid.rows.get(row) else { return false };
+    let mut ink = cells.iter().take(end).flatten().copied().filter(|c| !c.is_whitespace());
+    match ink.next() {
+        None => grid.span_is_blank(row, 0, end),
+        Some('•' | '-' | '*' | '+') => ink.next().is_none(),
+        Some(_) => false,
     }
-    let marker: String =
-        grid.rows.get(row).into_iter().flat_map(|cells| cells.iter().take(end).flatten()).collect();
-    matches!(marker.trim(), "•" | "-" | "*" | "+")
 }
 
 /// Markdown-unescaped inline formula: `\( … \)` stripped down to bare
@@ -927,452 +873,6 @@ pub(super) fn find_bare_paren_formula(
         return None;
     }
     Some((make_overlay(grid, open, after, source, DelimiterKind::BareParenInline), after))
-}
-
-/// Strict compact-equation fallback for delimiters whose surrounding context
-/// may not yet identify an AI client. Requiring an equality plus an
-/// arithmetic/exponent marker or a short implicit product avoids rendering
-/// configuration prose such as `key=value`.
-pub(super) fn looks_like_compact_equation(source: &str) -> bool {
-    let source = compact_equation_source(source);
-    let compact_syntax = source.chars().all(|character| {
-        character.is_ascii_alphanumeric()
-            || character.is_ascii_whitespace()
-            || matches!(
-                character,
-                '=' | '+' | '-' | '*' | '/' | '^' | '_' | '{' | '}' | '(' | ')' | '.' | ','
-            )
-    });
-    if !compact_syntax {
-        return false;
-    }
-
-    let Some((left, right)) = source.split_once('=') else {
-        return false;
-    };
-    if right.contains('=') {
-        return false;
-    }
-
-    source.chars().any(|character| {
-        character.is_ascii_digit() || matches!(character, '+' | '-' | '*' | '/' | '^' | '_')
-    }) || looks_like_implicit_product_equation(left, right)
-}
-
-pub(super) fn compact_equation_source(source: &str) -> &str {
-    let source = source.trim();
-    // Presentation commands do not change whether the following source is a
-    // compact equation. Markdown renderers may leave this command inside bare
-    // parentheses after consuming the original `\(` / `\)` delimiters.
-    source.strip_prefix(r"\displaystyle").map(str::trim_start).unwrap_or(source)
-}
-
-/// Recognize compact equations whose multiplication signs are conventionally
-/// omitted, such as `F=ma` and `PV=nRT`. Requiring short identifiers plus a
-/// single-symbol or uppercase variable keeps configuration prose like
-/// `key=value` outside the formula path.
-pub(super) fn looks_like_implicit_product_equation(left: &str, right: &str) -> bool {
-    fn compact_identifier(source: &str) -> Option<(usize, bool)> {
-        let source = source.trim();
-        let count = source.chars().count();
-        if !(1..=3).contains(&count)
-            || !source.chars().all(|character| character.is_ascii_alphabetic())
-        {
-            return None;
-        }
-        Some((count, source.chars().any(|character| character.is_ascii_uppercase())))
-    }
-
-    let Some((left_count, left_uppercase)) = compact_identifier(left) else {
-        return false;
-    };
-    let Some((right_count, right_uppercase)) = compact_identifier(right) else {
-        return false;
-    };
-
-    left_count == 1 || right_count == 1 || left_uppercase || right_uppercase
-}
-
-/// Commands that justify treating bare delimiters as math. Deliberately a
-/// whitelist instead of "any `\` + letters": regex escapes (`\d`, `\w`), C
-/// escapes and Windows paths all match the loose shape. Single-letter
-/// commands are excluded wholesale by the caller-side length check baked in
-/// here (every entry is ≥2 chars).
-const KNOWN_TEX_COMMANDS: &[&str] = &[
-    "alpha",
-    "approx",
-    "arccos",
-    "arcsin",
-    "arctan",
-    "bar",
-    "begin",
-    "beta",
-    "big",
-    "bigg",
-    "binom",
-    "boldsymbol",
-    "bullet",
-    "cap",
-    "cdot",
-    "cdots",
-    "chi",
-    "circ",
-    "cos",
-    "cosh",
-    "cot",
-    "csc",
-    "cup",
-    "ddot",
-    "ddots",
-    "delta",
-    "det",
-    "dfrac",
-    "div",
-    "dot",
-    "dots",
-    "emptyset",
-    "end",
-    "epsilon",
-    "equiv",
-    "eta",
-    "exists",
-    "exp",
-    "forall",
-    "frac",
-    "gamma",
-    "gcd",
-    "ge",
-    "geq",
-    "gg",
-    "hat",
-    "iff",
-    "iiint",
-    "iint",
-    "implies",
-    "in",
-    "inf",
-    "infty",
-    "int",
-    "iota",
-    "kappa",
-    "lambda",
-    "land",
-    "langle",
-    "lceil",
-    "ldots",
-    "le",
-    "left",
-    "leftarrow",
-    "leftrightarrow",
-    "leq",
-    "lfloor",
-    "lg",
-    "lim",
-    "liminf",
-    "limsup",
-    "ll",
-    "ln",
-    "log",
-    "lor",
-    "mapsto",
-    "mathbb",
-    "mathbf",
-    "mathcal",
-    "mathfrak",
-    "mathit",
-    "mathrm",
-    "mathsf",
-    "max",
-    "min",
-    "mp",
-    "mu",
-    "nabla",
-    "ne",
-    "neg",
-    "neq",
-    "notin",
-    "nu",
-    "odot",
-    "oint",
-    "omega",
-    "ominus",
-    "operatorname",
-    "oplus",
-    "otimes",
-    "overbrace",
-    "overline",
-    "partial",
-    "phi",
-    "pi",
-    "pm",
-    "prod",
-    "propto",
-    "psi",
-    "qquad",
-    "quad",
-    "rangle",
-    "rceil",
-    "rfloor",
-    "rho",
-    "right",
-    "rightarrow",
-    "sec",
-    "sigma",
-    "sim",
-    "simeq",
-    "sin",
-    "sinh",
-    "sqrt",
-    "subset",
-    "subseteq",
-    "sum",
-    "sup",
-    "supset",
-    "supseteq",
-    "tan",
-    "tanh",
-    "tau",
-    "text",
-    "textbf",
-    "textit",
-    "textrm",
-    "theta",
-    "tilde",
-    "times",
-    "to",
-    "underbrace",
-    "underline",
-    "upsilon",
-    "varepsilon",
-    "varnothing",
-    "varphi",
-    "varpi",
-    "varrho",
-    "varsigma",
-    "vartheta",
-    "vec",
-    "vert",
-    "widehat",
-    "widetilde",
-    "xi",
-    "zeta",
-    "Big",
-    "Bigg",
-    "Delta",
-    "Gamma",
-    "Lambda",
-    "Leftarrow",
-    "Leftrightarrow",
-    "Omega",
-    "Phi",
-    "Pi",
-    "Psi",
-    "Rightarrow",
-    "Sigma",
-    "Theta",
-    "Upsilon",
-    "Vert",
-    "Xi",
-];
-
-/// Whether `source` contains at least one whitelisted TeX command. Bare
-/// delimiters have no `\[` / `\(` intent statement backing them, so a real
-/// math command is required as evidence before they may render.
-pub(super) fn has_known_tex_command(source: &str) -> bool {
-    let mut rest = source;
-    while let Some(index) = rest.find('\\') {
-        rest = &rest[index + 1..];
-        let end = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
-        if end > 1 && KNOWN_TEX_COMMANDS.contains(&&rest[..end]) {
-            return true;
-        }
-        rest = &rest[end..];
-    }
-    false
-}
-
-/// Delimiters state intent, content supplies evidence.
-///
-/// The intent statement alone is not enough: a terminal is full of dollars that
-/// are shell sigils, prompts and prices, so a scanner that accepts any non-empty
-/// span turns `echo $HOME $USER` into a formula. Display blocks (`$$…$$`,
-/// `\[…\]`) rarely occur outside real math, so lax evidence suffices; inline
-/// `$…$` and `\(…\)` collide with currency, shell variables and BRE capture
-/// groups, so their evidence must be structurally compact.
-pub(super) fn standard_formula_source(source: &str, display: bool) -> bool {
-    let source = source.trim();
-    !obviously_non_math(source) && has_math_evidence(source, display)
-}
-
-/// Terminal noise that must never render as math regardless of delimiter
-/// strength: comments/URLs (`//`), Windows paths (`:\`), control bytes,
-/// currency amounts, and ALL_CAPS shell variables.
-pub(super) fn obviously_non_math(source: &str) -> bool {
-    if source.is_empty()
-        || source.contains("//")
-        || source.contains(":\\")
-        || source
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-    {
-        return true;
-    }
-
-    // Currency and shell variables are the dominant terminal use of dollars.
-    let currency = source.chars().all(|character| {
-        character.is_ascii_digit()
-            || character.is_ascii_whitespace()
-            || ".,EURUSDCNYGBPJPY".contains(character)
-    });
-    let shell_identifier = source.chars().all(|character| {
-        character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
-    });
-    currency || (shell_identifier && source.chars().count() > 1)
-}
-
-/// At least one structural sign of mathematics. `lax` (display blocks) lifts
-/// the compact-operand requirement on script bases so implicit products like
-/// `mc^2` qualify; inline keeps it so `$foo^bar$` stays literal text.
-pub(super) fn has_math_evidence(source: &str, lax: bool) -> bool {
-    let chars: Vec<_> = source.chars().collect();
-    let single_variable = chars.len() == 1 && chars[0].is_alphabetic();
-    let tex_command = chars.windows(2).any(|pair| pair[0] == '\\' && pair[1].is_alphabetic());
-    let script = source.find(['^', '_']).is_some_and(|index| {
-        let (base, suffix) = source.split_at(index);
-        let suffix = &suffix[1..];
-        let base_qualifies = if lax { !base.trim().is_empty() } else { explicit_operand(base) };
-        base_qualifies && !suffix.trim().is_empty()
-    });
-    let relation = ["<=", ">=", "!=", "==", "=", "<", ">"].into_iter().any(|operator| {
-        source.find(operator).is_some_and(|index| {
-            relation_operand(&source[..index])
-                && relation_operand(&source[index + operator.len()..])
-        })
-    });
-    // `n!` / `\binom` 的裸写法：阶乘是后缀运算符，本身就是数学证据。
-    let factorial = source
-        .trim_end()
-        .strip_suffix('!')
-        .is_some_and(|base| explicit_operand(base) || implicit_product_operand(base));
-    let structural = script
-        || relation
-        || factorial
-        || source.chars().any(|character| {
-            matches!(
-                character,
-                '±' | '×'
-                    | '÷'
-                    | '√'
-                    | '∑'
-                    | '∏'
-                    | '∫'
-                    | '∞'
-                    | '≈'
-                    | '≠'
-                    | '≤'
-                    | '≥'
-                    | '∂'
-                    | '∇'
-                    | '∈'
-                    | '∉'
-                    | '⊂'
-                    | '⊆'
-                    | '∪'
-                    | '∩'
-                    | '→'
-                    | '↦'
-            )
-        });
-    let known_function = source.split(|character: char| !character.is_alphabetic()).any(|word| {
-        matches!(
-            word.to_ascii_lowercase().as_str(),
-            "sin" | "cos" | "tan" | "log" | "ln" | "exp" | "lim" | "det" | "max" | "min"
-        )
-    });
-    let function_application = source.find('(').is_some_and(|open| {
-        let name = source[..open].trim();
-        let arguments = source[open + 1..].strip_suffix(')').unwrap_or("").trim();
-        name.chars().count() == 1 && name.chars().all(char::is_alphabetic) && !arguments.is_empty()
-    });
-    let parenthesized_variable = source
-        .strip_prefix('(')
-        .and_then(|source| source.strip_suffix(')'))
-        .is_some_and(explicit_operand);
-    let compact_operator = ['+', '-', '*', '/'].into_iter().any(|operator| {
-        source.find(operator).is_some_and(|index| {
-            let (left, right) = source.split_at(index);
-            let right = &right[operator.len_utf8()..];
-            explicit_operand(left) && explicit_operand(right)
-        })
-    });
-
-    single_variable
-        || tex_command
-        || structural
-        || known_function
-        || function_application
-        || parenthesized_variable
-        || compact_operator
-}
-
-/// A single mathematical operand: one variable at most, optionally scripted.
-/// Multi-letter runs are rejected so `$foo^bar$` and `key=value` stay text.
-pub(super) fn explicit_operand(operand: &str) -> bool {
-    let operand = operand.trim().trim_matches(['(', ')', '[', ']', '{', '}']);
-    if operand.is_empty() || operand.contains(char::is_whitespace) {
-        return false;
-    }
-    let alphabetic = operand.chars().filter(|character| character.is_alphabetic()).count();
-    alphabetic <= 1
-        && operand.chars().all(|character| {
-            character.is_alphanumeric() || matches!(character, '.' | ',' | '\\' | '^' | '_')
-        })
-}
-
-/// Physics writes products without a multiplication sign: `mc^2`, `nRT`, `ma`.
-/// [`explicit_operand`] caps identifiers at one letter and therefore rejects
-/// every one of them, which is why `$E=mc^2$` used to stay literal. Allow up to
-/// three letters here — still no whitespace and no punctuation beyond scripts,
-/// so `PATH=/tmp` (slash), `key=value` (five letters) and `npm install`
-/// (whitespace) remain outside the formula path.
-pub(super) fn implicit_product_operand(operand: &str) -> bool {
-    let operand = operand.trim().trim_matches(['(', ')', '[', ']', '{', '}']);
-    if operand.is_empty() || operand.contains(char::is_whitespace) {
-        return false;
-    }
-    let alphabetic = operand.chars().filter(|character| character.is_alphabetic()).count();
-    (1..=3).contains(&alphabetic)
-        && operand
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '^' | '_' | '.'))
-}
-
-/// A relation may also be applied to a function call (`f(x)=0`) or to an
-/// implicit product (`E=mc^2`), neither of which is a single operand.
-pub(super) fn relation_operand(operand: &str) -> bool {
-    let operand = operand.trim();
-    explicit_operand(operand)
-        || implicit_product_operand(operand)
-        || operand.find('(').is_some_and(|open| {
-            let name = operand[..open].trim();
-            let arguments = operand[open + 1..].strip_suffix(')').unwrap_or("").trim();
-            name.chars().count() == 1
-                && name.chars().all(char::is_alphabetic)
-                && !arguments.is_empty()
-        })
-}
-
-/// A bare bracket or parenthesis has no explicit TeX intent after Markdown has
-/// consumed the delimiter backslashes. Recover it only when the remaining
-/// source still carries TeX/equation evidence, and never reinterpret a Windows
-/// path as a formula merely because it contains a whitelisted command name.
-///
-/// Bare delimiters answer to both layers: the standard evidence above, plus
-/// their own stricter requirement of a known command or a compact equation.
-pub(super) fn bare_formula_source(source: &str, display: bool) -> bool {
-    standard_formula_source(source, display)
-        && !source.contains(":\\")
-        && (has_known_tex_command(source) || looks_like_compact_equation(source))
 }
 
 pub(super) fn make_overlay(

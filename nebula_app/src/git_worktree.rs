@@ -13,6 +13,8 @@ use serde_json::json;
 
 use crate::runtime_api::ApiError;
 
+pub(crate) mod status;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorktreeProvenance {
     pub repo_root: PathBuf,

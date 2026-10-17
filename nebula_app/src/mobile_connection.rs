@@ -15,6 +15,7 @@ use std::{
 };
 
 mod preferences;
+mod recovery;
 pub(crate) use endpoint::runtime::Status;
 pub(crate) use endpoint::{DeviceSummary, PairingRequest, Route as Mode};
 pub(crate) use preferences::Preferences;
@@ -293,13 +294,11 @@ fn start_route(
                 })
                 .transpose()?;
             let mut credentials = match stored {
-                Some(credentials)
-                    if credentials.address == address
-                        && (preferences.port == 0 || credentials.port == preferences.port) =>
-                {
+                Some(mut credentials) => {
+                    credentials.relocate(address, preferences.port).map_err(classify)?;
                     credentials
                 },
-                _ => LanCredentials::generate(address, preferences.port).map_err(classify)?,
+                None => LanCredentials::generate(address, preferences.port).map_err(classify)?,
             };
             let handle = runtime
                 .block_on(endpoint::start_lan(
@@ -341,17 +340,29 @@ fn start_route(
 /// 串行后台事务；失败/取消恢复旧配置，只重建确实更换过的传输。
 pub(crate) fn apply(
     generation: u64,
-    mut preferences: Preferences,
+    preferences: Preferences,
     relay_json: Option<String>,
 ) -> Result<Snapshot, Failure> {
     let _operation = OPERATIONS.lock().map_err(|_| Failure::Connection)?;
+    apply_locked(generation, preferences, relay_json)
+}
+
+fn apply_locked(
+    generation: u64,
+    mut preferences: Preferences,
+    relay_json: Option<String>,
+) -> Result<Snapshot, Failure> {
     initialize()?;
     current(generation)?;
     if preferences.enabled && !preferences.lan_enabled && !preferences.relay_enabled {
         preferences.enabled = false;
     }
-    if route_enabled(&preferences, Mode::Lan) && preferences.address.is_none() {
-        preferences.address = addresses().map_err(|_| Failure::Address)?.first().map(|v| v.address);
+    if route_enabled(&preferences, Mode::Lan) {
+        let available = addresses().map_err(|_| Failure::Address)?;
+        preferences.address = recovery::available_address(preferences.address, &available);
+        if preferences.address.is_none() {
+            return Err(Failure::Address);
+        }
     }
     let previous = manager().lock().map_err(|_| Failure::Connection)?.configuration.clone();
     let mut configuration = previous.clone();
@@ -502,25 +513,7 @@ pub(crate) fn relay_from_ssh(destination: &str) -> Result<String, Failure> {
 }
 
 pub(crate) fn resume_saved() {
-    let generation = begin();
-    let _ = std::thread::Builder::new().name("pebrel-mobile-startup".into()).spawn(move || {
-        let result = initialize().and_then(|_| {
-            let preferences = manager()
-                .lock()
-                .map_err(|_| Failure::Connection)?
-                .configuration
-                .preferences
-                .clone();
-            if preferences.enabled {
-                apply(generation, preferences, None).map(|_| ())
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = result {
-            log::warn!("mobile startup: {error:?}");
-        }
-    });
+    recovery::start();
 }
 
 fn now() -> u64 {

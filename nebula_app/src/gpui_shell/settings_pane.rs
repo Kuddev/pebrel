@@ -121,6 +121,7 @@ pub struct SettingsPane {
     /// 首页「项目与支持」→ 赞助商：独立页面，不是外链行。切换分区时清掉。
     about_sponsor_open: bool,
     settings_search_input: Entity<InputState>,
+    settings_search_focus: search_header::SearchFocus,
     search_origin_section: Option<usize>,
     /// 每项还带着自己的 `values` 表：`SelectState` 只认索引，而从代码侧
     /// 改设置（还原默认值、命令面板切换）时手里只有配置文件记号，没有
@@ -1380,12 +1381,8 @@ impl SettingsPane {
                     .gap(px(10.0))
                     .rounded_md()
                     .cursor_pointer()
-                    // 选中态同时改变底色、墨色和字重，余光扫过也能确认当前位置。
-                    .font_weight(if active {
-                        gpui::FontWeight::MEDIUM
-                    } else {
-                        gpui::FontWeight::NORMAL
-                    })
+                    // 底色和墨色表达选中，避免中文导航因字重匹配而突然变粗。
+                    .font_weight(gpui::FontWeight::NORMAL)
                     .when(active, |item| item.bg(active_bg).text_color(active_fg))
                     .when(!active, |item| item.text_color(muted).hover(|s| s.bg(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1435,10 +1432,7 @@ impl Render for SettingsPane {
         crate::gpui_shell::theme::sync_component_focus_ring(window, cx);
         let nav = self.render_nav(window, cx);
         let content = self.section_content(window, cx);
-        // 这里**不再**挂 font_family。旧壳设置页整页走终端 mono，是因为自绘
-        // 只有一套字形缓存；GPUI 壳没有这个限制，继承那个观感只会让中文说明
-        // 字距发虚、行更长。根字体由 `theme.font_family`（Windows 上是雅黑
-        // UI）提供，等宽退回它真正的职责：标记机器可读的字面量。
+        // 设置页复用 UI 西文与本机中文回退，终端字体不参与表单排版。
         let base_px = self.font_size_px(cx);
         let font_picker_open = self.font_picker_open;
         let bg_picker_open = self.bg_picker_open && self.active_section == 1;
@@ -1454,6 +1448,7 @@ impl Render for SettingsPane {
 
         div()
             .size_full()
+            .font(crate::gpui_shell::typography::ui_font(cx))
             .track_focus(&self.focus_handle)
             // 旧壳 `input/chrome.rs` 的合同是页面任何左键先撤销捕获。
             // 行自身会 stop_propagation 并完成「同行取消 / 他行转移」；其它

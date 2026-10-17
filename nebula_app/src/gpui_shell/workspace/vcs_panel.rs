@@ -10,6 +10,7 @@ use crate::i18n::{Message, UiLanguage};
 use gpui_component::menu::PopupMenuItem;
 use std::path::{Path, PathBuf};
 
+mod avatars;
 mod commit_input;
 mod list_model;
 mod rows;
@@ -17,6 +18,10 @@ pub(super) use list_model::VcsList;
 mod relative_time;
 pub(super) use commit_input::CommitInput;
 use relative_time::git_relative_time_at;
+
+fn compact_line_count(lines: u64) -> String {
+    if lines >= 1_000 { format!("{:.1}k", lines as f64 / 1_000.0) } else { lines.to_string() }
+}
 
 impl NebulaWorkspace {
     pub(super) fn render_git_tree(
@@ -46,13 +51,19 @@ impl NebulaWorkspace {
                 .items_center()
                 .gap_2()
                 .child(div().font_family(symbol).text_sm().text_color(muted).child("\u{ea68}"))
-                .child(div().flex_1().min_w_0().text_sm().truncate().child(
-                    if info.branch.is_empty() {
-                        language.text(Message::VcsNoBranch).to_owned()
-                    } else {
-                        info.branch.clone()
-                    },
-                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(theme.font_size - px(2.5))
+                        .truncate()
+                        .child(if info.branch.is_empty() {
+                            language.text(Message::VcsNoBranch).to_owned()
+                        } else {
+                            info.branch.clone()
+                        }),
+                )
                 .when(info.vcs != VcsKind::SvnRepository && info.ahead > 0, |row| {
                     row.child(
                         div().text_xs().text_color(theme.primary).child(format!("↑{}", info.ahead)),
@@ -60,10 +71,10 @@ impl NebulaWorkspace {
                 })
                 .when(info.vcs != VcsKind::SvnRepository, |row| {
                     row.child(
-                        div().text_xs().text_color(theme.success).child(format!("+{}", info.plus)),
+                        div().text_xs().text_color(theme.success).child(format!("+{}", compact_line_count(info.plus))),
                     )
                     .child(
-                        div().text_xs().text_color(theme.danger).child(format!("−{}", info.minus)),
+                        div().text_xs().text_color(theme.danger).child(format!("−{}", compact_line_count(info.minus))),
                     )
                 })
         });
@@ -745,11 +756,15 @@ fn paint_git_lane_connection(
         paint_git_lane_line(window, color, from, to);
         return;
     }
-    let middle = ((from.0 + to.0) * 0.5, (from.1 + to.1) * 0.5);
+    let middle_y = (from.1 + to.1) * 0.5;
     let mut path = gpui::PathBuilder::stroke(px(2.0));
     path.move_to(gpui::point(px(from.0), px(from.1)));
-    path.curve_to(gpui::point(px(middle.0), px(middle.1)), gpui::point(px(from.0), px(middle.1)));
-    path.curve_to(gpui::point(px(to.0), px(to.1)), gpui::point(px(to.0), px(middle.1)));
+    // 两端保持竖直切线，跨行连接不在行边界突然折向。
+    path.cubic_bezier_to(
+        gpui::point(px(to.0), px(to.1)),
+        gpui::point(px(from.0), px(middle_y)),
+        gpui::point(px(to.0), px(middle_y)),
+    );
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
@@ -762,7 +777,11 @@ fn git_lane_canvas(
     lane_spacing: f32,
     colors: [gpui::Hsla; 4],
     surface: gpui::Hsla,
+    commit: &crate::display::side_panel::GitCommit,
 ) -> gpui::AnyElement {
+    let node_x = 10.0 + graph.node_lane as f32 * lane_spacing;
+    let node_color = colors[graph.node_color % colors.len()];
+    let avatar = avatars::author_avatar(commit, node_color, surface);
     div()
         .relative()
         .w(px(width))
@@ -835,6 +854,15 @@ fn git_lane_canvas(
             )
             .absolute()
             .inset_0(),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(node_x - 9.0))
+                .top(relative(0.5))
+                .mt(px(-9.0))
+                .size(px(18.0))
+                .child(avatar),
         )
         .into_any_element()
 }

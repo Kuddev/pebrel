@@ -69,6 +69,11 @@ optional = true
 path = "../nebula-completions"
 version = "1.9.1"
 
+# 产品只链接协议类型；执行引擎留在独立的 pebrel-plugin-host 可执行文件中。
+[dependencies.nebula-plugin-host]
+path = "../nebula_plugin_host"
+default-features = false
+
 [dependencies]
 ahash = { version = "0.8.6", features = ["no-rng"] }
 ab_glyph_rasterizer = "=0.1.10"
@@ -242,6 +247,7 @@ windows-sys = { version = "0.59", features = [
     # gate ConnectNamedPipe/ReadFile/CreateNamedPipeW's OVERLAPPED/DACL params.
     "Win32_System_Pipes",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     # 剪贴板截图粘贴（clipboard::clipboard_image_png）：OpenClipboard/
     # GetClipboardData(CF_DIB) 与 GlobalLock/GlobalSize。
     "Win32_System_DataExchange",

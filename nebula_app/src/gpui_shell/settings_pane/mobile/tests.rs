@@ -32,6 +32,17 @@ fn fixture(enabled: bool, paired: bool) -> Snapshot {
     }
 }
 
+fn fixture_addresses() -> Vec<connection::LanAddress> {
+    [("Ethernet", "192.0.2.1"), ("Tailscale", "100.64.0.8")]
+        .into_iter()
+        .map(|(name, address)| connection::LanAddress {
+            address: address.parse().unwrap(),
+            name: name.into(),
+            preferred: name == "Ethernet",
+        })
+        .collect()
+}
+
 #[gpui::test]
 fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
@@ -41,11 +52,12 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     let mut owner = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let pane = cx.new(|cx| SettingsPane::new(window, cx));
-        pane.update(cx, |pane, _| {
+        pane.update(cx, |pane, cx| {
             pane.active_section = 11;
             // 布局夹具不启动真实监听，也不读取或修改用户的手机授权。
             pane.mobile.initialized = true;
             pane.mobile.display_snapshot(fixture(false, false));
+            pane.mobile_set_addresses(fixture_addresses(), window, cx);
         });
         owner = Some(pane.clone());
         gpui_component::Root::new(pane, window, cx)
@@ -60,6 +72,7 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     let enable = cx.debug_bounds("mobile-enable").expect("enable action is rendered");
     assert!(enable.size.width < off.size.width / 2.0, "enable action keeps its content width");
     assert!(cx.debug_bounds("mobile-pairing").is_none());
+    assert!(cx.debug_bounds("mobile-interface-row").is_none());
 
     cx.update(|_, cx| {
         pane.update(cx, |pane, cx| {
@@ -74,6 +87,22 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     assert!(cx.debug_bounds("mobile-off").is_none());
     assert!(cx.debug_bounds("mobile-pairing").is_some());
     assert!(cx.debug_bounds("mobile-short-code").is_some());
+    let network = cx
+        .debug_bounds("mobile-interface-row")
+        .expect("network selection is available before the first pairing");
+    let port =
+        cx.debug_bounds("mobile-port-row").expect("port is editable before the first pairing");
+    let pairing = cx.debug_bounds("mobile-pairing").unwrap();
+    let modes = cx.debug_bounds("mobile-pairing-modes").unwrap();
+    let steps = cx.debug_bounds("mobile-pairing-steps").unwrap();
+    assert!(
+        pairing.origin.y <= modes.origin.y
+            && modes.bottom() <= network.origin.y
+            && network.bottom() <= port.origin.y
+            && port.bottom() <= steps.origin.y
+            && steps.bottom() <= pairing.bottom(),
+        "endpoint settings stay inside the pairing card, after the connection type and before the steps"
+    );
     let qr = cx.debug_bounds("mobile-qr").expect("QR has actual layout");
     let copy =
         cx.debug_bounds("mobile-copy-invitation").expect("manual pairing action is rendered");
@@ -97,11 +126,37 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     });
     assert_eq!(cx.debug_bounds("mobile-qr").unwrap(), qr, "copy feedback must not move the QR");
 
+    // 网络切换尚未完成时，不能再把旧邀请交给手机。
+    cx.update(|_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.mobile.operation = true;
+            cx.notify();
+        });
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged while switching".into()));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let blocked_copy = cx.debug_bounds("mobile-copy-invitation").unwrap();
+    cx.simulate_click(blocked_copy.center(), gpui::Modifiers::default());
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "unchanged while switching");
+    cx.update(|_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.mobile.operation = false;
+            cx.notify();
+        });
+    });
+
     cx.simulate_resize(gpui::size(px(820.0), px(1200.0)));
     cx.run_until_parked();
     cx.update(|window, cx| {
         let _ = window.draw(cx);
     });
+    let narrow_network = cx
+        .debug_bounds("mobile-interface-row")
+        .expect("network selection remains reachable in a narrow window");
+    assert!(narrow_network.origin.x >= px(0.0) && narrow_network.right() <= px(820.0));
     let narrow_qr = cx.debug_bounds("mobile-qr").unwrap();
     assert!(narrow_qr.origin.x >= px(0.0) && narrow_qr.right() <= px(820.0));
     assert_eq!(narrow_qr.size, qr.size, "narrow layouts stack instead of shrinking the QR");
@@ -119,6 +174,52 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     assert_eq!(pane.read_with(cx, |pane, _| pane.mobile.phase()), Phase::Paired);
     assert!(cx.debug_bounds("mobile-pairing").is_none());
     assert!(cx.debug_bounds("mobile-add-phone").is_some());
+
+    cx.simulate_resize(gpui::size(px(1280.0), px(1600.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed = notifications.clone();
+    let _subscription =
+        cx.update(|_, cx| cx.observe(&pane, move |_, _| observed.set(observed.get() + 1)));
+    for selector in [
+        "mobile-device-row",
+        "mobile-lan-row",
+        "mobile-interface-row",
+        "mobile-port-row",
+        "mobile-relay-row",
+        "mobile-default-permission-row",
+        "mobile-notifications-row",
+        "mobile-pause-row",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect("settings row has actual layout");
+        let outside = gpui::point(px(1279.0), px(1599.0));
+        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        notifications.set(0);
+
+        // 指针落在行的留白，避免按钮的重绘掩盖行自身缺少 hover 通知；不推进轮询时钟。
+        let inside = gpui::point(bounds.origin.x + px(4.0), bounds.center().y);
+        cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(notifications.get() > 0, "{selector} must repaint on hover without networking");
+
+        notifications.set(0);
+        cx.simulate_mouse_move(
+            inside + gpui::point(px(1.0), px(1.0)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 0, "{selector} must not redraw for every pointer move");
+
+        notifications.set(0);
+        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(notifications.get() > 0, "{selector} must repaint when the pointer leaves");
+    }
 }
 
 #[test]
@@ -157,11 +258,12 @@ fn native_mobile_three_state_preview() {
                     },
                     |window, cx| {
                         let pane = cx.new(|cx| SettingsPane::new(window, cx));
-                        pane.update(cx, |pane, _| {
+                        pane.update(cx, |pane, cx| {
                             pane.active_section = 11;
                             // Snapshot-only preview: no listeners, credentials or pairing records.
                             pane.mobile.initialized = true;
                             pane.mobile.display_snapshot(fixture(false, false));
+                            pane.mobile_set_addresses(fixture_addresses(), window, cx);
                         });
                         owner = Some(pane.clone());
                         cx.new(|cx| gpui_component::Root::new(pane, window, cx))

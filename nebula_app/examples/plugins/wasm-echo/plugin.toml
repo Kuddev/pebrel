@@ -1,0 +1,12 @@
+manifest_version = 1
+api_version = 1
+id = "example.wasm-echo"
+name = "Isolated Wasm Data Command"
+version = "0.1.0"
+engine = "wasm"
+entry = "echo.wat"
+
+[[commands]]
+id = "echo"
+title = "Round-trip structured input through an isolated Wasm invocation"
+handler = "echo"

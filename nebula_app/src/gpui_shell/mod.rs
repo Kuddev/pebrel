@@ -33,6 +33,7 @@ mod file_preview;
 pub mod http;
 pub mod math_view;
 mod molecule_view;
+mod motion;
 pub mod network_settings;
 pub mod prelude;
 mod scientific_render;
@@ -43,6 +44,7 @@ pub mod ssh_settings;
 pub mod terminal;
 pub mod theme;
 pub mod toast;
+mod typography;
 pub mod wallpaper;
 pub mod widgets;
 pub mod workspace;
@@ -197,6 +199,7 @@ fn init(cx: &mut App) {
     // 三端都注册内嵌 Maple：Linux/macOS 的系统等宽字体没有 NF 图标码点，
     // 侧栏与提示符会出方框；字形同源也是跨平台截图能互相比对的前提。
     register_bundled_fonts(cx);
+    typography::init(cx);
 
     // 组件库必须只初始化一次，否则全局 action、菜单和主题状态会重复注册。
     gpui_component::init(cx);
@@ -226,13 +229,11 @@ fn init(cx: &mut App) {
 }
 
 fn register_bundled_fonts(cx: &App) {
-    // GPUI resolves a family through the system collection first and silently
-    // falls back when it is absent. Add Maple before any component/window can
-    // resolve a font so the default remains the same private face as winit.
-    if let Err(error) = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(crate::font_install::REQUIRED_FONT_BYTES),
-        Cow::Borrowed(include_bytes!("../../../assets/fonts/MapleMono-NF-CN-Regular.ttf")),
-    ]) {
+    // 在组件解析字体前注册默认 Normal 字体，保持原有字形与中文/图标兜底。
+    // 其他 Maple 变体走系统或导入字体，避免再内嵌一套完整的中文与图标字库。
+    if let Err(error) =
+        cx.text_system().add_fonts(vec![Cow::Borrowed(crate::font_install::REQUIRED_FONT_BYTES)])
+    {
         try_write_stderr(format_args!(
             "[nebula:gpui] failed to register bundled Maple font: {error}"
         ));

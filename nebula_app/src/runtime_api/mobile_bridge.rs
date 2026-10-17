@@ -53,13 +53,30 @@ impl Request {
                 return Err(ApiError::new("input_not_authorized", "this channel is view-only"));
             }
         }
-        if self.method.starts_with("pane.") {
+        if self.method.starts_with("pane.")
+            || self.method.starts_with("git.")
+            || self.method.starts_with("conversation.")
+        {
             for key in ["window_id", "pane_id"] {
                 if self.params.get(key).and_then(Value::as_u64).is_none_or(|id| id == 0) {
                     return Err(ApiError::invalid_params(format!(
                         "{key} must be explicit and nonzero"
                     )));
                 }
+            }
+        }
+        if self.method.starts_with("tab.") {
+            if !(self.method == "tab.new" && self.params.get("window_id").is_none())
+                && self.params.get("window_id").and_then(Value::as_u64).is_none_or(|id| id == 0)
+            {
+                return Err(ApiError::invalid_params("window_id must be explicit and nonzero"));
+            }
+            if !matches!(self.method.as_str(), "tab.new" | "tab.open")
+                && self.params.get("tab_id").and_then(Value::as_str).is_none_or(str::is_empty)
+            {
+                return Err(ApiError::invalid_params(
+                    "mobile tab operations require snapshot tab_id",
+                ));
             }
         }
         Ok(())
@@ -200,7 +217,7 @@ fn start_subscription(
     Ok(Subscription { id, cancelled, shutdown, thread })
 }
 
-fn supports_screen_stream(endpoint: &Endpoint) -> bool {
+fn screen_capabilities(endpoint: &Endpoint) -> (bool, bool) {
     let request = ApiRequest::new(endpoint.token.clone(), "runtime.describe", json!({}));
     let result = (|| -> io::Result<ApiResponse> {
         let mut reader = BufReader::new(connect(endpoint, &request)?);
@@ -208,14 +225,16 @@ fn supports_screen_stream(endpoint: &Endpoint) -> bool {
             .ok_or_else(|| io::Error::other("missing_description"))?;
         serde_json::from_slice(&bytes).map_err(io::Error::other)
     })();
-    cfg!(feature = "gpui-shell")
-        && result.ok().filter(|reply| reply.ok).and_then(|reply| reply.result).is_some_and(
-            |value| {
-                value["capabilities"]
-                    .as_array()
-                    .is_some_and(|caps| caps.iter().any(|cap| cap == "pane.screen.subscribe"))
-            },
-        )
+    let Some(value) = result.ok().filter(|reply| reply.ok).and_then(|reply| reply.result) else {
+        return (false, false);
+    };
+    let stream = value["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "pane.screen.subscribe"));
+    let grid = value["features"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|feature| feature == "pane.read.screen.v1"));
+    (stream, grid)
 }
 
 pub(crate) fn run(allow_input: bool) -> Result<(), Box<dyn Error>> {
@@ -256,6 +275,7 @@ impl BridgeSession {
         let endpoint =
             read_endpoint().ok_or_else(|| io::Error::other("no resident Pebrel runtime"))?;
         let stopped = Arc::new(AtomicBool::new(false));
+        let (screen_stream, screen_grid) = screen_capabilities(&endpoint);
         write_frame(
             &output,
             &json!({
@@ -263,7 +283,8 @@ impl BridgeSession {
                 "capabilities": {
                     "snapshot": true, "read_tail": true, "state_subscription": true,
                     "input": allow_input, "exclusive_input": false, "replay_notifications": false,
-                    "terminal_grid_stream": supports_screen_stream(&endpoint), "screen_delta": false
+                    "terminal_grid_stream": screen_stream, "screen_delta": screen_grid,
+                    "terminal_grid": screen_grid
                 },
                 "max_request_bytes": MAX_BRIDGE_REQUEST,
                 "max_frame_bytes": MAX_BRIDGE_FRAME
@@ -444,6 +465,34 @@ mod tests {
     fn ssh_and_relay_share_wire_budgets() {
         assert_eq!(bridge_policy()["maxFrameBytes"].as_u64(), Some(MAX_BRIDGE_FRAME as u64));
         assert_eq!(bridge_policy()["maxRequestBytes"].as_u64(), Some(MAX_BRIDGE_REQUEST as u64));
+    }
+
+    #[test]
+    fn git_requires_explicit_targets_and_live_write_permission() {
+        for method in [
+            "git.status",
+            "git.diff",
+            "git.history",
+            "git.stage",
+            "git.unstage",
+            "git.commit",
+            "git.fetch",
+            "git.pull",
+            "git.push",
+        ] {
+            let mut request = Request {
+                id: "git".into(),
+                method: method.into(),
+                params: json!({"window_id":1,"pane_id":2}),
+            };
+            assert!(request.validate(true).is_ok(), "{method}");
+            assert_eq!(
+                request.validate(false).is_ok(),
+                matches!(method, "git.status" | "git.diff" | "git.history")
+            );
+            request.params["pane_id"] = json!(0);
+            assert!(request.validate(true).is_err(), "{method}");
+        }
     }
 
     #[test]
