@@ -3,9 +3,11 @@
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod activity_tests;
 mod agent_activity;
+mod auto_scroll;
 mod broadcast;
 mod completion;
 mod confirmation;
+mod conversation;
 mod cwd_report;
 mod image_paste;
 mod layout;
@@ -16,6 +18,7 @@ mod notifications;
 mod output_tests;
 mod path_drop;
 mod pointer;
+mod reading;
 mod runtime;
 mod startup;
 mod startup_command;
@@ -261,6 +264,7 @@ pub enum SidebarActivity {
 }
 
 pub struct TerminalView {
+    pub(super) reading: super::reading::ReadingState,
     pub(super) answers: crate::assistant_answer::AnswerInbox,
     confirmation: super::confirmation::ConfirmationState,
     pub(super) answer_reader: Option<gpui::Entity<super::answer_reader::AnswerReader>>,
@@ -500,6 +504,10 @@ impl TerminalView {
         visible: bool,
         cx: &mut Context<Self>,
     ) {
+        if !visible {
+            self.clear_output_hover(cx);
+            self.cancel_middle_gesture(cx);
+        }
         if std::mem::replace(&mut self.output_visible, visible) != visible && visible {
             // Hidden output deliberately did not invalidate the cached view.
             // The workspace declares visibility during render, where GPUI can
@@ -531,6 +539,9 @@ impl TerminalView {
         }
         match event {
             TermEvent::Wakeup => {
+                self.observe_reading_output(cx);
+                self.reconcile_auto_scroll(cx);
+                self.reading.auto_scroll.resume(std::time::Instant::now());
                 self.flush_pending_runtime_submit(cx);
                 self.flush_pending_shell_command(cx);
                 if self.output_visible {
@@ -699,6 +710,13 @@ impl TerminalView {
 
     /// `Exited` 只对宿主发一次；重复的退出信号（ChildExit 之后必然跟 Exit）只更新文案。
     fn mark_exited(&mut self, message: String, cx: &mut Context<Self>) {
+        self.cancel_middle_gesture(cx);
+        self.reading.cancel_query();
+        self.reading.cancel_copy();
+        if let Some(panel) = self.reading.panel.as_mut() {
+            panel.running = false;
+            panel.feedback.update(cx, |feedback, cx| feedback.clear(cx));
+        }
         self.confirmation.invalidate();
         self.pending_runtime_submit = None;
         self.pending_shell_command = None;
@@ -1071,6 +1089,37 @@ impl TerminalView {
         }
         let ks = &event.keystroke;
         let mods = &ks.modifiers;
+        // 搜索输入框有自己的文本与 IME 路径，祖先终端不得再次编码。
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.reading.auto_scroll.active() {
+            self.stop_auto_scroll(cx);
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.reading.panel.is_some() && ks.key == "escape" {
+            self.close_reading(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        // Ctrl+F 属于 Shell/TUI；不用 Ctrl+Alt，避免抢走非英文键盘的 AltGr。
+        if !mods.function
+            && !mods.alt
+            && ((ks.key == "h" && mods.control && mods.shift && !mods.platform)
+                || (ks.key == "f"
+                    && cfg!(target_os = "macos")
+                    && mods.platform
+                    && !mods.control
+                    && !mods.shift))
+        {
+            self.open_reading(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
 
         // 终端惯例快捷键优先于编码器。
         if mods.control && mods.shift {
@@ -1228,6 +1277,10 @@ impl TerminalView {
     }
 
     fn on_terminal_tab(&mut self, _: &TerminalTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         self.dispatch_terminal_tab(false, window, cx);
     }
 
@@ -1237,6 +1290,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.focus_handle.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         self.dispatch_terminal_tab(true, window, cx);
     }
 
@@ -1309,12 +1366,13 @@ impl gpui::EntityInputHandler for TerminalView {
         &mut self,
         _range: Option<std::ops::Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.answer_reader.is_some() {
+        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
             return;
         }
+        self.stop_auto_scroll(cx);
         let had_marked_text = self.marked_text.take().is_some();
         if !text.is_empty() && self.exited.is_none() {
             // 行镜像吃 IME 管道的字符（含中文提交与普通击键文本）。
@@ -1333,12 +1391,13 @@ impl gpui::EntityInputHandler for TerminalView {
         _range: Option<std::ops::Range<usize>>,
         new_text: &str,
         _new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.answer_reader.is_some() {
+        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
             return;
         }
+        self.stop_auto_scroll(cx);
         let marked_text = if new_text.is_empty() { None } else { Some(new_text.to_string()) };
         if self.marked_text != marked_text {
             self.marked_text = marked_text;
@@ -1373,12 +1432,18 @@ impl Render for TerminalView {
         if let Some(reader) = &self.answer_reader {
             return div().size_full().child(reader.clone()).into_any_element();
         }
+        self.reconcile_auto_scroll(cx);
+        self.schedule_auto_scroll(window, cx);
         // 文件树拖到终端时的落点高亮：强调色压到很低的不透明度，与 hover 的
         // 中性灰区分开——用户要能一眼看出"松手会落在这里"。
         let drop_highlight = cx.theme().accent.opacity(0.18);
         let mut root = div()
             .id("nebula-terminal")
-            .key_context(KEY_CONTEXT)
+            .key_context(if self.reading.panel.is_some() && !self.focus_handle.is_focused(window) {
+                "NebulaTerminalReading"
+            } else {
+                KEY_CONTEXT
+            })
             .size_full()
             // SSH 连接卡片使用 absolute + inset_0；本 pane 必须成为它的
             // containing block，否则坐标会逃到工作区/窗口根，轨道和粒子
@@ -1427,8 +1492,9 @@ impl Render for TerminalView {
                     this.paste_dropped_paths(&[drag.path_text.clone()], window, cx);
                 },
             ))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
+                    this.leave_output_hover(Some(window.mouse_position()), cx);
                     this.clear_link_hover(cx);
                     if this.completion_viewport.hovered.take().is_some() {
                         cx.notify();
@@ -1477,12 +1543,20 @@ impl Render for TerminalView {
                 );
             }
         }
+        if self.session.is_some() {
+            root = root.child(self.reading_chrome(cx));
+        }
         root.into_any_element()
     }
 }
 
 impl TerminalView {
     fn open_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_output_hover(cx);
+        self.stop_auto_scroll(cx);
+        self.reading.cancel_query();
+        self.reading.cancel_copy();
+        self.reading.panel = None;
         let Some(snapshot) = self.answers.latest.clone() else { return };
         let reader = cx.new(|cx| super::answer_reader::AnswerReader::new(snapshot, cx));
         if self.agent_activity.status() == crate::ai_agents::AgentStatus::Blocked {

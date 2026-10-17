@@ -4,6 +4,7 @@
 //! GPUI 类型。会话生命周期归 `session`，绘制归 `element`，交互归 `view`。
 
 mod answer_reader;
+mod auto_scroll;
 pub mod colors;
 mod completion_viewport;
 pub(super) mod confirmation;
@@ -18,6 +19,7 @@ pub mod math_overlay;
 mod molecule_overlay;
 pub mod mouse_protocol;
 mod osc_links;
+mod reading;
 pub mod session;
 mod session_pump;
 mod ssh_connect_overlay;

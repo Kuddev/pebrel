@@ -121,7 +121,11 @@ impl TerminalView {
         let term = session.term.lock();
         let viewport_origin = term.viewport_origin_for(self.rows);
         let point = term.visual_viewport_to_point(self.rows, TermPoint::new(row, Column(col)));
-        self.math.source_point(point, side, viewport_origin)
+        if self.reading.panel.is_some() {
+            (point, side)
+        } else {
+            self.math.source_point(point, side, viewport_origin)
+        }
     }
 
     pub(super) fn selection_is_empty(&self) -> bool {
@@ -368,6 +372,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_auto_scroll(cx);
         window.focus(&self.focus_handle, cx);
         self.pending_link_open = false;
         cx.emit(TerminalViewEvent::FocusRequested);
@@ -469,6 +474,19 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_output_hover(event, cx);
+        if self.move_auto_scroll(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if event.pressed_button == Some(MouseButton::Middle)
+            && !matches!(
+                self.reading.middle_owner,
+                super::super::reading::MiddleOwner::Application { .. }
+            )
+        {
+            return;
+        }
         // Retain the pressed link until release; dragging must not retarget it
         // or leak part of the consumed gesture to the application.
         if self.pending_link_open {
@@ -530,6 +548,7 @@ impl TerminalView {
             && !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
         {
+            self.stop_auto_scroll(cx);
             window.focus(&self.focus_handle, cx);
             cx.emit(TerminalViewEvent::FocusRequested);
         }
@@ -747,6 +766,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_auto_scroll(cx);
         window.focus(&self.focus_handle, cx);
         cx.emit(TerminalViewEvent::FocusRequested);
         if suggest::popup_dismiss(&mut self.suggest) {
@@ -804,55 +824,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// 中键只在鼠标模式下有意义（上报给应用）；旧壳在 Windows 上没有
-    /// 中键粘贴路径，这里保持一致。
-    pub(super) fn on_middle_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus_handle, cx);
-        cx.emit(TerminalViewEvent::FocusRequested);
-        if suggest::popup_dismiss(&mut self.suggest) {
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
-        if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                true,
-                &event.modifiers,
-            );
-        }
-        cx.notify();
-    }
-
-    pub(super) fn on_middle_up(
-        &mut self,
-        event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                false,
-                &event.modifiers,
-            );
-        }
-        cx.notify();
-    }
-
     pub(super) fn on_scroll(
         &mut self,
         event: &ScrollWheelEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_auto_scroll(cx);
         if let Some(session) = &self.session {
             session.term.lock().cancel_redraw_anchor();
         }

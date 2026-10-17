@@ -8,6 +8,12 @@
 mod scan;
 pub(crate) use scan::scan_visible;
 use scan::*;
+#[path = "terminal_math/context.rs"]
+mod context;
+use context::*;
+#[path = "terminal_math/source.rs"]
+mod source;
+use source::*;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -237,14 +243,38 @@ impl TerminalMathState {
         active_edit_rows: Option<&std::ops::RangeInclusive<usize>>,
     ) -> Option<FormulaAnchor> {
         let mut completed_pending = false;
-        let scan = match &self.last_scan {
-            Some((previous, scan)) if previous == grid => scan.clone(),
+        let (scan, rescanned) = match &self.last_scan {
+            Some((previous, scan)) if previous == grid => (scan.clone(), false),
             _ => {
                 let scan = scan_grid_result(grid);
                 self.last_scan = Some((grid.clone(), scan.clone()));
-                scan
+                (scan, true)
             },
         };
+        // A fence may appear around unchanged source cells. Content matching
+        // alone would keep the old picture alive inside the newly proven code.
+        if rescanned && !scan.code.is_empty() {
+            let range =
+                self.visible_formula_range(grid).expect("code ranges belong to visible rows");
+            let rejected: Vec<_> = self
+                .formulas
+                .range(range)
+                .filter(|(_, formula)| {
+                    scan.code.covers_overlay(&formula.to_overlay(grid.absolute_top))
+                })
+                .map(|(anchor, _)| *anchor)
+                .collect();
+            for anchor in rejected {
+                self.remove(anchor);
+            }
+            if self.pending_display.is_some_and(|pending| {
+                pending.anchor.row.checked_sub(grid.absolute_top).is_some_and(|row| {
+                    scan.code.contains(GridPosition { row, column: pending.anchor.column })
+                })
+            }) {
+                self.pending_display = None;
+            }
+        }
         for overlay in scan.overlays {
             // 当前光标所在的逻辑行仍由 CLI 编辑器拥有。这里必须在持久化
             // 之前排除整段换行链，否则公式会先进入缓存，下一帧又覆盖输入。
@@ -381,13 +411,11 @@ impl TerminalMathState {
             return Vec::new();
         }
 
-        let viewport_bottom = grid.absolute_top.saturating_add(grid.rows.len() - 1);
-        let search_top = grid.absolute_top.saturating_sub(self.max_formula_rows.saturating_sub(1));
-        let lower = FormulaAnchor { row: search_top, column: 0 };
-        let upper = FormulaAnchor { row: viewport_bottom, column: usize::MAX };
+        let range = self.visible_formula_range(grid).expect("a nonempty grid has a visible range");
+        let viewport_bottom = range.end().row;
         let candidates: Vec<_> = self
             .formulas
-            .range(lower..=upper)
+            .range(range)
             .filter(|(_, formula)| formula.intersects(grid.absolute_top, viewport_bottom))
             .map(|(&anchor, formula)| (anchor, formula.matches_visible_rows(grid)))
             .collect();
@@ -405,6 +433,20 @@ impl TerminalMathState {
             }
         }
         overlays
+    }
+
+    fn visible_formula_range(
+        &self,
+        grid: &TextGrid,
+    ) -> Option<std::ops::RangeInclusive<FormulaAnchor>> {
+        let last_row = grid.rows.len().checked_sub(1)?;
+        let top = grid.absolute_top.saturating_sub(self.max_formula_rows.saturating_sub(1));
+        Some(
+            FormulaAnchor { row: top, column: 0 }..=FormulaAnchor {
+                row: grid.absolute_top.saturating_add(last_row),
+                column: usize::MAX,
+            },
+        )
     }
 
     fn prune_before(&mut self, absolute_floor: usize) {

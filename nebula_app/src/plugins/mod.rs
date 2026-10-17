@@ -5,6 +5,7 @@ pub(crate) mod cli;
 mod json;
 mod lua;
 mod package;
+mod wasm;
 
 use std::fmt;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
-use package::Package;
+use package::{Engine, Package};
 
 const MAX_JSON_BYTES: usize = 64 * 1024;
 const MAX_JSON_NODES: usize = 4096;
@@ -97,13 +98,11 @@ fn execute(
         });
     }
 
-    lua::execute(
-        package,
-        command.handler.as_deref().expect("validated Lua command"),
-        parameters,
-        timeout,
-        call,
-    )
+    let handler = command.handler.as_deref().expect("validated executable command");
+    match package.manifest.engine {
+        Engine::Lua => lua::execute(package, handler, parameters, timeout, call),
+        Engine::Wasm => wasm::execute(package, handler, parameters, timeout),
+    }
 }
 
 #[cfg(test)]

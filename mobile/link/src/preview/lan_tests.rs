@@ -135,3 +135,28 @@ async fn saved_credentials_survive_listener_restart_and_old_epoch_is_rejected() 
     let disconnected = time::timeout(Duration::from_secs(3), socket.next()).await.unwrap();
     assert!(!matches!(disconnected, Some(Ok(Message::Text(_)))));
 }
+
+#[tokio::test]
+async fn moving_to_a_new_interface_keeps_paired_credentials_and_updates_the_certificate_san() {
+    let mut credentials = LanCredentials::generate("192.0.2.7".parse().unwrap(), 0).unwrap();
+    let original: Value = serde_json::from_slice(&credentials.encode().unwrap()).unwrap();
+    credentials.relocate("127.0.0.1".parse().unwrap(), 0).unwrap();
+    let moved: Value = serde_json::from_slice(&credentials.encode().unwrap()).unwrap();
+    for field in ["device", "token", "key", "pin"] {
+        assert_eq!(original[field], moved[field], "{field} must survive a network change");
+    }
+    assert_ne!(original["certificate"], moved["certificate"]);
+    let mut restored = LanCredentials::parse(&credentials.encode().unwrap()).unwrap();
+    let handle = start_lan(&mut restored, "Moved fixture", factory()).await.unwrap();
+    // 真实 TLS 客户端仍检查新 IP 的 SAN；复用旧证书而只改 URL 会在这里失败。
+    let mut socket = phone(&restored, original["token"].as_str().unwrap()).await.unwrap();
+    assert_eq!(frame(&mut socket).await["type"], "relay.paired");
+    assert_eq!(frame(&mut socket).await["body"]["type"], "mobile.ready");
+    let port = restored.port;
+    restored.relocate(restored.address, 0).unwrap();
+    assert_eq!(restored.port, port);
+    restored.relocate(restored.address, 43210).unwrap();
+    assert_eq!(restored.port, 43210);
+    assert_eq!(restored.pin, original["pin"]);
+    drop(handle);
+}

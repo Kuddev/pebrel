@@ -43,12 +43,16 @@ fn status_message(status: Status) -> Message {
 }
 
 fn row(
+    id: &'static str,
     title: &'static str,
     hint: impl Into<SharedString>,
     control: impl IntoElement,
     cx: &App,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
+    // GPUI 需用稳定 ID 保存 hover 状态，否则颜色只能等后台状态轮询触发重绘。
     h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
         .w_full()
         .gap(px(24.0))
         .px(px(13.0))
@@ -173,6 +177,8 @@ impl SettingsPane {
         let busy = self.mobile.operation;
         let mode = self.mobile.mode;
         let mut modes = h_flex()
+            .id("mobile-pairing-modes")
+            .debug_selector(|| "mobile-pairing-modes".into())
             .mt(px(18.0))
             .p(px(2.0))
             .rounded(px(8.0))
@@ -202,7 +208,12 @@ impl SettingsPane {
                 ),
             );
         }
-        let mut steps = v_flex().w_full().mt(px(18.0)).gap(px(10.0));
+        let mut steps = v_flex()
+            .id("mobile-pairing-steps")
+            .debug_selector(|| "mobile-pairing-steps".into())
+            .w_full()
+            .mt(px(18.0))
+            .gap(px(10.0));
         let messages = match mode {
             Mode::Lan => {
                 [Message::MobileStepOpen, Message::MobileStepScan, Message::MobileStepApprove]
@@ -216,7 +227,7 @@ impl SettingsPane {
             if index == 0 {
                 body = body.child(description(
                     language.text(if mode == Mode::Lan {
-                        Message::MobileSameNetwork
+                        Message::MobileLanHint
                     } else {
                         Message::MobileRelayOutbound
                     }),
@@ -347,6 +358,10 @@ impl SettingsPane {
             )
             .child(description(language.text(Message::MobilePairDescription), cx))
             .child(h_flex().child(modes))
+            // 网卡决定当前邀请的地址，应和连接类型、扫码步骤放在同一配对卡片里。
+            .when(mode == Mode::Lan, |left| {
+                left.child(self.mobile_lan_options(true, cx).mt(px(14.0)))
+            })
             .child(steps);
         if let Some(connection) = self.mobile.snapshot.as_ref().and_then(|s| s.connection(mode)) {
             left = left.child(
@@ -581,6 +596,8 @@ impl SettingsPane {
             };
             group = group.child(
                 h_flex()
+                    .id(SharedString::from(format!("mobile-device-{id}")))
+                    .debug_selector(|| "mobile-device-row".into())
                     .w_full()
                     .px(px(13.0))
                     .py(px(12.0))
@@ -622,38 +639,15 @@ impl SettingsPane {
         group
     }
 
-    fn mobile_connections(&self, cx: &Context<Self>) -> gpui::Div {
+    fn mobile_lan_options(&self, compact: bool, cx: &Context<Self>) -> gpui::Div {
         let language = crate::gpui_shell::config::ui_language(cx);
-        let preferences = self.mobile.preferences();
         let busy = self.mobile.operation;
-        let mut group = v_flex()
+        v_flex()
             .w_full()
-            .mt(px(36.0))
+            .when(compact, |fields| fields.gap(px(12.0)))
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .gap_3()
-                    .pb(px(6.0))
-                    .child(group_heading(language.text(Message::MobileConnections), cx))
-                    .child(description(language.text(Message::MobileConnectionsHint), cx)),
-            )
-            .child(row(
-                language.text(Message::MobileLanDirect),
-                language.text(Message::MobileLanHint),
-                NebulaSwitch::new("mobile-lan-enabled")
-                    .checked(preferences.lan_enabled)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, enabled: &bool, window, cx| {
-                        let mut preferences = this.mobile.preferences();
-                        preferences.lan_enabled = *enabled;
-                        this.mobile_apply(preferences, None, false, window, cx);
-                    })),
-                cx,
-            ));
-        if preferences.lan_enabled {
-            group = group
-                .child(row(
+                row(
+                    "mobile-interface-row",
                     language.text(Message::MobileInterface),
                     language.text(Message::MobileInterfaceHint),
                     h_flex()
@@ -678,15 +672,59 @@ impl SettingsPane {
                                 })),
                         ),
                     cx,
-                ))
-                .child(row(
+                )
+                .when(compact, |field| {
+                    field.flex_col().items_stretch().gap(px(6.0)).px(px(0.0)).py(px(0.0))
+                }),
+            )
+            .child(
+                row(
+                    "mobile-port-row",
                     language.text(Message::MobilePort),
                     language.text(Message::MobilePortHint),
                     gpui::Styled::h(Input::new(&self.mobile.port_input).small(), px(32.0))
                         .w(px(120.0))
                         .disabled(busy),
                     cx,
-                ));
+                )
+                .when(compact, |field| {
+                    field.flex_col().items_stretch().gap(px(6.0)).px(px(0.0)).py(px(0.0))
+                }),
+            )
+    }
+
+    fn mobile_connections(&self, cx: &Context<Self>) -> gpui::Div {
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let preferences = self.mobile.preferences();
+        let busy = self.mobile.operation;
+        let mut group = v_flex()
+            .w_full()
+            .mt(px(36.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .gap_3()
+                    .pb(px(6.0))
+                    .child(group_heading(language.text(Message::MobileConnections), cx))
+                    .child(description(language.text(Message::MobileConnectionsHint), cx)),
+            )
+            .child(row(
+                "mobile-lan-row",
+                language.text(Message::MobileLanDirect),
+                language.text(Message::MobileLanHint),
+                NebulaSwitch::new("mobile-lan-enabled")
+                    .checked(preferences.lan_enabled)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, enabled: &bool, window, cx| {
+                        let mut preferences = this.mobile.preferences();
+                        preferences.lan_enabled = *enabled;
+                        this.mobile_apply(preferences, None, false, window, cx);
+                    })),
+                cx,
+            ));
+        if preferences.lan_enabled {
+            group = group.child(self.mobile_lan_options(false, cx));
         }
         let relay = self.mobile.snapshot.as_ref().and_then(|s| s.relay.as_ref());
         let hint = relay
@@ -695,6 +733,7 @@ impl SettingsPane {
             })
             .unwrap_or_else(|| language.text(Message::MobileRelayHint).to_owned());
         group.child(row(
+            "mobile-relay-row",
             language.text(Message::MobileRelay),
             hint,
             Button::new("mobile-configure-relay")
@@ -718,12 +757,14 @@ impl SettingsPane {
             .mt(px(36.0))
             .child(group_heading(language.text(Message::MobilePermissions), cx).pb(px(6.0)))
             .child(row(
+                "mobile-default-permission-row",
                 language.text(Message::MobileDefaultPermission),
                 language.text(Message::MobileDefaultPermissionHint),
                 self.mobile_permission_menu(None, cx),
                 cx,
             ))
             .child(row(
+                "mobile-notifications-row",
                 language.text(Message::MobileNotifications),
                 language.text(Message::MobileNotificationsHint),
                 NebulaSwitch::new("mobile-notifications")
@@ -737,6 +778,7 @@ impl SettingsPane {
                 cx,
             ))
             .child(row(
+                "mobile-pause-row",
                 language.text(Message::MobilePauseTitle),
                 language.text(Message::MobilePauseHint),
                 Button::new("mobile-pause")

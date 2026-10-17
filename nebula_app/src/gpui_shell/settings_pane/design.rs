@@ -8,7 +8,7 @@
 //! 三条贯穿全页的规则：
 //!
 //! 1. **层次是正交维度的乘积，不是字号堆叠。** 字号只有两档（正文 / 说明），
-//!    层级交给字重（600/500/400）和位置（标题出线）。把标题一放大就会出现三
+//!    层级交给颜色和位置（标题出线），普通设置名保持 400。把标题一放大就会出现三
 //!    套字号，那是另一种病。
 //! 2. **留白表达归属，不表达距离。** 4 / 24 / 32 三级：4px 说"这两行是同一
 //!    件事"，24px 说"这是两件事"，32px 说"这是两组事"。均匀间距无论调多大都
@@ -81,7 +81,7 @@ impl SettingsPane {
             div()
                 .pb(px(10.0))
                 .text_size(px(base_px * DESC_SCALE))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.theme().muted_foreground)
                 .child(title),
         )
@@ -170,7 +170,7 @@ impl SettingsPane {
             return desc.into_any_element();
         }
         let theme = cx.theme();
-        let sans = gpui::font(theme.font_family.clone());
+        let sans = crate::gpui_shell::typography::ui_font(cx);
         let mono = gpui::font(theme.mono_font_family.clone());
         let (dim, ink) = (theme.muted_foreground, theme.foreground);
 
@@ -224,7 +224,7 @@ impl SettingsPane {
                         div()
                             .min_w_0()
                             .text_size(px(base_px))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(theme.foreground)
                             .child(label),
                     )

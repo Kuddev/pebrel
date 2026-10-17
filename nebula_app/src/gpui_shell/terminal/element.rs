@@ -29,6 +29,7 @@ use super::view::TerminalView;
 #[cfg(test)]
 #[path = "element/color_tests.rs"]
 mod color_tests;
+mod reading;
 
 pub struct TerminalElement {
     view: gpui::Entity<TerminalView>,
@@ -280,6 +281,7 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         self.capture_completion_scrollbar_drag(window, cx);
+        self.capture_reading_gesture(window, cx);
         let theme = self.view.read(cx).palette.clone();
         // 元素不画底色：卡容器统一负责"卡底色（带窗口透明度）→ 壁纸"
         // 两层（旧壳 draw_window_backdrop 同模型），元素只画单元格背景、
@@ -344,6 +346,9 @@ impl Element for TerminalElement {
                 view.math.bind_resources(cx);
                 let size_info =
                     super::math_overlay::grid_size_info(layout.cols, layout.rows, cell_w, line_h);
+                if view.reading.panel.is_some() {
+                    return view.math.clear_frame(&size_info, math_pixels_per_point);
+                }
                 // CLI identity must not disable grid math. The answer reader
                 // replaces TerminalElement in TerminalView::render only while
                 // actually open; merely detecting Codex/Claude is not a handoff.
@@ -427,6 +432,7 @@ impl Element for TerminalElement {
                 ));
             }
         }
+        self.paint_reading_highlight(bounds, layout, viewport_top_abs, window, cx);
         let selection_foreground = theme.selection_foreground;
         let selected_foreground = |row: u16, col: u16| -> Option<Rgba> {
             let foreground = selection_foreground?;
@@ -973,6 +979,7 @@ impl Element for TerminalElement {
                 font_size,
             );
         }
+        self.paint_auto_scroll_indicator(bounds, window, cx);
     }
 }
 

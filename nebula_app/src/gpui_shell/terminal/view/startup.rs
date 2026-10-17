@@ -213,6 +213,9 @@ impl TerminalView {
         let cursor_blink_subscriptions = [
             cx.observe_window_activation(window, |view, window, cx| {
                 let active = window.is_window_active();
+                if !active {
+                    view.cancel_middle_gesture(cx);
+                }
                 if view.cursor_window_active != active {
                     view.cursor_window_active = active;
                     view.restart_cursor_blink(cx);
@@ -225,6 +228,7 @@ impl TerminalView {
                 }
             }),
             cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
+                view.cancel_middle_gesture(cx);
                 if view.cursor_pane_focused {
                     view.cursor_pane_focused = false;
                     view.restart_cursor_blink(cx);
@@ -237,6 +241,7 @@ impl TerminalView {
             session,
             focus_handle,
             math: super::super::math_overlay::MathOverlay::default(),
+            reading: super::super::reading::ReadingState::default(),
             answers: crate::assistant_answer::AnswerInbox::default(),
             answer_reader: None,
             confirmation: super::super::confirmation::ConfirmationState::default(),

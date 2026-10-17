@@ -163,34 +163,6 @@ impl SettingsPane {
         self.ssh_library.reset_scroll();
     }
 
-    fn duplicate_ssh_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        let label = self
-            .ssh_hosts
-            .profiles
-            .for_destination(&host)
-            .label
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| host.clone());
-        let copy_label = self.ssh_hosts.profiles.next_default_label(label.trim());
-
-        self.open_ssh_editor(Some(host.clone()), window, cx);
-        if let Some(editor) = self.ssh_editor.as_mut() {
-            editor.original_destination = None;
-            // 复制不会重命名原主机，编辑路径排除的原地址仍应可用作新主机的跳板。
-            editor.jump_choices.push((host, label));
-        }
-        self.ssh_destination_input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.ssh_label_input.update(cx, |input, cx| input.set_value(copy_label, window, cx));
-        self.ssh_password_input.update(cx, |input, cx| {
-            input.set_placeholder(
-                crate::gpui_shell::config::ui_language(cx)
-                    .pick("留空则连接时询问", "Leave empty to ask when connecting"),
-                window,
-                cx,
-            );
-        });
-    }
-
     fn filtered_library_hosts(&self, cx: &gpui::App) -> Vec<String> {
         let query = self.ssh_library.search.read(cx).value();
         let mut hosts = if self.ssh_library.scope == HostScope::Recent {
@@ -513,7 +485,7 @@ impl SettingsPane {
         let label = labels.get(&host).cloned().unwrap_or_else(|| host.clone());
         let group = self.ssh_hosts.profiles.organization(&host).group.clone();
         let profile = self.ssh_hosts.profiles.for_destination(&host);
-        let mut detail = host.clone();
+        let mut detail = self.ssh_hosts.profiles.connection_destination(&host).to_owned();
         if profile.connection.jump_mode == crate::ssh_profiles::SshHostJumpMode::Host {
             detail.push_str(" · ");
             detail.push_str(
@@ -628,7 +600,12 @@ impl SettingsPane {
                         .h(px(32.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.emit(SettingsPaneEvent::LaunchSsh(connect_host.clone()));
-                            this.ssh_status = Some(SshStatus::Opening(connect_host.clone()));
+                            this.ssh_status = Some(SshStatus::Opening(
+                                this.ssh_hosts
+                                    .profiles
+                                    .connection_destination(&connect_host)
+                                    .to_owned(),
+                            ));
                             cx.notify();
                         })),
                 )
@@ -905,7 +882,9 @@ fn host_actions(
         move |_, _, cx| {
             let _ = connect_owner.update(cx, |this, cx| {
                 cx.emit(SettingsPaneEvent::LaunchSsh(connect_host.clone()));
-                this.ssh_status = Some(SshStatus::Opening(connect_host.clone()));
+                this.ssh_status = Some(SshStatus::Opening(
+                    this.ssh_hosts.profiles.connection_destination(&connect_host).to_owned(),
+                ));
                 cx.notify();
             });
         },
@@ -916,9 +895,8 @@ fn host_actions(
                 .update(cx, |this, cx| this.open_ssh_editor(Some(edit_host.clone()), window, cx));
         },
     ))
-    .item(PopupMenuItem::new(language.text(Message::CommonCopy)).on_click(move |_, window, cx| {
-        let _ = copy_owner
-            .update(cx, |this, cx| this.duplicate_ssh_host(copy_host.clone(), window, cx));
+    .item(PopupMenuItem::new(language.text(Message::CommonCopy)).on_click(move |_, _, cx| {
+        let _ = copy_owner.update(cx, |this, cx| this.duplicate_ssh_host(copy_host.clone(), cx));
     }))
     .item(
         PopupMenuItem::new(language.text(if pinned {

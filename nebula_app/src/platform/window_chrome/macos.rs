@@ -1,10 +1,12 @@
-//! Keep the standard window controls in AppKit's native toolbar hierarchy.
+//! Keep native window controls without opting into toolbar-sized outer corners.
 
-use gpui::Window;
-use objc2::{MainThreadOnly, rc::Retained};
-use objc2_app_kit::{NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle};
-use objc2_foundation::{NSRect, ns_string};
+use gpui::{Window, point, px};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
+use objc2_foundation::NSRect;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use super::{CONTROL_EDGE_INSET, TITLE_BAR_HEIGHT};
 
 fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -16,28 +18,28 @@ fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
 
 pub(super) fn configure(window: &Window) {
     let Some(native) = native_window(window) else { return };
-    let toolbar = NSToolbar::initWithIdentifier(
-        NSToolbar::alloc(native.mtm()),
-        ns_string!("pebrel-window-controls"),
-    );
-    // An empty native toolbar supplies the system's current window-control
-    // treatment. AppKit retains it; GPUI continues to render the app controls.
-    native.setToolbarStyle(NSWindowToolbarStyle::Unified);
-    native.setToolbar(Some(&toolbar));
+    // Tahoe 会给带工具栏的窗口使用大外圆角；应用按钮由 GPUI 绘制，
+    // 无需这个空 NSToolbar。保留普通原生窗口轮廓，不裁剪内部面板冒充修复。
+    native.setToolbar(None);
+    if let Some(close) = native.standardWindowButton(NSWindowButton::CloseButton) {
+        let top = (TITLE_BAR_HEIGHT - close.frame().size.height as f32).max(0.0) / 2.0;
+        // GPUI 同时维护标题栏命中、尺寸变化和全屏时的原生按钮位置恢复。
+        window.set_traffic_light_position(point(px(CONTROL_EDGE_INSET), px(top)));
+    }
 }
 
 pub(super) fn layout(window: &Window) -> (f32, f32) {
     if window.is_fullscreen() {
-        return (52.0, 8.0);
+        return (TITLE_BAR_HEIGHT, CONTROL_EDGE_INSET);
     }
-    let Some(native) = native_window(window) else { return (52.0, 96.0) };
+    let Some(native) = native_window(window) else { return (TITLE_BAR_HEIGHT, 96.0) };
     let Some(close) = native.standardWindowButton(NSWindowButton::CloseButton) else {
-        return (52.0, 96.0);
+        return (TITLE_BAR_HEIGHT, 96.0);
     };
     let Some(zoom) = native.standardWindowButton(NSWindowButton::ZoomButton) else {
-        return (52.0, 96.0);
+        return (TITLE_BAR_HEIGHT, 96.0);
     };
-    let Some(content) = native.contentView() else { return (52.0, 96.0) };
+    let Some(content) = native.contentView() else { return (TITLE_BAR_HEIGHT, 96.0) };
     let close = close.convertRect_toView(close.bounds(), Some(&content));
     let zoom = zoom.convertRect_toView(zoom.bounds(), Some(&content));
     control_layout(close, zoom, content.bounds(), content.isFlipped())
@@ -64,7 +66,7 @@ mod tests {
     #[test]
     fn app_controls_follow_native_centers_and_leave_room_for_the_group() {
         for height in [600.0, 900.0] {
-            for (inset, center) in [(19.0, 26.0), (12.0, 20.0)] {
+            for (inset, center) in [(19.0, 26.0), (12.0, 20.0), (12.0, 24.0)] {
                 for flipped in [false, true] {
                     let content = NSRect::new(NSPoint::new(5.0, 3.0), NSSize::new(900.0, height));
                     let y = 3.0 + if flipped { center - 7.0 } else { height - center - 7.0 };

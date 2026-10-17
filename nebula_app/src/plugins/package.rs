@@ -12,6 +12,27 @@ use super::{Error, Result, boundary, json};
 const MAX_MANIFEST_BYTES: usize = 32 * 1024;
 pub(super) const MAX_SOURCE_BYTES: usize = 256 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Engine {
+    #[default]
+    Lua,
+    Wasm,
+}
+
+impl Engine {
+    fn is_lua(&self) -> bool {
+        matches!(self, Self::Lua)
+    }
+
+    fn source_limit(self) -> usize {
+        match self {
+            Self::Lua => MAX_SOURCE_BYTES,
+            Self::Wasm => nebula_plugin_host::MAX_MODULE_BYTES,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -20,6 +41,8 @@ pub(super) struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Engine::is_lua")]
+    pub engine: Engine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     #[serde(default)]
@@ -72,8 +95,9 @@ impl Package {
             // check 只核实文件与大小，不读取或执行入口；混合包的原生命令仍免建 VM。
             let path = package_file(&package.root, entry)?;
             let size = fs::metadata(&path).map_err(|error| Error::new("package_io", error))?.len();
-            if size > MAX_SOURCE_BYTES as u64 {
-                return Err(Error::new("source_too_large", "Lua entry exceeds 256 KiB"));
+            let limit = package.manifest.engine.source_limit();
+            if size > limit as u64 {
+                return Err(Error::new("source_too_large", format!("entry exceeds {limit} bytes")));
             }
         }
         Ok(package)
@@ -86,6 +110,15 @@ impl Package {
             .as_deref()
             .ok_or_else(|| Error::new("missing_entry", "Lua commands require an entry"))?;
         read_file(&self.root, entry, MAX_SOURCE_BYTES)
+    }
+
+    pub(super) fn wasm_source(&self) -> Result<Vec<u8>> {
+        let entry = self
+            .manifest
+            .entry
+            .as_deref()
+            .ok_or_else(|| Error::new("missing_entry", "Wasm commands require an entry"))?;
+        read_bytes(&self.root, entry, nebula_plugin_host::MAX_MODULE_BYTES)
     }
 
     pub(super) fn allow_method(&self, method: &str) -> Result<()> {
@@ -134,7 +167,7 @@ impl Manifest {
         for method in &self.permissions {
             boundary::require_runtime_method(method)?;
         }
-        let mut has_lua = false;
+        let mut has_handlers = false;
         for (index, command) in self.commands.iter().enumerate() {
             if !identifier(&command.id)
                 || !label(&command.title, 256)
@@ -144,11 +177,11 @@ impl Manifest {
             }
             match (&command.method, &command.handler) {
                 (Some(method), None) if self.permissions.contains(method) => {},
-                (None, Some(handler)) if identifier(handler) => has_lua = true,
+                (None, Some(handler)) if identifier(handler) => has_handlers = true,
                 _ => {
                     return Err(Error::new(
                         "invalid_command",
-                        "declare exactly one permitted method or Lua handler",
+                        "declare exactly one permitted method or executable handler",
                     ));
                 },
             }
@@ -157,16 +190,20 @@ impl Manifest {
             }
             json::validate(&command.params)?;
         }
-        if has_lua != self.entry.is_some() {
+        if has_handlers != self.entry.is_some() {
             return Err(Error::new(
                 "invalid_entry",
-                "entry must be present exactly when Lua handlers are declared",
+                "entry must be present exactly when executable handlers are declared",
             ));
         }
         if let Some(entry) = &self.entry {
             valid_relative_path(entry)?;
-            if !entry.ends_with(".lua") {
-                return Err(Error::new("invalid_entry", "entry must end in .lua"));
+            let valid = match self.engine {
+                Engine::Lua => entry.ends_with(".lua"),
+                Engine::Wasm => entry.ends_with(".wasm") || entry.ends_with(".wat"),
+            };
+            if !valid {
+                return Err(Error::new("invalid_entry", "entry extension must match its engine"));
             }
         }
         Ok(())
@@ -231,6 +268,11 @@ fn package_file(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 fn read_file(root: &Path, relative: &str, limit: usize) -> Result<String> {
+    String::from_utf8(read_bytes(root, relative, limit)?)
+        .map_err(|error| Error::new("invalid_utf8", error))
+}
+
+fn read_bytes(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
     let path = package_file(root, relative)?;
     let file = File::open(path).map_err(|error| Error::new("package_io", error))?;
     let mut bytes = Vec::new();
@@ -243,5 +285,5 @@ fn read_file(root: &Path, relative: &str, limit: usize) -> Result<String> {
             format!("{relative} exceeds {limit} bytes"),
         ));
     }
-    String::from_utf8(bytes).map_err(|error| Error::new("invalid_utf8", error))
+    Ok(bytes)
 }

@@ -81,6 +81,44 @@ fn mixed_package_native_command_does_not_parse_lua() {
 }
 
 #[test]
+fn wasm_metadata_check_does_not_compile_or_start_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../examples/plugins/wasm-echo/plugin.toml");
+    fs::write(dir.path().join("plugin.toml"), manifest).unwrap();
+    fs::write(dir.path().join("echo.wat"), "deliberately invalid WebAssembly text").unwrap();
+    let package = Package::open(dir.path()).unwrap();
+    assert!(matches!(package.manifest.engine, Engine::Wasm));
+    for (engine, entry) in [("lua", "echo.wat"), ("wasm", "init.lua"), ("node", "echo.wat")] {
+        let invalid = manifest
+            .replace("engine = \"wasm\"", &format!("engine = \"{engine}\""))
+            .replace("echo.wat", entry);
+        fs::write(dir.path().join("plugin.toml"), invalid).unwrap();
+        assert!(Package::open(dir.path()).is_err());
+    }
+}
+
+#[test]
+fn mixed_wasm_package_native_command_does_not_read_module_or_require_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = format!(
+        "{}\n[[commands]]\nid='dynamic'\ntitle='数据处理'\nhandler='echo'\n",
+        NATIVE.replace("permissions =", "engine='wasm'\nentry='module.wat'\npermissions =")
+    );
+    fs::write(dir.path().join("plugin.toml"), manifest).unwrap();
+    fs::write(dir.path().join("module.wat"), "not valid Wasm").unwrap();
+    let package = Package::open(dir.path()).unwrap();
+    // 验证后移走入口，证明原生命令既不重读模块，也不依赖独立执行器。
+    fs::remove_file(dir.path().join("module.wat")).unwrap();
+    let result =
+        execute(&package, "describe", json!({}), Duration::from_secs(1), &mut |_, _, _| {
+            Ok(json!({"ok":true}))
+        })
+        .unwrap();
+    assert_eq!(result.engine, "native");
+    assert_eq!(result.result, json!({"ok":true}));
+}
+
+#[test]
 fn lua_command_yields_runtime_requests_and_returns_utf8_data() {
     let (_dir, package) = package(&lua_manifest(), Some(br#"
         return { describe = function(ctx, args)

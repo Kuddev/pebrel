@@ -73,6 +73,11 @@ fn file_path_edit_navigates_and_keeps_the_last_directory_on_error_or_escape(
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let path_button = cx.debug_bounds("file-tree-path").unwrap();
+    let breadcrumbs = cx.debug_bounds("file-tree-breadcrumbs").unwrap();
+    assert!(
+        path_button.right() <= breadcrumbs.right() + px(0.5),
+        "current directory must stay inside the clickable breadcrumb bar"
+    );
     cx.simulate_click(path_button.center(), Modifiers::default());
     cx.simulate_keystrokes(select_all);
     cx.simulate_input("中文 folder");
@@ -121,6 +126,32 @@ fn file_path_edit_navigates_and_keeps_the_last_directory_on_error_or_escape(
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     workspace.read_with(&cx, |view, _| assert!(view.file_tree_path.is_none()));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let parent = cx.debug_bounds("file-tree-crumb-parent").unwrap();
+    cx.simulate_click(parent.center(), Modifiers::default());
+    cx.run_until_parked();
+    workspace.read_with(&cx, |view, _| {
+        assert_eq!(
+            view.side_panel.root().unwrap().canonicalize().unwrap(),
+            directory.path().canonicalize().unwrap()
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let overflow = cx.debug_bounds("file-tree-crumb-overflow").unwrap();
+    assert!(
+        cx.debug_bounds("file-tree-crumb-0").is_none(),
+        "earlier levels belong in the ancestor menu"
+    );
+    cx.simulate_click(overflow.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    workspace.read_with(&cx, |view, _| {
+        let root = view.side_panel.root().unwrap().canonicalize().unwrap();
+        let directory = directory.path().canonicalize().unwrap();
+        assert_ne!(root, directory, "selecting an ancestor must navigate");
+        assert!(directory.starts_with(root));
+    });
 }
 
 #[gpui::test]
@@ -169,11 +200,12 @@ fn sidebar_tabs_keep_square_hit_targets_and_files_precedes_git(cx: &mut TestAppC
     cx.update(|window, cx| {
         let _ = window.draw(cx);
     });
-    for id in ["details-info", "side-panel-files", "side-panel-git", "workspace-details-close"] {
+    for id in ["details-info", "side-panel-files", "side-panel-git"] {
         let bounds = cx.debug_bounds(id).unwrap();
         assert_eq!(bounds.size.width, px(32.0), "{id}: {bounds:?}");
         assert_eq!(bounds.size.height, px(32.0), "{id}: {bounds:?}");
     }
+    assert!(cx.debug_bounds("workspace-details-close").is_none());
     let files = cx.debug_bounds("side-panel-files").unwrap();
     assert!(files.right() <= cx.debug_bounds("side-panel-git").unwrap().left());
     let corner = point(files.left() + px(3.0), files.top() + px(3.0));

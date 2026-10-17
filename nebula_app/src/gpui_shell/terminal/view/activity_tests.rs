@@ -242,6 +242,9 @@ fn ssh_bell_does_not_report_a_blocked_or_finished_command(cx: &mut TestAppContex
 fn claude_shift_enter_reaches_pty_without_committing_shell_history(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     window.update(|window, cx| {
+        // 此测试直接调用按键入口，先满足真实键盘事件的终端焦点前提。
+        let focus_handle = view.read(cx).focus_handle.clone();
+        window.focus(&focus_handle, cx);
         view.update(cx, |view, cx| {
             view.running_program = Some("claude".into());
             view.suggest.last_committed = "claude".into();

@@ -134,7 +134,9 @@ impl MobileState {
     }
 
     fn valid_qr(&self) -> bool {
-        self.qr.is_some()
+        // 切换监听地址时旧邀请已经失效，完成事务前不再展示或复制旧二维码。
+        !self.operation
+            && self.qr.is_some()
             && self.expires_at.is_some_and(|until| until > now())
             && self
                 .snapshot
