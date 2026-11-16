@@ -1,4 +1,4 @@
-//! A left-button press owns its motion/release, even outside the pane's hitbox.
+//! An application button press owns its motion/release outside the pane's hitbox.
 //! Text ranges and edits remain owned by the application reading the PTY.
 use super::*;
 use nebula_terminal::Term;
@@ -11,6 +11,7 @@ mod native_tests;
 pub(super) struct Gesture {
     terminal: Weak<FairMutex<Term<session::EventProxy>>>,
     generation: u64,
+    button: MouseButton,
     point: TermPoint,
     modifiers: gpui::Modifiers,
 }
@@ -21,28 +22,34 @@ impl TerminalView {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        let button = match event.button {
+            MouseButton::Left => mouse_protocol::BUTTON_LEFT,
+            MouseButton::Middle => mouse_protocol::BUTTON_MIDDLE,
+            MouseButton::Right => mouse_protocol::BUTTON_RIGHT,
+            _ => return,
+        };
+        self.finish_application_mouse(None);
         let Some(session) = self.session.as_ref() else { return };
         let (point, _) = self.grid_point(event.position);
         let mut term = session.term.lock();
         if !term.mode().intersects(TermMode::MOUSE_MODE) || self.exited.is_some() {
             return;
         }
-        let Some(bytes) = mouse_protocol::report(
-            term.mode(),
-            point,
-            mouse_protocol::BUTTON_LEFT,
-            true,
-            report_mods(event.modifiers),
-        ) else {
+        let Some(bytes) =
+            mouse_protocol::report(term.mode(), point, button, true, report_mods(event.modifiers))
+        else {
             return;
         };
         self.application_mouse = Some(Gesture {
             terminal: Arc::downgrade(&session.term),
             generation: term.mouse_input_generation(),
+            button: event.button,
             point,
             modifiers: event.modifiers,
         });
-        term.selection = None;
+        if event.button == MouseButton::Left {
+            term.selection = None;
+        }
         drop(term);
         self.selecting = false;
         self.stop_selection_scroll();
@@ -57,7 +64,7 @@ impl TerminalView {
         event: &MouseMoveEvent,
     ) -> bool {
         let Some(gesture) = self.application_mouse.as_ref() else { return false };
-        if event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(gesture.button) {
             // Recover from a missed OS release without moving the selection to a
             // new hover position. Never synthesize a new press on re-entry.
             self.finish_application_mouse(None);
@@ -75,6 +82,9 @@ impl TerminalView {
         event: Option<&MouseUpEvent>,
     ) -> bool {
         let Some(gesture) = self.application_mouse.as_ref() else { return false };
+        if event.is_some_and(|event| event.button != gesture.button) {
+            return false;
+        }
         let (point, modifiers) = match event {
             Some(event) => (self.grid_point(event.position).0, event.modifiers),
             None => (gesture.point, gesture.modifiers),
@@ -108,11 +118,17 @@ impl TerminalView {
         if drag && !term.mode().intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
             return;
         }
+        let button = match gesture.button {
+            MouseButton::Left => mouse_protocol::BUTTON_LEFT,
+            MouseButton::Middle => mouse_protocol::BUTTON_MIDDLE,
+            MouseButton::Right => mouse_protocol::BUTTON_RIGHT,
+            _ => unreachable!("only application buttons own gestures"),
+        };
         let encode = |point| {
             mouse_protocol::report(
                 term.mode(),
                 point,
-                mouse_protocol::BUTTON_LEFT + if drag { mouse_protocol::DRAG_OFFSET } else { 0 },
+                button + if drag { mouse_protocol::DRAG_OFFSET } else { 0 },
                 drag,
                 report_mods(modifiers),
             )
