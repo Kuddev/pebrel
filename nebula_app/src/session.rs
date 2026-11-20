@@ -22,6 +22,8 @@ use crate::display::color::Rgb;
 
 pub(crate) mod codex_profile;
 mod identity;
+#[cfg(test)]
+mod recovery_tests;
 mod window_layout;
 pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id};
 pub use window_layout::WindowLayout;
