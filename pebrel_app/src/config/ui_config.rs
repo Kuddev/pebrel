@@ -136,15 +136,6 @@ pub struct UiConfig {
 impl UiConfig {
     /// Derive [`TermConfig`] from the config.
     pub fn term_options(&self) -> TermConfig {
-        // Side-loaded ConPTY sessions get their bring-up DA1 query answered
-        // by a pre-primed response (see pebrel_terminal's conpty); the Term
-        // must swallow its own duplicate answer or the host forwards it to
-        // the shell as typed input.
-        #[cfg(windows)]
-        let suppress_bringup_da1 = pebrel_terminal::tty::windows::conpty_sideload_enabled();
-        #[cfg(not(windows))]
-        let suppress_bringup_da1 = false;
-
         // Windows child sessions are presented through ConPTY. It silently
         // re-anchors its primary buffer on resize and keeps repainting with
         // absolute CUP coordinates, so the renderer grid must use the matching
@@ -163,7 +154,6 @@ impl UiConfig {
             // The local PTY must carry the negotiated keyboard protocol.
             // Direct SSH enables its byte-preserving capability separately.
             kitty_keyboard: crate::platform::CAPABILITIES.local_kitty_keyboard,
-            suppress_bringup_da1,
             conpty_resize,
         }
     }

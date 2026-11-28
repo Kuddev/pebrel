@@ -521,7 +521,6 @@ fn ssh_first_capability_query_receives_reply_and_input_keeps_flowing() {
         let (sender, mut input) = mpsc::unbounded_channel();
         let events = Events { replies: Some(sender.clone()), ..Events::default() };
         let options = super::super::terminal_config(pebrel_terminal::term::Config {
-            suppress_bringup_da1: true,
             conpty_resize: true,
             kitty_keyboard: false,
             ..Default::default()
@@ -560,7 +559,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
     use pebrel_terminal::vte::ansi::{CursorShape, CursorStyle};
 
     let local = Config {
-        suppress_bringup_da1: true,
         conpty_resize: true,
         kitty_keyboard: true,
         scrolling_history: 42,
@@ -570,7 +568,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
         ..Default::default()
     };
     let remote = super::super::terminal_config(local.clone());
-    assert!(!remote.suppress_bringup_da1);
     assert!(!remote.conpty_resize);
     assert_eq!(remote.kitty_keyboard, local.kitty_keyboard);
     assert_eq!(remote.scrolling_history, local.scrolling_history);
