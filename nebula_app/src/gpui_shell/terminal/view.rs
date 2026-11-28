@@ -1384,7 +1384,7 @@ impl TerminalView {
         }
         self.exec_context.as_ref().and_then(|context| context.shell_program()).is_some_and(
             |program| {
-                use nebula_completions::command_context::ShellSyntax;
+                use pebrel_completions::command_context::ShellSyntax;
                 ShellSyntax::for_program(program) == ShellSyntax::PowerShell
             },
         )
