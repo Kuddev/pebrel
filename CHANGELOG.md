@@ -6,17 +6,17 @@ Every release entry is provided in English and Simplified Chinese.
 
 ## 2.6.2 - 2026-11-29
 
-- `Pebrel-v2.6.2-android-universal-preview.apk`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-linux-x64-preview.deb`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-relay-manual.tar.gz`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-windows-arm64.zip`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-windows-x64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.2-windows-x64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.2-android-universal-preview.apk`: `89e6a1764bf03b1c4fa3824e1ffc0899bea6255a173701a3c9de5ff2b29dbf41`
+- `Pebrel-v2.6.2-linux-x64-preview.AppImage`: `2465517d0373f7f55e63c842596f68b25390b2cacf9de4625b292e527c2e292a`
+- `Pebrel-v2.6.2-linux-x64-preview.deb`: `0510c1f9b88ef63b907b42c341b55b40cc64aae7fc95a5e578901136e4086202`
+- `Pebrel-v2.6.2-linux-x64-preview.tar.gz`: `d2b69e02a10f4fa32b2ef985fe01f28081f64a49143f44d770ebaa95bf23f0c2`
+- `Pebrel-v2.6.2-macos-arm64-preview.dmg`: `5ca66eed062294d6a244f4c380067d555caa1aad108b5b266d13c918df210433`
+- `Pebrel-v2.6.2-macos-x64-preview.dmg`: `6caf06208bbdad6ec6487ced08a4c30e0a22140ad598221b9fdd1f6438ad64bd`
+- `Pebrel-v2.6.2-relay-manual.tar.gz`: `551debc08ce7b99114724e5d8de1d8da9666d71fd593eb00af4a474ecc887c52`
+- `Pebrel-v2.6.2-windows-arm64-setup.exe`: `e6ad8db5d379e32ddbcf4d16dd6a7732bd3366968f30bf57415ab1c51374e760`
+- `Pebrel-v2.6.2-windows-arm64.zip`: `1d8e3dd4a5799742ad341a02f0e4f0814c5851ea5e8534520c611e8d22900923`
+- `Pebrel-v2.6.2-windows-x64-setup.exe`: `5086d741d17f52ec1331ef8c1597ade46d2f5d4c3149a7ed92ff3fcc11638fe4`
+- `Pebrel-v2.6.2-windows-x64.zip`: `078813006655f6146617e5468dfd80d8dda7b506ae9733da14c0f5ed93764082`
 
 ### English
 
