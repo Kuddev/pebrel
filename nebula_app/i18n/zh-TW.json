@@ -15,7 +15,10 @@
   },
   "tray": {
     "show": "顯示 Pebrel",
-    "quit": "結束"
+    "quit": "結束",
+    "agent_waiting": "{agent} — 等待輸入",
+    "tip_waiting": "Pebrel — {count} 個 agent 等待輸入",
+    "tip_running": "Pebrel — {count} 個 agent 執行中"
   },
   "notification": {
     "bell": "終端機響鈴",
