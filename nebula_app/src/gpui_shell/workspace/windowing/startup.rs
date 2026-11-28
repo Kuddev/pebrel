@@ -176,25 +176,34 @@ mod startup_tests {
                 crate::gpui_shell::config::Settings::load(nebula_settings::ThemeName::Nord);
             settings.shell_id = Some(format!("profile:pwsh|{}", profile.id));
             cx.set_global(settings);
-            for direction in ["left_right", "top_bottom"] {
-                let command = RuntimeCommand::test_request(
-                    "pane.split",
-                    serde_json::json!({"window_id": window_id, "direction": direction}),
-                )
-                .unwrap();
+            let anchor = workspace.read(cx).tabs[0].focused_view().unwrap().clone();
+            anchor.update(cx, |view, _| view.cwd = directory.path().to_string_lossy().into_owned());
+            let expected = super::super::super::shell_launch::configured_local_launch(cx);
+            let crate::session::LaunchSession::Profile { name, shell_id, .. } = expected else {
+                panic!("the configured default must resolve to the imported profile");
+            };
+            assert_eq!(name, profile.name);
+            assert_eq!(shell_id.as_deref(), Some(profile.shell_id.as_str()));
+            for direction in [
+                crate::runtime_api::RuntimeSplitDirection::LeftRight,
+                crate::runtime_api::RuntimeSplitDirection::TopBottom,
+            ] {
+                let command =
+                    RuntimeCommand::Split { window_id: Some(window_id), pane_id: None, direction };
                 let (dispatch, reply) = RuntimeDispatch::test(command);
                 dispatch_runtime(dispatch, cx);
                 reply.try_recv().unwrap().unwrap();
                 let workspace = workspace.read(cx);
                 let view = workspace.tabs[workspace.active].focused_view().unwrap().read(cx);
-                let crate::session::LaunchSession::Profile { command, args, profile_id, .. } =
+                let crate::session::LaunchSession::Shell { name, program, args } =
                     &view.session_launch
                 else {
-                    panic!("the split lost the imported default shell");
+                    panic!("the split lost the imported shell launch snapshot");
                 };
-                assert_eq!(command, profile.command.to_str().unwrap());
+                assert_eq!(name, &profile.shell_id);
+                assert_eq!(program, profile.command.to_str().unwrap());
                 assert_eq!(args, &profile.args);
-                assert_eq!(profile_id.as_deref(), Some(profile.id.as_str()));
+                assert_eq!(std::path::Path::new(&view.cwd), directory.path());
             }
         });
     }
