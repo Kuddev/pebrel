@@ -24,12 +24,57 @@
     {
       "id": "ssh-clock-prompt-agent-exit",
       "commit": "e9e1d48a4808d4303e658607743e20446fcb50a6",
-      "verification": "The returning clock-bearing SSH prompt cleared Codex; the matcher rejected foreign hosts, invalid clocks and typed commands. https://github.com/Kuddev/pebrel/actions/runs/44708110681/job/136193004155"
+      "verification": "Issue #1059. The returning SSH prompt clears Codex identity even when the prompt clock advances. The `ssh_clock_prompt_clears_codex_identity_after_exit_without_hooks` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690832"
     },
     {
       "id": "codex-standalone-thread-switch",
       "commit": "700ddbf32f47e00c8f0cd27fddf0a75cf299fbf1",
       "verification": "The stable native suite verified replacement of the previous pane-owned rollout and rejection of ambiguous or foreign IDs. https://github.com/Kuddev/pebrel/actions/runs/44715077885/job/136216628772"
+    },
+    {
+      "id": "issue-1052",
+      "commit": "9ec3f46f4636a7b9614911f3344fe4a25624a33f",
+      "verification": "Issue #1052. Both Shift+Home and Shift+End reach the local PowerShell editor, including startup before the first shell report and changes to the reported shell. The `shift_home_and_end_reach_the_local_powershell_editor` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1063",
+      "commit": "5a45cb1dbe19432991f6c4562e8e666960b60d46",
+      "verification": "Issue #1063. PowerShell Env and Alias objects preserve native properties. Files retain the formatted listing. The `powershell_ls_retains_nonfilesystem_provider_objects` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1074",
+      "commit": "1f8aae7922235515d1eea42ff24f5156cd1fa924",
+      "verification": "Issue #1074. Horizontal then vertical splits use the imported default executable and literal arguments in the inherited working directory. The `splits_resolve_the_imported_default_from_a_host_shell` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1078",
+      "commit": "b3a0c1bdfed3f86a68677cf01d7ecc11dacadddc",
+      "verification": "Issue #1078. Direct login uses an interactive SSH shell when the gateway accepts a frontend PTY but pipes the target exec. Verified on KoKo 4.10.19 in PR #1079. The `gateway_with_a_frontend_pty_and_piped_asset_exec_opens_an_interactive_shell` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690832 https://github.com/Kuddev/pebrel/pull/1079"
+    },
+    {
+      "id": "issue-1080",
+      "commit": "90ebc60844d446cbe2b129d19538590e1f9d480a",
+      "verification": "Issue #1080. Native Windows ConPTY receives Escape and Ctrl+C after enhanced keyboard requests. The `conpty_delivers_control_keys_after_kitty_request` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1081",
+      "commit": "df6f403721e2ebf252f7e2e3d1f121914bf3c7aa",
+      "verification": "Issue #1081. The first isolated terminal uses the configured startup directory, while an explicit directory retains precedence. The `isolated_startup_directory_reaches_first_terminal` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1092",
+      "commit": "e4dfd22061650662f287647ba6722d01457a48b0",
+      "verification": "Issue #1092. PowerShell preserves native commands, expressions and quoted assignments while supporting the intended bare tokens. The `powershell_bare_env_assignment_preserves_commands_and_expressions` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1098",
+      "commit": "7e6871e4115cddccc783d7a228bfe74f1a0eef3b",
+      "verification": "Issue #1098. CLI --hold reaches the initial pane and preserves it after successful exit. Handover keeps the option scoped per pane. The `cli_hold_reaches_the_initial_pane_after_successful_exit` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
+    },
+    {
+      "id": "issue-1108",
+      "commit": "8db117607c9a98d48f633983a2237cb25a7a7f78",
+      "verification": "Issue #1108. Claude hook-reported permission mode survives snapshot serialization and resume. With a missing field, recovery uses the mode recorded for that session. The `claude_permission_mode_survives_hooks_snapshot_and_resume` regression passed on `c204e9306b9503c8441693e86ae56b340f49192b`. https://github.com/Kuddev/pebrel/actions/runs/46172098932/job/141063690831"
     }
   ]
 }
