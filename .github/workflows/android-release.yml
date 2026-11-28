@@ -157,6 +157,9 @@ jobs:
           merge-multiple: true
           path: mobile/android/app/build/generated/nativeRelayAssets/native-relay
       - name: Run unit tests and build the optimized Preview variant
+        env:
+          # Robolectric downloads the pinned SDK in the forked test JVM.
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: |
           gradle --no-daemon -p mobile/android \
             :app:testDebugUnitTest :app:lintPreview \
