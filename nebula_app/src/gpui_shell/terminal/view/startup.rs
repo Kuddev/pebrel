@@ -316,6 +316,7 @@ impl TerminalView {
             resize_epoch: 0,
             scroll_px: 0.0,
             selecting: false,
+            input_edit: Default::default(),
             selection_scroll_epoch: 0,
             selection_scroll_active: false,
             hint_config: super::super::osc_links::hint_config(),

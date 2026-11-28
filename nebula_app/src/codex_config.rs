@@ -16,6 +16,9 @@ use zeroize::Zeroizing;
 use crate::ai_providers::AiProvider;
 
 pub fn apply_provider(provider: &AiProvider) -> Result<PathBuf, String> {
+    if !provider.wire_api.is_empty() && provider.wire_api != "Responses" {
+        return Err("Codex requires a Responses endpoint".to_owned());
+    }
     if !provider.kind.uses_openai_protocol() {
         return Err("Codex 需要 Responses/OpenAI 兼容供应商".to_owned());
     }
@@ -26,7 +29,10 @@ pub fn apply_provider(provider: &AiProvider) -> Result<PathBuf, String> {
         String::from_utf8(secret).map_err(|_| "凭据管理器中的 API Key 编码无效".to_owned())?,
     );
     let home = codex_home().ok_or_else(|| "无法确定 Codex 配置目录".to_owned())?;
-    apply_to_dir(&home, provider, key.as_str()).map_err(|error| error.to_string())?;
+    let auth =
+        crate::ai_providers::load_auth_document(&provider.id).map_err(|error| error.to_string())?;
+    apply_to_dir_with_auth(&home, provider, key.as_str(), auth.as_deref().map(String::as_str))
+        .map_err(|error| error.to_string())?;
     Ok(home)
 }
 
@@ -74,7 +80,17 @@ fn restore(path: &Path, old: Option<&[u8]>) {
     }
 }
 
+#[cfg(test)]
 fn apply_to_dir(home: &Path, provider: &AiProvider, api_key: &str) -> io::Result<()> {
+    apply_to_dir_with_auth(home, provider, api_key, None)
+}
+
+fn apply_to_dir_with_auth(
+    home: &Path,
+    provider: &AiProvider,
+    api_key: &str,
+    auth_document: Option<&str>,
+) -> io::Result<()> {
     std::fs::create_dir_all(home)?;
     let auth_path = home.join("auth.json");
     let config_path = home.join("config.toml");
@@ -91,6 +107,14 @@ fn apply_to_dir(home: &Path, provider: &AiProvider, api_key: &str) -> io::Result
     let object = auth.as_object_mut().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "Codex auth.json 顶层必须是 JSON 对象")
     })?;
+    if let Some(text) = auth_document {
+        let document: JsonValue = serde_json::from_str(text).map_err(io::Error::other)?;
+        let document =
+            document.as_object().ok_or_else(|| io::Error::other("auth.json must be an object"))?;
+        for (key, value) in document {
+            object.insert(key.clone(), value.clone());
+        }
+    }
     object.insert("OPENAI_API_KEY".to_owned(), JsonValue::String(api_key.to_owned()));
     let auth_text = Zeroizing::new(
         serde_json::to_string_pretty(&auth)
@@ -109,9 +133,39 @@ fn apply_to_dir(home: &Path, provider: &AiProvider, api_key: &str) -> io::Result
             .parse::<DocumentMut>()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
     };
-    let provider_key = provider_key(provider);
+    if !provider.config_toml.trim().is_empty() {
+        let draft = provider.config_toml.parse::<DocumentMut>().map_err(io::Error::other)?;
+        merge_config_table(document.as_table_mut(), draft.as_table());
+    }
+    let provider_key = if provider.config_toml.is_empty() {
+        provider_key(provider)
+    } else {
+        document
+            .get("model_provider")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| provider_key(provider))
+    };
     document["model_provider"] = value(provider_key.clone());
     document["model"] = value(provider.model.trim());
+    if provider.reasoning_effort.is_empty() {
+        document.remove("model_reasoning_effort");
+    } else {
+        document["model_reasoning_effort"] = value(provider.reasoning_effort.as_str());
+    }
+    if let Some(model) = &provider.subagent_model {
+        if !crate::ai_providers::configured_models(provider).contains(model) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Subagent model is not configured for this provider",
+            ));
+        }
+        document["agents"]["default_subagent_model"] = value(model.as_str());
+    } else if let Some(agents) =
+        document.get_mut("agents").and_then(|item| item.as_table_like_mut())
+    {
+        agents.remove("default_subagent_model");
+    }
     document["model_providers"][provider_key.as_str()]["name"] = value(provider.name.trim());
     document["model_providers"][provider_key.as_str()]["base_url"] =
         value(provider.base_url.trim_end_matches('/'));
@@ -128,6 +182,18 @@ fn apply_to_dir(home: &Path, provider: &AiProvider, api_key: &str) -> io::Result
         return Err(error);
     }
     Ok(())
+}
+
+fn merge_config_table(target: &mut dyn toml_edit::TableLike, source: &dyn toml_edit::TableLike) {
+    for (key, item) in source.iter() {
+        if let Some(source_table) = item.as_table_like()
+            && let Some(target_table) = target.get_mut(key).and_then(|v| v.as_table_like_mut())
+        {
+            merge_config_table(target_table, source_table);
+        } else {
+            target.insert(key, item.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -167,5 +233,24 @@ mod tests {
         assert!(backup_path(&temp.path().join("config.toml")).exists());
         assert!(backup_path(&temp.path().join("auth.json")).exists());
         assert_eq!(std::fs::read(legacy_backup).unwrap(), b"previous export backup");
+    }
+
+    #[test]
+    fn subagent_export_uses_the_same_provider_and_raw_effort() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut provider = AiProvider::preset(ProviderKind::Custom, "custom-1");
+        provider.models = vec!["fast-model".into()];
+        provider.subagent_model = Some("fast-model".into());
+        provider.reasoning_effort = "ultracode".into();
+        apply_to_dir(temp.path(), &provider, "test-key").unwrap();
+        let config = std::fs::read_to_string(temp.path().join("config.toml"))
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert_eq!(config["model_reasoning_effort"].as_str(), Some("ultracode"));
+        assert_eq!(config["agents"]["default_subagent_model"].as_str(), Some("fast-model"));
+        assert!(config["agents"].get("model_provider").is_none());
+        provider.subagent_model = Some("different-provider-only".into());
+        assert!(apply_to_dir(temp.path(), &provider, "test-key").is_err());
     }
 }

@@ -379,6 +379,10 @@ impl TerminalView {
         if self.session.is_none() {
             return;
         }
+        if self.input_edit_pending() {
+            cx.stop_propagation();
+            return;
+        }
         if event.button == MouseButton::Left
             && let Some(grab) = self.completion_popup_scrollbar_grab(event.position)
         {
@@ -446,6 +450,7 @@ impl TerminalView {
             2 => SelectionType::Semantic,
             _ => SelectionType::Lines,
         };
+        self.begin_input_edit((point, side), event.modifiers, event.click_count);
         if let Some(session) = &self.session {
             let mut term = session.term.lock();
             // Shift+单击扩展既有选区到点击处（原生文本框行为，对齐旧壳）；
@@ -620,13 +625,18 @@ impl TerminalView {
         }
         self.selecting = false;
         let (point, _) = self.grid_point(event.position);
+        if !pending_link_open && self.copy_on_select {
+            self.copy_selection(false, window, cx);
+        }
+        if !pending_link_open && self.release_input_edit(self.grid_point(event.position), cx) {
+            cx.notify();
+            return;
+        }
         let open_link = pending_link_open
             && self.selection_is_empty()
             && self.link_hover.as_ref().is_some_and(|hover| hover.hint.bounds().contains(&point));
         if open_link {
             self.try_open_hovered_link(window, cx);
-        } else if self.copy_on_select {
-            self.copy_selection(false, window, cx);
         }
         cx.notify();
     }
@@ -647,6 +657,7 @@ impl TerminalView {
         }
         self.stop_selection_scroll();
         let dragging_scrollbar = self.scrollbar_drag.take().is_some();
+        self.abandon_input_gesture();
         self.pending_link_open = false;
         if !self.selecting {
             if dragging_scrollbar {

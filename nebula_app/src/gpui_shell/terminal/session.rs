@@ -73,6 +73,8 @@ pub struct TerminalSession {
     /// PTY 直系 shell PID；关闭确认沿用旧壳 `busy_child(shell_pid)` 判据。
     /// SSH 没有本地 shell 进程，固定为 0。
     pub shell_pid: u32,
+    /// Actual backend capability; in-box ConPTY has not passed the editor protocol probe.
+    pub(super) native_edit_supported: bool,
     pub(super) remote_reader: Arc<std::sync::Mutex<Option<crate::ssh_session::TranscriptReader>>>,
 }
 
@@ -102,6 +104,7 @@ pub(super) fn test_session_with_events() -> (
             notifier: Notifier(sender),
             native_prompt: proxy.events.native_prompt.clone(),
             shell_pid: 0,
+            native_edit_supported: false,
             remote_reader: proxy.remote_reader.clone(),
         },
         receiver,
@@ -188,6 +191,10 @@ pub fn spawn(
     tty::setup_env();
     let pty = tty::new(&options, window_size, 0)?;
     let shell_pid = pty.child_pid().unwrap_or(0);
+    #[cfg(windows)]
+    let native_edit_supported = pty.uses_bundled_conpty();
+    #[cfg(not(windows))]
+    let native_edit_supported = false;
 
     // NEBULA_PTY_RECORD=1 复用 ref_test 的 conout 录制（./nebula.recording），
     // 用于 resize 锚定问题的字节级取证。
@@ -202,7 +209,18 @@ pub fn spawn(
     let notifier = Notifier(event_loop.channel());
     let _io_thread = event_loop.spawn();
 
-    Ok((TerminalSession { term, notifier, native_prompt, shell_pid, remote_reader }, rx, stage_rx))
+    Ok((
+        TerminalSession {
+            term,
+            notifier,
+            native_prompt,
+            shell_pid,
+            native_edit_supported,
+            remote_reader,
+        },
+        rx,
+        stage_rx,
+    ))
 }
 
 /// 启动一个 SSH 直连会话（russh，与旧壳 `create_ssh_pane` 同一业务层）：
@@ -240,6 +258,7 @@ pub fn spawn_ssh(
             notifier: Notifier(sender),
             native_prompt,
             shell_pid: 0,
+            native_edit_supported: false,
             remote_reader,
         },
         rx,

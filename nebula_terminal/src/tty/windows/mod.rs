@@ -56,6 +56,11 @@ impl Pty {
     pub fn child_watcher(&self) -> &ChildExitWatcher {
         &self.child_watcher
     }
+
+    /// Report the loaded backend, rather than the setting that permits loading it.
+    pub fn uses_bundled_conpty(&self) -> bool {
+        self.backend.is_sideloaded()
+    }
 }
 
 impl Drop for Pty {
@@ -530,6 +535,7 @@ function global:prompt {
         $output = "$leadingNewline$e]133;A$([char]7)$e]2;NEBULA|$cwd|$branch$([char]7)$out`n`n$e[35m$NebPromptArrow $reset"
     }
 
+    $output += "$e]133;B$([char]7)"
     try { Set-PSReadLineOption -ExtraPromptLineCount (($output | Measure-Object -Line).Lines - 1) } catch {}
 
     # prompt 返回值先输出，状态恢复必须放到整个函数的最后；否则任意一次
@@ -723,6 +729,7 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
     # already imported and this global override sticks.
     if (-not $global:NebulaReadLineInstalled) {
         $existingReadLine = Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction SilentlyContinue
+        $global:PebrelNativeReadLine = -not $existingReadLine -or $existingReadLine.ModuleName -eq 'PSReadLine'
         $global:NebulaPreviousPSConsoleHostReadLine = if ($existingReadLine) {
             $existingReadLine.ScriptBlock
         } else {
@@ -746,6 +753,7 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
             }
         } catch {}
 
+        if (Get-Command Start-PebrelInputEdit -ErrorAction SilentlyContinue) { Start-PebrelInputEdit }
         $line = $null
         if ($global:NebulaPreviousPSConsoleHostReadLine -and -not $global:NebulaPreviousReadLineRunning) {
             $global:NebulaPreviousReadLineRunning = $true
@@ -765,6 +773,8 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
         if ($null -eq $line) {
             $line = [Microsoft.PowerShell.PSConsoleReadLine]::ReadLine($Host.Runspace, $ExecutionContext)
         }
+        $global:PebrelEditActive = $false
+        $global:PebrelEditSnapshot = $null
         # A blank Enter re-renders the prompt without running anything: no C,
         # so the spinner doesn't flash for a no-op.
         if (-not [string]::IsNullOrWhiteSpace($line)) {
@@ -788,7 +798,8 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
 }
 Clear-Host
 "#,
-    include_str!("../connection.ps1")
+    include_str!("../connection.ps1"),
+    include_str!("input_edit.ps1")
 );
 
 /// Write `contents` to `path` only when it differs from what's already there.
@@ -1142,6 +1153,7 @@ pub fn win32_string<S: AsRef<OsStr> + ?Sized>(value: &S) -> Vec<u16> {
 #[cfg(test)]
 mod test {
     mod bash_input;
+    mod input_edit;
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -1155,6 +1167,19 @@ mod test {
     #[test]
     fn powershell_cat_defaults_to_utf8() {
         assert!(NEBULA_PROMPT_PS1.contains("PSDefaultParameterValues['Get-Content:Encoding']"));
+    }
+
+    #[test]
+    fn powershell_mouse_edit_respects_user_rebound_keys() {
+        run_powershell_integration_case(
+            "",
+            r#"
+if (-not $global:PebrelEditInstalled) { throw 'editor bridge was not installed' }
+Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F13 -Function BackwardChar
+Start-PebrelInputEdit
+if ($global:PebrelEditActive) { throw 'custom user binding must disable mouse editing' }
+"#,
+        );
     }
 
     /// gpui keymap 在传统 VT 路径把 Ctrl+Backspace 编成 \x17（Ctrl+W）；

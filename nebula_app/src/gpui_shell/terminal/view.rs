@@ -10,6 +10,7 @@ mod confirmation;
 mod conversation;
 mod cwd_report;
 mod image_paste;
+mod input_edit;
 mod layout;
 #[cfg(all(test, windows, feature = "gpui-test-support"))]
 mod native_cmd_tests;
@@ -401,6 +402,7 @@ pub struct TerminalView {
     resize_epoch: u64,
     scroll_px: f32,
     selecting: bool,
+    input_edit: input_edit::InputEdit,
     /// 拖选越界后的自动回滚 tick 世代：停止或重开一轮就 +1，让在途的旧
     /// 定时器链自行失效（同 `cursor_blink_epoch` 的模式）。
     selection_scroll_epoch: u64,
@@ -639,7 +641,10 @@ impl TerminalView {
                     Err(error) => log::warn!("terminal image dropped: {error}"),
                 }
             },
-            TermEvent::CommandStart => self.on_command_start(cx),
+            TermEvent::CommandStart => {
+                self.cancel_input_edit(cx);
+                self.on_command_start(cx);
+            },
             // 退出码接到「上一条命令失败」的未读徽章上（⚠ 三角）；`Some(0)` 与
             // `None`（没带退出码的 133;D）都算过关。记在下面那道 barrier 之后：
             // 属于上一轮/初始化的那个边沿不能改写徽章。
@@ -679,6 +684,9 @@ impl TerminalView {
             },
             TermEvent::Bell => self.on_bell(cx),
             TermEvent::UserVar { name, value } => {
+                if self.input_edit_reply(&name, &value, cx) {
+                    return;
+                }
                 if name == "pebrel_cmd_prompt"
                     && value == "1"
                     && self.suggest.suggest_env.is_this_machine()
@@ -710,6 +718,7 @@ impl TerminalView {
 
     /// `Exited` 只对宿主发一次；重复的退出信号（ChildExit 之后必然跟 Exit）只更新文案。
     fn mark_exited(&mut self, message: String, cx: &mut Context<Self>) {
+        self.cancel_input_edit(cx);
         self.cancel_middle_gesture(cx);
         self.reading.cancel_query();
         self.reading.cancel_copy();
@@ -743,6 +752,7 @@ impl TerminalView {
 
     /// 输入后回到底部并请求重绘。
     fn write_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(bytes) = self.queue_input_edit(bytes) else { return };
         self.prompt_input_epoch = self.prompt_input_epoch.wrapping_add(1);
         self.path_drop.invalidate();
         self.image_paste.observe_input(&bytes);
@@ -1091,6 +1101,16 @@ impl TerminalView {
         let mods = &ks.modifiers;
         // 搜索输入框有自己的文本与 IME 路径，祖先终端不得再次编码。
         if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.input_edit_pending() {
+            if ks.key == "c" && mods.control && !mods.shift && !mods.alt {
+                self.abort_input_edit();
+            }
+            if let Some(bytes) = keymap::encode(ks, &self.term_mode()) {
+                self.write_user_key(ks.clone(), bytes, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         if self.reading.auto_scroll.active() {
@@ -1545,6 +1565,26 @@ impl Render for TerminalView {
         }
         if self.session.is_some() {
             root = root.child(self.reading_chrome(cx));
+        }
+        if self.input_edit.retry || self.input_edit_waiting() {
+            let message = if self.input_edit_waiting() {
+                crate::i18n::Message::TerminalInputEditWaiting
+            } else {
+                crate::i18n::Message::TerminalInputEditRetry
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .right_2()
+                    .px_2()
+                    .py_1()
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().foreground)
+                    .text_sm()
+                    .child(ui_language().text(message)),
+            );
         }
         root.into_any_element()
     }

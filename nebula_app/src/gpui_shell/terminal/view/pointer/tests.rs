@@ -326,3 +326,72 @@ fn explicit_link_gesture_respects_disabled_hints_and_required_modifiers(cx: &mut
     window.simulate_mouse_up(position, MouseButton::Left, modifiers);
     assert_eq!(clipboard(&mut window).as_deref(), Some("https://example.com"));
 }
+
+#[cfg(windows)]
+#[gpui::test]
+fn input_edit_real_drag_preserves_copy_and_orders_large_paste_after_editor_ack(
+    cx: &mut TestAppContext,
+) {
+    let (view, mut window, receiver) = link_fixture(cx, b"");
+    view.update(&mut window, |view, cx| {
+        view.copy_on_select = true;
+        view.ghost_enabled = false;
+        view.session.as_mut().unwrap().native_edit_supported = true;
+        view.grid_synced = true;
+        view.pending_resize = None;
+        view.process_event(
+            TermEvent::UserVar { name: "pebrel_input_edit".into(), value: "ready;1".into() },
+            cx,
+        );
+        let session = view.session.as_ref().unwrap();
+        let mut term = session.term.lock();
+        let mut stream: nebula_terminal::vte::ansi::Processor = Default::default();
+        stream.advance(&mut *term, b"\x1b[?9001h> ");
+        term.nebula_add_prompt_mark();
+        term.nebula_mark_prompt_input();
+        stream.advance(&mut *term, b"echo abcd");
+    });
+    draw(&mut window);
+    let start = cell(&view, &window, 7);
+    let end = cell(&view, &window, 9);
+    window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for _ in 0..32 {
+        window.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    }
+    assert!(
+        !receiver.try_iter().any(|event| matches!(event, Msg::Input(_))),
+        "drag must not query or edit the shell"
+    );
+    window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    assert!(view.read_with(&window, |view, _| view.input_edit_pending()));
+    assert_ne!(clipboard(&mut window).as_deref(), Some("before"));
+    assert_eq!(receiver.try_iter().filter(|event| matches!(event, Msg::Input(_))).count(), 1);
+    let pasted = vec![b'x'; 16 * 1024];
+    view.update(&mut window, |view, cx| view.write_input(pasted.clone(), cx));
+    assert!(!receiver.try_iter().any(|event| matches!(event, Msg::Input(_))));
+    view.update(&mut window, |view, cx| {
+        view.process_event(
+            TermEvent::UserVar {
+                name: "pebrel_input_edit".into(),
+                value: "snapshot;1;9;>> \necho abcd".into(),
+            },
+            cx,
+        );
+    });
+    assert_eq!(receiver.try_iter().filter(|event| matches!(event, Msg::Input(_))).count(), 1);
+    view.update(&mut window, |view, cx| {
+        view.process_event(
+            TermEvent::UserVar { name: "pebrel_input_edit".into(), value: "applied;1".into() },
+            cx,
+        );
+    });
+    let sent: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|event| match event {
+            Msg::Input(bytes) => Some(bytes.into_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [pasted]);
+    assert!(!view.read_with(&window, |view, _| view.input_edit_pending()));
+}

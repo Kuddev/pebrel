@@ -149,6 +149,12 @@ pub struct Conpty {
     api: ConptyApi,
 }
 
+impl Conpty {
+    pub(super) fn is_sideloaded(&self) -> bool {
+        self.api.sideloaded
+    }
+}
+
 impl Drop for Conpty {
     fn drop(&mut self) {
         // XXX: This will block until the conout pipe is drained. Will cause a deadlock if the
