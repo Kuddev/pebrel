@@ -1,8 +1,8 @@
 [package]
 name = "pebrel-settings"
-version = "2.5.0"
+version = "2.6.2"
 license = "GPL-3.0-or-later"
-description = "Shared reader for Nebula runtime user settings (nebula_settings.txt) and theme terminal-color tables"
+description = "Shared reader for Nebula runtime user settings (pebrel_settings.txt) and theme terminal-color tables"
 publish = false
 edition.workspace = true
 rust-version.workspace = true
