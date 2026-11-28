@@ -150,6 +150,57 @@ mod startup_tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn splits_resolve_the_imported_default_from_a_host_shell(cx: &mut gpui::TestAppContext) {
+        let filter = "gpui_shell::workspace::windowing::startup::startup_tests::splits_resolve_the_imported_default_from_a_host_shell";
+        if std::env::var_os("PEBREL_SPLIT_PROFILE_TEST").is_none() {
+            let config = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", filter, "--nocapture"])
+                .env("PEBREL_SPLIT_PROFILE_TEST", "1")
+                .env("PEBREL_CONFIG_DIR", config.path())
+                .env("NEBULA_CONFIG_DIR", config.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let profile = imported_profile(directory.path(), "imported.exe");
+        let mut store = crate::terminal_profiles::TerminalProfiles::default();
+        store.upsert(profile.clone()).unwrap();
+        store.save().unwrap();
+        transfer_tests::initialize_test(cx);
+        cx.update(|cx| {
+            let (window_id, workspace) = transfer_tests::open_test_window(cx, 1);
+            let mut settings =
+                crate::gpui_shell::config::Settings::load(nebula_settings::ThemeName::Nord);
+            settings.shell_id = Some(format!("profile:pwsh|{}", profile.id));
+            cx.set_global(settings);
+            for direction in ["left_right", "top_bottom"] {
+                let command = RuntimeCommand::test_request(
+                    "pane.split",
+                    serde_json::json!({"window_id": window_id, "direction": direction}),
+                )
+                .unwrap();
+                let (dispatch, reply) = RuntimeDispatch::test(command);
+                dispatch_runtime(dispatch, cx);
+                reply.try_recv().unwrap().unwrap();
+                let workspace = workspace.read(cx);
+                let view = workspace.tabs[workspace.active].focused_view().unwrap().read(cx);
+                let crate::session::LaunchSession::Profile { command, args, profile_id, .. } =
+                    &view.session_launch
+                else {
+                    panic!("the split lost the imported default shell");
+                };
+                assert_eq!(command, profile.command.to_str().unwrap());
+                assert_eq!(args, &profile.args);
+                assert_eq!(profile_id.as_deref(), Some(profile.id.as_str()));
+            }
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn isolated_startup_directory_reaches_first_terminal(cx: &mut gpui::TestAppContext) {
         let filter = "gpui_shell::workspace::windowing::startup::startup_tests::isolated_startup_directory_reaches_first_terminal";
         if std::env::var_os("PEBREL_STARTUP_DIRECTORY_TEST").is_none() {
