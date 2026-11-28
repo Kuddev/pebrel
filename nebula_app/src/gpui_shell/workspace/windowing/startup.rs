@@ -169,6 +169,9 @@ mod startup_tests {
         let mut store = crate::terminal_profiles::TerminalProfiles::default();
         store.upsert(profile.clone()).unwrap();
         store.save().unwrap();
+        // The Windows launch snapshot also contains the PowerShell prompt integration.
+        let expected_args = store.as_config_profiles()[0].shell().args().to_vec();
+        assert!(expected_args.starts_with(&profile.args));
         transfer_tests::initialize_test(cx);
         cx.update(|cx| {
             let (window_id, workspace) = transfer_tests::open_test_window(cx, 1);
@@ -202,7 +205,7 @@ mod startup_tests {
                 };
                 assert_eq!(name, &profile.shell_id);
                 assert_eq!(program, profile.command.to_str().unwrap());
-                assert_eq!(args, &profile.args);
+                assert_eq!(args, &expected_args);
                 assert_eq!(std::path::Path::new(&view.cwd), directory.path());
             }
         });
