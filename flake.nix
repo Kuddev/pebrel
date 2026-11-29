@@ -20,6 +20,8 @@
           alsa-lib
           dbus
           fontconfig
+          gst_all_1.gstreamer
+          gst_all_1.gst-plugins-base
           freetype
           libGL
           libgit2
@@ -43,6 +45,7 @@
         p:
         let
           libs = runtimeLibs p;
+          mediaPlugins = with p.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-libav ];
         in
         p.rustPackages_1_98.rustPlatform.buildRustPackage {
           pname = "pebrel";
@@ -66,6 +69,7 @@
 
           nativeBuildInputs = with p; [
             cmake
+            makeWrapper
             pkg-config
           ];
           buildInputs = libs;
@@ -107,6 +111,8 @@
 
           postFixup = ''
             patchelf $out/bin/pebrel --add-rpath ${p.lib.makeLibraryPath libs}
+            wrapProgram $out/bin/pebrel \
+              --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${p.lib.makeSearchPath "lib/gstreamer-1.0" mediaPlugins}
           '';
 
           meta = {

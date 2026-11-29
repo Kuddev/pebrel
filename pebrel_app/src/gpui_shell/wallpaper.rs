@@ -852,6 +852,10 @@ pub(super) fn show_media_error(kind: pebrel_settings::BackgroundMediaKind, cx: &
     } else {
         Message::WallpaperVideoUnavailable
     };
+    show_wallpaper_warning(message, cx);
+}
+
+fn show_wallpaper_warning(message: crate::i18n::Message, cx: &mut App) {
     cx.defer(move |cx| {
         let text = crate::gpui_shell::config::ui_language(cx).text(message);
         if let Some(handle) = cx.windows().first() {

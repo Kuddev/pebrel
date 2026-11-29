@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Linux에서 H.264 동영상을 재생하려면 GStreamer의 base, good 및 libav 플러그인을 설치하세요."
+  },
   "prompt_suggestions": {
     "title": "메시지 예측",
     "description": "Claude Code, Pi, OpenCode의 기본 입력란이 비어 있을 때 다음 메시지를 예측합니다. 새 세션에 적용되며 앱 언어를 따릅니다.",

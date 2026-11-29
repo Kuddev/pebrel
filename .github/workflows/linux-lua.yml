@@ -112,7 +112,8 @@ jobs:
           printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config zsh libasound2-dev libdbus-1-dev libudev-dev \
+            build-essential cmake pkg-config zsh gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libasound2-dev libdbus-1-dev libudev-dev \
             xvfb xauth x11-utils weston libvulkan1 mesa-vulkan-drivers \
             libfontconfig1-dev libfreetype6-dev \
             libegl1-mesa-dev libgl1-mesa-dev \
