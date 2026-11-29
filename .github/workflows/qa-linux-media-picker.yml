@@ -27,7 +27,7 @@ jobs:
       - name: Obtain the actual packaged build
         env:
           GH_TOKEN: ${{ github.token }}
-          PACKAGE_RUN: "46248093953"
+          PACKAGE_RUN: "46251664388"
         run: |
           for attempt in $(seq 1 100); do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/artifacts" --jq '.artifacts[].name' | grep -q '^candidate-packages$'; then break; fi
