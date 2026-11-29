@@ -35,11 +35,26 @@ jobs:
           run-id: 46279303941
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
+      - uses: actions/checkout@v4
+        with:
+          repository: Kuddev/zed
+          ref: 4f2c269fd288d29b58b641da56a0dd5608fb22df
+          path: gpui-fixture-source
+          sparse-checkout: crates/gpui_windows/src
+          persist-credentials: false
+      - name: Restore the debug binary's pinned shader source paths
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:USERPROFILE '.cargo/git/checkouts/zed-beca3faa8907f9ec/4f2c269/crates/gpui_windows/src'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          Copy-Item gpui-fixture-source/crates/gpui_windows/src/*.hlsl $destination
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
           python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='2625f69afdd67826a609ed5f8db1191f49970537'"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
+          Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
+          Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
           python -m pip install pillow pywinauto
           python .github/qa/windows_tray_observe.py fixture/target/ci/pebrel.exe observations
           exit $LASTEXITCODE
