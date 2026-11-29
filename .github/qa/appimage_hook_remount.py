@@ -128,6 +128,25 @@ def run(image, codex_bin, expectation, report, migrate_from=None):
         portable.mkdir()
         checked([str(image), "--appimage-extract"], cwd=portable, env=env)
         native = portable / "squashfs-root"
+        path_checks = {}
+        if stable:
+            mounted = dict(env, APPIMAGE=str(image), APPDIR=str(native))
+            non_unicode = root / os.fsdecode(b"xdg-\xff")
+            fallback = dict(mounted, XDG_DATA_HOME=str(non_unicode))
+            checked([str(native / "AppRun"), "setup-ai"], cwd=root, env=fallback)
+            notify = tomllib.loads(config.read_text())["notify"]
+            assert Path(notify[0]) == root / observations[-1]["helper"]
+            assert invoke(notify, command)
+            path_checks["unrepresentable_xdg_used_existing_home_command"] = True
+            saved = {p: p.read_bytes() for p in
+                     (config, codex / "hooks.json", codex / "hooks.pebrel-managed.json")}
+            result = subprocess.run([str(native / "AppRun"), "setup-ai"],
+                                    cwd=root, env=dict(fallback, HOME=str(non_unicode)),
+                                    text=True, capture_output=True, timeout=60)
+            assert result.returncode != 0 and "UTF-8" in result.stderr, (result.returncode, result.stderr)
+            assert all(p.read_bytes() == contents for p, contents in saved.items())
+            assert invoke(notify, command)
+            path_checks["unrepresentable_roots_preserved_callbacks"] = True
         parent = root / "foreign-appimage"
         parent.mkdir()
         other = dict(env, APPIMAGE=str(image), APPDIR=str(parent))
@@ -142,7 +161,8 @@ def run(image, codex_bin, expectation, report, migrate_from=None):
         assert custom_hook in json.loads((codex / "hooks.json").read_text())["hooks"]["Stop"]
         result = {"platform": platform.machine(), "codex": version, "expectation": expectation,
                   "artificial_mounts": 2, "observations": observations, "migrated": migrated,
-                  "normal_package_sibling": True, "restored_previous_notifier": True}
+                  "normal_package_sibling": True, "restored_previous_notifier": True,
+                  "provider_path_checks": path_checks}
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(report.read_text())
 
