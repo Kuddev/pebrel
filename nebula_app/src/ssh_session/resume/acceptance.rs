@@ -65,7 +65,7 @@ fn isolated_openssh_reconnect_preserves_pooled_pane_targets() {
             assert!(transport.authenticate_publickey(user, russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None)).await.unwrap().success());
             let session = Arc::new(transport);
             let size = nebula_terminal::event::WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
-            assert_eq!(supported(&session, size).await.unwrap(), ShellCapability::Posix);
+            assert!(matches!(supported(&session, size).await.unwrap(), ShellCapability::Posix));
             let (mut first, identity_a) = open(&session, Some("exec /bin/sh"), None).await;
             let (mut second, identity_b) = open(&session, Some("exec /bin/sh"), None).await;
             assert_ne!(identity_a.lock().unwrap().as_ref().unwrap().tty, identity_b.lock().unwrap().as_ref().unwrap().tty);
