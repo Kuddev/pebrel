@@ -212,6 +212,7 @@ objc2-foundation = { version = "0.3.1", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "std",
+    "NSAccessibility",
     "NSColorSpace",
     "NSButton",
     "NSControl",
@@ -219,6 +220,7 @@ objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "NSToolbar",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 # 视频背景：系统 AVPlayer 解码到 GPUI 视图下方的原生图层，仅随 video-background 启用。
 objc2-av-foundation = { version = "0.3.2", optional = true, default-features = false, features = [

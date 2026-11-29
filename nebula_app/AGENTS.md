@@ -35,5 +35,6 @@
 - 管理员更新的受保护目录与会话恢复分别见 [`update_installation`](../architecture/notes/nebula_app/platform/update_installation/) 和 [`update_download`](../architecture/notes/nebula_app/update_download/)，普通会话与管理员更新状态保持独立。
 - Windows Acrylic 的运行库回退与窗口生命周期见 [`platform`](../architecture/notes/nebula_app/platform/2026-09-22-acrylic-controller.md)。
 - Windows Acrylic 的动画期间透明回退与计时边界见 [`窗口状态切换`](../architecture/notes/nebula_app/platform/2026-09-22-acrylic-window-transitions.md)。
+- macOS 系统减少动态效果与 GPUI 的同步归平台适配器。见[动态效果偏好](../architecture/notes/nebula_app/platform/2026-11-29-macos-reduced-motion.md)。
 - 登录项的启动意图与首窗静默边界见 [`登录启动`](../architecture/notes/nebula_app/platform/startup/2026-10-10-login-launch-intent.md)。
 - OSC 8 本地 `file:` 链接遭 UTF-8 C1（`0x9C`）截断或替换损坏时的纯内存预览修复与后台唯一匹配兜底边界见 [`file_uri`](../architecture/notes/nebula_app/file_uri/2026-11-11-c1-corrupted-osc8-file-links.md)。
