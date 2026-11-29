@@ -1,0 +1,30 @@
+name: AppImage hook remount regression
+on:
+  push:
+    branches: [qa/v2.6.4-appimage-hooks]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install runtime dependencies and the reported Codex version
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libxcb-xinput0
+          npm install --prefix "$RUNNER_TEMP/codex-fixture" --ignore-scripts --no-audit --no-fund @openai/codex@0.162.1
+      - name: Exercise the published package
+        run: |
+          image="$RUNNER_TEMP/Pebrel-2.6.3.AppImage"
+          curl --fail --location --retry 3 --output "$image" https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-linux-x64-preview.AppImage
+          echo "0da1774829fb7b2c0ec76cfece37f6435e751339318718ff9eac3612483f732a  $image" | sha256sum --check --strict
+          chmod +x "$image"
+          python3 .github/qa/appimage_hook_remount.py "$image" "$RUNNER_TEMP/codex-fixture/node_modules/.bin" stale "$RUNNER_TEMP/hooks.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-hooks-baseline
+          path: ${{ runner.temp }}/hooks.json
