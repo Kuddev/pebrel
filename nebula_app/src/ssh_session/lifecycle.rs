@@ -189,46 +189,27 @@ pub(super) async fn run<H: SshEventHost>(
         )
         .await??;
         event_proxy.ssh_host_icon(icon);
-        let mut acquired =
-            super::authenticated_session_at(&resolved, &profile, Some(&event_proxy), 0).await?;
-        let (mut channel, hook_token) = match open_shell(
-            &acquired,
+        let route = super::resolve_connection_route(&resolved, &profile, 0, None).await?;
+        let (acquired, mut channel, hook_token) = connect_shell(
+            &route,
             initial_size,
             initial_remote_cwd.as_deref(),
             resume_target.as_ref(),
             &event_proxy,
         )
-        .await
-        {
-            Ok(opened) => opened,
-            Err(first_error) if acquired.reused => {
-                super::evict_pooled_session(&acquired.key, &acquired.session).await;
-                log::info!("SSH pooled channel failed; reconnecting: {first_error}");
-                acquired =
-                    super::authenticated_session_at(&resolved, &profile, Some(&event_proxy), 0)
-                        .await?;
-                open_shell(
-                    &acquired,
-                    initial_size,
-                    initial_remote_cwd.as_deref(),
-                    resume_target.as_ref(),
-                    &event_proxy,
-                )
-                .await?
-            },
-            Err(error) => return Err(error),
-        };
+        .await?;
         let (_pane_connection_scope, connection) =
             super::pane_connection::PaneConnectionScope::new(&acquired.session);
         event_proxy.ssh_pane_connection(Some(connection));
         super::report_stage(Some(&event_proxy), SshStage::Ready);
         let identity = channel.identity.clone();
         let tmux_helper = channel.tmux_helper.clone();
+        let detect_os = channel.identity_input.is_some() && profile.chosen_icon().is_none();
         let result = tokio::select! {
             biased;
             result = pump(&mut channel, hook_token.clone(), initial_size, &terminal, &event_proxy, &mut input) => result,
             never = resume::monitor(&acquired.session, identity, resume_target.as_ref(), tmux_helper.as_deref(), &hook_token, &event_proxy) => match never {},
-            never = super::remote_os::learn_while_connected(&profiles_path, &destination, &acquired.session, profile.chosen_icon().is_none(), &event_proxy) => match never {},
+            never = super::remote_os::learn_while_connected(&profiles_path, &destination, &acquired.session, detect_os, &event_proxy) => match never {},
         };
         if result.is_err() || acquired.session.is_closed() {
             super::evict_pooled_session(&acquired.key, &acquired.session).await;
@@ -364,6 +345,48 @@ impl Drop for ShellChannel {
     }
 }
 
+async fn connect_shell<H: SshEventHost>(
+    route: &super::ResolvedRoute,
+    size: WindowSize,
+    remote_cwd: Option<&str>,
+    target: Option<&ResumeTarget>,
+    progress: &H,
+) -> Result<(super::AcquiredSession, ShellChannel, String), SessionError> {
+    let acquire = || super::authenticated_route(route, Some(progress), false, true);
+    let first = acquire().await?;
+    match open_shell(&first, size, remote_cwd, target, progress).await {
+        Ok((channel, token)) => Ok((first, channel, token)),
+        Err(error) => {
+            let probe_disconnected = error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionReset);
+            if !first.reused && !probe_disconnected {
+                return Err(error);
+            }
+            super::evict_pooled_session(&first.key, &first.session).await;
+            log::info!("SSH session ended during startup; reconnecting: {error}");
+            let fresh = if probe_disconnected {
+                // Keep the interactive-only gateway out of the pool while it
+                // is being opened as well as after the shell becomes ready.
+                super::fresh_route(route, Some(progress), false, true, first.key).await?
+            } else {
+                acquire().await?
+            };
+            let (channel, token) = open_shell_with_budget(
+                &fresh,
+                size,
+                remote_cwd,
+                target,
+                progress,
+                NETWORK_TIMEOUT,
+                !probe_disconnected,
+            )
+            .await?;
+            Ok((fresh, channel, token))
+        },
+    }
+}
+
 async fn open_shell<H: SshEventHost>(
     acquired: &super::AcquiredSession,
     size: WindowSize,
@@ -371,7 +394,8 @@ async fn open_shell<H: SshEventHost>(
     target: Option<&ResumeTarget>,
     progress: &H,
 ) -> Result<(ShellChannel, String), SessionError> {
-    open_shell_with_budget(acquired, size, remote_cwd, target, progress, NETWORK_TIMEOUT).await
+    open_shell_with_budget(acquired, size, remote_cwd, target, progress, NETWORK_TIMEOUT, true)
+        .await
 }
 
 async fn open_shell_with_budget<H: SshEventHost>(
@@ -381,6 +405,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
     target: Option<&ResumeTarget>,
     progress: &H,
     budget: Duration,
+    probe: bool,
 ) -> Result<(ShellChannel, String), SessionError> {
     super::report_stage(Some(progress), SshStage::OpenShell);
     let mut opening =
@@ -388,7 +413,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
     let result = network_with_budget(
         "shell channel",
         budget,
-        open_shell_channel(&acquired.session, size, remote_cwd, target),
+        open_shell_channel(&acquired.session, size, remote_cwd, target, probe),
     )
     .await;
     if result.is_ok() {
@@ -402,12 +427,14 @@ async fn open_shell_channel(
     size: WindowSize,
     remote_cwd: Option<&str>,
     target: Option<&ResumeTarget>,
+    probe: bool,
 ) -> Result<(ShellChannel, String), SessionError> {
     let hook_token = super::remote_hook_token()?;
-    let posix = resume::supported(session, size).await;
+    // Gateways which grant only one session must give it to the user's shell.
+    let mut channel = open_pty(session, size).await?;
+    let posix = probe && resume::supported(session, size).await?;
     let integration =
         if posix { super::integration::prepare(session, &hook_token).await } else { None };
-    let mut channel = open_pty(session, size).await?;
     if posix {
         let command = resume::startup(
             &hook_token,
@@ -429,8 +456,10 @@ async fn open_shell_channel(
             },
         }
     }
-    channel.set_env(false, "NEBULA_REMOTE_HOOK_TOKEN", hook_token.clone()).await?;
-    let _ = channel.set_env(false, "NEBULA_PANE_REMOTE", "1").await;
+    if probe {
+        channel.set_env(false, "NEBULA_REMOTE_HOOK_TOKEN", hook_token.clone()).await?;
+        let _ = channel.set_env(false, "NEBULA_PANE_REMOTE", "1").await;
+    }
     channel.request_shell(true).await?;
     wait_request_success(&mut channel, "shell").await?;
     if let Some(command) = super::initial_remote_cd_command(remote_cwd) {

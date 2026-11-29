@@ -81,6 +81,8 @@ enum Mode {
     RejectIntegration,
     BrokenPosixQuoting,
     NoAssetExecTty,
+    SingleSessionGateway,
+    DisconnectOnExec,
     RejectSftp,
     HangSftp,
     AcceptSftp,
@@ -121,6 +123,14 @@ impl server::Handler for Loopback {
                 return session.close(channel);
             }
             return session.channel_failure(channel);
+        }
+        if self.mode == Mode::DisconnectOnExec {
+            let _ = self.data.send(b"forbidden-exec".to_vec());
+            return session.disconnect(
+                russh::Disconnect::ByApplication,
+                "interactive shell only",
+                "",
+            );
         }
         if command == resume::probe_command().as_bytes() {
             if self.mode == Mode::NoAssetExecTty {
@@ -258,9 +268,13 @@ impl server::Handler for Loopback {
             std::future::pending::<()>().await;
         }
         if self.reject_channel {
-            self.reject_channel = self.mode == Mode::BusyFirstSftpTransport;
+            self.reject_channel =
+                matches!(self.mode, Mode::BusyFirstSftpTransport | Mode::SingleSessionGateway);
             reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
+        }
+        if self.mode == Mode::SingleSessionGateway {
+            self.reject_channel = true;
         }
         reply.accept().await;
         if self.mode == Mode::BackpressuredEcho {
@@ -357,7 +371,13 @@ impl server::Handler for Loopback {
             return Ok(());
         }
         let _ = self.data.send(data.to_vec());
-        if matches!(self.mode, Mode::EchoOutput | Mode::BackpressuredEcho) {
+        if matches!(
+            self.mode,
+            Mode::EchoOutput
+                | Mode::BackpressuredEcho
+                | Mode::SingleSessionGateway
+                | Mode::DisconnectOnExec
+        ) {
             match data {
                 b"\x04" => {
                     session.eof(channel)?;
@@ -1120,6 +1140,7 @@ fn hung_channel_does_not_lock_reuse_and_fresh_connection_can_retry() {
             None,
             &events,
             Duration::from_millis(100),
+            true,
         );
         let reuse = async {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1390,3 +1411,31 @@ fn ssh_echo_keeps_draining_while_a_large_input_waits_for_window_space() {
 
 mod keepalive;
 mod sftp;
+
+#[test]
+fn shell_only_gateways_receive_terminal_input_on_their_first_channel() {
+    check(async {
+        for mode in [Mode::SingleSessionGateway, Mode::DisconnectOnExec] {
+            let mut fixture = Fixture::new(mode).await;
+            let (acquired, mut shell, _) =
+                connect_shell(&fixture.route, size(), None, None, &Events::default())
+                    .await
+                    .unwrap();
+            assert!(shell.identity_input.is_none());
+            if mode == Mode::DisconnectOnExec {
+                assert_eq!(fixture.data.recv().await.unwrap(), b"forbidden-exec");
+                assert!(!super::super::connection_pool().lock().await.contains_key(&acquired.key));
+            }
+            shell.data_bytes(b"pwd\r".to_vec()).await.unwrap();
+            assert_eq!(fixture.data.recv().await.unwrap(), b"pwd\r");
+            loop {
+                let message = shell.next_message().await.expect("gateway closed the shell");
+                if matches!(message, ChannelMsg::Data { data } if &data[..] == b"pwd\r") {
+                    break;
+                }
+            }
+            shell.finish().await.unwrap();
+            fixture.forget(&acquired.session).await;
+        }
+    });
+}

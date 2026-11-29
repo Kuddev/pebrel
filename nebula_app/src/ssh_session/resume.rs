@@ -149,12 +149,23 @@ pub(super) fn probe_command() -> String {
 pub(super) async fn supported(
     session: &SharedSession,
     size: nebula_terminal::event::WindowSize,
-) -> bool {
+) -> std::io::Result<bool> {
     let probe = async {
         let channel = super::lifecycle::open_pty(session, size).await?;
         exec::capture_private_on_channel(channel, &probe_command(), &[], 8192).await
     };
-    matches!(tokio::time::timeout(BUDGET, probe).await, Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes())
+    let reply = tokio::time::timeout(BUDGET, probe).await;
+    if session.is_closed()
+        || matches!(&reply, Ok(Err(error)) if matches!(
+            error.downcast_ref::<russh::Error>(), Some(russh::Error::Disconnect | russh::Error::SendError)
+        ))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "SSH connection ended during the shell capability probe",
+        ));
+    }
+    Ok(matches!(reply, Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes()))
 }
 
 pub(super) fn startup(

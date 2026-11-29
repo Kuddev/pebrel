@@ -739,17 +739,8 @@ async fn authenticated_session<H: SshEventHost>(
     profile: &crate::ssh_profiles::SshProfileAuth,
     progress: Option<&H>,
 ) -> Result<SharedSession, SessionError> {
-    Ok(authenticated_session_at(destination, profile, progress, 0).await?.session)
-}
-
-async fn authenticated_session_at<H: SshEventHost>(
-    destination: &SshDestination,
-    profile: &crate::ssh_profiles::SshProfileAuth,
-    progress: Option<&H>,
-    depth: u8,
-) -> Result<AcquiredSession, SessionError> {
-    let route = resolve_connection_route(destination, profile, depth, None).await?;
-    authenticated_route(&route, progress, false, true).await
+    let route = resolve_connection_route(destination, profile, 0, None).await?;
+    Ok(authenticated_route(&route, progress, false, true).await?.session)
 }
 
 async fn resolve_connection_route(
@@ -812,6 +803,35 @@ async fn authenticated_route<H: SshEventHost>(
         evict_pooled_session(&key, &existing).await;
     }
 
+    let fresh = fresh_route(route, progress, unattended, allow_host_key_prompt, key).await?;
+    if unattended {
+        return Ok(fresh);
+    }
+    let mut pool = connection_pool().lock().await;
+    if let Some(existing) = pool.get(&fresh.key).map(|entry| entry.session.clone()) {
+        if !existing.is_closed() {
+            return Ok(AcquiredSession {
+                key: fresh.key,
+                session: existing,
+                reused: true,
+                jump_sessions: Vec::new(),
+            });
+        }
+    }
+    pool.insert(
+        fresh.key.clone(),
+        PooledSession::new(fresh.session.clone(), route.destination.original.clone()),
+    );
+    Ok(fresh)
+}
+
+async fn fresh_route<H: SshEventHost>(
+    route: &ResolvedRoute,
+    progress: Option<&H>,
+    unattended: bool,
+    allow_host_key_prompt: bool,
+    key: String,
+) -> Result<AcquiredSession, SessionError> {
     // Same budget as the managed OpenSSH launch. 15 s × 3 ended idle panes
     // after one minute of server silence that OpenSSH survives (#816).
     let config = Arc::new(client::Config {
@@ -838,31 +858,12 @@ async fn authenticated_route<H: SshEventHost>(
         authenticate(&mut transport.session, &route.destination, &route.profile).await?;
     }
 
-    let session = Arc::new(transport.session);
-    if unattended {
-        return Ok(AcquiredSession {
-            key,
-            session,
-            reused: false,
-            jump_sessions: transport.jump_sessions,
-        });
-    }
-    let mut pool = connection_pool().lock().await;
-    if let Some(existing) = pool.get(&key).map(|entry| entry.session.clone()) {
-        if !existing.is_closed() {
-            return Ok(AcquiredSession {
-                key,
-                session: existing,
-                reused: true,
-                jump_sessions: Vec::new(),
-            });
-        }
-    }
-    pool.insert(
-        key.clone(),
-        PooledSession::new(session.clone(), route.destination.original.clone()),
-    );
-    Ok(AcquiredSession { key, session, reused: false, jump_sessions: transport.jump_sessions })
+    Ok(AcquiredSession {
+        key,
+        session: Arc::new(transport.session),
+        reused: false,
+        jump_sessions: transport.jump_sessions,
+    })
 }
 
 #[cfg(test)]
