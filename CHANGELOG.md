@@ -4,6 +4,48 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.3 - 2026-11-29
+
+- `Pebrel-v2.6.3-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-linux-x64-preview.deb`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-windows-x64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-windows-x64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-windows-arm64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-android-universal-preview.apk`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.3-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Fixed
+
+- Fixed shell initialization under PowerShell strict mode so the profile prompt renders and the native editor accepts the next command. Addresses [#1118](https://github.com/Kuddev/nebula/issues/1118).
+- Fixed a terminal cursor jumping to a different logical line after repeated changes to the pane width. Addresses the width-reflow symptom in [#1091](https://github.com/Kuddev/nebula/issues/1091).
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 修复
+
+- 修复 PowerShell 启用严格模式时初始化失败的问题。启动后会显示配置文件的提示符，原生编辑器可以接收下一条命令。对应 [#1118](https://github.com/Kuddev/nebula/issues/1118)。
+- 修复反复调整窗格宽度后终端光标跳到其他逻辑行的问题。对应 [#1091](https://github.com/Kuddev/nebula/issues/1091) 中的宽度调整问题。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
+  <a href="https://github.com/not-exist"><img src="https://avatars.githubusercontent.com/u/121529946?v=4&amp;s=96" width="48" height="48" alt="not-exist" title="not-exist" /></a>
+</p>
+
+- [@Kuddev](https://github.com/Kuddev)
+- [@not-exist](https://github.com/not-exist)
+
 ## 2.6.2 - 2026-11-29
 
 - `Pebrel-v2.6.2-android-universal-preview.apk`: `89e6a1764bf03b1c4fa3824e1ffc0899bea6255a173701a3c9de5ff2b29dbf41`
