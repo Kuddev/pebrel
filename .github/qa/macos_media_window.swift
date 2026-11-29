@@ -38,16 +38,63 @@ case "hide":
 case "show":
     _ = app.unhide()
     output(["accepted": app.activate(options: [.activateAllWindows])])
-case "minimize", "restore":
-    let element = AXUIElementCreateApplication(pid)
-    var result: CFTypeRef?
-    let access = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &result)
-    guard access == .success, let windows = result as? [AXUIElement], let window = windows.first else {
-        output(["accepted": false, "readError": access.rawValue]); exit(0)
+case "visibilityCycle":
+    guard args.count == 4, ["hidden", "minimized"].contains(args[3]) else { exit(2) }
+    func waitFor(_ seconds: Double, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+        }
+        return condition()
     }
-    let change = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString,
-                         (args[1] == "minimize") ? kCFBooleanTrue : kCFBooleanFalse)
-    output(["accepted": change == .success, "writeError": change.rawValue])
+    func postKey(_ code: CGKeyCode) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = .maskCommand
+            event?.postToPid(pid)
+        }
+    }
+    func axBool(_ element: AXUIElement, _ name: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? Bool
+    }
+    let ax = AXUIElementCreateApplication(pid)
+    if args[3] == "hidden" {
+        postKey(4) // Command-H follows the application's normal Hide menu item.
+        if !waitFor(0.6, { app.isHidden }) {
+            _ = AXUIElementSetAttributeValue(ax, kAXHiddenAttribute as CFString, kCFBooleanTrue)
+        }
+        if !waitFor(0.6, { app.isHidden }) {
+            _ = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?
+                .activate(options: [.activateAllWindows])
+            _ = app.hide()
+        }
+        let didHide = waitFor(0.65, { app.isHidden })
+        if didHide { Thread.sleep(forTimeInterval: 3.15) }
+        _ = AXUIElementSetAttributeValue(ax, kAXHiddenAttribute as CFString, kCFBooleanFalse)
+        _ = app.unhide()
+        _ = app.activate(options: [.activateAllWindows])
+        let visible = waitFor(1.5, { !app.isHidden && app.isActive })
+        output(["accepted": didHide && visible, "observedHidden": didHide, "restored": visible])
+    } else {
+        var win: AXUIElement?
+        let found = waitFor(1.0) {
+            var result: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &result)
+            win = (result as? [AXUIElement])?.first
+            return win != nil
+        }
+        guard found, let win = win else { output(["accepted": false, "gotWindow": false]); exit(0) }
+        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        if !waitFor(0.5, { axBool(win, kAXMinimizedAttribute) == true }) { postKey(46) }
+        let mini = waitFor(0.65, { axBool(win, kAXMinimizedAttribute) == true })
+        if mini { Thread.sleep(forTimeInterval: 3.15) }
+        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        _ = app.activate(options: [.activateAllWindows])
+        let restored = waitFor(1.5, { axBool(win, kAXMinimizedAttribute) == false && app.isActive })
+        output(["accepted": mini && restored, "observedMinimized": mini, "restored": restored])
+    }
 case "ocr":
     guard args.count == 4 else { exit(2) }
     let request = VNRecognizeTextRequest()

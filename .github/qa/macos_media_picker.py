@@ -100,6 +100,14 @@ def main():
             ui.key(43, CMD)
             time.sleep(1.0)
             ui.pick("settings", "Appearance", high_x=0.5, mode="contains")
+            window, labels = ui.inspect("appearance-section")
+            if not any("custombackground" in normal(it["text"]) and it["x"] < 0.52 for it in labels):
+                # The released sidebar separates opening Appearance from expanding
+                # its children. The disclosure sits 34 logical pixels from its edge.
+                label = next(it for it in labels if normal(it["text"]).endswith("appearance") and it["x"] < 0.35)
+                box = window["bounds"]
+                control(args.utility, "click", pid, box["X"] + 214, box["Y"] + label["y"] * box["Height"])
+                time.sleep(0.5)
             ui.pick("appearance", "Custom background", high_x=0.52, mode="contains")
             ui.pick("background", "Image", low_x=0.48, mode="contains")
             ui.pick("source", "Video", low_x=0.4)

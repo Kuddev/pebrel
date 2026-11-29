@@ -53,7 +53,7 @@ def frame_color(screenshot):
 
 def control(binary, action, pid, *args):
     result = subprocess.run([str(binary), action, str(pid), *map(str, args)], capture_output=True, text=True,
-                            check=True, timeout=8)
+                            check=True, timeout=16)
     return json.loads(result.stdout)
 
 
@@ -110,14 +110,9 @@ def pause_probe(samples, utility, pid, hide, show):
     while (before[1] is None or before[1] == first) and time.monotonic() < deadline:
         before = samples.read()
     assert before[1] is not None and before[1] != first, before
-    action = control(utility, hide, pid)
+    action = control(utility, "visibilityCycle", pid, "hidden" if hide == "hide" else "minimized")
     if not action.get("accepted"):
         return {"accepted": False, "native": action}
-    time.sleep(3.15)
-    visible = control(utility, show, pid)
-    assert visible["accepted"], visible
-    if show == "restore":
-        control(utility, "show", pid)
     deadline = time.monotonic() + 2
     after = samples.read()
     while after[1] is None and time.monotonic() < deadline:
@@ -125,7 +120,7 @@ def pause_probe(samples, utility, pid, hide, show):
         after = samples.read()
     resumed = samples.sequence(2.4)
     shift = (after[1] - before[1]) % len(COLORS) if after[1] is not None else None
-    return {"accepted": True, "before": before, "after": after, "shift": shift,
+    return {"accepted": True, "native": action, "before": before, "after": after, "shift": shift,
             "wall_seconds": round(after[0] - before[0], 3), "resumed": transitions(resumed)}
 
 
@@ -185,7 +180,11 @@ def main():
                 seq = data["transitions"]
                 if kind == "video" or (args.gif and case == "animated-gif"):
                     assert all(i in seq for i in range(8)) and seq.count(0) >= 2, seq
-                    assert all(b == (a + 1) % 8 for a, b in zip(seq, seq[1:])), seq
+                    # WindowServer captures on a loaded runner can span an entire frame.
+                    # A forward skip is valid only if the actual sample interval allowed it.
+                    observed = [(t, c) for t, c in data["samples"] if c is not None]
+                    for (t0, c0), (t1, c1) in zip(observed, observed[1:]):
+                        assert (c1 - c0) % 8 <= math.ceil((t1 - t0 + 0.25) / FRAME_SECS), (t0, c0, t1, c1)
                     for action in ["hidden", "minimized"]:
                         result = data[action]
                         assert result["accepted"] and result["shift"] in (0, 1, 2), result
