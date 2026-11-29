@@ -52,6 +52,8 @@ pub struct VisualEffects {
     terminal_config: pebrel_settings::TerminalEffects,
     terminal_reload: u64,
     animated: animated::Animated,
+    #[cfg(feature = "video-background")]
+    scene_media: animated::Sources,
 }
 
 impl gpui::Global for VisualEffects {}
@@ -120,6 +122,8 @@ fn update_wallpaper(
             terminal_config: pebrel_settings::TerminalEffects::default(),
             terminal_reload: 0,
             animated: animated::Animated::default(),
+            #[cfg(feature = "video-background")]
+            scene_media: animated::Sources::default(),
         });
     }
     let desired = rt.background_image.as_ref().map(PathBuf::from);
@@ -653,11 +657,20 @@ fn image_bounds(
     anchor: Bounds<Pixels>,
     scale: f32,
 ) -> Bounds<Pixels> {
+    media_bounds((wp.width, wp.height), layout, anchor, scale)
+}
+
+fn media_bounds(
+    source: (u32, u32),
+    layout: WallpaperLayout,
+    anchor: Bounds<Pixels>,
+    scale: f32,
+) -> Bounds<Pixels> {
     let (x, y, width, height) = wallpaper_rect(
         f32::from(anchor.size.width) * scale,
         f32::from(anchor.size.height) * scale,
-        wp.width as f32,
-        wp.height as f32,
+        source.0 as f32,
+        source.1 as f32,
         layout.fit,
         layout.alignment,
     );
@@ -773,6 +786,8 @@ pub(crate) fn test_install_visual_effects(cx: &mut App, opacity: f32, blur: Blur
         terminal_config: pebrel_settings::TerminalEffects::default(),
         terminal_reload: 0,
         animated: animated::Animated::default(),
+        #[cfg(feature = "video-background")]
+        scene_media: animated::Sources::default(),
     });
 }
 
