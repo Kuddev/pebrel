@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,20 @@ class Desktop:
         self.api.ShowWindow.argtypes=(wintypes.HWND,ctypes.c_int)
         self.api.GetClientRect.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.RECT))
         self.api.ClientToScreen.argtypes=(wintypes.HWND,ctypes.POINTER(wintypes.POINT))
+        self.api.PrintWindow.argtypes=(wintypes.HWND,wintypes.HDC,wintypes.UINT)
+        self.api.GetDC.argtypes=(wintypes.HWND,)
+        self.api.GetDC.restype=wintypes.HDC
+        self.api.ReleaseDC.argtypes=(wintypes.HWND,wintypes.HDC)
+        self.gdi=ctypes.WinDLL("gdi32",use_last_error=True)
+        self.gdi.CreateCompatibleDC.argtypes=(wintypes.HDC,)
+        self.gdi.CreateCompatibleDC.restype=wintypes.HDC
+        self.gdi.CreateDIBSection.argtypes=(wintypes.HDC,ctypes.c_void_p,wintypes.UINT,
+                                            ctypes.POINTER(ctypes.c_void_p),wintypes.HANDLE,wintypes.DWORD)
+        self.gdi.CreateDIBSection.restype=wintypes.HBITMAP
+        self.gdi.SelectObject.argtypes=(wintypes.HDC,wintypes.HGDIOBJ)
+        self.gdi.SelectObject.restype=wintypes.HGDIOBJ
+        self.gdi.DeleteDC.argtypes=(wintypes.HDC,)
+        self.gdi.DeleteObject.argtypes=(wintypes.HGDIOBJ,)
 
     def product(self,pid):
         ids=[]
@@ -57,16 +72,50 @@ class Desktop:
                 if rect.right>200 and rect.bottom>180:
                     ids.append((rect.right*rect.bottom,hwnd))
             return True
-        self.api.EnumWindows(visit,0)
-        assert ids,"no visible product HWND"
-        return max(ids)[1]
+        deadline=time.monotonic()+12
+        while time.monotonic()<deadline:
+            self.api.EnumWindows(visit,0)
+            if ids:
+                return max(ids)[1]
+            time.sleep(.04)
+        raise AssertionError("no visible product HWND during 12 seconds after runtime startup")
 
-    def capture(self,hwnd):
+    def capture(self,hwnd,source):
         rect=wintypes.RECT()
         assert self.api.GetClientRect(hwnd,ctypes.byref(rect))
-        pt=wintypes.POINT()
-        assert self.api.ClientToScreen(hwnd,ctypes.byref(pt))
-        shot=ImageGrab.grab((pt.x,pt.y,pt.x+rect.right,pt.y+rect.bottom),all_screens=True).convert("RGB")
+        if source=="desktop":
+            pt=wintypes.POINT()
+            assert self.api.ClientToScreen(hwnd,ctypes.byref(pt))
+            shot=ImageGrab.grab((pt.x,pt.y,pt.x+rect.right,pt.y+rect.bottom),all_screens=True).convert("RGB")
+        else:
+            shot=self.print_client(hwnd,rect.right,rect.bottom)
+        return shot,self.color(shot)
+
+    def print_client(self,hwnd,width,height):
+        header=struct.pack("<IiiHHIIiiII",40,width,-height,1,32,0,0,0,0,0,0)
+        bits=ctypes.c_void_p()
+        screen=self.api.GetDC(hwnd)
+        assert screen,"GetDC"
+        memory=self.gdi.CreateCompatibleDC(screen)
+        bitmap=self.gdi.CreateDIBSection(screen,header,0,ctypes.byref(bits),None,0)
+        previous=None
+        try:
+            assert memory and bitmap and bits.value,"client bitmap"
+            previous=self.gdi.SelectObject(memory,bitmap)
+            assert previous and self.api.PrintWindow(hwnd,memory,3),"PrintWindow"
+            raw=ctypes.string_at(bits.value,width*height*4)
+            return Image.frombytes("RGB",(width,height),raw,"raw","BGRX")
+        finally:
+            if previous:
+                self.gdi.SelectObject(memory,previous)
+            if bitmap:
+                self.gdi.DeleteObject(bitmap)
+            if memory:
+                self.gdi.DeleteDC(memory)
+            self.api.ReleaseDC(hwnd,screen)
+
+    @staticmethod
+    def color(shot):
         w,h=shot.size
         grid=shot.crop((w*45//100,h*40//100,w*80//100,h*77//100)).resize((24,16))
         counts=[0]*8
@@ -76,7 +125,7 @@ class Desktop:
             if d[i]<67:
                 counts[i]+=1
         i=max(range(8),key=counts.__getitem__)
-        return shot,i if counts[i]>230 else None
+        return i if counts[i]>230 else None
 
 
 def test(archive,root,dest):
@@ -97,26 +146,35 @@ def test(archive,root,dest):
             case=report["cases"][label]={}
             try:
                 ctx.start()
-                pid=ctx.snapshot()["process_id"]
+                snapshot=ctx.snapshot()
+                ctx.refresh_targets(snapshot)
+                pid=snapshot["process_id"]
+                case["pid"]=pid
                 hwnd=desktop.product(pid)
                 case.update(pid=pid,hwnd=hwnd)
                 desktop.api.ShowWindow(hwnd,9)
                 case["activation_accepted"]=bool(desktop.api.SetForegroundWindow(hwnd))
-                time.sleep(.25)
+                ctx.api("window.focus",{"window_id":ctx.window_id,"pane_id":ctx.pane_id})
+                time.sleep(.10)
                 case["foreground"]=desktop.api.GetForegroundWindow()
+                case["source"]="desktop" if case["foreground"]==hwnd else "PrintWindow"
                 case["gpui_focus"]=[w.get("focused") for w in ctx.snapshot()["windows"]]
+                if case["source"]=="PrintWindow":
+                    desktop.capture(hwnd,"desktop")[0].save(out/"foreground-control.png")
                 history=[]
                 seen=set()
+                foreground_samples=0
                 deadline=time.monotonic()+seconds
                 while time.monotonic()<deadline:
-                    shot,color=desktop.capture(hwnd)
+                    foreground_samples+=int(desktop.api.GetForegroundWindow()==hwnd)
+                    shot,color=desktop.capture(hwnd,case["source"])
                     if color not in seen:
                         shot.save(out/f"frame-{color}.png")
                         seen.add(color)
                     history.append(color)
                     time.sleep(.10)
                 sequence=[k for k,g in itertools.groupby(x for x in history if x is not None)]
-                case.update(sequence=sequence,samples=len(history))
+                case.update(sequence=sequence,samples=len(history),foreground_samples=foreground_samples)
                 if label=="static-gif":
                     assert sequence==[0],case
                 elif label=="finite-gif":
