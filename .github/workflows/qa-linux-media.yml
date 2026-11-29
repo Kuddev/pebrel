@@ -41,7 +41,7 @@ jobs:
           echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $linuxdeploy" | sha256sum --check --strict
           chmod 0755 "$linuxdeploy"
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          bash scripts/package-linux.sh --binary target/release/pebrel --version "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" --preview-id 1 --output-directory "$RUNNER_TEMP/packages" --linuxdeploy "$linuxdeploy" --force
+          bash scripts/package-linux.sh --binary target/release/pebrel --version "$(python3 -c 'import tomllib; print(tomllib.load(open("pebrel_app/Cargo.toml","rb"))["package"]["version"])')" --preview-id 1 --output-directory "$RUNNER_TEMP/packages" --linuxdeploy "$linuxdeploy" --force
           archive=$(find "$RUNNER_TEMP/packages" -name '*.tar.gz' -print -quit)
           tar -xf "$archive" -C "$RUNNER_TEMP"
           app=$(find "$RUNNER_TEMP" -maxdepth 2 -name AppRun -print -quit)
