@@ -15,6 +15,11 @@
       "id": "macos-system-reduced-motion",
       "commit": "a0429d02de8fae10dfdc2fa33ca55e24d421eba3",
       "verification": "Published v2.6.3 played all eight H.264 colors with AppKit Reduce Motion enabled on macOS arm64 and x86_64. The fixed stable packages held the first frame at startup and played when disabled. On Apple Silicon macOS 26 and Intel macOS 15, toggling the actual System Settings switch sent independent AppKit notifications and made the same product window play, hold one frame, then resume. The Intel macOS 26 runner did not expose System Settings controls; its running-toggle case remains failed. https://github.com/Kuddev/pebrel/actions/runs/46271938137/job/141374576950 https://github.com/Kuddev/pebrel/actions/runs/46271938137/job/141374576972"
+    },
+    {
+      "id": "macos-video-pauses-when-inactive",
+      "commit": "8d8a6a6e35321135cd4189090d0271446879f4c7",
+      "verification": "On Apple Silicon macOS 26 and Intel macOS 15, the published v2.6.3 H.264 wallpaper changed through seven colors while a separate Cocoa window had focus and the sampled product region stayed visible. The corrected stable package kept the same visible product window at one frame, then resumed consecutive colors when focus returned. Looping playback, hiding, minimizing and restoring also passed. The integrated production source is identical to tested 0dbd24e4. https://github.com/Kuddev/pebrel/actions/runs/46277027377/job/141390468616 https://github.com/Kuddev/pebrel/actions/runs/46277027377/job/141390468335"
     }
   ]
 }
