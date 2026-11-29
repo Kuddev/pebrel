@@ -8,10 +8,17 @@ out="$GITHUB_WORKSPACE/observations/${PACKAGE_KIND:-tar}/$backend"
 mkdir -p "$out"
 export XDG_RUNTIME_DIR="$RUNNER_TEMP/media-$backend"
 install -d -m 0700 "$XDG_RUNTIME_DIR"
+motion_pid=
+if [[ ${MOTION_PROVIDER:-} == standard ]]; then
+  /usr/bin/python3 .github/qa/linux_motion_portal.py >"$out/portal.log" 2>&1 &
+  motion_pid=$!
+  gdbus wait --session --timeout 12 org.freedesktop.portal.Desktop
+fi
 openbox >"$out/openbox.log" 2>&1 &
 wm=$!
 weston_pid=
 cleanup() {
+  if [[ -n "$motion_pid" ]]; then kill "$motion_pid" 2>/dev/null || true; fi
   if [[ -n "$weston_pid" ]]; then kill "$weston_pid" 2>/dev/null || true; fi
   kill "$wm" 2>/dev/null || true
 }

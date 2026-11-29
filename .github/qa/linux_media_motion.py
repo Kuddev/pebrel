@@ -13,6 +13,8 @@ from linux_media_pixels import ConformanceContext, ResolvedApp, fixtures, sample
 
 
 def preference(enabled):
+    if os.environ.get("MOTION_PROVIDER") == "standard":
+        return standard_preference(0 if enabled else 1)
     value = "true" if enabled else "false"
     subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", value],
                    check=True, timeout=10)
@@ -27,6 +29,17 @@ def preference(enabled):
             return query.stdout.strip()
         time.sleep(.15)
     raise RuntimeError(f"portal did not publish {value}: {query.stdout} {query.stderr}")
+
+
+def standard_preference(value):
+    call = ["gdbus","call","--session","--dest","org.freedesktop.portal.Desktop",
+            "--object-path","/org/freedesktop/portal/desktop","--method"]
+    subprocess.run([*call,"org.pebrel.TestMotion.Set",str(value)],check=True,capture_output=True,timeout=10)
+    result = subprocess.run([*call,"org.freedesktop.portal.Settings.Read",
+                            "org.freedesktop.appearance","reduced-motion"],
+                            check=True,capture_output=True,text=True,timeout=10)
+    assert f"uint32 {value}" in result.stdout, result.stdout
+    return result.stdout.strip()
 
 
 def capture(display, dest, duration):
@@ -48,7 +61,7 @@ def main():
     report_dir = Path(output).resolve()
     report_dir.mkdir(parents=True, exist_ok=True)
     app = ResolvedApp(Path(executable))
-    report = {"backend":backend, "expectation":expectation, "cases":{}, "errors":[]}
+    report = {"backend":backend, "expectation":expectation, "provider":os.environ.get("MOTION_PROVIDER"), "cases":{}, "errors":[]}
     display = os.environ["CAPTURE_DISPLAY"]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -77,6 +90,10 @@ def main():
                 assert len(set(case["running"]))>=4, case
                 if expectation=="wired":
                     assert case["at_start"]==[0] and len(case["after_disable"])==1, case
+                    if os.environ.get("MOTION_PROVIDER")=="standard":
+                        case["unknown_portal"] = standard_preference(42)
+                        case["unknown_colors"] = capture(display, dest/"unknown", 3.5)
+                        assert len(set(case["unknown_colors"]))>=3, case
                 else:
                     assert len(set(case["at_start"]))>=6 and len(set(case["after_disable"]))>=3, case
             except Exception as e:
