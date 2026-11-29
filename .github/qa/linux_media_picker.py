@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from PIL import ImageGrab, ImageOps
+from PIL import ImageChops, ImageFilter, ImageGrab, ImageOps
 from linux_media_pixels import ConformanceContext, ResolvedApp, fixtures, xdotool
 
 
@@ -37,8 +37,8 @@ class UI:
         self.w,self.h = image.size
         image.save(self.out / (stage+".png"))
         scaled=ImageOps.grayscale(image).resize((self.w*2,self.h*2))
-        if scaled.getextrema()[1]-scaled.getextrema()[0]>0:
-            scaled=ImageOps.autocontrast(scaled)
+        local_background = scaled.filter(ImageFilter.BoxBlur(15))
+        scaled = ImageChops.subtract(scaled, local_background).point(lambda d: 0 if d > 22 else 255)
         buf=io.BytesIO()
         scaled.save(buf,format="PNG")
         proc=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],input=buf.getvalue(),capture_output=True,check=True,timeout=15)
