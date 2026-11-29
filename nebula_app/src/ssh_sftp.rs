@@ -1216,7 +1216,7 @@ struct DownloadFile {
     modified: u64,
 }
 
-async fn download_directory_link_target(sftp: &SftpSession, path: &str) -> SftpResult<String> {
+async fn download_link_target(sftp: &SftpSession, path: &str) -> SftpResult<String> {
     match sftp.canonicalize(path).await {
         Ok(target) if target != path => return Ok(target),
         Ok(_) => {},
@@ -1262,18 +1262,18 @@ async fn build_download_plan(
                 .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
             let local = parent.join(&entry.name);
             let symlink = entry.kind == SftpEntryKind::Symlink;
-            let (kind, size, modified) = if symlink {
-                let metadata = sftp.metadata(&entry.path).await?;
+            let (remote, kind, size, modified) = if symlink {
+                let target = download_link_target(sftp, &entry.path).await?;
+                let metadata = sftp.metadata(&target).await?;
                 let kind =
                     if metadata.is_dir() { SftpEntryKind::Directory } else { SftpEntryKind::File };
-                (kind, metadata.len(), u64::from(metadata.mtime.unwrap_or(0)))
+                (target, kind, metadata.len(), u64::from(metadata.mtime.unwrap_or(0)))
             } else {
-                (entry.kind, entry.size, entry.modified)
+                (entry.path, entry.kind, entry.size, entry.modified)
             };
 
             if kind == SftpEntryKind::Directory {
-                let remote = if symlink {
-                    let remote = download_directory_link_target(sftp, &entry.path).await?;
+                if symlink {
                     let mut cursor = ancestor;
                     while let Some(index) = cursor {
                         let (previous, parent) = &ancestors[index];
@@ -1285,17 +1285,14 @@ async fn build_download_plan(
                         }
                         cursor = *parent;
                     }
-                    remote
-                } else {
-                    entry.path
-                };
+                }
                 let index = ancestors.len();
                 ancestors.push((remote.clone(), ancestor));
                 directories.push(local.clone());
                 to_list.push((remote, local, index));
             } else {
                 total = total.saturating_add(size);
-                files.push(DownloadFile { remote: entry.path, local, size, modified });
+                files.push(DownloadFile { remote, local, size, modified });
             }
         }
 

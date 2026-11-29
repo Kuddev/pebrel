@@ -119,3 +119,28 @@ fn directory_download_supports_readlink_only_servers() {
         }
     });
 }
+
+#[test]
+fn planned_file_link_reads_its_original_target() {
+    crate::ssh_session::runtime().unwrap().block_on(async {
+        let (store, source) = peer::connect(b"old").await;
+        {
+            let mut store = store.lock().unwrap();
+            store.files.insert("/next".into(), peer::Node::new(b"new"));
+            store.aliases.insert("/current".into(), "config".into());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let context = context();
+        let plan = build_download_plan(
+            &source,
+            vec![SftpEntry::test("current", SftpEntryKind::Symlink)],
+            dir.path().to_owned(),
+            &context,
+        )
+        .await
+        .unwrap();
+        store.lock().unwrap().aliases.insert("/current".into(), "next".into());
+        execute_download_plan(&source, plan, false, &context).await.unwrap();
+        assert_eq!(std::fs::read(dir.path().join("current")).unwrap(), b"old");
+    });
+}
