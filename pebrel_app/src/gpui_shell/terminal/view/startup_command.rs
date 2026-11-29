@@ -74,6 +74,8 @@ impl SessionRecovery {
 
 pub(super) struct PendingShellCommand {
     text: String,
+    epoch: u64,
+    stagger_pending: bool,
 }
 
 fn resolved_resume_command(
@@ -176,11 +178,50 @@ impl TerminalView {
     }
 
     pub fn run_command(&mut self, text: String, cx: &mut Context<Self>) {
+        self.queue_shell_command(text, std::time::Duration::ZERO, cx);
+    }
+
+    fn queue_shell_command(
+        &mut self,
+        text: String,
+        delay: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         if text.is_empty() || self.exited.is_some() {
             return;
         }
-        self.pending_shell_command = Some(PendingShellCommand { text });
+        self.pending_shell_command_epoch = self.pending_shell_command_epoch.wrapping_add(1);
+        let epoch = self.pending_shell_command_epoch;
+        let stagger_pending = !delay.is_zero();
+        self.pending_shell_command = Some(PendingShellCommand { text, epoch, stagger_pending });
+        if stagger_pending {
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(pending) = view.pending_shell_command.as_mut()
+                        && pending.epoch == epoch
+                        && pending.stagger_pending
+                    {
+                        pending.stagger_pending = false;
+                        view.flush_pending_shell_command(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         self.flush_pending_shell_command(cx);
+    }
+
+    /// Focusing a background tab releases any cold-restore stagger immediately.
+    pub(crate) fn release_staggered_startup_command(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_shell_command.as_mut()
+            && pending.stagger_pending
+        {
+            pending.stagger_pending = false;
+            self.flush_pending_shell_command(cx);
+        }
     }
 
     fn prediction_startup_command(&self, text: &str, cx: &Context<Self>) -> Option<String> {
@@ -229,7 +270,16 @@ impl TerminalView {
 
     pub(crate) fn restore_agent(
         &mut self,
+        agent: crate::session::AgentSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_agent_with_delay(agent, std::time::Duration::ZERO, cx);
+    }
+
+    pub(crate) fn restore_agent_with_delay(
+        &mut self,
         mut agent: crate::session::AgentSession,
+        delay: std::time::Duration,
         cx: &mut Context<Self>,
     ) {
         agent.normalize_identity();
@@ -243,7 +293,7 @@ impl TerminalView {
             && self.suggest.suggest_env.is_this_machine();
         if (agent.source != "pi" && !local_omp_file) || self.ssh_destination.is_some() {
             if let Some(command) = agent.resume_command() {
-                self.run_command(command, cx);
+                self.queue_shell_command(command, delay, cx);
             } else if agent.source == "codex"
                 && agent.session_id.as_deref().is_none_or(str::is_empty)
             {
@@ -285,7 +335,7 @@ impl TerminalView {
                         let command = resolved_resume_command(&target, view.path_quote());
                         view.recovery.target = Some(target);
                         if let Some(command) = command {
-                            view.run_command(command, cx);
+                            view.queue_shell_command(command, delay, cx);
                         } else {
                             view.recovery.failed = true;
                         }
@@ -358,7 +408,7 @@ impl TerminalView {
     }
 
     pub(super) fn flush_pending_shell_command(&mut self, cx: &mut Context<Self>) {
-        if self.pending_shell_command.is_none()
+        if self.pending_shell_command.as_ref().is_none_or(|pending| pending.stagger_pending)
             || self.pending_runtime_submit.is_some()
             || self.exited.is_some()
         {
