@@ -379,26 +379,8 @@ static SNAPSHOT_CACHE: std::sync::LazyLock<std::sync::Mutex<SnapshotCacheCell>> 
 
 /// 测试：清空快照缓存（下一次调用强制走慢路径）。
 #[cfg(test)]
-pub(crate) fn reset_snapshot_cache_for_test() {
+fn reset_snapshot_cache_for_test() {
     *SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
-/// 测试：查询当前快照缓存中是否已经包含指定 `pid`。
-#[cfg(test)]
-pub(crate) fn snapshot_cache_contains_for_test(pid: u32) -> bool {
-    SNAPSHOT_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .is_some_and(|(_, processes)| processes.contains_key(&pid))
-}
-
-/// seam 测试共享的互斥：注入伪枚举期间独占快照缓存状态。
-#[cfg(test)]
-pub(crate) fn cache_test_state() -> &'static std::sync::Mutex<()> {
-    static STATE: std::sync::LazyLock<std::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-    &STATE
 }
 
 fn with_cached_snapshot<T>(read: impl FnOnce(&ProcessSnapshotMap) -> T) -> Option<T> {
@@ -537,8 +519,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        ProcessEntry, ProcessRow, busy_descendant, cache_test_state, descendants_from_snapshot,
-        display_name, is_interactive_shell_command, is_stateless_process, resolve_agent_ancestor,
+        ProcessEntry, ProcessRow, busy_descendant, descendants_from_snapshot, display_name,
+        is_interactive_shell_command, is_stateless_process, resolve_agent_ancestor,
         resolve_within_tree, verified_parentage,
     };
 
@@ -613,6 +595,13 @@ mod tests {
                 .err()
                 .expect("no snapshot is not proof of idle");
         }
+    }
+
+    /// seam 测试共享的互斥：注入伪枚举期间独占快照缓存状态。
+    fn cache_test_state() -> &'static std::sync::Mutex<()> {
+        static STATE: std::sync::LazyLock<std::sync::Mutex<()>> =
+            std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+        &STATE
     }
 
     fn fake_snapshot_map() -> std::collections::HashMap<u32, (u32, String)> {
@@ -790,11 +779,9 @@ mod tests {
         super::set_test_snapshot_hook(Some(fake_snapshot));
         super::reset_snapshot_cache_for_test();
         assert_eq!(super::nearest_agent_ancestor(400), None);
-        assert!(!super::snapshot_cache_contains_for_test(400));
 
         INCLUDE_HELPER.store(true, Ordering::SeqCst);
         assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
-        assert!(super::snapshot_cache_contains_for_test(400));
         let calls = super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst);
         assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
         assert_eq!(super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst), calls);

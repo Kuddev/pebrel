@@ -175,6 +175,18 @@ fn start_server(
     name: &str,
     handler: impl Fn(RawHookMessage) -> bool + Send + 'static,
 ) -> Option<Server> {
+    start_server_with_resolver(
+        name,
+        |pid| crate::process_tree::nearest_agent_ancestor_live(pid).map(|(agent, _)| agent),
+        handler,
+    )
+}
+
+fn start_server_with_resolver(
+    name: &str,
+    resolve_agent: impl Fn(u32) -> Option<u32> + Send + 'static,
+    handler: impl Fn(RawHookMessage) -> bool + Send + 'static,
+) -> Option<Server> {
     let stop = Arc::new(StopSignal::new()?);
     let (raw_tx, raw_rx) = mpsc::sync_channel::<RawHookMessage>(RAW_QUEUE_CAPACITY);
 
@@ -184,7 +196,7 @@ fn start_server(
     let mut listeners = Vec::with_capacity(LISTEN_INSTANCES);
     let mut preconnected = Vec::new();
     for _ in 0..LISTEN_INSTANCES {
-        match PipeHandle::arm_listener(&wide)? {
+        match PipeHandle::arm_listener(&wide, &resolve_agent)? {
             ArmOutcome::Pending(slot) => listeners.push(slot),
             ArmOutcome::Connected(connected) => preconnected.push(connected),
         }
@@ -213,7 +225,7 @@ fn start_server(
     let accept_thread = std::thread::Builder::new()
         .name("pebrel-ai-pipe".into())
         .spawn(move || {
-            serve_overlapped(wide, listeners, preconnected, accept_stop, raw_tx);
+            serve_overlapped(wide, listeners, preconnected, accept_stop, raw_tx, resolve_agent);
         })
         .ok()?;
 
@@ -237,7 +249,10 @@ enum ArmOutcome {
 }
 
 impl PipeHandle {
-    fn arm_listener(wide: &[u16]) -> Option<ArmOutcome> {
+    fn arm_listener(
+        wide: &[u16],
+        resolve_agent: &impl Fn(u32) -> Option<u32>,
+    ) -> Option<ArmOutcome> {
         // SAFETY: `wide` is NUL-terminated; null security attributes = default same-user DACL.
         let pipe = unsafe {
             CreateNamedPipeW(
@@ -274,7 +289,7 @@ impl PipeHandle {
         let err = if ok == 0 { unsafe { GetLastError() } } else { 0 };
         if ok != 0 || err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA {
             handle.connected = true;
-            let owner = handle.client_owner();
+            let owner = handle.client_owner(resolve_agent);
             Some(ArmOutcome::Connected((handle, owner)))
         } else if err == ERROR_IO_PENDING {
             handle.io_pending = true;
@@ -285,7 +300,10 @@ impl PipeHandle {
         }
     }
 
-    fn complete_connect(mut self) -> Option<(Self, ClientOwner)> {
+    fn complete_connect(
+        mut self,
+        resolve_agent: &impl Fn(u32) -> Option<u32>,
+    ) -> Option<(Self, ClientOwner)> {
         let mut transferred = 0u32;
         // SAFETY: `self.event` signaled for this pending connect.
         let ok = unsafe { GetOverlappedResult(self.pipe, &*self.overlapped, &mut transferred, 0) };
@@ -298,11 +316,11 @@ impl PipeHandle {
             }
         }
         self.connected = true;
-        let owner = self.client_owner();
+        let owner = self.client_owner(resolve_agent);
         Some((self, owner))
     }
 
-    fn client_owner(&self) -> ClientOwner {
+    fn client_owner(&self, resolve_agent: &impl Fn(u32) -> Option<u32>) -> ClientOwner {
         let mut pid = 0u32;
         // SAFETY: `self.pipe` is a live connected pipe handle.
         let client_pid = (unsafe { GetNamedPipeClientProcessId(self.pipe, &mut pid) } != 0
@@ -310,9 +328,7 @@ impl PipeHandle {
             .then_some(pid);
         // Capture the nearest AI CLI ancestor on connect while the short-lived
         // write-only helper is still observable, before queuing behind parser I/O.
-        let agent_pid = client_pid
-            .and_then(crate::process_tree::nearest_agent_ancestor_live)
-            .map(|(pid, _)| pid);
+        let agent_pid = client_pid.and_then(resolve_agent);
         ClientOwner { client_pid, agent_pid }
     }
 
@@ -474,12 +490,13 @@ fn refill_listeners(
     readers: &mut Vec<ReadingSlot>,
     stop: &StopSignal,
     raw_tx: &mpsc::SyncSender<RawHookMessage>,
+    resolve_agent: &impl Fn(u32) -> Option<u32>,
 ) -> bool {
     while listeners.len() < LISTEN_INSTANCES {
         if stop.is_stopped() {
             return false;
         }
-        match PipeHandle::arm_listener(wide) {
+        match PipeHandle::arm_listener(wide, resolve_agent) {
             Some(ArmOutcome::Pending(slot)) => listeners.push(slot),
             Some(ArmOutcome::Connected(connected)) => {
                 if !accept_connected(connected, readers, raw_tx) {
@@ -498,6 +515,7 @@ fn serve_overlapped(
     preconnected: Vec<(PipeHandle, ClientOwner)>,
     stop: Arc<StopSignal>,
     raw_tx: mpsc::SyncSender<RawHookMessage>,
+    resolve_agent: impl Fn(u32) -> Option<u32>,
 ) {
     let mut readers: Vec<ReadingSlot> = Vec::new();
     for connected in preconnected {
@@ -505,7 +523,7 @@ fn serve_overlapped(
             return;
         }
     }
-    if !refill_listeners(&wide, &mut listeners, &mut readers, &stop, &raw_tx) {
+    if !refill_listeners(&wide, &mut listeners, &mut readers, &stop, &raw_tx, &resolve_agent) {
         return;
     }
 
@@ -542,11 +560,19 @@ fn serve_overlapped(
         let reader_end = reader_start + readers.len() as u32;
 
         if wait >= listener_start && wait < reader_start {
-            let connected =
-                listeners.swap_remove((wait - listener_start) as usize).complete_connect();
+            let connected = listeners
+                .swap_remove((wait - listener_start) as usize)
+                .complete_connect(&resolve_agent);
             if stop.is_stopped()
                 || connected.is_some_and(|conn| !accept_connected(conn, &mut readers, &raw_tx))
-                || !refill_listeners(&wide, &mut listeners, &mut readers, &stop, &raw_tx)
+                || !refill_listeners(
+                    &wide,
+                    &mut listeners,
+                    &mut readers,
+                    &stop,
+                    &raw_tx,
+                    &resolve_agent,
+                )
             {
                 return;
             }
@@ -614,11 +640,15 @@ mod tests {
         const CLIENTS: usize = 16;
         let pipe = unique_pipe_name("burst");
         let (tx, rx) = mpsc::channel();
-        let server = start_server(&pipe, move |message| {
-            // Simulate a slow Antigravity disk verification / process snapshot.
-            std::thread::sleep(Duration::from_millis(30));
-            tx.send((message.bytes, message.owner.client_pid)).is_ok()
-        })
+        let server = start_server_with_resolver(
+            &pipe,
+            |_| None,
+            move |message| {
+                // Simulate a slow Antigravity disk verification / process snapshot.
+                std::thread::sleep(Duration::from_millis(30));
+                tx.send((message.bytes, message.owner.client_pid)).is_ok()
+            },
+        )
         .expect("pipe server should start");
 
         let barrier = Arc::new(std::sync::Barrier::new(CLIENTS));
@@ -658,8 +688,12 @@ mod tests {
     fn stalled_client_does_not_block_other_clients_or_shutdown() {
         let pipe = unique_pipe_name("stalled");
         let (tx, rx) = mpsc::channel();
-        let server = start_server(&pipe, move |message| tx.send(message.bytes).is_ok())
-            .expect("pipe server should start");
+        let server = start_server_with_resolver(
+            &pipe,
+            |_| None,
+            move |message| tx.send(message.bytes).is_ok(),
+        )
+        .expect("pipe server should start");
 
         let _stalled = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
         let payload = b"nebula-hook/1 source=claude pane=9\n{\"hook_event_name\":\"Stop\",\"session_id\":\"healthy\"}";
@@ -674,71 +708,53 @@ mod tests {
 
     #[test]
     fn exited_client_behind_slow_parser_keeps_its_agent_ancestry() {
-        use std::collections::HashMap;
-
-        struct SnapshotHookGuard;
-        impl Drop for SnapshotHookGuard {
-            fn drop(&mut self) {
-                crate::process_tree::set_test_snapshot_hook(None);
-                crate::process_tree::reset_snapshot_cache_for_test();
-            }
-        }
-
-        let _cache_guard =
-            crate::process_tree::cache_test_state().lock().unwrap_or_else(|e| e.into_inner());
-        let _hook_guard = SnapshotHookGuard;
-        static CLIENT_LIVE: AtomicBool = AtomicBool::new(false);
-        fn fake_snapshot() -> Result<HashMap<u32, (u32, String)>, String> {
-            let mut map =
-                HashMap::from([(100, (4, "pwsh.exe".into())), (200, (100, "claude.exe".into()))]);
-            if CLIENT_LIVE.load(Ordering::SeqCst) {
-                map.extend([
-                    (300, (200, "cmd.exe".into())),
-                    (std::process::id(), (300, "pebrel-hook.exe".into())),
-                ]);
-            }
-            Ok(map)
-        }
-        CLIENT_LIVE.store(false, Ordering::SeqCst);
-        crate::process_tree::set_test_snapshot_hook(Some(fake_snapshot));
-        crate::process_tree::reset_snapshot_cache_for_test();
-
         let pipe = unique_pipe_name("ancestry");
+        let self_pid = std::process::id();
+        let client_live = Arc::new(AtomicBool::new(false));
+        let client_live_resolver = Arc::clone(&client_live);
+        let (resolved_tx, resolved_rx) = mpsc::channel();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let (events_tx, events_rx) = mpsc::channel();
-        let server = start_server(&pipe, move |message| {
-            if message.bytes == b"blocker" {
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv();
-                return true;
-            }
-            dispatch_raw(&message, &|event| events_tx.send(event).is_ok())
-        })
+
+        let server = start_server_with_resolver(
+            &pipe,
+            move |pid| {
+                let agent =
+                    (pid == self_pid && client_live_resolver.load(Ordering::SeqCst)).then_some(200);
+                let _ = resolved_tx.send((pid, agent));
+                agent
+            },
+            move |message| {
+                if message.bytes == b"blocker" {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                    return true;
+                }
+                dispatch_raw(&message, &|event| events_tx.send(event).is_ok())
+            },
+        )
         .expect("pipe server should start");
 
-        // Block parser on message 1 and warm the snapshot cache without self_pid.
+        // Block parser on message 1 so message 2 waits in the raw queue.
         connect_and_write(&pipe, b"blocker").unwrap();
+        assert_eq!(resolved_rx.recv_timeout(Duration::from_secs(2)).unwrap(), (self_pid, None));
         entered_rx.recv_timeout(Duration::from_secs(2)).expect("parser entered blocker");
 
-        // Short-lived helper spawns and connects while the parser is still blocked.
-        let self_pid = std::process::id();
+        // Short-lived helper connects while alive, then exits before parser resumes.
         let hook = |event| {
             format!(
                 "nebula-hook/1 source=claude pane=7\n{{\"hook_event_name\":\"{event}\",\"session_id\":\"after-clear\"}}"
             )
         };
-        CLIENT_LIVE.store(true, Ordering::SeqCst);
+        client_live.store(true, Ordering::SeqCst);
         connect_and_write(&pipe, hook("SessionStart").as_bytes()).unwrap();
-        wait_until(
-            || crate::process_tree::snapshot_cache_contains_for_test(self_pid),
-            "accept thread must resolve live client ancestry",
+        assert_eq!(
+            resolved_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            (self_pid, Some(200))
         );
 
-        // Helper exits and the snapshot cache expires before the parser resumes.
-        CLIENT_LIVE.store(false, Ordering::SeqCst);
-        crate::process_tree::reset_snapshot_cache_for_test();
-        assert_eq!(crate::process_tree::nearest_agent_ancestor_live(self_pid), None);
+        client_live.store(false, Ordering::SeqCst);
         release_tx.send(()).unwrap();
 
         let event = events_rx.recv_timeout(Duration::from_secs(2)).expect("SessionStart delivered");
@@ -747,6 +763,7 @@ mod tests {
 
         // Negative control: once gone, a later connect carries no agent ancestry.
         connect_and_write(&pipe, hook("Stop").as_bytes()).unwrap();
+        assert_eq!(resolved_rx.recv_timeout(Duration::from_secs(2)).unwrap(), (self_pid, None));
         let later = events_rx.recv_timeout(Duration::from_secs(2)).expect("later hook dispatched");
         assert_eq!((later.client_pid, later.agent_pid), (Some(self_pid), None));
         drop(server);
@@ -761,15 +778,19 @@ mod tests {
         let processed = Arc::new(AtomicUsize::new(0));
         let processed_parser = Arc::clone(&processed);
 
-        let server = start_server(&pipe, move |_message| {
-            if processed_parser.fetch_add(1, Ordering::SeqCst) == 0 {
-                let _ = entered_tx.send(());
-                let _ = release_rx.recv();
-            } else {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            true
-        })
+        let server = start_server_with_resolver(
+            &pipe,
+            |_| None,
+            move |_message| {
+                if processed_parser.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                } else {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                true
+            },
+        )
         .expect("pipe server should start");
 
         connect_and_write(&pipe, b"first").unwrap();
