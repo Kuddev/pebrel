@@ -4,6 +4,7 @@ on:
     branches: [qa/macos-background-candidate-20261129]
 permissions:
   contents: read
+  actions: read
 jobs:
   native:
     strategy:
@@ -12,16 +13,14 @@ jobs:
         include:
           - os: macos-26
             native: arm64
-            target: aarch64
+            artifact: 15302692971
+            digest: de3fc1acfbe54cd17348ddd2834e65ef02a9b7f6c385d4c3b71db6d2845325d1
           - os: macos-26-intel
             native: x86_64
-            target: x86_64
+            artifact: 15303058394
+            digest: e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    env:
-      RUST_TOOLCHAIN: '1.97.1'
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
-      CARGO_TERM_COLOR: never
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,34 +28,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.97.1'
-      - uses: ./.github/actions/rust-cache
-        with:
-          key: release
-          target: target/release
-          legacy-key: macos
-          save-if: 'false'
-      - name: Build and package the normal GPUI product
+      - name: Mount the candidate built from d8a58103 on this architecture
         env:
+          GH_TOKEN: ${{ github.token }}
           NATIVE_ARCH: ${{ matrix.native }}
-          PACKAGE_ARCH: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+          DIGEST: ${{ matrix.digest }}
         run: |
           test "$(uname -m)" = "$NATIVE_ARCH"
-          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
-          product_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
-          bash scripts/package-macos.sh --binary target/release/pebrel --version "$product_version" --channel preview --preview-id media --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/packaged"
-          mkdir "$RUNNER_TEMP/wallpaper-mount"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/bundle.zip"
+          echo "$DIGEST  $RUNNER_TEMP/bundle.zip" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/wallpaper-mount"
+          ditto -x -k "$RUNNER_TEMP/bundle.zip" "$RUNNER_TEMP/packaged"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/wallpaper-mount" "$RUNNER_TEMP"/packaged/*.dmg
           ditto "$RUNNER_TEMP/wallpaper-mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
           hdiutil detach "$RUNNER_TEMP/wallpaper-mount"
           codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate-dmg-${{ matrix.native }}
-          path: ${{ runner.temp }}/packaged/*.dmg
-          retention-days: 7
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
+          lipo -verify_arch "$NATIVE_ARCH" "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$executable"
       - name: Prepare synthetic media and window observation
         id: media
         run: |

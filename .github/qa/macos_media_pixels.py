@@ -1,12 +1,15 @@
 """Observe the installed macOS product's real wallpaper via WindowServer captures."""
 
 import argparse
+from contextlib import contextmanager
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,7 +19,8 @@ import imageio_ffmpeg
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from conformance.harness import ConformanceContext, ResolvedApp
+from conformance.harness import ConformanceContext, ResolvedApp, RuntimeClient
+from conformance.macos_launch import owned_processes
 
 
 COLORS = [(224, 32, 36), (226, 121, 26), (219, 198, 35), (36, 204, 47),
@@ -31,9 +35,51 @@ def fixtures(root):
                        duration=int(FRAME_SECS * 1000), disposal=2, **kwargs)
     encoder = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-f", "rawvideo",
                "-pixel_format", "rgb24", "-video_size", "160x120", "-framerate", "4",
-               "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "loop.mp4")]
+               "-i", "-", "-c:v", "libx264", "-g", "1", "-bf", "0", "-pix_fmt", "yuv420p", str(root / "loop.mp4")]
     subprocess.run(encoder, input=b"".join(f.tobytes() * 3 for f in frames), check=True)
     frames[0].save(root / "still.png")
+
+
+@contextmanager
+def launch_bundle(ctx):
+    # Use LaunchServices just as a user opening the installed bundle would.
+    # The native file panel is a separate AppKit service.
+    with (ctx.artifact_dir / "private-launch.log").open("wb") as log:
+        launch = subprocess.Popen(["/usr/bin/open", "-n", "-W", "-a", str(ctx.app.source),
+                                   "--env", f"PEBREL_CONFIG_DIR={ctx.config_dir}",
+                                   "--env", f"NEBULA_CONFIG_DIR={ctx.config_dir}",
+                                   "--env", "LANG=en_US.UTF-8"], cwd=ctx.work_dir,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if ctx.port_file.is_file():
+                    try:
+                        client = RuntimeClient.from_port_file(ctx.port_file, timeout=2)
+                        snap = client.request("runtime.snapshot")["result"]
+                        if snap["process_id"] in owned_processes(ctx.app.executable) and snap["windows"]:
+                            ctx.client = client
+                            ctx.refresh_targets(snap)
+                            break
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        pass
+                if launch.poll() is not None:
+                    raise RuntimeError("LaunchServices exited before the product window opened")
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("LaunchServices timed out waiting for the product window")
+            yield
+        finally:
+            if ctx.client and ctx.window_id:
+                ctx.best_effort_api("window.close", {"window_id": ctx.window_id})
+            for pid, birth in owned_processes(ctx.app.executable).items():
+                if owned_processes(ctx.app.executable).get(pid) == birth:
+                    os.kill(pid, signal.SIGKILL)
+            try:
+                launch.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                launch.kill()
+                launch.wait(timeout=3)
 
 
 def frame_color(screenshot):
@@ -100,6 +146,19 @@ def transitions(seq):
     return [color for color, _ in itertools.groupby(row[1] for row in seq) if color is not None]
 
 
+def minimize_button(capture, bounds):
+    with Image.open(capture) as image:
+        pixels = image.convert("RGB")
+        sx = bounds["Width"] / pixels.width
+        sy = bounds["Height"] / pixels.height
+        candidates = [(x, y) for y in range(2, int(45 / sy)) for x in range(2, int(95 / sx))
+                      if math.dist(pixels.getpixel((x, y)), (250, 200, 0)) < 40]
+    if len(candidates) < 12:
+        raise AssertionError("native yellow minimize button missing from the sampled title bar")
+    return [bounds["X"] + sx * sum(x for x, y in candidates) / len(candidates),
+            bounds["Y"] + sy * sum(y for x, y in candidates) / len(candidates)]
+
+
 def pause_probe(samples, utility, pid, hide, show):
     # Start early in a distinct color. A running 6 s loop advances 4-5 colors
     # during the hidden interval. The product's 500 ms visibility monitor
@@ -110,7 +169,11 @@ def pause_probe(samples, utility, pid, hide, show):
     while (before[1] is None or before[1] == first) and time.monotonic() < deadline:
         before = samples.read()
     assert before[1] is not None and before[1] != first, before
-    action = control(utility, "visibilityCycle", pid, "hidden" if hide == "hide" else "minimized")
+    command = ["hidden" if hide == "hide" else "minimized", samples.window]
+    if hide != "hide":
+        window = control(utility, "window", pid)
+        command += minimize_button(samples.snap, window["bounds"])
+    action = control(utility, "visibilityCycle", pid, *command)
     if not action.get("accepted"):
         return {"accepted": False, "native": action}
     deadline = time.monotonic() + 2
@@ -132,8 +195,7 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
         file.write(f"language=en\nbackground_media_kind={kind}\nbackground_image={media}\n"
                    "background_image_opacity=1.0\nbackground_image_fit=cover\n"
                    "background_image_cover_chrome=0\n")
-    try:
-        ctx.start()
+    with launch_bundle(ctx):
         pid = ctx.snapshot()["process_id"]
         control(utility, "show", pid)
         window = control(utility, "window", pid)
@@ -149,8 +211,6 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
                     data[label] = {"accepted": False, "error": f"{type(error).__name__}: {error}"}
                 control(utility, "show", pid)
         return data
-    finally:
-        ctx.stop(force=True)
 
 
 def main():
@@ -168,9 +228,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pebrel-wallpaper-") as temporary:
         root = Path(temporary)
         fixtures(root)
-        cases = [("video", "loop.mp4", "video", 13, True),
+        cases = [("video", "loop.mp4", "video", 19, True),
                  ("static-gif", "forever.gif", "image", 3, False),
-                 ("animated-gif", "forever.gif", "gif", 13 if args.gif else 5, args.gif)]
+                 ("animated-gif", "forever.gif", "gif", 19 if args.gif else 5, args.gif)]
         if args.gif:
             cases += [("finite-gif", "once.gif", "gif", 12, False)]
         for case, name, kind, duration, pause in cases:

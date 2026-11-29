@@ -1,17 +1,28 @@
 """Exercise the real Appearance controls and the native macOS open panel."""
 
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 
-from macos_media_pixels import ConformanceContext, ResolvedApp, control, fixtures
+from macos_media_pixels import ConformanceContext, ResolvedApp, control, fixtures, launch_bundle
 
 CMD = 1 << 20
 SHIFT = 1 << 17
+
+
+def documents_fixture(stack, source, name):
+    target = Path.home() / "Documents" / name
+    with target.open("xb") as output:
+        stack.callback(target.unlink, missing_ok=True)
+        with source.open("rb") as stream:
+            shutil.copyfileobj(stream, output)
+    return target
 
 
 def normal(text):
@@ -36,6 +47,51 @@ class WindowUI:
         labels = control(self.utility, "ocr", self.pid, image)
         self.history.append({"stage": stage, "labels": labels, "window": window})
         return window, labels
+
+    def dialog(self, label, media):
+        def key(code, flags=0):
+            control(self.utility, "dialogKey", self.pid, code, flags)
+
+        def screen(stage):
+            # The native Open panel is hosted by AppKit's XPC service on macOS.
+            # Capture the disposable runner display so panel and sheet share coordinates.
+            image = self.out / f"picker-dialog-{label}-{stage}.png"
+            subprocess.run(["/usr/sbin/screencapture", "-x", str(image)], check=True, timeout=8)
+            labels = control(self.utility, "ocr", self.pid, image)
+            self.history.append({"stage": f"dialog-{label}-{stage}", "labels": labels})
+            return labels
+
+        display = control(self.utility, "window", self.pid)["display"]
+
+        def click(row, double=False):
+            control(self.utility, "dialogClick", self.pid, row["x"] * display["width"],
+                    row["y"] * display["height"], "double" if double else "single")
+
+        time.sleep(0.8)
+        opened = screen("opened")
+        documents = [row for row in opened if normal(row["text"]) == "documents"]
+        if any(normal(row["text"]) == "cancel" for row in opened) and documents:
+            click(min(documents, key=lambda row: row["x"]))
+        else:
+            # Finder's Documents shortcut works inside a native Open panel.
+            key(31, CMD | SHIFT)
+        time.sleep(0.6)
+        rows = screen("documents")
+        token = normal(media.stem).split("pebrel")[0]
+        files = [row for row in rows if token in normal(row["text"])]
+        if files:
+            click(files[0], double=True)
+        else:
+            # Hosted Intel desktops can exclude the AppKit service from screen
+            # captures. Select the fixture by name through Finder type selection.
+            letters = {"v": 9, "i": 34, "o": 31, "l": 37, "e": 14, "t": 17,
+                       "c": 8, "p": 35, "r": 15}
+            for letter in token:
+                key(letters[letter])
+            time.sleep(0.35)
+            key(36)
+        time.sleep(0.6)
+        screen("returned")
 
     def pick(self, stage, label, low_x=0, high_x=1, mode="exact"):
         for _ in range(3):
@@ -64,7 +120,12 @@ def wait_config(config, expected):
     deadline = time.monotonic() + 7
     while time.monotonic() < deadline:
         current = config_values(config)
-        if all(current.get(key, "") == value for key, value in expected.items()):
+        def matches(key, value):
+            observed = current.get(key, "")
+            if key == "background_image" and value and observed:
+                return Path(observed).resolve() == Path(value).resolve()
+            return observed == value
+        if all(matches(key, value) for key, value in expected.items()):
             return
         time.sleep(0.1)
     raise ValueError(f"settings did not persist {expected}, observed media kind={current.get('background_media_kind')} "
@@ -91,8 +152,11 @@ def main():
         with config.open("a", encoding="utf-8") as f:
             f.write("language=en-US\nbackground_image_opacity=1\nbackground_media_kind=image\n")
         ui = None
+        stack = ExitStack()
         try:
-            ctx.start()
+            video = documents_fixture(stack, root / "loop.mp4", "Violet Pebrel.mp4")
+            gif = documents_fixture(stack, root / "forever.gif", "Copper Pebrel.gif")
+            stack.enter_context(launch_bundle(ctx))
             pid = ctx.snapshot()["process_id"]
             ui = WindowUI(args.utility, pid, out)
             control(args.utility, "show", pid)
@@ -114,16 +178,8 @@ def main():
             wait_config(config, {"background_media_kind": "video"})
             report["checks"].append("selected-video")
             ui.pick("video", "Choose video", mode="contains")
-            time.sleep(1)
-            ui.key(5, CMD | SHIFT)
-            time.sleep(0.55)
-            subprocess.run(["/usr/bin/pbcopy"], input=str(root / "loop.mp4"), text=True, check=True)
-            ui.key(9, CMD)
-            time.sleep(0.45)
-            ui.key(36)
-            time.sleep(0.7)
-            ui.key(36)
-            wait_config(config, {"background_image": str(root / "loop.mp4")})
+            ui.dialog("video", video)
+            wait_config(config, {"background_image": str(video)})
             report["checks"].append("native-import-video")
             ui.pick("video-imported", "Video", low_x=0.65)
             ui.pick("select-gif", "Animated GIF", low_x=0.45)
@@ -131,16 +187,8 @@ def main():
                 wait_config(config, {"background_media_kind": "gif", "background_image": ""})
                 report["checks"].append("switched-to-gif-and-cleared-video")
                 ui.pick("gif", "Choose GIF", mode="contains")
-                time.sleep(1)
-                ui.key(5, CMD | SHIFT)
-                time.sleep(0.55)
-                subprocess.run(["/usr/bin/pbcopy"], input=str(root / "forever.gif"), text=True, check=True)
-                ui.key(9, CMD)
-                time.sleep(0.45)
-                ui.key(36)
-                time.sleep(0.7)
-                ui.key(36)
-                wait_config(config, {"background_image": str(root / "forever.gif")})
+                ui.dialog("gif", gif)
+                wait_config(config, {"background_image": str(gif)})
                 report["checks"].append("native-import-gif")
                 ui.pick("gif-imported", "Animated GIF", low_x=0.65)
                 ui.pick("return-to-image", "Image", low_x=0.45)
@@ -148,7 +196,7 @@ def main():
                 report["checks"].append("switched-to-still-and-cleared-gif")
             else:
                 time.sleep(0.75)
-                wait_config(config, {"background_media_kind": "video", "background_image": str(root / "loop.mp4")})
+                wait_config(config, {"background_media_kind": "video", "background_image": str(video)})
                 _, labels = ui.inspect("unsupported-gif")
                 assert any("animatedgifbackgroundsarenotenabled" in normal(it["text"]) for it in labels), labels
                 report["checks"].append("gif-rejected-video-preserved")
@@ -157,7 +205,7 @@ def main():
         finally:
             if ui:
                 report["navigation"] = ui.history
-            ctx.stop(force=True)
+            stack.close()
             app.close()
     (out / "picker.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: val for key, val in report.items() if key != "navigation"}, indent=2))
