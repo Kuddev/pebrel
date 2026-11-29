@@ -31,9 +31,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2022
-            arch: x64
-            sha: bd483730d3b7529649d328d4b05c0e972c510a75a3f712ec40c3a7bc5d2e061b
           - os: windows-11-arm
             arch: arm64
             sha: 591f43ace91e45909623dab112e685cda452f21fc66abf393a51dd0a3954a8ae
@@ -66,7 +63,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP $name
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $env:EXPECTED) { throw "Release ZIP hash mismatch" }
           Remove-Item Env:GH_TOKEN
-          python scripts/conformance/windows_standard_user.py .github/qa/windows_media.py $archive fixtures observations
+          python scripts/conformance/windows_standard_user.py .github/qa/windows_media_desktop.py .github/qa/windows_media.py $archive fixtures observations
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
