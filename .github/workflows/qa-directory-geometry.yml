@@ -43,3 +43,71 @@ jobs:
             tmp/directory-geometry-baseline/**/weston.log
           if-no-files-found: warn
           retention-days: 7
+
+  candidate-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: cc228ac92a050355d6e7617d4a1261f8c0a1cc69
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends cmake pkg-config libasound2-dev libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Compile the pinned GPUI candidate
+        run: |
+          cargo build --locked --release -p pebrel --bin pebrel --features gpui-shell
+          sha256sum target/release/pebrel
+          git rev-parse HEAD > candidate-source.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory-geometry-candidate
+          path: |
+            target/release/pebrel
+            candidate-source.txt
+          retention-days: 7
+  candidate-observe:
+    needs: candidate-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: directory-geometry-candidate
+          path: candidate
+      - name: Install desktop observers
+        run: |
+          printf '%s\tpriority:%s\n' 'https://archive.ubuntu.com/ubuntu/' 1 'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 install -y --no-install-recommends xvfb xauth openbox weston imagemagick libvulkan1 mesa-vulkan-drivers libegl1 libasound2t64 libxkbcommon-x11-0 libxcb-xinput0 libxcb-cursor0 libfontconfig1
+      - name: Observe candidate X11 and Weston directory launches
+        run: |
+          chmod +x candidate/target/release/pebrel
+          export PEBREL_GEOMETRY_QA_APP="$PWD/candidate/target/release/pebrel"
+          xvfb-run -a -s '-screen 0 1800x1100x24' dbus-run-session -- bash -c 'openbox > /tmp/geometry-openbox.log 2>&1 & python3 scripts/conformance/qa_directory_geometry.py --app "$PEBREL_GEOMETRY_QA_APP" --output tmp/directory-geometry-candidate --expect-restored yes'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directory-geometry-candidate-observed
+          path: |
+            candidate/candidate-source.txt
+            tmp/directory-geometry-candidate/geometry.json
+            tmp/directory-geometry-candidate/**/desktop.png
+            tmp/directory-geometry-candidate/**/application.log
+            tmp/directory-geometry-candidate/**/weston.log
+          if-no-files-found: warn
+          retention-days: 7
