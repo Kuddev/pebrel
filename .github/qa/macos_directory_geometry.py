@@ -36,6 +36,11 @@ def bounds(window):
     return [round(window["bounds"]["Width"]), round(window["bounds"]["Height"])]
 
 
+def saved_size(actual):
+    # AppKit's integral frame conversion can add one point to the saved content height.
+    return actual[0] == 900 and abs(actual[1] - 650) <= 1
+
+
 def run_case(app, utility, root, mode):
     directory = root / mode
     config = directory / "config"
@@ -82,8 +87,19 @@ def run_case(app, utility, root, mode):
                 result["firstTabs"] = [{"cwd": tab["cwd"], "custom_name": tab.get("custom_name")} for tab in saved["tabs"]]
                 expected = old if mode == "ordinary-restore" else requested
                 assert len(saved["tabs"]) == 1 and saved["tabs"][0]["cwd"] == str(expected), result
-                observed = bounds(state["windows"][0])
-                assert all(abs(a - b) <= 1 for a, b in zip(observed, size(result["firstWindow"]))), result
+                def synchronized():
+                    snapshot = json.loads(session_path.read_text())
+                    native_state = native(utility, app)
+                    wanted = size(snapshot["window_layout"][0]["window"])
+                    actual = bounds(native_state["windows"][0]) if len(native_state["windows"]) == 1 else []
+                    return snapshot, native_state, wanted, actual
+                synced = poll(synchronized, lambda data: len(data[3]) == 2 and
+                              all(abs(a - b) <= 1 for a, b in zip(data[2], data[3])), "settled native/autosave geometry")
+                time.sleep(0.75)
+                synced = poll(synchronized, lambda data: len(data[3]) == 2 and
+                              all(abs(a - b) <= 1 for a, b in zip(data[2], data[3])), "final native/autosave geometry")
+                result["firstWindow"] = synced[0]["window_layout"][0]["window"]
+                result["nativeFirst"] = synced[1]
                 if mode == "explicit-directory":
                     subprocess.run([str(app / "Contents/MacOS/pebrel"), "--working-directory", str(second)],
                                    env={**os.environ, "PEBREL_CONFIG_DIR": str(config), "NEBULA_CONFIG_DIR": str(config)},
@@ -95,7 +111,7 @@ def run_case(app, utility, root, mode):
                     result["nativeSecond"] = poll(lambda: native(utility, app),
                                                    lambda data: len(data["windows"]) == 2, "native second window")
                     assert {tab["cwd"] for tab in saved["tabs"]} == {str(requested), str(second)}, result
-                    assert size(result["secondWindows"][-1]) != [900, 650], result
+                    assert not saved_size(size(result["secondWindows"][-1])), result
             subprocess.run(["screencapture", "-x", str(directory / "desktop.png")], check=True, timeout=10)
         finally:
             native(utility, app, "terminate")
@@ -126,19 +142,30 @@ def main():
     try:
         for name, app in (("published", args.published), ("candidate", args.candidate)):
             report["versions"][name] = {}
+            help_result = subprocess.run([str(app / "Contents/MacOS/pebrel"), "--help"],
+                                         capture_output=True, text=True, check=True, timeout=10)
+            private_supported = "--new-instance" in help_result.stdout
+            if name == "candidate" and not private_supported:
+                raise RuntimeError("candidate does not expose the required private instance option")
             for mode in ("ordinary-restore", "explicit-directory", "explicit-grid", "private"):
+                if mode == "private" and not private_supported:
+                    report["versions"][name][mode] = {"supported": False, "evidence": "--help does not expose --new-instance"}
+                    continue
                 try:
                     result = run_case(app, args.utility, args.output / name, mode)
                     report["versions"][name][mode] = result
                     actual = bounds(result["nativeFirst"]["windows"][0])
                     expect_saved = mode == "ordinary-restore" or (name == "candidate" and mode == "explicit-directory")
-                    assert (actual == [900, 650]) == expect_saved, result
+                    assert saved_size(actual) == expect_saved, result
                 except Exception as error:
                     report["errors"].append(f"{name}/{mode}: {error}")
+                    log = args.output / name / mode / "application.log"
+                    if log.exists():
+                        report["versions"][name].setdefault(mode, {})["launchDiagnostic"] = log.read_text(errors="replace")[-2000:]
         for mode in ("explicit-grid", "private"):
             old = report["versions"]["published"].get(mode)
             new = report["versions"]["candidate"].get(mode)
-            if old and new:
+            if old and new and "nativeFirst" in old and "nativeFirst" in new:
                 assert bounds(old["nativeFirst"]["windows"][0]) == bounds(new["nativeFirst"]["windows"][0]), mode
     except Exception as error:
         report["errors"].append(str(error))

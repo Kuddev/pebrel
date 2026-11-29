@@ -4,6 +4,7 @@ on:
     branches: [qa/macos-directory-size-omni-20261129]
 permissions:
   contents: read
+  actions: read
 env:
   PRODUCT_REVISION: cc228ac92a050355d6e7617d4a1261f8c0a1cc69
   RUST_TOOLCHAIN: '1.97.1'
@@ -49,37 +50,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.97.1'
-      - uses: ./.github/actions/rust-cache
-        with:
-          key: release
-          target: target/release
-          legacy-key: macos
-          save-if: 'false'
-      - name: Build the stable GPUI binary and package its disk image
-        run: |
-          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
-          test "$(lipo -archs target/release/pebrel)" = "$NATIVE_ARCH"
-          test "$(lipo -archs target/release/pebrel-hook)" = "$NATIVE_ARCH"
-          version=$(sed -n 's/^version = "\([^" ]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
-          bash scripts/package-macos.sh --channel preview --preview-id geometry --binary target/release/pebrel --version "$version" --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/package"
-          cd "$RUNNER_TEMP/package"
-          shasum -a 256 ./*.dmg > image.sha256
-          echo "$PRODUCT_REVISION" > source.txt
-      - uses: actions/upload-artifact@v4
+      - name: Retrieve the fixed candidate disk image
+        uses: actions/download-artifact@v4
         with:
           name: directory-geometry-image-${{ matrix.native }}
-          path: |
-            ${{ runner.temp }}/package/*.dmg
-            ${{ runner.temp }}/package/image.sha256
-            ${{ runner.temp }}/package/source.txt
-          retention-days: 7
+          run-id: 46280151260
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
       - name: Verify both packages and install them in separate directories
         run: |
           mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
           cp "$RUNNER_TEMP/package/source.txt" "$RUNNER_TEMP/package/image.sha256" "$RUNNER_TEMP/observed/"
+          test "$(cat "$RUNNER_TEMP/package/source.txt")" = "$PRODUCT_REVISION"
           (cd "$RUNNER_TEMP/package" && shasum -a 256 --check image.sha256)
           published="$RUNNER_TEMP/published.dmg"
           curl --fail --location --retry 3 --output "$published" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$PUBLISHED_ARCH-preview.dmg"
