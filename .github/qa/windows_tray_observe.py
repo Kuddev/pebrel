@@ -104,7 +104,8 @@ class Native:
         value = self.message(hwnd, 0x804e)
         if not value & 0x100:
             raise RuntimeError("Observation hook did not respond")
-        return {"registered": bool(value & 1), "palette": (value & 0xff) >> 1}
+        return {"registered": bool(value & 1), "palette": (value & 0xff) >> 1,
+                "enabled": bool(value & 0x200), "app_added": bool(value & 0x400)}
 
     def rectangle(self, hwnd):
         identity = NotifyIconId(size=ctypes.sizeof(NotifyIconId), window=hwnd, icon=1)
@@ -237,6 +238,7 @@ def worker(executable, output):
         env.pop(key, None)
     env["PEBREL_CONFIG_DIR"] = str(config)
     env["NEBULA_CONFIG_DIR"] = str(config)
+    env["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     report = {"windows_build": sys.getwindowsversion().build, "samples": [], "errors": [],
               "attention_input": "synthetic fixture; production renderer and Explorer",
               "palette_input": "isolated settings file, then real Ctrl+= reload"}
@@ -255,6 +257,7 @@ def worker(executable, output):
         app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
+        report["product_elevated"] = process_elevated(app.pid)
         tray = wait_for("product-owned tray window", lambda: next(
             (h for h, cls, _ in native.windows(app.pid) if cls == "NebulaTrayWindow"), None), 45)
         main = wait_for("visible product window", lambda: next(

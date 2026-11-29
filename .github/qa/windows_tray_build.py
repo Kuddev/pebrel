@@ -15,7 +15,9 @@ probe = """        if msg == 0x804e {
             use windows_sys::Win32::UI::Shell::{NIM_MODIFY, Shell_NotifyIconW};
             let data = notify_data(hwnd);
             let registered = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0;
-            return 0x100 | ((crate::app_icon::selected() as isize) << 1) | isize::from(registered);
+            let added = ICONS.with(|slot| slot.borrow().as_ref().is_some_and(|icons| icons.added));
+            return 0x100 | ((crate::app_icon::selected() as isize) << 1) | isize::from(registered)
+                | (isize::from(state().enabled) << 9) | (isize::from(added) << 10);
         }
         if msg == 0x804f {
             // Synthetic attention input; the icon rendering and shell update stay production code.
@@ -30,11 +32,30 @@ probe = """        if msg == 0x804e {
             return 0;
         }
 """
-path.write_text(source.replace(anchor, probe + anchor), encoding="utf-8")
+instrumented = source.replace(anchor, probe + anchor)
+instrumented = instrumented.replace("windows_sys::Win32::UI::Shell::Shell_NotifyIconW(", "qa_notify_icon(")
+instrumented = instrumented.replace("Shell_NotifyIconW(", "qa_notify_icon(")
+trace = r'''    fn qa_notify_icon(action: u32, data: *const windows_sys::Win32::UI::Shell::NOTIFYICONDATAW) -> i32 {
+        use std::io::Write as _;
+        unsafe { windows_sys::Win32::Foundation::SetLastError(0) };
+        let result = unsafe { windows_sys::Win32::UI::Shell::Shell_NotifyIconW(action, data) };
+        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        if let Some(path) = std::env::var_os("PEBREL_QA_TRAY_EVENTS")
+            && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let data = unsafe { &*data };
+            let _ = writeln!(file, "action={} result={} error={} size={} flags={} hwnd={} icon={}",
+                action, result, error, data.cbSize, data.uFlags, data.hWnd as usize, data.hIcon as usize);
+        }
+        result
+    }
+
+'''
+instrumented = instrumented.replace("    fn post(message: u32) {", trace + "    fn post(message: u32) {")
+path.write_text(instrumented, encoding="utf-8")
 Path("tray-source.json").write_text(json.dumps({
     "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "tray_source_sha256": hashlib.sha256(source.encode()).hexdigest(),
-    "probe": "read-only registration/palette query plus synthetic attention fixture",
+    "probe": "native call results, registration/selection readout and synthetic attention fixture",
     "product_logic_changed": False,
 }, indent=2) + "\n", encoding="utf-8")
 subprocess.run(["cargo", "build", "--locked", "--config", ".github/ci-profile.toml",

@@ -3,7 +3,6 @@ on:
   push:
     branches: [fix/tray-icon-sync-dot-20261129]
     paths:
-      - .github/qa/windows_tray_observe.py
       - .github/workflows/qa-windows-tray-reuse.yml
 permissions:
   contents: read
