@@ -41,22 +41,23 @@ def read_events(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
 
 
-def observe_change(samples, utility, enabled, events):
+def observe_change(samples, utility, settings, pid, enabled, events):
     count = len(read_events(events))
-    with motion_setting(utility, enabled) as state:
-        if state["appKitReducedMotion"] != enabled:
-            raise RuntimeError(f"AppKit did not apply the running preference: {state}")
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            if any(row["reducedMotion"] == enabled for row in read_events(events)[count:]):
-                break
-            time.sleep(0.1)
-        # Allow the half-second native AVPlayer monitor to observe the new setting.
-        time.sleep(0.75)
-        return {"system": state, "nativeEvents": read_events(events)[count:], **phases(samples, 6)}
+    result = subprocess.run([str(settings), str(enabled).lower()], capture_output=True, text=True, timeout=35)
+    state = json.loads(result.stdout)
+    if result.returncode:
+        raise RuntimeError(f"System Settings could not apply Reduce Motion: {state}")
+    control(utility, "show", pid)
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if any(row["reducedMotion"] == enabled for row in read_events(events)[count:]):
+            break
+        time.sleep(0.1)
+    time.sleep(0.75)
+    return {"system": state, "nativeEvents": read_events(events)[count:], **phases(samples, 6)}
 
 
-def inspect_running(app, utility, listener, root, out, report):
+def inspect_running(app, utility, listener, settings, root, out, report):
     out.mkdir(parents=True, exist_ok=True)
     events = out / "appkit-events.json"
     with motion_setting(utility, False) as initial:
@@ -73,10 +74,10 @@ def inspect_running(app, utility, listener, root, out, report):
                     raise RuntimeError("the reference process did not start with Reduce Motion off")
                 samples = Samples(window["id"], dest, pid, utility)
                 report.update(pid=pid, window=window, before=phases(samples, 4))
-                report["enabled"] = observe_change(samples, utility, True, events)
-                # The context restores the prior value, leaving the same application and window open.
-                time.sleep(1.2)
-                report["restored"] = phases(samples, 5)
+                try:
+                    report["enabled"] = observe_change(samples, utility, settings, pid, True, events)
+                finally:
+                    report["restored"] = observe_change(samples, utility, settings, pid, False, events)
                 report["nativeEvents"] = read_events(events)
                 report["finalWindow"] = control(utility, "window", pid)
             finally:
@@ -94,6 +95,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("utility", type=Path)
     parser.add_argument("listener", type=Path)
+    parser.add_argument("settings", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -122,7 +124,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fixtures(root)
-            inspect_running(app, args.utility, args.listener, root, args.output / "running", running)
+            inspect_running(app, args.utility, args.listener, args.settings, root, args.output / "running", running)
         if not (
             running["window"]["id"] == running["finalWindow"]["id"]
             and len(running["before"]["transitions"]) >= 3 and holds(running["enabled"])

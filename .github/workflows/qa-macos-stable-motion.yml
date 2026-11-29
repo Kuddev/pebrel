@@ -4,6 +4,7 @@ on:
     branches: [qa/macos-stable-motion-264-20261129]
 permissions:
   contents: read
+  actions: read
 env:
   PRODUCT_REVISION: a0429d02de8fae10dfdc2fa33ca55e24d421eba3
   RUST_TOOLCHAIN: '1.97.1'
@@ -26,7 +27,7 @@ jobs:
             published: x64
             digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 115
+    timeout-minutes: 25
     env:
       NATIVE_ARCH: ${{ matrix.native }}
       PACKAGE_ARCH: ${{ matrix.package }}
@@ -39,7 +40,7 @@ jobs:
           fetch-depth: 2
       - name: Keep the observer separate and check out the product commit
         run: |
-          cp .github/qa/macos_motion_live.py .github/qa/macos_motion_listener.swift "$RUNNER_TEMP/"
+          cp .github/qa/macos_motion_live.py .github/qa/macos_motion_listener.swift .github/qa/macos_motion_settings.swift "$RUNNER_TEMP/"
           git fetch --no-tags --depth=1 origin "$PRODUCT_REVISION"
           git checkout --detach "$PRODUCT_REVISION"
           test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
@@ -57,36 +58,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.97.1'
-      - uses: ./.github/actions/rust-cache
-        with:
-          key: release
-          target: target/release
-          legacy-key: macos
-          save-if: 'false'
-      - name: Build the stable GPUI binary and package its disk image
-        run: |
-          cargo build --locked --release -p nebula --bin pebrel -p nebula_hook --bin pebrel-hook --features nebula/gpui-shell
-          test "$(lipo -archs target/release/pebrel)" = "$NATIVE_ARCH"
-          test "$(lipo -archs target/release/pebrel-hook)" = "$NATIVE_ARCH"
-          bash scripts/package-macos.sh --channel stable --binary target/release/pebrel --version 2.6.4 --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/package"
-          cd "$RUNNER_TEMP/package"
-          shasum -a 256 ./*.dmg > image.sha256
-          echo "$PRODUCT_REVISION" > source.txt
-      - uses: actions/upload-artifact@v4
+      - name: Retrieve the previously built candidate disk image
+        uses: actions/download-artifact@v4
         with:
           name: stable-motion-image-${{ matrix.native }}
-          path: |
-            ${{ runner.temp }}/package/*.dmg
-            ${{ runner.temp }}/package/image.sha256
-            ${{ runner.temp }}/package/source.txt
-          retention-days: 7
+          run-id: 46251961897
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
       - name: Verify both packages and install them in separate directories
         run: |
           mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
           cp "$RUNNER_TEMP/package/source.txt" "$RUNNER_TEMP/package/image.sha256" "$RUNNER_TEMP/observed/"
+          test "$(cat "$RUNNER_TEMP/package/source.txt")" = "$PRODUCT_REVISION"
           (cd "$RUNNER_TEMP/package" && shasum -a 256 --check image.sha256)
           published="$RUNNER_TEMP/published.dmg"
           curl --fail --location --retry 3 --output "$published" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$PUBLISHED_ARCH-preview.dmg"
@@ -107,8 +90,9 @@ jobs:
           "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
           xcrun swiftc media-observer/.github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
           xcrun swiftc "$RUNNER_TEMP/macos_motion_listener.swift" -o "$RUNNER_TEMP/motion-listener"
+          xcrun swiftc "$RUNNER_TEMP/macos_motion_settings.swift" -o "$RUNNER_TEMP/motion-settings"
           export PYTHONPATH="$GITHUB_WORKSPACE/media-observer/.github/qa"
-          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" "$RUNNER_TEMP/macos_motion_live.py" "$RUNNER_TEMP/Published.app" "$RUNNER_TEMP/Candidate.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/motion-listener" "$RUNNER_TEMP/observed"
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" "$RUNNER_TEMP/macos_motion_live.py" "$RUNNER_TEMP/Published.app" "$RUNNER_TEMP/Candidate.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/motion-listener" "$RUNNER_TEMP/motion-settings" "$RUNNER_TEMP/observed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,0 +1,93 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+// Exercise the native setting so AppKit sends its documented display-options notification.
+let args = CommandLine.arguments
+if args.count != 2 || !["true", "false"].contains(args[1]) { exit(2) }
+let requested = args[1] == "true"
+var report: [String: Any] = ["requested": requested, "trusted": AXIsProcessTrusted()]
+
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func label(_ element: AXUIElement) -> String {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+        .compactMap { attribute(element, $0) as? String }.joined(separator: " ")
+}
+
+func locate(_ root: AXUIElement) -> (AXUIElement?, [[String: String]]) {
+    var queue = [(root, 0)]
+    var cursor = 0
+    var visible: [[String: String]] = []
+    while cursor < queue.count && cursor < 1200 {
+        let (element, depth) = queue[cursor]
+        cursor += 1
+        let role = attribute(element, kAXRoleAttribute) as? String ?? ""
+        let title = label(element)
+        if !title.isEmpty && visible.count < 120 { visible.append(["role": role, "label": String(title.prefix(160))]) }
+        if [kAXCheckBoxRole, "AXSwitch"].contains(role), title.lowercased().contains("reduce motion") {
+            return (element, visible)
+        }
+        if depth < 18, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+            queue.append(contentsOf: children.map { ($0, depth + 1) })
+        }
+    }
+    return (nil, visible)
+}
+
+func emit(_ status: Int32) -> Never {
+    if let bytes = try? JSONSerialization.data(withJSONObject: report) {
+        print(String(decoding: bytes, as: UTF8.self))
+    }
+    exit(status)
+}
+
+let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Display")!
+report["opened"] = NSWorkspace.shared.open(url)
+let deadline = Date().addingTimeInterval(22)
+var target: AXUIElement?
+var settings: NSRunningApplication?
+while Date() < deadline && target == nil {
+    settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first
+    if let settings {
+        let app = AXUIElementCreateApplication(settings.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        let result = locate(app)
+        target = result.0
+        report["controls"] = result.1
+    }
+    if target == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+}
+guard let target, let previous = attribute(target, kAXValueAttribute) as? NSNumber else {
+    report["error"] = "Reduce motion native switch was not found"
+    _ = settings?.hide()
+    emit(1)
+}
+report.removeValue(forKey: "controls")
+report["label"] = label(target)
+report["previous"] = previous.boolValue
+if previous.boolValue != requested {
+    let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    report["pressStatus"] = result.rawValue
+    if result != .success {
+        report["error"] = "Native switch press was rejected"
+        _ = settings?.hide()
+        emit(1)
+    }
+}
+let applied = Date().addingTimeInterval(6)
+var actual = previous.boolValue
+while Date() < applied {
+    actual = (attribute(target, kAXValueAttribute) as? NSNumber)?.boolValue ?? actual
+    if actual == requested { break }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+}
+report["switchValue"] = actual
+report["appKitReducedMotion"] = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+_ = settings?.hide()
+if actual != requested { report["error"] = "Native switch did not reach the requested state" }
+emit(actual == requested ? 0 : 1)
