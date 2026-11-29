@@ -138,6 +138,43 @@ class Native:
             self.gdi.DeleteDC(dc)
 
 
+class NotifyIconData(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT),
+                ("uFlags", wt.UINT), ("uCallbackMessage", wt.UINT), ("hIcon", wt.HICON),
+                ("szTip", wt.WCHAR * 128), ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                ("szInfo", wt.WCHAR * 256), ("uVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64),
+                ("dwInfoFlags", wt.DWORD), ("guidItem", ctypes.c_uint32 * 4),
+                ("hBalloonIcon", wt.HICON)]
+
+
+def reference_registration(native):
+    """Compare a documented minimal shell icon with the product's registration."""
+    create = native.user.CreateWindowExW
+    create.restype, create.argtypes = wt.HWND, [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+    load = native.user.LoadIconW
+    load.restype, load.argtypes = wt.HICON, [wt.HINSTANCE, ctypes.c_void_p]
+    destroy = native.user.DestroyWindow
+    destroy.restype, destroy.argtypes = wt.BOOL, [wt.HWND]
+    notify = native.shell.Shell_NotifyIconW
+    notify.restype, notify.argtypes = wt.BOOL, [wt.DWORD, ctypes.POINTER(NotifyIconData)]
+    hwnd = create(0, "STATIC", "Tray reference", 0, 0, 0, 0, 0, None, None, None, None)
+    if not hwnd:
+        raise ctypes.WinError(ctypes.get_last_error())
+    data = NotifyIconData(cbSize=ctypes.sizeof(NotifyIconData), hWnd=hwnd, uID=1,
+                          uFlags=7, uCallbackMessage=0x8001, hIcon=load(None, 32512))
+    data.szTip = "Native registration reference"
+    try:
+        ctypes.set_last_error(0)
+        added = bool(notify(0, ctypes.byref(data)))
+        return {"added": added, "last_error": ctypes.get_last_error(),
+                "data_size": data.cbSize, "icon_valid": bool(data.hIcon),
+                "rectangle": native.rectangle(hwnd)}
+    finally:
+        notify(2, ctypes.byref(data))
+        destroy(hwnd)
+
+
 def process_elevated(pid):
     api = WindowsTokens()
     open_process = api.kernel.OpenProcess
@@ -214,6 +251,7 @@ def worker(executable, output):
         report["explorer"] = {"pid": shell_pid.value, "elevated": process_elevated(shell_pid.value)}
         if report["explorer"]["elevated"]:
             raise RuntimeError("Explorer restarted elevated; product and shell integrity differ")
+        report["native_reference"] = reference_registration(native)
         app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
