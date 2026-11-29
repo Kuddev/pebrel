@@ -38,6 +38,7 @@
 - Windows Acrylic 的运行库回退与窗口生命周期见 [`platform`](../architecture/notes/pebrel_app/platform/2026-09-22-acrylic-controller.md)。
 - Windows Acrylic 的动画期间透明回退与计时边界见 [`窗口状态切换`](../architecture/notes/pebrel_app/platform/2026-09-22-acrylic-window-transitions.md)。
 - macOS 系统减少动态效果与 GPUI 的同步归平台适配器。见[动态效果偏好](../architecture/notes/pebrel_app/platform/2026-11-29-macos-reduced-motion.md)。
+- Linux 通过桌面 Settings portal 同步动效偏好。标准键、旧桌面回退与窗口启动顺序见[平台决策](../architecture/notes/pebrel_app/platform/2026-11-29-linux-reduced-motion.md)。
 - 登录项的启动意图与首窗静默边界见 [`登录启动`](../architecture/notes/pebrel_app/platform/startup/2026-10-10-login-launch-intent.md)。
 - OSC 8 本地链接的 C1 损坏恢复、显式链接身份与后台匹配边界见 [`file_uri`](../architecture/notes/pebrel_app/file_uri/2026-11-11-c1-corrupted-osc8-file-links.md)。
 
