@@ -138,6 +138,23 @@ class Native:
             self.gdi.DeleteDC(dc)
 
 
+def process_elevated(pid):
+    api = WindowsTokens()
+    open_process = api.kernel.OpenProcess
+    open_process.restype, open_process.argtypes = wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]
+    process = open_process(0x1000, False, pid)
+    if not process:
+        raise ctypes.WinError(ctypes.get_last_error())
+    token = wt.HANDLE()
+    try:
+        api.require(api.security.OpenProcessToken(process, 0x0008, ctypes.byref(token)))
+        return api.elevated(token)
+    finally:
+        if token:
+            api.kernel.CloseHandle(token)
+        api.kernel.CloseHandle(process)
+
+
 def shell_ready(native):
     return native.user.FindWindowW("Shell_TrayWnd", None)
 
@@ -191,7 +208,12 @@ def worker(executable, output):
         if not shell_ready(native):
             subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wait_for("Explorer taskbar", lambda: shell_ready(native), 45)
+        shell_hwnd = wait_for("Explorer taskbar", lambda: shell_ready(native), 45)
+        shell_pid = wt.DWORD()
+        native.user.GetWindowThreadProcessId(shell_hwnd, ctypes.byref(shell_pid))
+        report["explorer"] = {"pid": shell_pid.value, "elevated": process_elevated(shell_pid.value)}
+        if report["explorer"]["elevated"]:
+            raise RuntimeError("Explorer restarted elevated; product and shell integrity differ")
         app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
@@ -206,6 +228,7 @@ def worker(executable, output):
         bootstrap = []
         def initially_registered():
             state = native.state(tray)
+            state["rectangle"] = native.rectangle(tray)
             bootstrap.append(state)
             if state["registered"]:
                 return True
@@ -246,6 +269,7 @@ def worker(executable, output):
         report["native_palette_roundtrip"] = True
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
+        report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")
         ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
     finally:
         if app and app.poll() is None:

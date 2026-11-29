@@ -1,0 +1,51 @@
+name: Windows tray same-binary observations
+on:
+  push:
+    branches: [fix/tray-icon-sync-dot-20261129]
+    paths:
+      - .github/qa/windows_tray_observe.py
+      - .github/workflows/qa-windows-tray-reuse.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46279303941
+          name: tray-runtime-${{ matrix.arch }}
+          path: fixture
+      - name: Verify original source and observe unchanged binary
+        shell: pwsh
+        run: |
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='2625f69afdd67826a609ed5f8db1191f49970537'"
+          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
+          python -m pip install pillow pywinauto
+          python .github/qa/windows_tray_observe.py fixture/target/ci/pebrel.exe observations
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tray-same-binary-${{ matrix.arch }}
+          path: observations
+          retention-days: 7

@@ -3,7 +3,7 @@ on:
   push:
     branches: [fix/tray-icon-sync-dot-20261129]
     paths:
-      - .github/qa/windows_tray_*.py
+      - .github/qa/windows_tray_build.py
       - .github/workflows/qa-windows-tray-icons.yml
 permissions:
   contents: read
