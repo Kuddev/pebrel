@@ -19,6 +19,10 @@ jobs:
             native: x86_64
             artifact: 15303058394
             digest: e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691
+          - os: macos-15-intel
+            native: x86_64
+            artifact: 15303058394
+            digest: e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691
     runs-on: ${{ matrix.os }}
     timeout-minutes: 18
     steps:
@@ -45,14 +49,21 @@ jobs:
           hdiutil detach "$RUNNER_TEMP/wallpaper-mount"
           codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
-          lipo -verify_arch "$NATIVE_ARCH" "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$executable"
+          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$executable")" = "$NATIVE_ARCH"
       - name: Prepare synthetic media and window observation
         id: media
         run: |
           python3 -m venv "$RUNNER_TEMP/media-env"
           "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
           xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+      - name: Observe the native desktop with a standard AppKit window
+        timeout-minutes: 1
+        run: |
+          mkdir -p "$RUNNER_TEMP/observation"
+          "$RUNNER_TEMP/media-window" desktop > "$RUNNER_TEMP/observation/desktop.json"
+          cat "$RUNNER_TEMP/observation/desktop.json"
       - name: Verify moving pixels, finite loops and visibility
+        if: always() && steps.media.outcome == 'success'
         run: |
           caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif
       - name: Verify media selection and switching in Appearance
@@ -62,8 +73,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: candidate-wallpaper-${{ matrix.native }}
+          name: candidate-wallpaper-${{ matrix.os }}-${{ matrix.native }}
           path: |
+            ${{ runner.temp }}/observation/desktop.json
             ${{ runner.temp }}/observation/observations.json
             ${{ runner.temp }}/observation/*/screen-*.png
             ${{ runner.temp }}/observation/*/phases.jsonl

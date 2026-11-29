@@ -4,12 +4,42 @@ import Foundation
 import Vision
 
 let args = CommandLine.arguments
-guard args.count >= 3, let pid = Int32(args[2]),
-      let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
 func output(_ object: Any) {
     let bytes = try! JSONSerialization.data(withJSONObject: object)
     print(String(decoding: bytes, as: UTF8.self))
 }
+if args.count == 2 && args[1] == "desktop" {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    app.finishLaunching()
+    let win = NSWindow(contentRect: NSRect(x: 120, y: 150, width: 320, height: 240),
+                       styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+    win.title = "Media QA control"
+    win.isReleasedWhenClosed = false
+    win.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps: true)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    let wasVisible = win.isVisible
+    win.miniaturize(nil)
+    RunLoop.current.run(until: Date().addingTimeInterval(1))
+    let mini = win.isMiniaturized
+    win.deminiaturize(nil)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    let restored = win.isVisible && !win.isMiniaturized
+    let panel = NSOpenPanel()
+    panel.begin { _ in }
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
+    output(["visible": wasVisible, "minimized": mini, "restored": restored,
+            "nativePanelVisible": panel.isVisible, "axTrusted": AXIsProcessTrusted(),
+            "finder": !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").isEmpty,
+            "dock": !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").isEmpty,
+            "reduceMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+    panel.cancel(nil)
+    win.close()
+    exit(0)
+}
+guard args.count >= 3, let pid = Int32(args[2]),
+      let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
 func click(_ point: CGPoint, count: Int = 1) {
     guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                              mouseCursorPosition: point, mouseButton: .left) else { exit(4) }
