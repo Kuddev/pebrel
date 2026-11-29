@@ -10,6 +10,11 @@
       "id": "issue-633-appimage-provider-hook-path",
       "commit": "743ba8ee6fca7f9b0a8ac707d757bc0bbb7d75bf",
       "verification": "On Ubuntu 22.04 x86_64 with Codex 0.162.1, removing two AppImage extraction directories broke the configured helper both times in v2.6.3. The candidate migrated the old installation and kept the eight managed hook groups on the same command across both extractions. All three configuration hashes stayed identical, and the shared command and chained notifier ran after each removal. A non-UTF-8 XDG data directory fell back to the existing home command. When neither path could be represented, setup returned an error and preserved the three files and working callbacks. https://github.com/Kuddev/pebrel/actions/runs/46249243059/job/141303427956 https://github.com/Kuddev/pebrel/actions/runs/46249243059/job/141303428242"
+    },
+    {
+      "id": "macos-system-reduced-motion",
+      "commit": "a0429d02de8fae10dfdc2fa33ca55e24d421eba3",
+      "verification": "Published v2.6.3 played all eight H.264 colors with AppKit Reduce Motion enabled on macOS arm64 and x86_64. The fixed stable packages held the first frame at startup and played when disabled. On Apple Silicon macOS 26 and Intel macOS 15, toggling the actual System Settings switch sent independent AppKit notifications and made the same product window play, hold one frame, then resume. The Intel macOS 26 runner did not expose System Settings controls; its running-toggle case remains failed. https://github.com/Kuddev/pebrel/actions/runs/46271938137/job/141374576950 https://github.com/Kuddev/pebrel/actions/runs/46271938137/job/141374576972"
     }
   ]
 }
