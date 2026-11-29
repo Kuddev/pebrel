@@ -27,6 +27,10 @@ func axDescription(_ element: AXUIElement) -> [String: Any] {
     for name in [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute] {
         if let string = axValue(element, name) as? String { result[name] = String(string.prefix(120)) }
     }
+    if (result[kAXRoleAttribute] as? String) == kAXTextFieldRole,
+       let value = axValue(element, kAXValueAttribute) as? String {
+        result[kAXValueAttribute] = String(value.prefix(120))
+    }
     if let value = axValue(element, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
         var point = CGPoint.zero
         if AXValueGetValue(value as! AXValue, .cgPoint, &point) {
@@ -75,11 +79,15 @@ func desktopState(_ pid: pid_t) -> [String: Any] {
 
 final class ReferenceWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let path: URL
+    let compact: Bool
     var observations: [[String: Any]] = []
     var window: NSWindow?
     var panel: NSOpenPanel?
 
-    init(_ path: URL) { self.path = path }
+    init(_ path: URL, compact: Bool) {
+        self.path = path
+        self.compact = compact
+    }
 
     func record(_ event: String, selected: String? = nil) {
         observations.append(["event": event, "visible": window?.isVisible ?? false,
@@ -89,7 +97,9 @@ final class ReferenceWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let win = NSWindow(contentRect: NSRect(x: 140, y: 180, width: 520, height: 300),
+        let rect = compact ? NSRect(x: 8, y: 8, width: 245, height: 174)
+                           : NSRect(x: 140, y: 180, width: 520, height: 300)
+        let win = NSWindow(contentRect: rect,
                            styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         win.title = "Media acceptance control"
         win.isReleasedWhenClosed = false
@@ -108,13 +118,14 @@ final class ReferenceWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) { record("did-restore") }
 
     @objc func choose(_ sender: Any?) {
+        record("button-pressed")
         let open = NSOpenPanel()
         open.canChooseFiles = true
         open.canChooseDirectories = false
         open.allowsMultipleSelection = false
         open.prompt = "Select a terminal background video"
         panel = open
-        record("button-pressed")
+        record("panel-created")
         open.begin { response in
             self.record(response == .OK ? "selected" : "cancelled", selected: open.url?.path)
         }
@@ -122,8 +133,8 @@ final class ReferenceWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-if args.count == 3 && args[1] == "reference" {
-    let reference = ReferenceWindow(URL(fileURLWithPath: args[2]))
+if args.count == 3 && ["reference", "focusReference"].contains(args[1]) {
+    let reference = ReferenceWindow(URL(fileURLWithPath: args[2]), compact: args[1] == "focusReference")
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
     application.delegate = reference
@@ -184,6 +195,32 @@ func click(_ point: CGPoint, count: Int = 1) {
 switch args[1] {
 case "state":
     output(desktopState(pid))
+case "press":
+    guard args.count == 5, let x = Float(args[3]), let y = Float(args[4]) else { exit(2) }
+    var element: AXUIElement?
+    var status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &element)
+    var owner: pid_t = 0
+    var pressed = false
+    if let element, AXUIElementGetPid(element, &owner) == .success, owner == pid,
+       (axValue(element, kAXRoleAttribute) as? String) == kAXButtonRole {
+        status = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        pressed = status == .success
+    }
+    output(["pressed": pressed, "status": status.rawValue, "element": element.map { axDescription($0) as Any } ?? NSNull()])
+case "confirmPanel":
+    let ax = AXUIElementCreateApplication(pid)
+    let windows = axValue(ax, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let panel = windows.first {
+        let subrole = axValue($0, kAXSubroleAttribute) as? String ?? ""
+        return (axValue($0, kAXTitleAttribute) as? String) == "Open" || subrole.lowercased().contains("dialog")
+    }
+    guard let panel, let button = axElement(axValue(panel, kAXDefaultButtonAttribute)) else {
+        output(["pressed": false, "defaultButton": NSNull()])
+        break
+    }
+    let enabled = axValue(button, kAXEnabledAttribute) as? Bool ?? false
+    let pressed = enabled && AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+    output(["pressed": pressed, "enabled": enabled, "defaultButton": axDescription(button)])
 case "window":
     let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
@@ -272,6 +309,10 @@ case "visibilityCycle":
         case "click": click(point)
         case "ax":
             if let button { status = AXUIElementPerformAction(button, kAXPressAction as CFString).rawValue }
+        case "attribute":
+            if let win {
+                status = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue).rawValue
+            }
         case "key": postKey(46) // Command-M
         default: exit(2)
         }

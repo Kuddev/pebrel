@@ -1,0 +1,129 @@
+name: Exercise the pinned macOS GIF candidate
+on:
+  push:
+    branches: [qa/macos-background-pr1120-native-20261129]
+    paths: [.github/workflows/qa-macos-background-pinned-check.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  PRODUCT_REVISION: 4d76ba327cf46c5d19b61c15851db25bbba052ba
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+            published: arm64
+            release_digest: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-15-intel
+            native: x86_64
+            published: x64
+            release_digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+          - os: macos-26-intel
+            native: x86_64
+            published: x64
+            release_digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Wait for this architecture's image from the fixed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: pr1120-media-package-${{ matrix.native }}
+        run: |
+          until gh api "/repos/$GITHUB_REPOSITORY/actions/runs/46247117430/artifacts" |
+                jq -e --arg name "$EXPECTED" 'any(.artifacts[]; .name == $name and (.expired | not))' >/dev/null; do
+            state=$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/46247117430" --jq .status)
+            if [[ "$state" == completed || "$SECONDS" -ge 1200 ]]; then
+              echo "The fixed build did not provide $EXPECTED" >&2
+              exit 1
+            fi
+            sleep 20
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr1120-media-package-${{ matrix.native }}
+          run-id: 46247117430
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+      - name: Verify the signed disk image and its pinned build source
+        env:
+          NATIVE_ARCH: ${{ matrix.native }}
+        run: |
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          cd "$RUNNER_TEMP/package"
+          test "$(cat source.txt)" = "$PRODUCT_REVISION"
+          shasum -a 256 --check image.sha256
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observation"
+          cp source.txt image.sha256 "$RUNNER_TEMP/observation/"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" ./*.dmg
+          ditto "$RUNNER_TEMP/mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
+          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$exe")" = "$NATIVE_ARCH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare synthetic fixtures and the native window observer
+        id: media
+        run: |
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
+          xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+          "$RUNNER_TEMP/media-window" motion > "$RUNNER_TEMP/observation/appkit.json"
+      - name: Select the same fixture in a standard Cocoa process and compare native minimize state
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_reference.py "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/reference"
+      - name: Select video, GIF, and still image in the product settings
+        if: always() && steps.media.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_picker.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/picker" --gif
+      - name: Observe visible frames, finite loops, hide, minimize and restore
+        if: always() && steps.media.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif
+      - name: Observe visible wallpaper while a different application owns focus
+        if: always() && steps.media.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_focus.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/focus" --gif
+      - name: Compare the same focus transition against the published H.264 player
+        if: always() && steps.media.outcome == 'success'
+        env:
+          RELEASE_ARCH: ${{ matrix.published }}
+          RELEASE_DIGEST: ${{ matrix.release_digest }}
+        run: |
+          dmg="$RUNNER_TEMP/published.dmg"
+          curl --fail --location --retry 3 --output "$dmg" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$RELEASE_ARCH-preview.dmg"
+          echo "$RELEASE_DIGEST  $dmg" | shasum -a 256 --check
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" "$dmg"
+          ditto "$RUNNER_TEMP/mount/Pebrel.app" "$RUNNER_TEMP/Published.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Published.app"
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_focus.py "$RUNNER_TEMP/Published.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/published-focus"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr1120-observations-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/observation/*.txt
+            ${{ runner.temp }}/observation/*.sha256
+            ${{ runner.temp }}/observation/appkit.json
+            ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/*/phases.jsonl
+            ${{ runner.temp }}/observation/*/screen-*.png
+            ${{ runner.temp }}/observation/picker/picker.json
+            ${{ runner.temp }}/observation/picker/picker-*.png
+            ${{ runner.temp }}/observation/reference/*.json
+            ${{ runner.temp }}/observation/reference/picker-*.png
+            ${{ runner.temp }}/observation/*focus/focus.json
+            ${{ runner.temp }}/observation/*focus/*/focus-control.json
+            ${{ runner.temp }}/observation/*focus/*/screen-*.png
+            ${{ runner.temp }}/observation/*focus/*/phases.jsonl
+          retention-days: 7

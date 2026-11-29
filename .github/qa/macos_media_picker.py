@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
@@ -75,16 +76,33 @@ class WindowUI:
             self.history.append({"stage": f"dialog-{label}-{stage}", "labels": labels, "native": state})
             words = {normal(row["text"]) for row in labels}
             panel = ("cancel" in words and bool(words & {"documents", "newfolder", "recents"})) or any(
-                "dialog" in row.get("AXSubrole", "").lower() for row in state["ax"]
-            ) or any("openandsavepanel" in normal(row["owner"]) for row in state["cg"])
+                row.get("AXTitle") == "Open" or "dialog" in row.get("AXSubrole", "").lower()
+                for row in state["ax"]
+            ) or any(row.get("title") == "Open" or "openandsavepanel" in normal(row["owner"])
+                     for row in state["cg"])
             return labels, panel
 
         display = control(self.utility, "window", self.pid)["display"]
 
-        def click(row, double=False):
+        def click(row):
             result = control(self.utility, "dialogClick", self.pid, row["x"] * display["width"],
-                             row["y"] * display["height"], "double" if double else "single")
+                             row["y"] * display["height"], "single")
             self.history.append({"stage": f"dialog-{label}-click", "label": row["text"], **result})
+
+        def confirm(stage):
+            result = control(self.utility, "confirmPanel", self.pid)
+            self.history.append({"stage": f"dialog-{label}-{stage}-confirm", **result})
+            if not result["pressed"]:
+                key(36)
+
+        def files(rows):
+            stem = normal(media.stem).split("pebrel")[0]
+            matches = []
+            for row in rows:
+                prefix, marker, _ = normal(row["text"]).partition("pebrel")
+                if marker and (stem in prefix or SequenceMatcher(None, stem, prefix).ratio() >= 0.8):
+                    matches.append(row)
+            return matches
 
         for attempt in range(4):
             time.sleep(0.8)
@@ -92,35 +110,41 @@ class WindowUI:
             if panel:
                 break
             if attempt == 1:
-                self.pick(f"retry-choose-{label}", f"Choose {label}", mode="contains")
+                self.pick(f"retry-choose-{label}", f"Choose {label}", mode="contains", action="press")
         else:
             raise RuntimeError(f"the native Open panel did not appear for {label}")
-        documents = [row for row in opened if normal(row["text"]) == "documents"]
-        if any(normal(row["text"]) == "cancel" for row in opened) and documents:
-            click(min(documents, key=lambda row: row["x"]))
-        else:
-            # Finder's Documents shortcut works inside a native Open panel.
+        matches = files(opened)
+        if not matches:
             key(31, CMD | SHIFT)
+            time.sleep(0.6)
+            rows, _ = screen("documents")
+            matches = files(rows)
+        if matches:
+            click(matches[0])
+            time.sleep(0.4)
+            screen("selected")
+            confirm("selected")
+            time.sleep(0.6)
+            _, still_open = screen("returned")
+            if not still_open:
+                return
+        key(5, CMD | SHIFT)  # Go to Folder
+        time.sleep(0.45)
+        key(0, CMD)
+        control(self.utility, "dialogText", self.pid, str(media))
+        time.sleep(0.5)
+        screen("typed-path")
+        key(36)
+        time.sleep(0.65)
+        _, still_open = screen("path-selected")
+        if still_open:
+            confirm("path")
         time.sleep(0.6)
-        rows, _ = screen("documents")
-        token = normal(media.stem).split("pebrel")[0]
-        files = [row for row in rows if token in normal(row["text"])]
-        if files:
-            click(files[0], double=True)
-        else:
-            key(5, CMD | SHIFT)  # Go to Folder
-            time.sleep(0.45)
-            key(0, CMD)
-            control(self.utility, "dialogText", self.pid, str(media))
-            time.sleep(0.5)
-            screen("typed-path")
-            key(36)
-            time.sleep(0.65)
-            key(36)
-        time.sleep(0.6)
-        screen("returned")
+        _, still_open = screen("path-returned")
+        if still_open:
+            raise RuntimeError(f"native panel still open after selecting {media.name}")
 
-    def pick(self, stage, label, low_x=0, high_x=1, mode="exact"):
+    def pick(self, stage, label, low_x=0, high_x=1, mode="exact", action="click"):
         for _ in range(3):
             window, labels = self.inspect(stage)
             choices = [item for item in labels if low_x <= item["x"] <= high_x and
@@ -129,10 +153,10 @@ class WindowUI:
             if choices:
                 item = min(choices, key=lambda e: (len(e["text"]), e["x"]))
                 box = window["bounds"]
-                posted = control(self.utility, "click", self.pid,
+                posted = control(self.utility, action, self.pid,
                                  box["X"] + item["x"] * box["Width"],
                                  box["Y"] + item["y"] * box["Height"])
-                self.history.append({"stage": f"{stage}-click", "label": item["text"], **posted})
+                self.history.append({"stage": f"{stage}-{action}", "label": item["text"], **posted})
                 time.sleep(0.4)
                 return
             time.sleep(0.25)

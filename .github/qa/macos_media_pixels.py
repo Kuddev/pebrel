@@ -104,7 +104,7 @@ def control(binary, action, pid, *args):
 
 
 class Samples:
-    def __init__(self, window, destination, pid, utility):
+    def __init__(self, window, destination, pid, utility, region=None):
         self.window = window
         self.pid = pid
         self.utility = utility
@@ -114,10 +114,12 @@ class Samples:
         self.saved = set()
         self.records = destination / "phases.jsonl"
         self.samples = 0
+        self.region = region
 
     def read(self):
-        result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l",
-                                 str(self.window), str(self.snap)], capture_output=True, timeout=8)
+        target = ["-R" + self.region] if self.region else ["-o", "-l", str(self.window)]
+        result = subprocess.run(["/usr/sbin/screencapture", "-x", *target, str(self.snap)],
+                                capture_output=True, timeout=8)
         if result.returncode or not self.snap.exists():
             raise RuntimeError(f"window capture {self.window} failed: {result.stderr.decode()}")
         color = frame_color(self.snap)
@@ -189,7 +191,8 @@ def pause_probe(samples, utility, pid, action, method):
             "wall_seconds": round(after[0] - before[0], 3), "resumed": transitions(resumed)}
 
 
-def exercise(app, utility, media, kind, case, duration, output, root, check_pause):
+@contextmanager
+def wallpaper_window(app, utility, media, kind, case, output, root):
     destination = output / case
     ctx = ConformanceContext(app, "macos", root / case / "config", root / case / "work", destination)
     ctx.prepare()
@@ -201,12 +204,17 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
         pid = ctx.snapshot()["process_id"]
         control(utility, "show", pid)
         window = control(utility, "window", pid)
+        yield pid, window, destination
+
+
+def exercise(app, utility, media, kind, case, duration, output, root, check_pause):
+    with wallpaper_window(app, utility, media, kind, case, output, root) as (pid, window, destination):
         samples = Samples(window["id"], destination, pid, utility)
         seq = samples.sequence(duration)
         data = {"kind": kind, "file": media.name, "window": window["id"], "samples": seq,
                 "transitions": transitions(seq)}
         if check_pause and len(set(data["transitions"])) >= 4:
-            for action, methods in [("hidden", ["hide"]), ("minimized", ["click", "ax", "key"])]:
+            for action, methods in [("hidden", ["hide"]), ("minimized", ["click", "attribute", "ax", "key"])]:
                 attempts = []
                 for method in methods:
                     try:
