@@ -3,6 +3,9 @@
 mod deletion;
 #[path = "ssh_sftp/document.rs"]
 pub(crate) mod document;
+#[cfg(test)]
+#[path = "ssh_sftp/download_link_tests.rs"]
+mod download_link_tests;
 #[path = "ssh_sftp/export.rs"]
 pub(crate) mod export;
 #[path = "ssh_sftp/intake.rs"]
@@ -1213,6 +1216,19 @@ struct DownloadFile {
     modified: u64,
 }
 
+async fn download_directory_link_target(sftp: &SftpSession, path: &str) -> SftpResult<String> {
+    match sftp.canonicalize(path).await {
+        Ok(target) if target != path => return Ok(target),
+        Ok(_) => {},
+        Err(SftpClientError::Status(reply)) if reply.status_code == StatusCode::OpUnsupported => {},
+        Err(error) => return Err(error.into()),
+    }
+    // 部分服务器只把 REALPATH 转为绝对路径，或只提供 READLINK。
+    let target = sftp.read_link(path).await?;
+    let parent = path.rsplit_once('/').map_or("/", |(parent, _)| parent);
+    Ok(normalize_remote_path(parent, &target))
+}
+
 async fn build_download_plan(
     sftp: &SftpSession,
     entries: Vec<SftpEntry>,
@@ -1222,12 +1238,10 @@ async fn build_download_plan(
     let mut directories = Vec::new();
     let mut files = Vec::new();
     let mut total = 0u64;
-    let mut pending: Vec<_> = entries
-        .into_iter()
-        .enumerate()
-        .map(|(root, entry)| (entry, local_directory.clone(), root))
-        .collect();
-    let mut visited_directories = HashSet::new();
+    let mut pending: Vec<_> =
+        entries.into_iter().map(|entry| (entry, local_directory.clone(), None)).collect();
+    // 同一远端目录可以有多个本地副本。按本地目录记录父索引，各分支共用祖先记录。
+    let mut ancestors: Vec<(String, Option<usize>)> = Vec::new();
 
     // 按层推进而不是深度优先逐个问：SFTP 没有递归 LIST，一棵树的规模全靠一层
     // 层问出来。串行问的话，"算出总共多少字节"这件事本身就要花掉和传输相当的
@@ -1239,40 +1253,49 @@ async fn build_download_plan(
             return Err(io::Error::other("下载目录超过 100000 项，已停止").into());
         }
 
-        // 先把这一层解析成"要列的目录"和"要传的文件"。符号链接的解析和环路
-        // 检测都在这里串行做完：环路判定依赖已访问集合，并发写它会让"这个
-        // 目录是不是第一次见"的答案取决于调度顺序。
         let mut to_list = Vec::new();
-        for (entry, parent, root) in std::mem::take(&mut pending) {
+        for (entry, parent, ancestor) in std::mem::take(&mut pending) {
             if files.len() + directories.len() >= MAX_RECURSIVE_ENTRIES {
                 return Err(io::Error::other("下载目录超过 100000 项，已停止").into());
             }
             validate_name(&entry.name)
                 .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
             let local = parent.join(&entry.name);
-            let (remote, kind, size, modified) = if entry.kind == SftpEntryKind::Symlink {
-                let target = sftp.read_link(entry.path.clone()).await?;
-                let parent = entry.path.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("/");
-                let target = normalize_remote_path(parent, &target);
-                let metadata = sftp.metadata(target.clone()).await?;
+            let symlink = entry.kind == SftpEntryKind::Symlink;
+            let (kind, size, modified) = if symlink {
+                let metadata = sftp.metadata(&entry.path).await?;
                 let kind =
                     if metadata.is_dir() { SftpEntryKind::Directory } else { SftpEntryKind::File };
-                (target, kind, metadata.len(), u64::from(metadata.mtime.unwrap_or(0)))
+                (kind, metadata.len(), u64::from(metadata.mtime.unwrap_or(0)))
             } else {
-                (entry.path, entry.kind, entry.size, entry.modified)
+                (entry.kind, entry.size, entry.modified)
             };
 
             if kind == SftpEntryKind::Directory {
-                if !visited_directories.insert((root, remote.clone())) {
-                    return Err(
-                        io::Error::other(format!("检测到远端符号链接目录循环: {remote}")).into()
-                    );
-                }
+                let remote = if symlink {
+                    let remote = download_directory_link_target(sftp, &entry.path).await?;
+                    let mut cursor = ancestor;
+                    while let Some(index) = cursor {
+                        let (previous, parent) = &ancestors[index];
+                        if previous == &remote {
+                            return Err(io::Error::other(format!(
+                                "检测到远端符号链接目录循环: {remote}"
+                            ))
+                            .into());
+                        }
+                        cursor = *parent;
+                    }
+                    remote
+                } else {
+                    entry.path
+                };
+                let index = ancestors.len();
+                ancestors.push((remote.clone(), ancestor));
                 directories.push(local.clone());
-                to_list.push((remote, local, root));
+                to_list.push((remote, local, index));
             } else {
                 total = total.saturating_add(size);
-                files.push(DownloadFile { remote, local, size, modified });
+                files.push(DownloadFile { remote: entry.path, local, size, modified });
             }
         }
 
@@ -1284,9 +1307,9 @@ async fn build_download_plan(
             |(remote, _, _)| async move { Ok(read_remote_dir(sftp, remote).await?) },
         )
         .await?;
-        for ((_, local, root), children) in to_list.iter().zip(listings) {
+        for ((_, local, index), children) in to_list.iter().zip(listings) {
             for child in children {
-                pending.push((child, local.clone(), *root));
+                pending.push((child, local.clone(), Some(*index)));
             }
         }
     }
@@ -1314,9 +1337,7 @@ async fn download_remote_entries(
         let mut root_size = entry.size;
         let mut root_modified = entry.modified;
         if entry.kind == SftpEntryKind::Symlink {
-            let target = sftp.read_link(entry.path.clone()).await?;
-            let parent = entry.path.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("/");
-            let metadata = sftp.metadata(normalize_remote_path(parent, &target)).await?;
+            let metadata = sftp.metadata(&entry.path).await?;
             root_is_directory = metadata.is_dir();
             root_size = metadata.len();
             root_modified = u64::from(metadata.mtime.unwrap_or(0));
