@@ -1,0 +1,260 @@
+"""Observe production tray updates on a disposable, ordinary Windows desktop.
+
+The QA build exposes registration/palette state and accepts synthetic attention.
+Palette changes use a settings-file edit followed by the real Ctrl+= reload path.
+No AI client, private runtime discovery record, or existing profile is used.
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes as wt
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "conformance"))
+from windows_standard_user import WindowsTokens, run_python
+
+
+class NotifyIconId(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("window", wt.HWND), ("icon", wt.UINT),
+                ("guid", ctypes.c_uint32 * 4)]
+
+
+class BitmapInfo(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("width", wt.LONG), ("height", wt.LONG),
+                ("planes", wt.WORD), ("bits", wt.WORD), ("compression", wt.DWORD),
+                ("image_size", wt.DWORD), ("xppm", wt.LONG), ("yppm", wt.LONG),
+                ("used", wt.DWORD), ("important", wt.DWORD), ("colors", wt.DWORD * 3)]
+
+
+def wait_for(label, test, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = test()
+        if result:
+            return result
+        time.sleep(0.1)
+    raise RuntimeError("Timed out: " + label)
+
+
+class Native:
+    def __init__(self):
+        self.user = ctypes.WinDLL("user32", use_last_error=True)
+        self.shell = ctypes.WinDLL("shell32", use_last_error=True)
+        self.gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        self.callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        specs = [
+            (self.user, "EnumWindows", wt.BOOL, [self.callback, wt.LPARAM]),
+            (self.user, "GetWindowThreadProcessId", wt.DWORD, [wt.HWND, ctypes.POINTER(wt.DWORD)]),
+            (self.user, "GetClassNameW", ctypes.c_int, [wt.HWND, wt.LPWSTR, ctypes.c_int]),
+            (self.user, "IsWindowVisible", wt.BOOL, [wt.HWND]),
+            (self.user, "FindWindowW", wt.HWND, [wt.LPCWSTR, wt.LPCWSTR]),
+            (self.user, "SendMessageTimeoutW", ctypes.c_ssize_t,
+             [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]),
+            (self.user, "SetForegroundWindow", wt.BOOL, [wt.HWND]),
+            (self.user, "ShowWindow", wt.BOOL, [wt.HWND, ctypes.c_int]),
+            (self.user, "GetDpiForWindow", wt.UINT, [wt.HWND]),
+            (self.user, "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
+            (self.user, "DrawIconEx", wt.BOOL,
+             [wt.HDC, ctypes.c_int, ctypes.c_int, wt.HANDLE, ctypes.c_int, ctypes.c_int,
+              wt.UINT, wt.HBRUSH, wt.UINT]),
+            (self.gdi, "CreateCompatibleDC", wt.HDC, [wt.HDC]),
+            (self.gdi, "DeleteDC", wt.BOOL, [wt.HDC]),
+            (self.gdi, "CreateDIBSection", wt.HBITMAP,
+             [wt.HDC, ctypes.POINTER(BitmapInfo), wt.UINT, ctypes.POINTER(wt.LPVOID), wt.HANDLE, wt.DWORD]),
+            (self.gdi, "SelectObject", wt.HANDLE, [wt.HDC, wt.HANDLE]),
+            (self.gdi, "DeleteObject", wt.BOOL, [wt.HANDLE]),
+            (self.shell, "Shell_NotifyIconGetRect", ctypes.c_long,
+             [ctypes.POINTER(NotifyIconId), ctypes.POINTER(wt.RECT)]),
+        ]
+        for lib, name, result, args in specs:
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+
+    def windows(self, pid):
+        found = []
+        @self.callback
+        def visit(hwnd, _):
+            owner = wt.DWORD()
+            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid:
+                name = ctypes.create_unicode_buffer(128)
+                self.user.GetClassNameW(hwnd, name, len(name))
+                found.append((hwnd, name.value, bool(self.user.IsWindowVisible(hwnd))))
+            return True
+        self.user.EnumWindows(visit, 0)
+        return found
+
+    def message(self, hwnd, msg, wparam=0):
+        result = ctypes.c_size_t()
+        ok = self.user.SendMessageTimeoutW(hwnd, msg, wparam, 0, 2, 3000, ctypes.byref(result))
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result.value
+
+    def state(self, hwnd):
+        value = self.message(hwnd, 0x804e)
+        if not value & 0x100:
+            raise RuntimeError("Observation hook did not respond")
+        return {"registered": bool(value & 1), "palette": (value & 0xff) >> 1}
+
+    def rectangle(self, hwnd):
+        identity = NotifyIconId(size=ctypes.sizeof(NotifyIconId), window=hwnd, icon=1)
+        rect = wt.RECT()
+        hr = self.shell.Shell_NotifyIconGetRect(ctypes.byref(identity), ctypes.byref(rect))
+        return {"hresult": hr, "rect": [rect.left, rect.top, rect.right, rect.bottom]}
+
+    def window_icon(self, hwnd, path):
+        from PIL import Image
+        icon = self.message(hwnd, 0x007f, 0)  # WM_GETICON, ICON_SMALL
+        if not icon:
+            raise RuntimeError("Product window has no small icon")
+        size = max(16, self.user.GetSystemMetrics(49))  # SM_CXSMICON
+        dc = self.gdi.CreateCompatibleDC(None)
+        info = BitmapInfo(size=40, width=size, height=-size, planes=1, bits=32)
+        pixels = wt.LPVOID()
+        bitmap = self.gdi.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(pixels), None, 0)
+        if not bitmap or not pixels:
+            raise ctypes.WinError(ctypes.get_last_error())
+        old = self.gdi.SelectObject(dc, bitmap)
+        try:
+            ctypes.memset(pixels, 0, size * size * 4)
+            if not self.user.DrawIconEx(dc, 0, 0, icon, size, size, 0, None, 3):
+                raise ctypes.WinError(ctypes.get_last_error())
+            raw = ctypes.string_at(pixels, size * size * 4)
+            Image.frombytes("RGBA", (size, size), raw, "raw", "BGRA").save(path)
+            return {"size": size, "sha256": hashlib.sha256(raw).hexdigest()}
+        finally:
+            self.gdi.SelectObject(dc, old)
+            self.gdi.DeleteObject(bitmap)
+            self.gdi.DeleteDC(dc)
+
+
+def shell_ready(native):
+    return native.user.FindWindowW("Shell_TrayWnd", None)
+
+
+def show_notification_area(native):
+    from pywinauto import Desktop
+    bar = wait_for("ordinary Explorer", lambda: shell_ready(native), 45)
+    buttons = Desktop(backend="uia").window(handle=bar).descendants(control_type="Button")
+    for button in buttons:
+        name = button.window_text()
+        if name in ("Notification Chevron", "Show hidden icons", "显示隐藏的图标"):
+            button.click_input()
+            time.sleep(0.4)
+            break
+    return bar
+
+
+def worker(executable, output):
+    from PIL import ImageGrab
+    from pywinauto.keyboard import send_keys
+    native = Native()
+    api = WindowsTokens()
+    token = api.current_token()
+    try:
+        if api.elevated(token):
+            raise RuntimeError("Product probe requires an ordinary token")
+    finally:
+        api.kernel.CloseHandle(token)
+    output.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="pebrel-tray-icons-"))
+    config, project = root / "config", root / "project"
+    config.mkdir(); project.mkdir()
+    settings = config / "pebrel_settings.txt"
+    def choose(name):
+        settings.write_text("keep_session=0\ntray=1\nrestore_session=0\nresume_ai=0\n"
+                            "fetch=0\nauto_check_updates=0\nai_hooks=0\n"
+                            "windowing_behavior=use_new\nui_language=en\napp_icon=" + name + "\n",
+                            encoding="utf-8")
+    choose("cobalt")
+    env = os.environ.copy()
+    for key in ("PEBREL_RUNTIME_ENDPOINT", "PEBREL_PROCESS_ID", "PEBREL_PANE_ID", "NEBULA_PANE_ID",
+                "PEBREL_CONFIG_FILE", "NEBULA_CONFIG_FILE", "PEBREL_GPUI_CONFIG", "NEBULA_GPUI_CONFIG"):
+        env.pop(key, None)
+    env["PEBREL_CONFIG_DIR"] = str(config)
+    env["NEBULA_CONFIG_DIR"] = str(config)
+    report = {"windows_build": sys.getwindowsversion().build, "samples": [], "errors": [],
+              "attention_input": "synthetic fixture; production renderer and Explorer",
+              "palette_input": "isolated settings file, then real Ctrl+= reload"}
+    app = None
+    try:
+        if not shell_ready(native):
+            subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait_for("Explorer taskbar", lambda: shell_ready(native), 45)
+        app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        report["product_pid"] = app.pid
+        tray = wait_for("product-owned tray window", lambda: next(
+            (h for h, cls, _ in native.windows(app.pid) if cls == "NebulaTrayWindow"), None), 45)
+        main = wait_for("visible product window", lambda: next(
+            (h for h, cls, visible in native.windows(app.pid) if visible and cls != "NebulaTrayWindow"), None), 45)
+        report["window"], report["tray_window"] = main, tray
+        report["dpi"] = native.user.GetDpiForWindow(main)
+        wait_for("registered tray icon", lambda: native.state(tray)["registered"], 30)
+        for number, (name, palette) in enumerate((("cobalt", 3), ("titanium", 0), ("graphite", 20), ("cobalt", 3))):
+            if number:
+                choose(name)
+                native.user.ShowWindow(main, 9)
+                native.user.SetForegroundWindow(main)
+                send_keys("^=")
+            wait_for("selected " + name, lambda: native.state(tray)["palette"] == palette)
+            time.sleep(0.7)
+            for attention in (False, True):
+                prefix = f"{number}-{name}-{'attention' if attention else 'normal'}"
+                show_notification_area(native)
+                native.message(tray, 0x804f, int(attention))
+                time.sleep(0.12)
+                state, rectangle = native.state(tray), native.rectangle(tray)
+                screen = ImageGrab.grab(all_screens=True)
+                screen.save(output / (prefix + "-desktop.png"))
+                if rectangle["hresult"] == 0:
+                    box = rectangle["rect"]
+                    if box[2] > box[0] and box[3] > box[1]:
+                        screen.crop(tuple(box)).save(output / (prefix + "-tray.png"))
+                entry = {"name": name, "attention": attention, "state": state, "rectangle": rectangle,
+                         "window_icon": native.window_icon(main, output / (prefix + "-window.png"))}
+                report["samples"].append(entry)
+                if not state["registered"]:
+                    raise RuntimeError("Explorer lost registration after " + prefix)
+                send_keys("{ESC}")
+        hashes = [s["window_icon"]["sha256"] for s in report["samples"][::2]]
+        if len(set(hashes[:3])) != 3 or hashes[0] != hashes[3]:
+            raise RuntimeError("Native window icons did not follow three palettes and round-trip")
+        report["native_palette_roundtrip"] = True
+    except Exception as error:
+        report["errors"].append(f"{type(error).__name__}: {error}")
+        ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
+    finally:
+        if app and app.poll() is None:
+            subprocess.run(["taskkill.exe", "/PID", str(app.pid), "/T", "/F"], capture_output=True, timeout=15)
+        (output / "observations.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        shutil.rmtree(root)
+    print(json.dumps({"samples": len(report["samples"]), "errors": report["errors"]}), flush=True)
+    return int(bool(report["errors"]))
+
+
+if __name__ == "__main__":
+    if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Requires an isolated GitHub-hosted Windows runner")
+    if sys.argv[1] == "--worker":
+        raise SystemExit(worker(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()))
+    native = Native()
+    bar = shell_ready(native)
+    if bar:
+        pid = wt.DWORD()
+        native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
+        # This is the disposable runner's Explorer, before the product is launched.
+        subprocess.run(["taskkill.exe", "/PID", str(pid.value), "/F"], check=True, capture_output=True)
+        wait_for("old Explorer exit", lambda: not shell_ready(native))
+    raise SystemExit(run_python([__file__, "--worker", sys.argv[1], sys.argv[2]]))
