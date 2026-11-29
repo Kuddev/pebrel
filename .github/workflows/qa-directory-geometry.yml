@@ -1,0 +1,45 @@
+name: Linux directory launch geometry
+on:
+  push:
+    branches: [qa/linux-directory-window-size-20261129]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install desktop observers
+        run: |
+          printf '%s\tpriority:%s\n' 'https://archive.ubuntu.com/ubuntu/' 1 'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 install -y --no-install-recommends xvfb xauth openbox weston imagemagick libvulkan1 mesa-vulkan-drivers libegl1 libasound2t64 libxkbcommon-x11-0 libxcb-xinput0 libxcb-cursor0 libfontconfig1
+      - name: Download the fixed stable baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/geometry-baseline"
+          gh release download v2.6.3 --repo Kuddev/pebrel --pattern 'Pebrel-v2.6.3-linux-x64-preview.tar.gz' --dir "$RUNNER_TEMP/geometry-baseline"
+          sha256sum "$RUNNER_TEMP/geometry-baseline/Pebrel-v2.6.3-linux-x64-preview.tar.gz"
+          tar -xzf "$RUNNER_TEMP/geometry-baseline/Pebrel-v2.6.3-linux-x64-preview.tar.gz" -C "$RUNNER_TEMP/geometry-baseline"
+      - name: Observe X11 and Weston directory launches
+        shell: bash
+        run: |
+          app=$(find "$RUNNER_TEMP/geometry-baseline" -type f -name pebrel -print -quit)
+          test -n "$app"
+          export PEBREL_GEOMETRY_QA_APP="$app"
+          xvfb-run -a -s '-screen 0 1800x1100x24' dbus-run-session -- bash -c 'openbox > /tmp/geometry-openbox.log 2>&1 & python3 scripts/conformance/qa_directory_geometry.py --app "$PEBREL_GEOMETRY_QA_APP" --output tmp/directory-geometry-baseline --expect-restored no'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directory-geometry-baseline
+          path: |
+            tmp/directory-geometry-baseline/geometry.json
+            tmp/directory-geometry-baseline/**/desktop.png
+            tmp/directory-geometry-baseline/**/application.log
+            tmp/directory-geometry-baseline/**/weston.log
+          if-no-files-found: warn
+          retention-days: 7
