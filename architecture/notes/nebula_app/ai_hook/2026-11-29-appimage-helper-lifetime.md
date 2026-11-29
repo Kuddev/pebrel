@@ -54,9 +54,10 @@ use the executable shipped in their persistent installation directory.
 
 The three Linux installer tests cover two helper revisions, six concurrent
 creators and existing files or symlinks. On Ubuntu 22.04 the packaged
-candidate migrated the 2.6.3 commands. After two extractions were removed,
-the same eight command groups and notifier still ran. A loose AppDir used its
-own shipped helper, and removing the integration restored the original notifier.
+candidate migrated the 2.6.3 commands. All eight groups retained the same hook
+command across two extractions. After each extraction was removed, that command
+and the chained notifier ran. A loose AppDir used its own shipped helper, and
+removing the integration restored the original notifier.
 [Published and candidate AppImages](https://github.com/Kuddev/pebrel/actions/runs/46247119097)
 
 ## Supersedes
