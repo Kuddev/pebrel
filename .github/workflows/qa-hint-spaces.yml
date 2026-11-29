@@ -1,0 +1,26 @@
+name: Review path-extension terminal padding
+on:
+  push:
+    branches: [qa/hint-space-regression-20261129]
+permissions:
+  contents: read
+jobs:
+  path-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - name: Exercise production extension functions
+        run: python3 scripts/conformance/qa_hint_spaces.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-extension-evidence
+          path: tmp/hint-space-evidence
+          if-no-files-found: error
+          retention-days: 7
