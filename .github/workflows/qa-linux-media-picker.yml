@@ -16,7 +16,7 @@ jobs:
           - mode: gif
             run: "46244501870"
           - mode: video
-            run: "46245420930"
+            run: "46247396281"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
