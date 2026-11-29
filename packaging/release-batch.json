@@ -1,4 +1,10 @@
 {
   "base": "v2.6.3",
-  "fixes": []
+  "fixes": [
+    {
+      "id": "issue-1111-macos-inferred-locale",
+      "commit": "ab4479303a777293b439098c236602fb96f3c868",
+      "verification": "On macOS arm64 and x86_64 the v2.6.3 startup routine forced LC_ALL even when a shell set LANG=C. The corrected production source preserved explicit C and allowed shell overrides. Forwarding the observed variables through OpenSSH to whiptail changed seven escaped byte markers to readable Chinese on a Linux server with its own working UTF-8 LANG. Both versions passed when the forwarded locale was installed. https://github.com/Kuddev/pebrel/actions/runs/46240655318/job/141276464380 https://github.com/Kuddev/pebrel/actions/runs/46240655318/job/141276464139"
+    }
+  ]
 }
