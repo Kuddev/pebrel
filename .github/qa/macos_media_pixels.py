@@ -70,9 +70,8 @@ def launch_bundle(ctx):
                 raise RuntimeError("LaunchServices timed out waiting for the product window")
             yield
         finally:
-            if ctx.client:
-                for window in (ctx.snapshot().get("windows") or []):
-                    ctx.best_effort_api("window.close", {"window_id": window["id"]})
+            if ctx.client and ctx.window_id:
+                ctx.best_effort_api("window.close", {"window_id": ctx.window_id})
             for pid, birth in owned_processes(ctx.app.executable).items():
                 if owned_processes(ctx.app.executable).get(pid) == birth:
                     os.kill(pid, signal.SIGKILL)
@@ -147,6 +146,19 @@ def transitions(seq):
     return [color for color, _ in itertools.groupby(row[1] for row in seq) if color is not None]
 
 
+def minimize_button(capture, bounds):
+    with Image.open(capture) as image:
+        pixels = image.convert("RGB")
+        sx = bounds["Width"] / pixels.width
+        sy = bounds["Height"] / pixels.height
+        candidates = [(x, y) for y in range(2, int(45 / sy)) for x in range(2, int(95 / sx))
+                      if math.dist(pixels.getpixel((x, y)), (250, 200, 0)) < 40]
+    if len(candidates) < 12:
+        raise AssertionError("native yellow minimize button missing from the sampled title bar")
+    return [bounds["X"] + sx * sum(x for x, y in candidates) / len(candidates),
+            bounds["Y"] + sy * sum(y for x, y in candidates) / len(candidates)]
+
+
 def pause_probe(samples, utility, pid, hide, show):
     # Start early in a distinct color. A running 6 s loop advances 4-5 colors
     # during the hidden interval. The product's 500 ms visibility monitor
@@ -157,7 +169,11 @@ def pause_probe(samples, utility, pid, hide, show):
     while (before[1] is None or before[1] == first) and time.monotonic() < deadline:
         before = samples.read()
     assert before[1] is not None and before[1] != first, before
-    action = control(utility, "visibilityCycle", pid, "hidden" if hide == "hide" else "minimized")
+    command = ["hidden" if hide == "hide" else "minimized", samples.window]
+    if hide != "hide":
+        window = control(utility, "window", pid)
+        command += minimize_button(samples.snap, window["bounds"])
+    action = control(utility, "visibilityCycle", pid, *command)
     if not action.get("accepted"):
         return {"accepted": False, "native": action}
     deadline = time.monotonic() + 2

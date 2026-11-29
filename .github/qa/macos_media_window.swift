@@ -10,6 +10,20 @@ func output(_ object: Any) {
     let bytes = try! JSONSerialization.data(withJSONObject: object)
     print(String(decoding: bytes, as: UTF8.self))
 }
+func click(_ point: CGPoint, count: Int = 1) {
+    guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                             mouseCursorPosition: point, mouseButton: .left) else { exit(4) }
+    move.post(tap: .cghidEventTap)
+    for index in 1...count {
+        for kind: CGEventType in [.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: kind,
+                                      mouseCursorPosition: point, mouseButton: .left) else { exit(4) }
+            event.setIntegerValueField(.mouseEventClickState, value: Int64(index))
+            event.post(tap: .cghidEventTap)
+            usleep(35000)
+        }
+    }
+}
 switch args[1] {
 case "window":
     let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
@@ -39,7 +53,13 @@ case "show":
     _ = app.unhide()
     output(["accepted": app.activate(options: [.activateAllWindows])])
 case "visibilityCycle":
-    guard args.count == 4, ["hidden", "minimized"].contains(args[3]) else { exit(2) }
+    guard args.count >= 5, let target = UInt32(args[4]),
+          ["hidden", "minimized"].contains(args[3]) else { exit(2) }
+    func onscreen() -> Bool {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                 kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { ($0[kCGWindowNumber as String] as? UInt32) == target }
+    }
     func waitFor(_ seconds: Double, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() && Date() < deadline {
@@ -78,22 +98,33 @@ case "visibilityCycle":
         let visible = waitFor(1.5, { !app.isHidden && app.isActive })
         output(["accepted": didHide && visible, "observedHidden": didHide, "restored": visible])
     } else {
-        var win: AXUIElement?
-        let found = waitFor(1.0) {
-            var result: CFTypeRef?
-            _ = AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &result)
-            win = (result as? [AXUIElement])?.first
-            return win != nil
-        }
-        guard found, let win = win else { output(["accepted": false, "gotWindow": false]); exit(0) }
-        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-        if !waitFor(0.5, { axBool(win, kAXMinimizedAttribute) == true }) { postKey(46) }
-        let mini = waitFor(0.65, { axBool(win, kAXMinimizedAttribute) == true })
+        guard args.count == 7, let x = Double(args[5]), let y = Double(args[6]) else { exit(2) }
+        var value: CFTypeRef?
+        let lookup = AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &value)
+        let win: AXUIElement? = value.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ?
+                                                   ($0 as! AXUIElement) : nil }
+        let wasVisible = onscreen() && !app.isHidden
+        guard wasVisible else { output(["accepted": false, "initiallyOnscreen": false]); exit(0) }
+        // Click the yellow button in the captured product window, then check
+        // that the same WindowServer ID leaves the screen with the app unhidden.
+        click(CGPoint(x: x, y: y))
+        let mini = waitFor(1.5) { !onscreen() && !app.isHidden }
+        let axMinimized = win.flatMap { axBool($0, kAXMinimizedAttribute) }
         if mini { Thread.sleep(forTimeInterval: 3.15) }
-        _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        if let win {
+            _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
         _ = app.activate(options: [.activateAllWindows])
-        let restored = waitFor(1.5, { axBool(win, kAXMinimizedAttribute) == false && app.isActive })
-        output(["accepted": mini && restored, "observedMinimized": mini, "restored": restored])
+        if !waitFor(0.4, { onscreen() }), let bundle = app.bundleURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.createsNewApplicationInstance = false
+            NSWorkspace.shared.openApplication(at: bundle, configuration: config) { _, _ in }
+        }
+        let restored = waitFor(2) { onscreen() && !app.isHidden && app.isActive }
+        output(["accepted": mini && restored, "observedMinimized": mini, "restored": restored,
+                "windowID": target, "axWindowStatus": lookup.rawValue,
+                "axMinimized": axMinimized.map { $0 as Any } ?? NSNull()])
     }
 case "ocr":
     guard args.count == 4 else { exit(2) }
@@ -108,18 +139,11 @@ case "ocr":
         return ["text": candidate.string, "x": rect.midX, "y": 1 - rect.midY]
     }
     output(labels)
-case "click":
-    guard args.count == 5, let x = Double(args[3]), let y = Double(args[4]), app.isActive else {
-        exit(2)
-    }
-    let point = CGPoint(x: x, y: y)
-    for type: CGEventType in [.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
-                                  mouseButton: .left) else { exit(4) }
-        event.setIntegerValueField(.mouseEventClickState, value: 1)
-        event.post(tap: .cghidEventTap)
-        usleep(70000)
-    }
+case "click", "dialogClick":
+    guard args.count >= 5, let x = Double(args[3]), let y = Double(args[4]) else { exit(2) }
+    guard args[1] == "dialogClick" || app.isActive else { exit(2) }
+    let count = args.count == 6 && args[5] == "double" ? 2 : 1
+    click(CGPoint(x: x, y: y), count: count)
     output(["posted": true])
 case "key", "dialogKey":
     guard args.count == 5, let key = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
