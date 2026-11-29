@@ -48,6 +48,10 @@ jobs:
         with:
           name: palette-fixtures
           path: fixtures
+      - name: Set up the Windows PowerShell path for ARM64
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: ./scripts/conformance/windows_arm64_module_path.ps1
       - name: Verify the published ZIP and read foreground client pixels
         shell: pwsh
         env:
@@ -61,7 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $archive = Join-Path $env:RUNNER_TEMP $name
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $env:EXPECTED) { throw "Release ZIP hash mismatch" }
-          python .github/qa/windows_media.py $archive fixtures observations
+          Remove-Item Env:GH_TOKEN
+          python scripts/conformance/windows_standard_user.py .github/qa/windows_media.py $archive fixtures observations
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
