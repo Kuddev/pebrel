@@ -37,7 +37,10 @@ fn raw_json_copies_only_the_dragged_source_with_its_original_line_endings(cx: &m
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
     draw(&mut cx);
     assert!(cx.update(|window, cx| window.selected_text(cx)).contains("广东  <&>"));
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+    cx.simulate_keystrokes(match crate::platform::Platform::current() {
+        crate::platform::Platform::MacOS => "cmd-c",
+        _ => "ctrl-c",
+    });
     assert_eq!(
         clipboard(&mut cx).as_deref(),
         Some("\"data\": \"广东  <&>\",\r\n\r\n  \"ok\": true")
