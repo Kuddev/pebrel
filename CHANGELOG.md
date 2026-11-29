@@ -4329,16 +4329,16 @@ Nebula Terminal 的第一个公开版本。
   **中文：** 一套设计 token 驱动七种明暗主题，覆盖 chrome、prompt 和对话框，并支持持久化与热重载。
 - **Sidebar tabs and splits** — supports tab reordering, drag-to-dock splits, dimmed unfocused panes, zoom, and CJK-aware chrome text.
   **中文：** 支持标签排序、拖拽停靠分屏、非焦点 pane 变暗、pane 缩放和 CJK-aware chrome 文本。
-- **Quick terminal** — provides a global-hotkey Quake-style terminal with slide animation.
-  **中文：** 提供全局快捷键唤起的 Quake 风格终端和滑入动画。
+- **Quick terminal** — opens a sliding terminal with a global shortcut.
+  **中文：** 通过全局快捷键唤出滑入式终端。
 - **In-app settings** — configures themes, backgrounds, opacity, shells, and completion behavior in grouped panels with true clipping.
   **中文：** 应用内设置支持主题、背景、透明度、Shell 和补全行为，并使用真正裁剪的分组面板。
 - **Chrome utilities** — adds the command palette, resize HUD, auto-hiding scrollbar, and visual bell.
   **中文：** 新增命令面板、resize HUD、自动隐藏滚动条和 visual bell。
 - **Inline images** — supports OSC 1337 images with lazy upload and scrollback anchoring.
   **中文：** 支持 OSC 1337 内联图片、延迟上传和滚屏锚定。
-- **Welcome page** — adds a fastfetch-style system introduction for new tabs.
-  **中文：** 新标签页提供 fastfetch 风格的系统欢迎信息。
+- **Welcome page** — can show system information in new tabs.
+  **中文：** 新标签页可显示系统信息。
 
 ### Performance And Correctness / 性能与正确性
 
@@ -4353,8 +4353,8 @@ Nebula Terminal 的第一个公开版本。
 
 ### Shell Experience / Shell 体验
 
-- **Fish-style ghost completions** — suggests commands from persistent JSONL history and filesystem paths, accepted with Right Arrow or Tab.
-  **中文：** 从持久化 JSONL 历史和文件路径提供 fish 风格幽灵补全，可使用右方向键或 Tab 接受。
+- **Inline completions** — suggests commands from saved command history and file paths. Press Right Arrow or Tab to accept a suggestion.
+  **中文：** 根据已保存的命令历史和文件路径提供行内补全。按右方向键或 Tab 接受建议。
 - **Built-in powerline prompt** — provides a themed Git branch and clock prompt for PowerShell and Git Bash without plugins.
   **中文：** 为 PowerShell 和 Git Bash 提供无需插件、包含 Git 分支和时钟的主题化 powerline prompt。
 - **Input quality-of-life fixes** — supports unquoted paths with spaces, safely rewrites bare PowerShell environment assignments, and adds colored, clickable `ls` output.
