@@ -28,10 +28,14 @@ jobs:
           toolchain: '1.97.1'
       - name: Reproduce queued shutdown and verify cancellation
         run: python scripts/conformance/qa_hook_shutdown.py
+      - name: Observe queued client ancestry
+        run: python scripts/conformance/qa_hook_identity.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hook-shutdown-${{ matrix.os }}
-          path: tmp/hook-shutdown-evidence
+          path: |
+            tmp/hook-shutdown-evidence
+            tmp/hook-identity-evidence
           if-no-files-found: error
           retention-days: 7
