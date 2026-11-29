@@ -15,24 +15,32 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 }
 
 func label(_ element: AXUIElement) -> String {
-    [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
-        .compactMap { attribute(element, $0) as? String }.joined(separator: " ")
+    var parts = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+        .compactMap { attribute(element, $0) as? String }
+    if let title = attribute(element, kAXTitleUIElementAttribute), CFGetTypeID(title) == AXUIElementGetTypeID() {
+        let titleElement = title as! AXUIElement
+        parts += [kAXTitleAttribute, kAXValueAttribute].compactMap { attribute(titleElement, $0) as? String }
+    }
+    return parts.joined(separator: " ")
 }
 
 func locate(_ root: AXUIElement) -> (AXUIElement?, [[String: String]]) {
-    var queue = [(root, 0)]
+    var queue = (attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).map { ($0, 0) }
     var cursor = 0
     var visible: [[String: String]] = []
-    while cursor < queue.count && cursor < 1200 {
+    while cursor < queue.count && cursor < 3000 {
         let (element, depth) = queue[cursor]
         cursor += 1
         let role = attribute(element, kAXRoleAttribute) as? String ?? ""
         let title = label(element)
-        if !title.isEmpty && visible.count < 120 { visible.append(["role": role, "label": String(title.prefix(160))]) }
+        if visible.count < 240 {
+            visible.append(["role": role, "label": String(title.prefix(160)), "depth": String(depth),
+                            "identifier": attribute(element, kAXIdentifierAttribute) as? String ?? ""])
+        }
         if [kAXCheckBoxRole, "AXSwitch"].contains(role), title.lowercased().contains("reduce motion") {
             return (element, visible)
         }
-        if depth < 18, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+        if depth < 36, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
             queue.append(contentsOf: children.map { ($0, depth + 1) })
         }
     }
@@ -64,7 +72,6 @@ while Date() < deadline && target == nil {
 }
 guard let target, let previous = attribute(target, kAXValueAttribute) as? NSNumber else {
     report["error"] = "Reduce motion native switch was not found"
-    _ = settings?.hide()
     emit(1)
 }
 report.removeValue(forKey: "controls")
@@ -75,7 +82,6 @@ if previous.boolValue != requested {
     report["pressStatus"] = result.rawValue
     if result != .success {
         report["error"] = "Native switch press was rejected"
-        _ = settings?.hide()
         emit(1)
     }
 }

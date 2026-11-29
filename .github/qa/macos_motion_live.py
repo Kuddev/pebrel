@@ -46,6 +46,8 @@ def observe_change(samples, utility, settings, pid, enabled, events):
     result = subprocess.run([str(settings), str(enabled).lower()], capture_output=True, text=True, timeout=35)
     state = json.loads(result.stdout)
     if result.returncode:
+        subprocess.run(["screencapture", "-x", str(events.parent / f"settings-{enabled}.png")], check=False)
+        control(utility, "show", pid)
         raise RuntimeError(f"System Settings could not apply Reduce Motion: {state}")
     control(utility, "show", pid)
     deadline = time.monotonic() + 6
@@ -76,8 +78,14 @@ def inspect_running(app, utility, listener, settings, root, out, report):
                 report.update(pid=pid, window=window, before=phases(samples, 4))
                 try:
                     report["enabled"] = observe_change(samples, utility, settings, pid, True, events)
-                finally:
+                except Exception as error:
+                    report["enabledError"] = str(error)
+                try:
                     report["restored"] = observe_change(samples, utility, settings, pid, False, events)
+                except Exception as error:
+                    report["restoredError"] = str(error)
+                if report.get("enabledError") or report.get("restoredError"):
+                    raise RuntimeError({key: value for key, value in report.items() if key.endswith("Error")})
                 report["nativeEvents"] = read_events(events)
                 report["finalWindow"] = control(utility, "window", pid)
             finally:

@@ -102,6 +102,7 @@ jobs:
             ${{ runner.temp }}/observed/image.sha256
             ${{ runner.temp }}/observed/motion-results.json
             ${{ runner.temp }}/observed/running/appkit-events.json
+            ${{ runner.temp }}/observed/running/settings-*.png
             ${{ runner.temp }}/observed/*/window/screen-*.png
             ${{ runner.temp }}/observed/*/window/phases.jsonl
           retention-days: 7
