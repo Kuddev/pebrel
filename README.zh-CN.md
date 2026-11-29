@@ -158,6 +158,8 @@ Tab 打开列表，再次按 Tab 轮换候选，Enter 插入选中项但不执�
 - SFTP 文件浏览、上传下载、文件夹传输、进度显示与取消。
 - 在终端旁浏览本地文件并执行 Git 操作。
 - 复制 WSL 与 SSH 标签时保留已知工作目录。
+- 在主机页保存 `serial:COM3,115200,8N1` 或 `serial:/dev/ttyUSB0,9600,7E2`
+  这样的地址，再打开保存的条目即可连接串口终端。
 
 <p align="center">
   <img src="docs/screenshots/ssh.gif" alt="原生 SSH 会话" width="1040" />

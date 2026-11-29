@@ -177,6 +177,9 @@ discover candidates from the current environment without matching prior commands
 - SFTP browsing, uploads and downloads, folder transfers, progress, and cancellation.
 - Local file browsing and Git actions alongside your terminals.
 - Duplicated WSL and SSH tabs retain their known working directory.
+- Open a serial port as a desktop terminal pane. Save an address such as
+  `serial:COM3,115200,8N1` or `serial:/dev/ttyUSB0,9600,7E2` in the host library,
+  then open the saved entry.
 
 <p align="center">
   <img src="docs/screenshots/ssh.gif" alt="Native SSH session" width="1040" />
