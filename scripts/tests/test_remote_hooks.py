@@ -119,6 +119,7 @@ class RemoteHooksTests(unittest.TestCase):
                 if pid == 0:
                     os.execv(sys.executable, [sys.executable, str(provider), mode])
                 output = bytearray()
+                waited = 0
                 try:
                     deadline = time.monotonic() + 6
                     while time.monotonic() < deadline:
@@ -132,16 +133,21 @@ class RemoteHooksTests(unittest.TestCase):
                             if not part:
                                 break
                             output.extend(part)
+                    # Linux can close the PTY just before the child becomes waitable.
                     waited, status = os.waitpid(pid, os.WNOHANG)
+                    while not waited and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        waited, status = os.waitpid(pid, os.WNOHANG)
                     self.assertEqual(waited, pid, "provider did not finish within the PTY budget")
                     self.assertEqual(status, 0, output)
                 finally:
                     os.close(master)
-                    try:
-                        os.kill(pid, 9)
+                    if not waited:
+                        try:
+                            os.kill(pid, 9)
+                        except ProcessLookupError:
+                            pass
                         os.waitpid(pid, 0)
-                    except ProcessLookupError:
-                        pass
                 frames = re.findall(
                     rb"\x1b\]777;nebula-hook;" + TOKEN.encode() + rb";([^\x07]+)\x07", output
                 )
