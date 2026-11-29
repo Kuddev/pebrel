@@ -45,6 +45,10 @@ trusted command when switching builds.
 ## Consequences
 
 Identical bridge binaries share a pathname, including concurrent launches.
+Provider configuration stores Unicode strings. If the requested XDG data path
+or its canonical path cannot be represented, the installer tries
+`$HOME/.local/share`. If both roots are unsuitable, installation returns an
+error before changing the provider's commands.
 Older sessions retain a working executable across an upgrade. The small bridge
 copies stay in the application data directory because another provider profile
 can still refer to an earlier build. Debian and extracted portable installations
@@ -52,8 +56,8 @@ use the executable shipped in their persistent installation directory.
 
 ## Validation
 
-The three Linux installer tests cover two helper revisions, six concurrent
-creators and existing files or symlinks. On Ubuntu 22.04 the packaged
+The Linux installer tests cover two helper revisions, six concurrent creators,
+existing files or symlinks, and non-UTF-8 data roots. On Ubuntu 22.04 the packaged
 candidate migrated the 2.6.3 commands. All eight groups retained the same hook
 command across two extractions. After each extraction was removed, that command
 and the chained notifier ran. A loose AppDir used its own shipped helper, and
