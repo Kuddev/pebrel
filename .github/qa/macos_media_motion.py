@@ -53,18 +53,20 @@ def main():
     parser.add_argument("utility", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--gif", action="store_true")
-    parser.add_argument("--playback", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--playback", action="store_true")
+    mode.add_argument("--full-playback", action="store_true")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     app = ResolvedApp(args.app)
     report = {"cases": {}, "errors": []}
     try:
-        with motion_setting(args.utility, not args.playback) as state, tempfile.TemporaryDirectory() as tmp:
+        with motion_setting(args.utility, not (args.playback or args.full_playback)) as state, tempfile.TemporaryDirectory() as tmp:
             report["system"] = state
             if state["appKitReducedMotion"] != state["requested"]:
                 raise RuntimeError("AppKit did not apply the requested Reduce Motion preference")
-            if args.playback:
+            if args.full_playback:
                 command = [sys.executable, str(Path(__file__).with_name("macos_media_pixels.py")),
                            str(args.app), str(args.utility), str(out)]
                 if args.gif:
@@ -77,15 +79,21 @@ def main():
             if args.gif:
                 sources.append(("gif", "forever.gif"))
             for kind, filename in sources:
-                data = exercise(app, args.utility, root / filename, kind, kind, 8, out, root, False)
+                duration = 16 if args.playback else 8
+                data = exercise(app, args.utility, root / filename, kind, kind, duration, out, root, False)
                 report["cases"][kind] = data
-                if data["transitions"] != [0] or sum(c == 0 for _, c in data["samples"]) < 4:
+                if args.playback:
+                    seq = data["transitions"]
+                    if set(seq) != set(range(8)) or seq.count(0) < 2:
+                        report["errors"].append(f"{kind} should play the eight-color loop: {seq}")
+                elif data["transitions"] != [0] or sum(c == 0 for _, c in data["samples"]) < 4:
                     report["errors"].append(f"{kind} should retain the first color: {data['transitions']}")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
     finally:
         app.close()
-        (out / ("system-playback.json" if args.playback else "motion.json")).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        name = "system-playback.json" if args.playback or args.full_playback else "motion.json"
+        (out / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"system": report.get("system"), "errors": report["errors"]}))
     return int(bool(report["errors"]))
 

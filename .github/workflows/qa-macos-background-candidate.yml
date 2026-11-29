@@ -52,6 +52,8 @@ jobs:
           ditto "$RUNNER_TEMP/wallpaper-mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
           hdiutil detach "$RUNNER_TEMP/wallpaper-mount"
           codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
+          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$executable")" = "$NATIVE_ARCH"
       - uses: actions/upload-artifact@v4
         with:
           name: candidate-dmg-${{ matrix.native }}
@@ -63,13 +65,17 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/media-env"
           "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
           xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
-      - name: Verify moving pixels, finite loops and visibility
+      - name: Verify that H.264 and GIF both play when AppKit Reduce Motion is off
         run: |
           caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif --playback
       - name: Verify the system Reduce Motion setting holds video and GIF on their first frames
         if: always() && steps.media.outcome == 'success'
         run: |
           caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/motion" --gif
+      - name: Verify finite loops, visibility, and restore with Reduce Motion off
+        if: always() && steps.media.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/activity" --gif --full-playback
       - name: Verify media selection and switching in Appearance
         if: always() && steps.media.outcome == 'success'
         run: |
@@ -79,12 +85,15 @@ jobs:
         with:
           name: candidate-wallpaper-${{ matrix.native }}
           path: |
-            ${{ runner.temp }}/observation/observations.json
             ${{ runner.temp }}/observation/system-playback.json
             ${{ runner.temp }}/observation/motion/motion.json
             ${{ runner.temp }}/observation/motion/*/screen-*.png
+            ${{ runner.temp }}/observation/motion/*/phases.jsonl
             ${{ runner.temp }}/observation/*/screen-*.png
             ${{ runner.temp }}/observation/*/phases.jsonl
+            ${{ runner.temp }}/observation/activity/*.json
+            ${{ runner.temp }}/observation/activity/*/phases.jsonl
+            ${{ runner.temp }}/observation/activity/*/screen-*.png
             ${{ runner.temp }}/observation/picker/picker.json
             ${{ runner.temp }}/observation/picker/picker-*.png
           retention-days: 7

@@ -151,15 +151,16 @@ def minimize_button(capture, bounds):
         pixels = image.convert("RGB")
         sx = bounds["Width"] / pixels.width
         sy = bounds["Height"] / pixels.height
+        yellow = ((250, 199, 0), (254, 188, 45))
         candidates = [(x, y) for y in range(2, int(45 / sy)) for x in range(2, int(95 / sx))
-                      if math.dist(pixels.getpixel((x, y)), (250, 200, 0)) < 40]
+                      if min(math.dist(pixels.getpixel((x, y)), rgb) for rgb in yellow) < 28]
     if len(candidates) < 12:
         raise AssertionError("native yellow minimize button missing from the sampled title bar")
     return [bounds["X"] + sx * sum(x for x, y in candidates) / len(candidates),
             bounds["Y"] + sy * sum(y for x, y in candidates) / len(candidates)]
 
 
-def pause_probe(samples, utility, pid, hide, show):
+def pause_probe(samples, utility, pid, action, method):
     # Start early in a distinct color. A running 6 s loop advances 4-5 colors
     # during the hidden interval. The product's 500 ms visibility monitor
     # permits up to one color of delay before pause and another on return.
@@ -169,13 +170,14 @@ def pause_probe(samples, utility, pid, hide, show):
     while (before[1] is None or before[1] == first) and time.monotonic() < deadline:
         before = samples.read()
     assert before[1] is not None and before[1] != first, before
-    command = ["hidden" if hide == "hide" else "minimized", samples.window]
-    if hide != "hide":
+    command = [action, samples.window]
+    if action == "minimized":
         window = control(utility, "window", pid)
         command += minimize_button(samples.snap, window["bounds"])
-    action = control(utility, "visibilityCycle", pid, *command)
-    if not action.get("accepted"):
-        return {"accepted": False, "native": action}
+        command += [method]
+    native = control(utility, "visibilityCycle", pid, *command)
+    if not native.get("accepted"):
+        return {"accepted": False, "native": native}
     deadline = time.monotonic() + 2
     after = samples.read()
     while after[1] is None and time.monotonic() < deadline:
@@ -183,7 +185,7 @@ def pause_probe(samples, utility, pid, hide, show):
         after = samples.read()
     resumed = samples.sequence(2.4)
     shift = (after[1] - before[1]) % len(COLORS) if after[1] is not None else None
-    return {"accepted": True, "native": action, "before": before, "after": after, "shift": shift,
+    return {"accepted": True, "native": native, "before": before, "after": after, "shift": shift,
             "wall_seconds": round(after[0] - before[0], 3), "resumed": transitions(resumed)}
 
 
@@ -204,12 +206,18 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
         data = {"kind": kind, "file": media.name, "window": window["id"], "samples": seq,
                 "transitions": transitions(seq)}
         if check_pause and len(set(data["transitions"])) >= 4:
-            for label, hide, show in [("hidden", "hide", "show"), ("minimized", "minimize", "restore")]:
-                try:
-                    data[label] = pause_probe(samples, utility, pid, hide, show)
-                except Exception as error:
-                    data[label] = {"accepted": False, "error": f"{type(error).__name__}: {error}"}
-                control(utility, "show", pid)
+            for action, methods in [("hidden", ["hide"]), ("minimized", ["click", "ax", "key"])]:
+                attempts = []
+                for method in methods:
+                    try:
+                        result = pause_probe(samples, utility, pid, action, method)
+                    except Exception as error:
+                        result = {"accepted": False, "error": f"{type(error).__name__}: {error}"}
+                    attempts.append({"method": method, **result})
+                    control(utility, "show", pid)
+                    if result["accepted"]:
+                        break
+                data[action] = {**result, "attempts": attempts}
         return data
 
 
