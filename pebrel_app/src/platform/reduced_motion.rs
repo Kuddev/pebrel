@@ -44,9 +44,9 @@ pub(crate) fn observe(cx: &mut App) {
     let workspace = NSWorkspace::sharedWorkspace();
     let center = workspace.notificationCenter();
     let (sender, mut updates) = mpsc::channel(1);
-    // SAFETY: NSObject's init initializes the allocated object with its Rust ivar.
-    let observer: Retained<PebrelMotionObserver> =
-        unsafe { msg_send![PebrelMotionObserver::alloc().set_ivars(Mutex::new(sender)), init] };
+    let allocated = PebrelMotionObserver::alloc().set_ivars(Mutex::new(sender));
+    // SAFETY: NSObject's initializer completes the observer with its Rust ivar set.
+    let observer: Retained<PebrelMotionObserver> = unsafe { msg_send![super(allocated), init] };
     // SAFETY: the selector above accepts an NSNotification. Registration retains
     // the observer and removes it from this center when the application closes.
     unsafe {
