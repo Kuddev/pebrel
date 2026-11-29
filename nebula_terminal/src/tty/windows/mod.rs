@@ -1441,8 +1441,9 @@ function global:Set-PSReadLineOption { }
 
     #[test]
     fn strict_profile_can_render_a_prompt_and_read_the_next_command() {
+        // The subprocess captures stdout. Clear-Host needs a Windows console buffer.
         let prelude = format!(
-            "{PS_PRELUDE}Set-StrictMode -Version Latest\n\
+            "{PS_PRELUDE}function global:Clear-Host {{ }}\nSet-StrictMode -Version Latest\n\
              $ErrorActionPreference = 'Stop'\nfunction global:prompt {{ 'STRICT-PROFILE> ' }}\n"
         );
         let checks = r#"
