@@ -39,18 +39,9 @@ pub(crate) fn provider_helper(executable: &Path, helper: PathBuf) -> io::Result<
     {
         return Ok(path.clone());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            crate::platform::dirs::home_dir()
-                .filter(|p| p.is_absolute())
-                .map(|home| home.join(".local/share"))
-        })
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "user data directory unavailable")
-        })?;
-    let (path, stamp) = install(&data, &helper)?;
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let home = crate::platform::dirs::home_dir();
+    let (path, stamp) = install(data.as_deref(), home.as_deref(), &helper)?;
     *installed = Some((path.clone(), stamp));
     Ok(path)
 }
@@ -104,14 +95,35 @@ fn existing(path: &Path, bytes: &[u8]) -> io::Result<Option<Identity>> {
     ))
 }
 
-fn install(data: &Path, source: &Path) -> io::Result<(PathBuf, Identity)> {
+fn data_directory(data: Option<&Path>, home: Option<&Path>) -> io::Result<PathBuf> {
+    let fallback = home.map(|home| home.join(".local/share"));
+    for path in data.into_iter().chain(fallback.as_deref()) {
+        if !path.is_absolute() || path.to_str().is_none() {
+            continue;
+        }
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        let directory = path.canonicalize()?;
+        if directory.to_str().is_some() {
+            return Ok(directory);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "XDG_DATA_HOME and HOME provide no absolute UTF-8 path for provider hook commands",
+    ))
+}
+
+fn install(
+    data: Option<&Path>,
+    home: Option<&Path>,
+    source: &Path,
+) -> io::Result<(PathBuf, Identity)> {
+    let mut directory = data_directory(data, home)?;
     let bytes = fs::read(source)?;
     let mut digest = String::with_capacity(64);
     for byte in Sha256::digest(&bytes) {
         let _ = write!(digest, "{byte:02x}");
     }
-    DirBuilder::new().recursive(true).mode(0o700).create(data)?;
-    let mut directory = data.canonicalize()?;
     if !owned(&directory.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
