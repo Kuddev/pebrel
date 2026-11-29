@@ -1,21 +1,19 @@
-name: Linux native media selection
+name: Linux native motion preference
 on:
   push:
-    branches: [qa/linux-media-picker-20261129]
+    branches: [qa/linux-motion-baseline-20261129]
 permissions:
   contents: read
   actions: read
 jobs:
-  picker:
+  motion:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - mode: gif
-            run: "46244501870"
-          - mode: video
+          - mode: baseline
             run: "46245420930"
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +24,7 @@ jobs:
         run: |
           sudo sed -i -E 's@https?://([[:alnum:].-]+\.)?ec2.archive.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g; s@https?://security.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg openbox weston xauth xvfb xdotool x11-utils libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 tesseract-ocr tesseract-ocr-eng xdg-desktop-portal xdg-desktop-portal-gtk dbus-x11 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg openbox weston xauth xvfb xdotool x11-utils libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 gsettings-desktop-schemas dconf-gsettings-backend xdg-desktop-portal xdg-desktop-portal-gtk dbus-x11 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
           python -m pip install pillow
       - name: Obtain the actual packaged build
         env:
@@ -44,7 +42,7 @@ jobs:
           app=$(find "$RUNNER_TEMP" -maxdepth 2 -name AppRun -print -quit)
           test -x "$app"
           echo "MEDIA_APP=$app" >>"$GITHUB_ENV"
-      - name: Select and import media through the product
+      - name: Observe native motion settings and live product pixels
         env:
           MEDIA_MODE: ${{ matrix.mode }}
         run: |
@@ -56,6 +54,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-picker-${{ matrix.mode }}
+          name: linux-motion-${{ matrix.mode }}
           path: observations
           retention-days: 5

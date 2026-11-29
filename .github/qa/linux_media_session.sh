@@ -45,4 +45,4 @@ if [[ "$backend" == wayland ]]; then
 else
   dbus-update-activation-environment DISPLAY
 fi
-python .github/qa/linux_media_picker.py "$app" "$backend" "$out" "$@"
+python .github/qa/linux_media_motion.py "$app" "$backend" "$out" "$@"
