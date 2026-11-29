@@ -375,7 +375,8 @@ function global:Test-NebulaUserPrompt {
 # 脚本可能在已有集成之后被 source。只在第一次安装时保存原 prompt，
 # 之后重载 Nebula 脚本也不能把自己的 wrapper 当成“用户 prompt”递归调用。
 $existingPrompt = Get-Command prompt -CommandType Function -ErrorAction SilentlyContinue
-if (-not $global:NebulaPromptInstalled) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:NebulaPromptInstalled')) {
+    $global:NebulaPromptRenderDepth = 0
     $global:NebulaPreviousPrompt = if ($existingPrompt) { $existingPrompt.ScriptBlock } else { $null }
     # 视觉归属。用户已经有提示符时，Nebula 只补协议标记，不画自己的 powerline：
     # 终端只负责补充协议标记，不替 shell 决定提示符外观。
@@ -390,7 +391,7 @@ if (-not $global:NebulaPromptInstalled) {
 }
 
 # A shell instance owns its completion context; children must get a new token.
-if (-not $global:PebrelShellToken) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelShellToken')) {
     $global:PebrelShellToken = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
         "pwsh:$PID`:$([Guid]::NewGuid().ToString('N'))"))
 }
@@ -400,7 +401,7 @@ if (-not $global:PebrelShellToken) {
 & {
     $locationHooks = $ExecutionContext.SessionState.InvokeCommand
     if (-not $locationHooks.PSObject.Properties['LocationChangedAction']) { return }
-    if (-not $global:PebrelLocationReporter) {
+    if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelLocationReporter')) {
         $global:PebrelLocationReporter = [System.EventHandler[System.Management.Automation.LocationChangedEventArgs]] {
             param($runspace, $change)
             try {
@@ -423,7 +424,7 @@ $global:NebulaPromptTemplate = {
     # this function. (A top-level assignment once silenced the whole session,
     # eating every user-facing error, e.g. a failed `cd`.)
     $originalDollarQuestion = $global:?
-    $originalLastExitCode = $global:LASTEXITCODE
+    $originalLastExitCode = $ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')
     $outermost = -not $global:NebulaPromptRenderDepth
     $global:NebulaPromptRenderDepth = [int]$global:NebulaPromptRenderDepth + 1
     try {
@@ -763,7 +764,8 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
     # Enters, spinning Nebula's sidebar spinner for commands that never ran.
     # Defined after the Set-PSReadLineOption calls above so PSReadLine is
     # already imported and this global override sticks.
-    if (-not $global:NebulaReadLineInstalled) {
+    if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:NebulaReadLineInstalled')) {
+        $global:NebulaPreviousReadLineRunning = $false
         $existingReadLine = Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction SilentlyContinue
         $global:NebulaPreviousPSConsoleHostReadLine = if ($existingReadLine) {
             $existingReadLine.ScriptBlock
@@ -1436,6 +1438,26 @@ $env:PEBREL_CONFIG_DIR = Join-Path ([System.IO.Path]::GetTempPath()) 'pebrel-ps-
 $env:NEBULA_CONFIG_DIR = $env:PEBREL_CONFIG_DIR
 function global:Set-PSReadLineOption { }
 "#;
+
+    #[test]
+    fn strict_profile_can_render_a_prompt_and_read_the_next_command() {
+        let prelude = format!(
+            "{PS_PRELUDE}Set-StrictMode -Version Latest\n\
+             $ErrorActionPreference = 'Stop'\nfunction global:prompt {{ 'STRICT-PROFILE> ' }}\n"
+        );
+        let checks = r#"
+if (-not $global:PebrelShellToken) { throw 'Missing shell token' }
+if ((prompt) -notmatch 'STRICT-PROFILE> ') { throw 'Lost profile prompt' }
+$global:NebulaPreviousPSConsoleHostReadLine = { 'Get-Location' }
+if ((PSConsoleHostReadLine) -ne 'Get-Location') { throw 'Lost native input' }
+try { $null = $NeverDeclaredByThisProbe; throw 'Lost strict mode' } catch {
+    if ($_.FullyQualifiedErrorId -ne 'VariableIsUndefined') { throw }
+}
+"#;
+        for executable in ["powershell", "pwsh"] {
+            run_powershell_case(executable, &prelude, checks);
+        }
+    }
 
     #[test]
     fn powershell_ls_retains_nonfilesystem_provider_objects() {

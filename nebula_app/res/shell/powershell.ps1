@@ -1,12 +1,12 @@
 # Unix ConsoleHost bootstrap: keep the user's profile, prompt and native editor.
 if (-not (Get-Module PSReadLine)) { Import-Module PSReadLine -ErrorAction Stop }
-if (-not $global:PebrelShellToken) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelShellToken')) {
     $global:PebrelShellToken = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
         "pwsh:$PID`:$([Guid]::NewGuid().ToString('N'))"))
 }
 . "$PSScriptRoot/native-editor.ps1"
 
-if (-not $global:PebrelUnixReadLineInstalled) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelUnixReadLineInstalled')) {
     $global:PebrelUnixPreviousPrompt = (Get-Command prompt).ScriptBlock
     $global:PebrelUnixPreviousReadLine = (Get-Command PSConsoleHostReadLine).ScriptBlock
     $global:PebrelUnixReadLineInstalled = $true
@@ -32,7 +32,7 @@ if (-not $global:PebrelUnixReadLineInstalled) {
     function global:prompt {
         # Evaluate the original prompt before running reporting commands, so it
         # can still inspect the command's status and render its own appearance.
-        Write-PebrelUnixPrompt $? $global:LASTEXITCODE (& $global:PebrelUnixPreviousPrompt)
+        Write-PebrelUnixPrompt $? ($ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')) (& $global:PebrelUnixPreviousPrompt)
     }
     function global:PSConsoleHostReadLine {
         $line = & $global:PebrelUnixPreviousReadLine
