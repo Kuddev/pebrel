@@ -28,3 +28,78 @@ jobs:
         with:
           name: appimage-hooks-baseline
           path: ${{ runner.temp }}/hooks.json
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      RUST_TOOLCHAIN: '1.97.1'
+      LINUXDEPLOY_VERSION: 1-alpha-20251107-1
+      LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - name: Install normal package dependencies and Codex
+        run: |
+          sudo sed -i -E 's@https?://([[:alnum:].-]+\.)?ec2.archive.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g; s@https?://security.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends appstream build-essential cmake desktop-file-utils dpkg-dev imagemagick libasound2-dev libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev patchelf pkg-config
+          npm install --prefix "$RUNNER_TEMP/codex-fixture" --ignore-scripts --no-audit --no-fund @openai/codex@0.162.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          save-if: 'false'
+      - name: Test the compiler-selected production helper implementation
+        run: |
+          probe="$RUNNER_TEMP/hook-unit"
+          mkdir -p "$probe/src/platform/appimage/helper"
+          cp nebula_app/src/platform/appimage.rs "$probe/src/platform/"
+          cp nebula_app/src/platform/appimage/helper.rs "$probe/src/platform/appimage/"
+          cp nebula_app/src/platform/appimage/helper/tests.rs "$probe/src/platform/appimage/helper/"
+          cat > "$probe/Cargo.toml" <<'TOML'
+          [package]
+          name = "hook-unit"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          tempfile = "3"
+          sha2 = "0.11"
+          libc = "0.2"
+          TOML
+          cat > "$probe/src/lib.rs" <<'RS'
+          pub mod platform {
+              pub mod dirs {
+                  pub fn home_dir() -> Option<std::path::PathBuf> {
+                      std::env::var_os("HOME").map(std::path::PathBuf::from)
+                  }
+              }
+              mod appimage;
+              pub fn provider_helper(exe: &std::path::Path, helper: std::path::PathBuf) -> std::io::Result<std::path::PathBuf> {
+                  appimage::provider_helper(exe, helper)
+              }
+          }
+          RS
+          cargo test --manifest-path "$probe/Cargo.toml"
+      - name: Build and package the normal Linux GPUI product
+        run: |
+          cargo build --locked --release -p nebula --bin pebrel -p nebula_hook --bin pebrel-hook --features nebula/gpui-shell
+          deploy="$RUNNER_TEMP/linuxdeploy"
+          curl --fail --location --retry 3 --output "$deploy" "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
+          echo "$LINUXDEPLOY_SHA256  $deploy" | sha256sum --check --strict
+          chmod 0755 "$deploy"
+          bash scripts/package-linux.sh --binary target/release/pebrel --version 2.6.4 --preview-id hooks --output-directory "$RUNNER_TEMP/packaged" --linuxdeploy "$deploy"
+      - name: Migrate the old commands and repeat the remount
+        run: |
+          previous="$RUNNER_TEMP/previous.AppImage"
+          curl --fail --location --retry 3 --output "$previous" https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-linux-x64-preview.AppImage
+          echo "0da1774829fb7b2c0ec76cfece37f6435e751339318718ff9eac3612483f732a  $previous" | sha256sum --check --strict
+          chmod 0755 "$previous"
+          python3 .github/qa/appimage_hook_remount.py "$RUNNER_TEMP"/packaged/*.AppImage "$RUNNER_TEMP/codex-fixture/node_modules/.bin" stable "$RUNNER_TEMP/candidate-hooks.json" --migrate-from "$previous"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-hooks-candidate
+          path: ${{ runner.temp }}/candidate-hooks.json

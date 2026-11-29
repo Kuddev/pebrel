@@ -22,7 +22,7 @@ def checked(command, *, env, cwd, data=None):
     return result
 
 
-def run(image, codex_bin, expectation, report):
+def run(image, codex_bin, expectation, report, migrate_from=None):
     image = image.resolve()
     with tempfile.TemporaryDirectory(prefix="appimage-remount-") as tmp:
         root = Path(tmp)
@@ -72,6 +72,21 @@ def run(image, codex_bin, expectation, report):
             assert len(hook_record.read_text().splitlines()) == 2
             return True
 
+        migrated = None
+        if migrate_from:
+            old = root / "previous-version"
+            old.mkdir()
+            prior_image = migrate_from.resolve()
+            checked([str(prior_image), "--appimage-extract"], cwd=old, env=env)
+            prior = old / "squashfs-root"
+            checked([str(prior / "AppRun"), "setup-ai"], cwd=root,
+                    env=dict(env, APPIMAGE=str(prior_image), APPDIR=str(prior)))
+            stale = Path(tomllib.loads(config.read_text())["notify"][0])
+            assert stale == prior / "usr/bin/pebrel-hook" and stale.is_file()
+            shutil.rmtree(old)
+            assert not stale.exists()
+            migrated = str(stale.relative_to(root))
+
         observations = []
         for name in ["first", "second"]:
             extract = root / ("mount-" + name)
@@ -107,8 +122,27 @@ def run(image, codex_bin, expectation, report):
         for key in observations[0]["hashes"]:
             assert (observations[0]["hashes"][key] == observations[1]["hashes"][key]) == stable
         assert all(x["runs_after_removal"] == stable for x in observations)
+        # Launch the loose AppDir with unrelated inherited parent AppImage hints.
+        # The normal portable package must keep using its own shipped sibling.
+        portable = root / "portable"
+        portable.mkdir()
+        checked([str(image), "--appimage-extract"], cwd=portable, env=env)
+        native = portable / "squashfs-root"
+        parent = root / "foreign-appimage"
+        parent.mkdir()
+        other = dict(env, APPIMAGE=str(image), APPDIR=str(parent))
+        # AppRun will reset APPDIR to its own root. Launch the installed executable
+        # directly with the same bundle library path to exercise the foreign hints.
+        other["LD_LIBRARY_PATH"] = str(native / "usr/lib")
+        checked([str(native / "usr/bin/pebrel"), "setup-ai"], cwd=root, env=other)
+        current = tomllib.loads(config.read_text())["notify"]
+        assert Path(current[0]) == native / "usr/bin/pebrel-hook", current
+        checked([str(native / "usr/bin/pebrel"), "setup-ai", "--remove"], cwd=root, env=other)
+        assert tomllib.loads(config.read_text())["notify"] == [str(recorder), str(notify_record)]
+        assert custom_hook in json.loads((codex / "hooks.json").read_text())["hooks"]["Stop"]
         result = {"platform": platform.machine(), "codex": version, "expectation": expectation,
-                  "artificial_mounts": 2, "observations": observations}
+                  "artificial_mounts": 2, "observations": observations, "migrated": migrated,
+                  "normal_package_sibling": True, "restored_previous_notifier": True}
         report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(report.read_text())
 
@@ -119,4 +153,5 @@ if __name__ == "__main__":
     parser.add_argument("codex_bin", type=Path)
     parser.add_argument("expectation", choices=["stale", "stable"])
     parser.add_argument("report", type=Path)
+    parser.add_argument("--migrate-from", type=Path)
     run(**vars(parser.parse_args()))
