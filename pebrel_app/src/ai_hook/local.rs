@@ -491,19 +491,23 @@ static HELPER_MISSING_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn helper_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let helper = helper_path_from_exe(&exe);
+    let helper = helper_path_from_exe(&exe)
+        .map(|path| crate::platform::appimage::provider_helper(&exe, path))
+        .transpose();
     match helper {
-        Some(path) => {
-            // Permit a later installation/removal to be reported once on
-            // the next state transition rather than caching a stale path.
+        Ok(Some(path)) => {
             HELPER_MISSING_ANNOUNCED.store(false, Ordering::Relaxed);
             Some(path)
         },
-        None => {
+        result => {
             if !HELPER_MISSING_ANNOUNCED.swap(true, Ordering::Relaxed) {
-                log::warn!(
-                    "ai_hook: hook helper missing from runtime/ and executable directory; AI integrations not installed"
-                );
+                if let Err(error) = result {
+                    log::warn!("ai_hook: could not prepare the AppImage hook helper: {error}");
+                } else {
+                    log::warn!(
+                        "ai_hook: hook helper missing from runtime/ and executable directory; AI integrations not installed"
+                    );
+                }
             }
             None
         },
