@@ -89,11 +89,16 @@ class WindowUI:
                              row["y"] * display["height"], "single")
             self.history.append({"stage": f"dialog-{label}-click", "label": row["text"], **result})
 
-        def confirm(stage):
+        def confirm(stage, labels):
             result = control(self.utility, "confirmPanel", self.pid)
             self.history.append({"stage": f"dialog-{label}-{stage}-confirm", **result})
             if not result["pressed"]:
-                key(36)
+                buttons = [row for row in labels if normal(row["text"]).startswith("select")
+                           and "background" in normal(row["text"])]
+                if len(buttons) == 1:
+                    click(buttons[0])
+                else:
+                    key(36)
 
         def files(rows):
             stem = normal(media.stem).split("pebrel")[0]
@@ -122,8 +127,8 @@ class WindowUI:
         if matches:
             click(matches[0])
             time.sleep(0.4)
-            screen("selected")
-            confirm("selected")
+            selected, _ = screen("selected")
+            confirm("selected", selected)
             time.sleep(0.6)
             _, still_open = screen("returned")
             if not still_open:
@@ -136,9 +141,9 @@ class WindowUI:
         screen("typed-path")
         key(36)
         time.sleep(0.65)
-        _, still_open = screen("path-selected")
+        selected, still_open = screen("path-selected")
         if still_open:
-            confirm("path")
+            confirm("path", selected)
         time.sleep(0.6)
         _, still_open = screen("path-returned")
         if still_open:
