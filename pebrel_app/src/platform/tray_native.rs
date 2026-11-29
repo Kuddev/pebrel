@@ -151,11 +151,7 @@ fn render(
     let mut rgba =
         crate::app_icon::rgba(crate::app_icon::selected(), size).ok_or("Tray icon unavailable")?;
     if attention {
-        for y in 23..31 {
-            for x in 23..31 {
-                rgba.put_pixel(x, y, image::Rgba([255, 160, 32, 255]));
-            }
-        }
+        crate::app_icon::draw_attention_dot(rgba.as_mut(), size);
     }
     let icon = Icon::from_rgba(rgba.into_raw(), size, size)?;
     let icon = if let Some(previous) = previous {
