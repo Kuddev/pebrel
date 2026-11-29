@@ -123,8 +123,8 @@ def main():
             if mode=="video":
                 sources.append(("video","Video","Choose video","loop.mp4"))
             for kind,label,action,fixture in sources:
-                ui.pick(kind+"-dropdown",previous,low=.44)
-                ui.pick(kind+"-source",label,low=.38)
+                ui.pick(kind+"-dropdown",previous,low=.75)
+                ui.pick(kind+"-source",label,low=.75)
                 check_config(config,{"background_media_kind":kind,"background_image":""})
                 report["checks"].append("selected-"+kind)
                 ui.pick(kind+"-action",action)
@@ -138,8 +138,8 @@ def main():
                 check_config(config,{"background_media_kind":kind,"background_image":str(root/fixture)})
                 report["checks"].append("native-import-"+kind)
                 previous=label
-            ui.pick("return-dropdown",previous,low=.44)
-            ui.pick("return-to-image","Image",low=.38)
+            ui.pick("return-dropdown",previous,low=.75)
+            ui.pick("return-to-image","Image",low=.75)
             check_config(config,{"background_media_kind":"image","background_image":""})
             report["checks"].append("returned-to-still-and-cleared-source")
         except Exception as e:
