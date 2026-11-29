@@ -1,0 +1,37 @@
+name: Review Windows hook queued shutdown
+
+on:
+  push:
+    branches: [qa/astra-pr1126-shutdown-20261129]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipe-shutdown:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - name: Reproduce queued shutdown and verify cancellation
+        run: python scripts/conformance/qa_hook_shutdown.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hook-shutdown-${{ matrix.os }}
+          path: tmp/hook-shutdown-evidence
+          if-no-files-found: error
+          retention-days: 7
