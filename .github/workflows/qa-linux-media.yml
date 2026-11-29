@@ -1,102 +1,66 @@
-name: Linux H.264 package qualification
+name: Linux package playback and focus restoration
 on:
   push:
-    branches: [qa/linux-video-candidate-20261129]
+    branches: [qa/linux-media-focus-20261129]
 permissions:
   contents: read
+  actions: read
 jobs:
-  package:
-    if: contains(github.ref, 'candidate')
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Install candidate build and packaging dependencies
-        run: |
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends appstream cmake dpkg-dev desktop-file-utils imagemagick libasound2-dev libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev patchelf pkg-config
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.97.1"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Compile and package the candidate
-        run: |
-          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
-          linuxdeploy="$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
-          curl -fsSL --retry 3 --retry-all-errors -o "$linuxdeploy" https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
-          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $linuxdeploy" | sha256sum --check --strict
-          chmod 0755 "$linuxdeploy"
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
-          bash scripts/package-linux.sh --binary target/release/pebrel --version "$(python3 -c 'import tomllib; print(tomllib.load(open("pebrel_app/Cargo.toml","rb"))["package"]["version"])')" --preview-id 1 --output-directory "$RUNNER_TEMP/packages" --linuxdeploy "$linuxdeploy" --force
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate-packages
-          path: ${{ runner.temp }}/packages/Pebrel-*
-          retention-days: 5
-  native:
-    needs: package
-    if: always() && (needs.package.result == 'success' || needs.package.result == 'skipped')
+  playback:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: gif
+            run: "46244501870"
+          - mode: video
+            run: "46245420930"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install desktop test tools
+      - name: Install the native portal and desktop test tools
         run: |
-          # Ubuntu mirrors remain interchangeable under the standard signed Noble archive.
           sudo sed -i -E 's@https?://([[:alnum:].-]+\.)?ec2.archive.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g; s@https?://security.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg openbox weston xauth xvfb xdotool x11-utils libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg openbox weston xauth xvfb xdotool x11-utils libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 tesseract-ocr tesseract-ocr-eng xdg-desktop-portal xdg-desktop-portal-gtk dbus-x11 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
           python -m pip install pillow
-      - uses: actions/download-artifact@v4
-        if: contains(github.ref, 'candidate')
-        with:
-          name: candidate-packages
-          path: ${{ runner.temp }}/packages
-      - name: Expand the packaged candidate
-        if: contains(github.ref, 'candidate')
+      - name: Obtain the actual packaged build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ matrix.run }}
         run: |
-          archive=$(find "$RUNNER_TEMP/packages" -name '*.tar.gz' -print -quit)
-          deb=$(find "$RUNNER_TEMP/packages" -name '*.deb' -print -quit)
-          dpkg-deb -f "$deb" Depends | grep -q 'gstreamer1.0-plugins-good'
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y "$deb"
-          for plugin in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav; do
-            dpkg-query -W -f='${db:Status}' "$plugin" | grep -q 'ok installed'
+          for attempt in $(seq 1 100); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/artifacts" --jq '.artifacts[].name' | grep -q '^candidate-packages$'; then break; fi
+            if [[ "$(gh run view "$PACKAGE_RUN" --json status --jq .status)" == completed ]]; then break; fi
+            sleep 25
           done
+          gh run download "$PACKAGE_RUN" -n candidate-packages --dir "$RUNNER_TEMP/packages"
+          archive=$(find "$RUNNER_TEMP/packages" -name '*.tar.gz' -print -quit)
           tar -xf "$archive" -C "$RUNNER_TEMP"
           app=$(find "$RUNNER_TEMP" -maxdepth 2 -name AppRun -print -quit)
           test -x "$app"
-          echo "MEDIA_APP=$app" >> "$GITHUB_ENV"
-      - name: Verify and expand the published Linux archive
-        if: contains(github.ref, 'baseline')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          archive=Pebrel-v2.6.3-linux-x64-preview.tar.gz
-          gh release download v2.6.3 --pattern "$archive" --dir "$RUNNER_TEMP"
-          echo "e3b0b254a1e6f59d71b6547cab386c56758a5808622ca70718f0dfe5e8a08945  $RUNNER_TEMP/$archive" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
-          app=$(find "$RUNNER_TEMP" -mindepth 2 -maxdepth 3 -name AppRun -type f -o -name AppRun -type l | head -1)
-          test -x "$app"
-          echo "MEDIA_APP=$app" >> "$GITHUB_ENV"
+          echo "MEDIA_APP=$app" >>"$GITHUB_ENV"
       - name: Exercise product on X11 and native Wayland
+        env:
+          MEDIA_MODE: ${{ matrix.mode }}
         run: |
           errors=0
-          options=()
-          if [[ "$GITHUB_REF" == *candidate* ]]; then options+=(--gif --video); fi
+          options=(--gif)
+          if [[ "$MEDIA_MODE" == video ]]; then options+=(--video); fi
           for backend in x11 wayland; do
             dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash .github/qa/linux_media_session.sh "$MEDIA_APP" "$backend" "${options[@]}" || errors=1
           done
           exit "$errors"
       - name: Observe the installed Debian product and executable AppImage
+        if: always() && matrix.mode == 'video' && env.MEDIA_APP != ''
         run: |
+          deb=$(find "$RUNNER_TEMP/packages" -name '*.deb' -print -quit)
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y "$deb"
+          errors=0
           for kind in deb AppImage; do
             export PACKAGE_KIND=$kind
             if [[ $kind == deb ]]; then app=/usr/bin/pebrel; else
@@ -104,11 +68,12 @@ jobs:
               chmod 0755 "$app"
               export APPIMAGE_EXTRACT_AND_RUN=1
             fi
-            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash .github/qa/linux_media_session.sh "$app" x11 --video --only-video
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash .github/qa/linux_media_session.sh "$app" x11 --video --only-video || errors=1
           done
+          exit "$errors"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-video-background-pixels
+          name: linux-focus-${{ matrix.mode }}
           path: observations
           retention-days: 7

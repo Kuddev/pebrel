@@ -89,21 +89,65 @@ def case(app, root, report, display, backend, name, filename, kind, duration, op
                 before = sample(ImageGrab.grab(xdisplay=display))
                 time.sleep(.04)
             assert before is not None and before != last, (last,before)
-            xdotool(display,"windowminimize","--sync",ids[-1])
-            time.sleep(3.15)
-            xdotool(display,"windowmap",ids[-1])
-            xdotool(display,"windowactivate","--sync",ids[-1])
-            xdotool(display,"mousemove","700","450","click","1")
-            last_samples = []
-            until = time.monotonic()+2.4
-            while time.monotonic()<until:
-                color = sample(ImageGrab.grab(xdisplay=display))
-                if color is not None:
-                    last_samples.append(color)
-                time.sleep(.07)
-            resumed = [k for k,g in itertools.groupby(last_samples)]
-            result["minimize"] = {"before":before,"resumed":resumed}
-            assert len(set(resumed)) >= 2 and (resumed[0]-before)%8 in (0,1,2), result["minimize"]
+            window = ids[-1]
+            def desktop_state(stage):
+                screen = ImageGrab.grab(xdisplay=display)
+                screen.save(dest / (stage + ".png"))
+                state = subprocess.run(["xprop", "-display", display, "-id", window,
+                                        "WM_STATE", "_NET_WM_STATE"], capture_output=True, text=True)
+                return {"pixel":sample(screen),"os_focused":xdotool(display,"getwindowfocus").stdout.strip(),
+                        "window_state":state.stdout.strip(),
+                        "gpui_focus":[w.get("focused") for w in ctx.snapshot()["windows"]]}
+            def capture_colors(seconds):
+                colors = []
+                until = time.monotonic()+seconds
+                while time.monotonic()<until:
+                    color = sample(ImageGrab.grab(xdisplay=display))
+                    if color is not None:
+                        colors.append(color)
+                    time.sleep(.06)
+                return [k for k,g in itertools.groupby(colors)]
+            pause = {"before":before, "active":desktop_state("active")}
+            # Re-activation through the WM requests native uniconification. Mapping the
+            # client ourselves bypasses the WM's normal focus and keyboard handling.
+            xdotool(display, "windowminimize","--sync",window)
+            time.sleep(.35)
+            pause["hidden"] = desktop_state("hidden")
+            time.sleep(2.8)
+            xdotool(display, "windowactivate","--sync",window)
+            time.sleep(.12)
+            pause["restored"] = desktop_state("restored")
+            resumed = capture_colors(2.6)
+            pause["resumed"] = resumed
+            if len(set(resumed)) < 2:
+                xdotool(display,"mousemove","80","100")
+                xdotool(display,"mousemove","700","450","click","1")
+                ctx.api("window.focus", {"window_id":ctx.window_id,"pane_id":ctx.pane_id})
+                time.sleep(.15)
+                pause["focused_again"] = desktop_state("focused-again")
+                pause["after_focus"] = capture_colors(2.6)
+            result["minimize"] = pause
+            (dest/"ordered-frames.json").write_text(json.dumps(result,indent=2)+"\n")
+            if backend == "wayland":
+                command = ["weston-simple-shm"]
+            else:
+                command = ["xmessage", "-center", "Native focus control"]
+            helper = subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(.35)
+                assert helper.poll() is None, command
+                pause["other_window"] = desktop_state("other-window")
+                time.sleep(3)
+            finally:
+                helper.terminate()
+                helper.wait(timeout=5)
+            time.sleep(.2)
+            xdotool(display,"mousemove","700","440","click","1")
+            pause["back_from_other"] = desktop_state("back-from-other")
+            pause["after_other"] = capture_colors(2.6)
+            (dest/"ordered-frames.json").write_text(json.dumps(result,indent=2)+"\n")
+            assert len(set(resumed)) >= 2 and (resumed[0]-before)%8 in (0,1,2), pause
+            assert pause["other_window"]["gpui_focus"]==[False] and len(set(pause["after_other"]))>=2, pause
         return result
     finally:
         ctx.stop(force=True)
