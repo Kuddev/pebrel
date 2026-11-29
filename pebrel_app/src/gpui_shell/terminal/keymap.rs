@@ -1236,12 +1236,14 @@ mod tests {
 
         #[test]
         fn conpty_delivers_control_keys_after_kitty_request() {
-            use std::io::{Read, Write};
+            use std::io::Read;
             use std::time::{Duration, Instant};
 
             use pebrel_terminal::event::WindowSize;
             use pebrel_terminal::tty::{self, EventedReadWrite, Options, Shell};
             use pebrel_terminal::vte::ansi::Processor;
+
+            use crate::platform::keyboard::write_conpty_test_input;
 
             let size =
                 crate::gpui_shell::terminal::session::GridSize { columns: 80, screen_lines: 24 };
@@ -1281,16 +1283,24 @@ mod tests {
                         output.extend_from_slice(&buffer[..count]);
                         parser.advance(&mut term, &buffer[..count]);
                         for reply in replies.0.borrow_mut().drain(..) {
-                            pty.writer().write_all(reply.as_bytes()).unwrap();
+                            write_conpty_test_input(
+                                pty.writer(),
+                                reply.as_bytes(),
+                                deadline.saturating_duration_since(Instant::now()),
+                            )
+                            .expect("write the terminal reply to ConPTY");
                         }
                         let text = String::from_utf8_lossy(&output);
                         if !sent && text.contains("PROBE-READY") {
                             for name in ["escape", "c", "up"] {
                                 let mut key = keystroke(name);
                                 key.modifiers.control = name == "c";
-                                pty.writer()
-                                    .write_all(&encode(&key, term.mode()).unwrap())
-                                    .unwrap();
+                                write_conpty_test_input(
+                                    pty.writer(),
+                                    &encode(&key, term.mode()).unwrap(),
+                                    deadline.saturating_duration_since(Instant::now()),
+                                )
+                                .unwrap_or_else(|error| panic!("write {name} to ConPTY: {error}"));
                             }
                             sent = true;
                         }
