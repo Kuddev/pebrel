@@ -1,0 +1,47 @@
+name: Linux native background parity
+on:
+  push:
+    branches: [qa/linux-media-baseline-20261129, qa/linux-media-candidate-20261129]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install desktop test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg openbox weston xauth xvfb xdotool x11-utils libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0
+          python -m pip install pillow
+      - name: Verify and expand the published Linux archive
+        if: contains(github.ref, 'baseline')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=Pebrel-v2.6.3-linux-x64-preview.tar.gz
+          gh release download v2.6.3 --pattern "$archive" --dir "$RUNNER_TEMP"
+          echo "e3b0b254a1e6f59d71b6547cab386c56758a5808622ca70718f0dfe5e8a08945  $RUNNER_TEMP/$archive" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          app=$(find "$RUNNER_TEMP" -mindepth 2 -maxdepth 3 -name AppRun -type f -o -name AppRun -type l | head -1)
+          test -x "$app"
+          echo "MEDIA_APP=$app" >> "$GITHUB_ENV"
+      - name: Exercise product on X11 and native Wayland
+        run: |
+          errors=0
+          options=()
+          if [[ "$GITHUB_REF" == *candidate* ]]; then options+=(--gif); fi
+          for backend in x11 wayland; do
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24' bash .github/qa/linux_media_session.sh "$MEDIA_APP" "$backend" "${options[@]}" || errors=1
+          done
+          exit "$errors"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-background-pixels
+          path: observations
+          retention-days: 7
