@@ -5,6 +5,11 @@
       "id": "issue-1111-macos-inferred-locale",
       "commit": "ab4479303a777293b439098c236602fb96f3c868",
       "verification": "On macOS arm64 and x86_64 the v2.6.3 startup routine forced LC_ALL even when a shell set LANG=C. The corrected production source preserved explicit C and allowed shell overrides. Forwarding the observed variables through OpenSSH to whiptail changed seven escaped byte markers to readable Chinese on a Linux server with its own working UTF-8 LANG. Both versions passed when the forwarded locale was installed. https://github.com/Kuddev/pebrel/actions/runs/46240655318/job/141276464380 https://github.com/Kuddev/pebrel/actions/runs/46240655318/job/141276464139"
+    },
+    {
+      "id": "issue-633-appimage-provider-hook-path",
+      "commit": "743ba8ee6fca7f9b0a8ac707d757bc0bbb7d75bf",
+      "verification": "On Ubuntu 22.04 x86_64 with Codex 0.162.1, removing two AppImage extraction directories broke the configured helper both times in v2.6.3. The candidate migrated the old installation and kept the eight managed hook groups on the same command across both extractions. All three configuration hashes stayed identical, and the shared command and chained notifier ran after each removal. A non-UTF-8 XDG data directory fell back to the existing home command. When neither path could be represented, setup returned an error and preserved the three files and working callbacks. https://github.com/Kuddev/pebrel/actions/runs/46249243059/job/141303427956 https://github.com/Kuddev/pebrel/actions/runs/46249243059/job/141303428242"
     }
   ]
 }
