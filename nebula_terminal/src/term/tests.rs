@@ -11,6 +11,32 @@ use crate::term::test::TermSize;
 use crate::vte::ansi::{self, CharsetIndex, Handler, StandardCharset};
 
 #[test]
+fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
+    let size = TermSize::new(5, 3);
+    for alternate in [false, true] {
+        for (row, expected) in [
+            (0, ["   DE", "FGHIJ", "KLMNO"]),
+            (1, ["     ", "   IJ", "KLMNO"]),
+            (2, ["     ", "     ", "   NO"]),
+        ] {
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            if alternate {
+                parser.advance(&mut term, b"\x1b[?1049h");
+            }
+            parser.advance(&mut term, b"ABCDE\r\nFGHIJ\r\nKLMNO");
+            parser.advance(&mut term, format!("\x1b[{};3H\x1b[1J", row + 1).as_bytes());
+            for (line, expected) in expected.iter().enumerate() {
+                let actual: String =
+                    (0..5).map(|col| term.grid()[Line(line as i32)][Column(col)].c).collect();
+                assert_eq!(actual, *expected, "row={row}, alternate={alternate}");
+            }
+            assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(2)));
+        }
+    }
+}
+
+#[test]
 fn win32_input_mode_tracks_decset_9001() {
     let size = TermSize::new(5, 5);
     let mut term = Term::new(Config::default(), &size, VoidListener);
