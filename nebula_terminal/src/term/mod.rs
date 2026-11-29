@@ -1606,11 +1606,9 @@ impl<T: EventListener> Handler for Term<T> {
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
 
-        // Ensure deleting within terminal bounds.
-        let count = cmp::min(count, columns);
-
         let start = cursor.point.column.0;
-        let end = cmp::min(start + count, columns - 1);
+        let count = cmp::min(count, columns - start);
+        let end = start + count;
         let num_cells = columns - end;
 
         let line = cursor.point.line;
@@ -1621,8 +1619,6 @@ impl<T: EventListener> Handler for Term<T> {
             row.swap(start + offset, end + offset);
         }
 
-        // Clear last `count` cells in the row. If deleting 1 char, need to delete
-        // 1 cell.
         let end = columns - count;
         for cell in &mut row[end..] {
             *cell = bg.into();

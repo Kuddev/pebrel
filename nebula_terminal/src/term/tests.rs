@@ -37,6 +37,29 @@ fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
 }
 
 #[test]
+fn delete_characters_at_the_right_margin_preserves_the_prefix() {
+    let size = TermSize::new(7, 2);
+    for (col, count, expected) in [
+        (0, 2, "CDEFG  "),
+        (2, 2, "ABEFG  "),
+        (2, 5, "AB     "),
+        (2, 99, "AB     "),
+        (6, 1, "ABCDEF "),
+        (6, 99, "ABCDEF "),
+    ] {
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"ABCDEFG\r\nMARGIN!");
+        parser.advance(&mut term, format!("\x1b[1;{}H\x1b[{count}P", col + 1).as_bytes());
+        for (row, expected) in [(0, expected), (1, "MARGIN!")] {
+            let actual: String = (0..7).map(|i| term.grid()[Line(row)][Column(i)].c).collect();
+            assert_eq!(actual, expected, "col={col}, count={count}");
+        }
+        assert_eq!(term.grid().cursor.point, Point::new(Line(0), Column(col)));
+    }
+}
+
+#[test]
 fn win32_input_mode_tracks_decset_9001() {
     let size = TermSize::new(5, 5);
     let mut term = Term::new(Config::default(), &size, VoidListener);
