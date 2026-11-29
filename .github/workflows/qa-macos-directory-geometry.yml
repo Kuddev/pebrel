@@ -1,0 +1,110 @@
+name: Compare macOS directory window geometry
+on:
+  push:
+    branches: [qa/macos-directory-size-omni-20261129]
+permissions:
+  contents: read
+env:
+  PRODUCT_REVISION: cc228ac92a050355d6e7617d4a1261f8c0a1cc69
+  RUST_TOOLCHAIN: '1.97.1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_TERM_COLOR: never
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+            package: aarch64
+            published: arm64
+            digest: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-26-intel
+            native: x86_64
+            package: x86_64
+            published: x64
+            digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 115
+    env:
+      NATIVE_ARCH: ${{ matrix.native }}
+      PACKAGE_ARCH: ${{ matrix.package }}
+      PUBLISHED_ARCH: ${{ matrix.published }}
+      PUBLISHED_SHA256: ${{ matrix.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Keep the observer separate and check out the product commit
+        run: |
+          cp .github/qa/macos_directory_geometry.py .github/qa/macos_directory_window.swift "$RUNNER_TEMP/"
+          git fetch --no-tags --depth=1 origin "$PRODUCT_REVISION"
+          git checkout --detach "$PRODUCT_REVISION"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+          test "${sdk_version%%.*}" -ge 15
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build the stable GPUI binary and package its disk image
+        run: |
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          test "$(lipo -archs target/release/pebrel)" = "$NATIVE_ARCH"
+          test "$(lipo -archs target/release/pebrel-hook)" = "$NATIVE_ARCH"
+          version=$(sed -n 's/^version = "\([^" ]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
+          bash scripts/package-macos.sh --channel preview --preview-id geometry --binary target/release/pebrel --version "$version" --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          shasum -a 256 ./*.dmg > image.sha256
+          echo "$PRODUCT_REVISION" > source.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory-geometry-image-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/package/*.dmg
+            ${{ runner.temp }}/package/image.sha256
+            ${{ runner.temp }}/package/source.txt
+          retention-days: 7
+      - name: Verify both packages and install them in separate directories
+        run: |
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
+          cp "$RUNNER_TEMP/package/source.txt" "$RUNNER_TEMP/package/image.sha256" "$RUNNER_TEMP/observed/"
+          (cd "$RUNNER_TEMP/package" && shasum -a 256 --check image.sha256)
+          published="$RUNNER_TEMP/published.dmg"
+          curl --fail --location --retry 3 --output "$published" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$PUBLISHED_ARCH-preview.dmg"
+          echo "$PUBLISHED_SHA256  $published" | shasum -a 256 --check
+          install_image() {
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" "$1"
+            ditto "$RUNNER_TEMP/mount/$3" "$2"
+            hdiutil detach "$RUNNER_TEMP/mount"
+            codesign --verify --deep --strict "$2"
+            executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$2/Contents/Info.plist")
+            test "$(lipo -archs "$2/Contents/MacOS/$executable")" = "$NATIVE_ARCH"
+          }
+          install_image "$published" "$RUNNER_TEMP/Published.app" "Pebrel.app"
+          install_image "$RUNNER_TEMP"/package/*.dmg "$RUNNER_TEMP/Candidate.app" "Pebrel Preview.app"
+      - name: Compare native window bounds and isolated synthetic session persistence
+        run: |
+          xcrun swiftc "$RUNNER_TEMP/macos_directory_window.swift" -o "$RUNNER_TEMP/directory-window"
+          caffeinate -di python3 "$RUNNER_TEMP/macos_directory_geometry.py" "$RUNNER_TEMP/Published.app" "$RUNNER_TEMP/Candidate.app" "$RUNNER_TEMP/directory-window" "$RUNNER_TEMP/observed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directory-geometry-results-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/observed/source.txt
+            ${{ runner.temp }}/observed/image.sha256
+            ${{ runner.temp }}/observed/geometry.json
+            ${{ runner.temp }}/observed/*/*/desktop.png
+          retention-days: 7
