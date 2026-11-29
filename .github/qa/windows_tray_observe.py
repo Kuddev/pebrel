@@ -201,7 +201,19 @@ def worker(executable, output):
             (h for h, cls, visible in native.windows(app.pid) if visible and cls != "NebulaTrayWindow"), None), 45)
         report["window"], report["tray_window"] = main, tray
         report["dpi"] = native.user.GetDpiForWindow(main)
-        wait_for("registered tray icon", lambda: native.state(tray)["registered"], 30)
+        # A newly started Explorer can publish its window before accepting icons.
+        # Establish registration once; subsequent palette operations receive no retry.
+        bootstrap = []
+        def initially_registered():
+            state = native.state(tray)
+            bootstrap.append(state)
+            if state["registered"]:
+                return True
+            native.message(tray, 0x8003)  # Reapply the existing enabled setting.
+            time.sleep(0.5)
+            return False
+        report["bootstrap_registration"] = bootstrap
+        wait_for("registered tray icon", initially_registered, 60)
         for number, (name, palette) in enumerate((("cobalt", 3), ("titanium", 0), ("graphite", 20), ("cobalt", 3))):
             if number:
                 choose(name)

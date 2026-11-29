@@ -45,6 +45,13 @@ jobs:
         run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
       - name: Build current product with bounded observation hooks
         run: python .github/qa/windows_tray_build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tray-runtime-${{ matrix.arch }}
+          path: |
+            target/ci/pebrel.exe
+            tray-source.json
+          retention-days: 3
       - name: Observe the ordinary user's native shell and product icons
         shell: pwsh
         run: |
