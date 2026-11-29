@@ -16,6 +16,9 @@ jobs:
           - os: macos-26-intel
             asset: x64
             sha: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+          - os: macos-15-intel
+            asset: x64
+            sha: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
     runs-on: ${{ matrix.os }}
     timeout-minutes: 16
     steps:
@@ -49,12 +52,18 @@ jobs:
         if: success() || failure()
         run: |
           caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_picker.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/picker"
+      - name: Verify the installed player with the system Reduce Motion preference
+        if: success() || failure()
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/motion"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: published-wallpaper-${{ matrix.asset }}
+          name: published-wallpaper-${{ matrix.os }}-${{ matrix.asset }}
           path: |
             ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/motion/motion.json
+            ${{ runner.temp }}/observation/motion/*/screen-*.png
             ${{ runner.temp }}/observation/*/screen-*.png
             ${{ runner.temp }}/observation/*/phases.jsonl
             ${{ runner.temp }}/observation/picker/picker.json

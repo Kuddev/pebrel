@@ -4,12 +4,16 @@ import Foundation
 import Vision
 
 let args = CommandLine.arguments
-guard args.count >= 3, let pid = Int32(args[2]),
-      let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
 func output(_ object: Any) {
     let bytes = try! JSONSerialization.data(withJSONObject: object)
     print(String(decoding: bytes, as: UTF8.self))
 }
+if args.count == 2 && args[1] == "motion" {
+    output(["reducedMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+    exit(0)
+}
+guard args.count >= 3, let pid = Int32(args[2]),
+      let app = NSRunningApplication(processIdentifier: pid) else { exit(2) }
 func click(_ point: CGPoint, count: Int = 1) {
     guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                              mouseCursorPosition: point, mouseButton: .left) else { exit(4) }
