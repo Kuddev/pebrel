@@ -553,8 +553,8 @@ fn replacing_or_closing_an_atlas_frame_retires_every_window(cx: &mut gpui::TestA
             })
             .unwrap();
     }
-    drop(actor);
-    cx.run_until_parked();
+    // GPUI runs entity release callbacks at the end of an app update.
+    cx.update(|_| drop(actor));
     assert_eq!(local.used(), 0);
     for (handle, _) in windows {
         handle
