@@ -4,7 +4,6 @@
 //! 从而让渲染与键盘处理保持传输层无关。
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,6 +32,7 @@ mod forward;
 mod integration;
 mod lifecycle;
 mod pane_connection;
+mod pool;
 mod remote_os;
 mod resume;
 mod route;
@@ -40,6 +40,9 @@ mod sftp;
 pub(crate) use forward::{LocalForward, open_local_forward};
 pub(crate) use integration::setup_cli as setup_ai_cli;
 pub use pane_connection::PaneConnection;
+#[cfg(test)]
+use pool::PooledSession;
+use pool::{connection_pool, evict_pooled_session};
 pub use resume::{ResumeTarget, TmuxActivity};
 use route::{ResolvedRoute, RouteTransport};
 
@@ -644,24 +647,6 @@ pub(crate) fn runtime() -> io::Result<&'static tokio::runtime::Runtime> {
     }
 }
 
-struct PooledSession {
-    session: SharedSession,
-    destination: String,
-    id: u64,
-}
-
-impl PooledSession {
-    fn new(session: SharedSession, destination: String) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { session, destination, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
-    }
-}
-
-fn connection_pool() -> &'static tokio::sync::Mutex<HashMap<String, PooledSession>> {
-    static POOL: OnceLock<tokio::sync::Mutex<HashMap<String, PooledSession>>> = OnceLock::new();
-    POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
-}
-
 /// 启动 SSH Pane。地址解析和认证在共享 Runtime 中执行，避免阻塞窗口线程。
 pub fn spawn_session<H: SshEventHost>(
     destination: String,
@@ -725,15 +710,6 @@ fn initial_remote_cd_command(path: Option<&str>) -> Option<Vec<u8>> {
     Some(format!("cd '{quoted}'\r").into_bytes())
 }
 
-async fn evict_pooled_session(key: &str, session: &SharedSession) -> bool {
-    let mut pool = connection_pool().lock().await;
-    let matches = pool.get(key).is_some_and(|pooled| Arc::ptr_eq(&pooled.session, session));
-    if matches {
-        pool.remove(key);
-    }
-    matches
-}
-
 async fn authenticated_session<H: SshEventHost>(
     destination: &SshDestination,
     profile: &crate::ssh_profiles::SshProfileAuth,
@@ -785,43 +761,13 @@ async fn authenticated_route<H: SshEventHost>(
     allow_host_key_prompt: bool,
 ) -> Result<AcquiredSession, SessionError> {
     let key = route.pool_key();
-    let existing = if unattended {
-        None
-    } else {
-        connection_pool().lock().await.get(&key).map(|entry| entry.session.clone())
-    };
-    if let Some(existing) = existing {
-        if !existing.is_closed() {
-            info!("复用已认证 SSH 连接: {key}");
-            return Ok(AcquiredSession {
-                key,
-                session: existing,
-                reused: true,
-                jump_sessions: Vec::new(),
-            });
-        }
-        evict_pooled_session(&key, &existing).await;
+    if !unattended && let Some(cached) = pool::cached(&key).await {
+        return Ok(cached);
     }
-
     let fresh = fresh_route(route, progress, unattended, allow_host_key_prompt, key).await?;
-    if unattended {
-        return Ok(fresh);
+    if !unattended && let Some(cached) = pool::publish(&fresh, &route.destination.original).await {
+        return Ok(cached);
     }
-    let mut pool = connection_pool().lock().await;
-    if let Some(existing) = pool.get(&fresh.key).map(|entry| entry.session.clone()) {
-        if !existing.is_closed() {
-            return Ok(AcquiredSession {
-                key: fresh.key,
-                session: existing,
-                reused: true,
-                jump_sessions: Vec::new(),
-            });
-        }
-    }
-    pool.insert(
-        fresh.key.clone(),
-        PooledSession::new(fresh.session.clone(), route.destination.original.clone()),
-    );
     Ok(fresh)
 }
 

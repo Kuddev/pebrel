@@ -25,8 +25,12 @@ Reserve the user's PTY before checking POSIX startup support on a separate
 channel. A gateway rejecting that extra channel receives an ordinary shell
 request on the already accepted PTY. If the optional probe closes the transport,
 reauthenticate once on the same resolved route and request only the PTY and
-ordinary shell. Keep this compatibility connection out of the shared pool.
-Run the background OS probe only after integrated startup succeeded.
+ordinary shell. Keep a new pane transport private until its shell is ready.
+Publish it when the probe can open an additional channel, including when
+POSIX quoting or integrated startup fails. Those ordinary shells can still
+learn the remote OS. A single-channel or disconnect-on-exec connection stays
+private. Concurrent cold panes each retain their opened channel; the first
+ready shareable transport owns the pool entry.
 [Shell lifecycle](../../../../nebula_app/src/ssh_session/lifecycle.rs).
 
 ## Rejected alternatives
@@ -47,7 +51,9 @@ A Linux SSH protocol fixture compared the probe-first and reserved-PTY sequences
 against the two gateway policies. The reserved PTY returned the `pwd` result
 with the single-session policy. A fresh ordinary PTY returned it with the
 disconnect-on-exec policy. The product regression exercises both policies through
-the native client, verifies terminal input and verifies the fallback pool lifetime.
+the native client and verifies terminal input. Further route tests check OS
+detection on ordinary shells and release simultaneous cold startups in reverse
+order to verify pool ownership.
 [Gateway tests](../../../../nebula_app/src/ssh_session/lifecycle/tests.rs).
 
 ## Supersedes

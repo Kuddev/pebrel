@@ -146,10 +146,17 @@ pub(super) fn probe_command() -> String {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShellCapability {
+    Posix,
+    Ordinary,
+    SingleChannel,
+}
+
 pub(super) async fn supported(
     session: &SharedSession,
     size: nebula_terminal::event::WindowSize,
-) -> std::io::Result<bool> {
+) -> std::io::Result<ShellCapability> {
     let probe = async {
         let channel = super::lifecycle::open_pty(session, size).await?;
         exec::capture_private_on_channel(channel, &probe_command(), &[], 8192).await
@@ -165,7 +172,18 @@ pub(super) async fn supported(
             "SSH connection ended during the shell capability probe",
         ));
     }
-    Ok(matches!(reply, Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes()))
+    Ok(match reply {
+        Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes() => ShellCapability::Posix,
+        Ok(Err(error))
+            if matches!(
+                error.downcast_ref::<russh::Error>(),
+                Some(russh::Error::ChannelOpenFailure(_))
+            ) =>
+        {
+            ShellCapability::SingleChannel
+        },
+        _ => ShellCapability::Ordinary,
+    })
 }
 
 pub(super) fn startup(
