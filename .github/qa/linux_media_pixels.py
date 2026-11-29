@@ -79,7 +79,32 @@ def case(app, root, report, display, backend, name, filename, kind, duration, op
             current.append([round(time.monotonic()-start,2),color])
             time.sleep(0.10)
         transitions = [k for k,g in itertools.groupby(c for t,c in current if c is not None)]
-        return {"transitions":transitions, "samples":current, "pid":pid, "window_ids":ids}
+        result = {"transitions":transitions, "samples":current, "pid":pid, "window_ids":ids}
+        if name == "animated-gif" and len(set(transitions)) >= 4:
+            assert ids, "test desktop has no product window"
+            deadline = time.monotonic()+2
+            last = current[-1][1]
+            before = last
+            while (before is None or before == last) and time.monotonic()<deadline:
+                before = sample(ImageGrab.grab(xdisplay=display))
+                time.sleep(.04)
+            assert before is not None and before != last, (last,before)
+            xdotool(display,"windowminimize","--sync",ids[-1])
+            time.sleep(3.15)
+            xdotool(display,"windowmap",ids[-1])
+            xdotool(display,"windowactivate","--sync",ids[-1])
+            xdotool(display,"mousemove","700","450","click","1")
+            last_samples = []
+            until = time.monotonic()+2.4
+            while time.monotonic()<until:
+                color = sample(ImageGrab.grab(xdisplay=display))
+                if color is not None:
+                    last_samples.append(color)
+                time.sleep(.07)
+            resumed = [k for k,g in itertools.groupby(last_samples)]
+            result["minimize"] = {"before":before,"resumed":resumed}
+            assert len(set(resumed)) >= 2 and (resumed[0]-before)%8 in (0,1,2), result["minimize"]
+        return result
     finally:
         ctx.stop(force=True)
 
