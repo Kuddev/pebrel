@@ -1,0 +1,83 @@
+name: macOS candidate wallpaper playback
+on:
+  push:
+    branches: [qa/macos-background-candidate-20261129]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+            target: aarch64
+          - os: macos-26-intel
+            native: x86_64
+            target: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      RUST_TOOLCHAIN: '1.97.1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build and package the normal GPUI product
+        env:
+          NATIVE_ARCH: ${{ matrix.native }}
+          PACKAGE_ARCH: ${{ matrix.target }}
+        run: |
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          product_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
+          bash scripts/package-macos.sh --binary target/release/pebrel --version "$product_version" --channel preview --preview-id media --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/packaged"
+          mkdir "$RUNNER_TEMP/wallpaper-mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/wallpaper-mount" "$RUNNER_TEMP"/packaged/*.dmg
+          ditto "$RUNNER_TEMP/wallpaper-mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
+          hdiutil detach "$RUNNER_TEMP/wallpaper-mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-dmg-${{ matrix.native }}
+          path: ${{ runner.temp }}/packaged/*.dmg
+          retention-days: 7
+      - name: Prepare synthetic media and window observation
+        id: media
+        run: |
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
+          xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+      - name: Verify moving pixels, finite loops and visibility
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif
+      - name: Verify media selection and switching in Appearance
+        if: always() && steps.media.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_picker.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/picker" --gif
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-wallpaper-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/*/screen-*.png
+            ${{ runner.temp }}/observation/*/phases.jsonl
+            ${{ runner.temp }}/observation/picker/picker.json
+            ${{ runner.temp }}/observation/picker/picker-*.png
+          retention-days: 7
