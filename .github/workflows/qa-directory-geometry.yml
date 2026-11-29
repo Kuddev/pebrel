@@ -28,8 +28,8 @@ jobs:
       - name: Observe X11 and Weston directory launches
         shell: bash
         run: |
-          app=$(find "$RUNNER_TEMP/geometry-baseline" -type f -name pebrel -print -quit)
-          test -n "$app"
+          app="$RUNNER_TEMP/geometry-baseline/Pebrel-v2.6.3-linux-x64/usr/bin/pebrel"
+          test -x "$app"
           export PEBREL_GEOMETRY_QA_APP="$app"
           xvfb-run -a -s '-screen 0 1800x1100x24' dbus-run-session -- bash -c 'openbox > /tmp/geometry-openbox.log 2>&1 & python3 scripts/conformance/qa_directory_geometry.py --app "$PEBREL_GEOMETRY_QA_APP" --output tmp/directory-geometry-baseline --expect-restored no'
       - uses: actions/upload-artifact@v4
