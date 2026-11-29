@@ -1,0 +1,65 @@
+name: Build fixed macOS background candidate
+on:
+  push:
+    branches: [qa/macos-background-pr1120-native-20261129]
+    paths: [.github/workflows/qa-macos-background-pinned-build.yml]
+permissions:
+  contents: read
+env:
+  PRODUCT_REVISION: 4d76ba327cf46c5d19b61c15851db25bbba052ba
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_TERM_COLOR: never
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+            package: aarch64
+          - os: macos-26-intel
+            native: x86_64
+            package: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    env:
+      RUST_TOOLCHAIN: '1.97.1'
+      NATIVE_ARCH: ${{ matrix.native }}
+      PACKAGE_ARCH: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT_REVISION }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build the pinned application and companion executable
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          test "$(lipo -archs target/release/pebrel)" = "$NATIVE_ARCH"
+          test "$(lipo -archs target/release/pebrel-hook)" = "$NATIVE_ARCH"
+      - name: Package and record the tested source and disk image checksum
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
+          output="$RUNNER_TEMP/packaged"
+          bash scripts/package-macos.sh --binary target/release/pebrel --version "$version" --channel preview --preview-id media --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$output"
+          git rev-parse HEAD > "$output/source.txt"
+          (cd "$output" && shasum -a 256 ./*.dmg > image.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr1120-media-package-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/packaged/*.dmg
+            ${{ runner.temp }}/packaged/source.txt
+            ${{ runner.temp }}/packaged/image.sha256
+          retention-days: 7
