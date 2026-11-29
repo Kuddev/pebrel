@@ -1,0 +1,54 @@
+name: macOS packaged wallpaper playback
+on:
+  push:
+    branches: [qa/macos-background-parity-20261129]
+permissions:
+  contents: read
+jobs:
+  published:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            asset: arm64
+            sha: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-26-intel
+            asset: x64
+            sha: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare synthetic media and native window inspection
+        run: |
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
+          xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+      - name: Exercise the published application
+        env:
+          MEDIA_ARCH: ${{ matrix.asset }}
+          MEDIA_SHA: ${{ matrix.sha }}
+        run: |
+          dmg="$RUNNER_TEMP/Pebrel.dmg"
+          curl --fail --location --retry 3 --output "$dmg" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$MEDIA_ARCH-preview.dmg"
+          echo "$MEDIA_SHA  $dmg" | shasum -a 256 --check
+          mount="$RUNNER_TEMP/wallpaper-mount"
+          mkdir "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          ditto "$mount/Pebrel.app" "$RUNNER_TEMP/Pebrel.app"
+          hdiutil detach "$mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+          "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-wallpaper-${{ matrix.asset }}
+          path: |
+            ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/*/screen-*.png
