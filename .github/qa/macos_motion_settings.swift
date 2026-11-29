@@ -6,6 +6,9 @@ import Foundation
 let args = CommandLine.arguments
 if args.count != 2 || !["true", "false"].contains(args[1]) { exit(2) }
 let requested = args[1] == "true"
+let application = NSApplication.shared
+application.setActivationPolicy(.accessory)
+application.finishLaunching()
 var report: [String: Any] = ["requested": requested, "trusted": AXIsProcessTrusted()]
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -54,27 +57,36 @@ func emit(_ status: Int32) -> Never {
     exit(status)
 }
 
-let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Display")!
-report["opened"] = NSWorkspace.shared.open(url)
-let deadline = Date().addingTimeInterval(22)
+let isNewSystem = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
+let panels = isNewSystem ? ["Motion", "Display"] : ["Display"]
 var target: AXUIElement?
 var settings: NSRunningApplication?
-while Date() < deadline && target == nil {
-    settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first
-    if let settings {
-        let app = AXUIElementCreateApplication(settings.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.5)
-        let result = locate(app)
-        target = result.0
-        report["controls"] = result.1
+var attempts: [[String: Any]] = []
+for panel in panels {
+    let url = URL(string: "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?\(panel)")!
+    let opened = NSWorkspace.shared.open(url)
+    let deadline = Date().addingTimeInterval(12)
+    var controls: [[String: String]] = []
+    while Date() < deadline && target == nil {
+        settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first
+        if let settings {
+            let app = AXUIElementCreateApplication(settings.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            let result = locate(app)
+            target = result.0
+            controls = result.1
+        }
+        if target == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
     }
-    if target == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+    attempts.append(["panel": panel, "opened": opened, "controls": controls])
+    if target != nil { break }
 }
+report["attempts"] = attempts
 guard let target, let previous = attribute(target, kAXValueAttribute) as? NSNumber else {
     report["error"] = "Reduce motion native switch was not found"
     emit(1)
 }
-report.removeValue(forKey: "controls")
+report["attempts"] = attempts.map { ["panel": $0["panel"]!, "opened": $0["opened"]!] }
 report["label"] = label(target)
 report["previous"] = previous.boolValue
 if previous.boolValue != requested {

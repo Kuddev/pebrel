@@ -21,6 +21,11 @@ jobs:
             package: aarch64
             published: arm64
             digest: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-15-intel
+            native: x86_64
+            package: x86_64
+            published: x64
+            digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
           - os: macos-26-intel
             native: x86_64
             package: x86_64
@@ -46,7 +51,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
           test "$(uname -m)" = "$NATIVE_ARCH"
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
-          test "${sdk_version%%.*}" -ge 26
+          test "${sdk_version%%.*}" -ge 15
       - uses: actions/checkout@v4
         with:
           ref: d039a00c37be49116e072d922641eb028bea6670
@@ -96,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stable-motion-results-${{ matrix.native }}
+          name: stable-motion-results-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/observed/source.txt
             ${{ runner.temp }}/observed/image.sha256
