@@ -1,0 +1,72 @@
+name: Check macOS media transparency, errors and releases
+on:
+  push:
+    branches: [qa/macos-background-pr1120-native-20261129]
+    paths: [.github/workflows/qa-macos-media-resources.yml, .github/qa/macos_media_resources.py]
+permissions:
+  contents: read
+  actions: read
+env:
+  PRODUCT_REVISION: 4d76ba327cf46c5d19b61c15851db25bbba052ba
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+          - os: macos-15-intel
+            native: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pr1120-media-package-${{ matrix.native }}
+          run-id: 46247117430
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+      - name: Verify the signed disk image and its pinned build source
+        env:
+          NATIVE_ARCH: ${{ matrix.native }}
+        run: |
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          cd "$RUNNER_TEMP/package"
+          test "$(cat source.txt)" = "$PRODUCT_REVISION"
+          shasum -a 256 --check image.sha256
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observation"
+          cp source.txt image.sha256 "$RUNNER_TEMP/observation/"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" ./*.dmg
+          ditto "$RUNNER_TEMP/mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
+          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$exe")" = "$NATIVE_ARCH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare synthetic fixtures and the native window observer
+        id: media
+        run: |
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
+          xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+          "$RUNNER_TEMP/media-window" motion > "$RUNNER_TEMP/observation/appkit.json"
+      - name: Compare transparent and opaque regions, reopen the selected source, and check corrupt files
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_resources.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/resources"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr1120-resources-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/observation/source.txt
+            ${{ runner.temp }}/observation/image.sha256
+            ${{ runner.temp }}/observation/appkit.json
+            ${{ runner.temp }}/observation/resources/resources.json
+            ${{ runner.temp }}/observation/resources/*/sample-*.png
+          retention-days: 7
