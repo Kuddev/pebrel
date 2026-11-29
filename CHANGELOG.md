@@ -4,6 +4,44 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.4 - 2026-11-29
+
+- `Pebrel-v2.6.4-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-linux-x64-preview.deb`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-windows-x64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-windows-x64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-windows-arm64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-android-universal-preview.apk`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.4-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Fixed
+
+- Fixed a macOS locale override that could display Chinese text as byte escapes in SSH terminal menus even when the remote shell set a valid UTF-8 `LANG`. Addresses [#1111](https://github.com/Kuddev/nebula/issues/1111).
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 修复
+
+- 修复 macOS 自动选择的区域设置覆盖 SSH 远端 `LANG` 的问题。远端 Shell 指定了可用的 UTF-8 区域设置时，终端菜单里的中文能正常显示。对应 [#1111](https://github.com/Kuddev/nebula/issues/1111)。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
+</p>
+
+- [@Kuddev](https://github.com/Kuddev)
+
 ## 2.6.3 - 2026-11-29
 
 - `Pebrel-v2.6.3-linux-x64-preview.AppImage`: `0da1774829fb7b2c0ec76cfece37f6435e751339318718ff9eac3612483f732a`
