@@ -1382,6 +1382,13 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(prepare-wsl-hooks)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::args:_default' \
+&& ret=0
+;;
 (setup-ai)
 _arguments "${_arguments_options[@]}" : \
 '(--wsl)--ssh=[Install or remove hooks on an SSH host (alias or user@host)]:DESTINATION:_default' \
@@ -1819,6 +1826,10 @@ esac
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(prepare-wsl-hooks)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (setup-ai)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1856,6 +1867,7 @@ _pebrel_commands() {
 'plugin:Check or invoke a local plugin package without starting a GUI or plugin daemon' \
 'theme:Export, verify, or import a portable ZIP theme package' \
 'notify-test:Test system notification (toast) delivery' \
+'prepare-wsl-hooks:Prepare the selected guest before the PowerShell integration enters WSL' \
 'setup-ai:Install (or --remove) AI hooks plus the Pebrel Runtime Skill for Codex and Claude Code' \
 'ssh:SSH with Pebrel shell integration bootstrapped on the remote host, so tab icons / spinner / cwd track the program running over the connection (claude, vim, cargo…). All arguments are forwarded to the system \`ssh\`' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -2408,6 +2420,7 @@ _pebrel__help_commands() {
 'plugin:Check or invoke a local plugin package without starting a GUI or plugin daemon' \
 'theme:Export, verify, or import a portable ZIP theme package' \
 'notify-test:Test system notification (toast) delivery' \
+'prepare-wsl-hooks:Prepare the selected guest before the PowerShell integration enters WSL' \
 'setup-ai:Install (or --remove) AI hooks plus the Pebrel Runtime Skill for Codex and Claude Code' \
 'ssh:SSH with Pebrel shell integration bootstrapped on the remote host, so tab icons / spinner / cwd track the program running over the connection (claude, vim, cargo…). All arguments are forwarded to the system \`ssh\`' \
 'help:Print this message or the help of the given subcommand(s)' \
@@ -2799,6 +2812,11 @@ _pebrel__help__predict_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help predict commands' commands "$@"
 }
+(( $+functions[_pebrel__help__prepare-wsl-hooks_commands] )) ||
+_pebrel__help__prepare-wsl-hooks_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help prepare-wsl-hooks commands' commands "$@"
+}
 (( $+functions[_pebrel__help__setup-ai_commands] )) ||
 _pebrel__help__setup-ai_commands() {
     local commands; commands=()
@@ -3136,6 +3154,11 @@ _pebrel__plugin__uninstall_commands() {
 _pebrel__predict_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel predict commands' commands "$@"
+}
+(( $+functions[_pebrel__prepare-wsl-hooks_commands] )) ||
+_pebrel__prepare-wsl-hooks_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel prepare-wsl-hooks commands' commands "$@"
 }
 (( $+functions[_pebrel__setup-ai_commands] )) ||
 _pebrel__setup-ai_commands() {

@@ -46,6 +46,9 @@ _pebrel() {
             pebrel,predict)
                 cmd="pebrel__predict"
                 ;;
+            pebrel,prepare-wsl-hooks)
+                cmd="pebrel__prepare__wsl__hooks"
+                ;;
             pebrel,setup-ai)
                 cmd="pebrel__setup__ai"
                 ;;
@@ -345,6 +348,9 @@ _pebrel() {
                 ;;
             pebrel__help,predict)
                 cmd="pebrel__help__predict"
+                ;;
+            pebrel__help,prepare-wsl-hooks)
+                cmd="pebrel__help__prepare__wsl__hooks"
                 ;;
             pebrel__help,setup-ai)
                 cmd="pebrel__help__setup__ai"
@@ -752,7 +758,7 @@ _pebrel() {
 
     case "${cmd}" in
         pebrel)
-            opts="-q -v -e -T -o -h -V --print-events --ref-test --embed --gpui --launched-at-login --config-file --daemon --working-directory --shell --hold --command --title --class --option --help --version [DIRECTORY] predict view ctl env window tab pane agent migrate config plugin theme notify-test setup-ai ssh help"
+            opts="-q -v -e -T -o -h -V --print-events --ref-test --embed --gpui --launched-at-login --config-file --daemon --working-directory --shell --hold --command --title --class --option --help --version [DIRECTORY] predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2656,7 +2662,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__help)
-            opts="predict view ctl env window tab pane agent migrate config plugin theme notify-test setup-ai ssh help"
+            opts="predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3566,6 +3572,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__predict)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__prepare__wsl__hooks)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -4522,6 +4542,20 @@ _pebrel() {
             ;;
         pebrel__predict)
             opts="-h --help claude pi opencode [ARGS]..."
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__prepare__wsl__hooks)
+            opts="-h --help [ARGS]..."
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
