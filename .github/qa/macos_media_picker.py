@@ -1,6 +1,7 @@
 """Exercise the real Appearance controls and the native macOS open panel."""
 
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-from macos_media_pixels import ConformanceContext, ResolvedApp, control, fixtures
+from macos_media_pixels import ConformanceContext, ResolvedApp, control, fixtures, launch_bundle
 
 CMD = 1 << 20
 SHIFT = 1 << 17
@@ -51,7 +52,14 @@ class WindowUI:
             return labels
 
         time.sleep(0.8)
-        screen("opened")
+        opened = screen("opened")
+        if not any(normal(row["text"]) == "cancel" for row in opened):
+            self.pick(f"retry-{label}", f"Choose {label}" if label == "video" else "Choose GIF",
+                      low_x=0.55, mode="contains")
+            time.sleep(1.0)
+            opened = screen("retry")
+        if not any(normal(row["text"]) == "cancel" for row in opened):
+            raise RuntimeError("no native Open panel visible after activating the media button twice")
         key(5, CMD | SHIFT)
         time.sleep(0.6)
         subprocess.run(["/usr/bin/pbcopy"], input=str(media.resolve()), text=True, check=True)
@@ -124,8 +132,9 @@ def main():
         with config.open("a", encoding="utf-8") as f:
             f.write("language=en-US\nbackground_image_opacity=1\nbackground_media_kind=image\n")
         ui = None
+        stack = ExitStack()
         try:
-            ctx.start()
+            stack.enter_context(launch_bundle(ctx))
             pid = ctx.snapshot()["process_id"]
             ui = WindowUI(args.utility, pid, out)
             control(args.utility, "show", pid)
@@ -174,7 +183,7 @@ def main():
         finally:
             if ui:
                 report["navigation"] = ui.history
-            ctx.stop(force=True)
+            stack.close()
             app.close()
     (out / "picker.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: val for key, val in report.items() if key != "navigation"}, indent=2))

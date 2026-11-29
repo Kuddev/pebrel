@@ -116,8 +116,9 @@ case "click":
     for type: CGEventType in [.mouseMoved, .leftMouseDown, .leftMouseUp] {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
                                   mouseButton: .left) else { exit(4) }
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
         event.post(tap: .cghidEventTap)
-        usleep(30000)
+        usleep(70000)
     }
     output(["posted": true])
 case "key", "dialogKey":

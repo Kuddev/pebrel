@@ -1,12 +1,15 @@
 """Observe the installed macOS product's real wallpaper via WindowServer captures."""
 
 import argparse
+from contextlib import contextmanager
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,7 +19,8 @@ import imageio_ffmpeg
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from conformance.harness import ConformanceContext, ResolvedApp
+from conformance.harness import ConformanceContext, ResolvedApp, RuntimeClient
+from conformance.macos_launch import owned_processes
 
 
 COLORS = [(224, 32, 36), (226, 121, 26), (219, 198, 35), (36, 204, 47),
@@ -34,6 +38,49 @@ def fixtures(root):
                "-i", "-", "-c:v", "libx264", "-g", "1", "-bf", "0", "-pix_fmt", "yuv420p", str(root / "loop.mp4")]
     subprocess.run(encoder, input=b"".join(f.tobytes() * 3 for f in frames), check=True)
     frames[0].save(root / "still.png")
+
+
+@contextmanager
+def launch_bundle(ctx):
+    # Use LaunchServices just as a user opening the installed bundle would.
+    # The native file panel is a separate AppKit service.
+    with (ctx.artifact_dir / "private-launch.log").open("wb") as log:
+        launch = subprocess.Popen(["/usr/bin/open", "-n", "-W", "-a", str(ctx.app.source),
+                                   "--env", f"PEBREL_CONFIG_DIR={ctx.config_dir}",
+                                   "--env", f"NEBULA_CONFIG_DIR={ctx.config_dir}",
+                                   "--env", "LANG=en_US.UTF-8"], cwd=ctx.work_dir,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                if ctx.port_file.is_file():
+                    try:
+                        client = RuntimeClient.from_port_file(ctx.port_file, timeout=2)
+                        snap = client.request("runtime.snapshot")["result"]
+                        if snap["process_id"] in owned_processes(ctx.app.executable) and snap["windows"]:
+                            ctx.client = client
+                            ctx.refresh_targets(snap)
+                            break
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        pass
+                if launch.poll() is not None:
+                    raise RuntimeError("LaunchServices exited before the product window opened")
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("LaunchServices timed out waiting for the product window")
+            yield
+        finally:
+            if ctx.client:
+                for window in (ctx.snapshot().get("windows") or []):
+                    ctx.best_effort_api("window.close", {"window_id": window["id"]})
+            for pid, birth in owned_processes(ctx.app.executable).items():
+                if owned_processes(ctx.app.executable).get(pid) == birth:
+                    os.kill(pid, signal.SIGKILL)
+            try:
+                launch.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                launch.kill()
+                launch.wait(timeout=3)
 
 
 def frame_color(screenshot):
@@ -132,8 +179,7 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
         file.write(f"language=en\nbackground_media_kind={kind}\nbackground_image={media}\n"
                    "background_image_opacity=1.0\nbackground_image_fit=cover\n"
                    "background_image_cover_chrome=0\n")
-    try:
-        ctx.start()
+    with launch_bundle(ctx):
         pid = ctx.snapshot()["process_id"]
         control(utility, "show", pid)
         window = control(utility, "window", pid)
@@ -149,8 +195,6 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
                     data[label] = {"accepted": False, "error": f"{type(error).__name__}: {error}"}
                 control(utility, "show", pid)
         return data
-    finally:
-        ctx.stop(force=True)
 
 
 def main():
