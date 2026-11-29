@@ -25,7 +25,16 @@ macOS, Linux, and Android downloads are Preview builds.
 #### Fixed
 
 - Fixed shell initialization under PowerShell strict mode so the profile prompt renders and the native editor accepts the next command. Addresses [#1118](https://github.com/Kuddev/nebula/issues/1118).
-- Fixed a terminal cursor jumping to a different logical line after repeated changes to the pane width. Addresses the width-reflow symptom in [#1091](https://github.com/Kuddev/nebula/issues/1091).
+- Fixed cursor displacement and jumps in scrollback after repeatedly changing the terminal width. Addresses [#1091](https://github.com/Kuddev/nebula/issues/1091).
+- Fixed copying a selection from the source view of terminal results, preserving its line endings, blank lines and indentation. Addresses [#1036](https://github.com/Kuddev/nebula/issues/1036).
+- Fixed interactive SSH commands waiting behind SFTP uploads on slow connections. Addresses [#1088](https://github.com/Kuddev/nebula/issues/1088).
+- Fixed native SSH login to gateways that grant a single session channel or disconnect during a startup probe. Addresses [#634](https://github.com/Kuddev/nebula/issues/634).
+- Fixed missing Codex completion events when launching WSL from a PowerShell pane. Addresses [#550](https://github.com/Kuddev/nebula/issues/550).
+- Fixed automatic WSL hook setup selecting the wrong distribution when launched by ID or running a management command.
+- Fixed SFTP folder downloads and cross-host copies treating separate links to the same directory as a cycle.
+- Fixed erasing from the top of the terminal to the cursor leaving the first row intact when the cursor was on the second row.
+- Fixed an oversized delete-character request clearing text to the left of the cursor near the terminal's right edge.
+- Fixed the Windows tray menu and tooltip using text outside Pebrel's display language. Addresses [#1104](https://github.com/Kuddev/nebula/issues/1104).
 
 ### 中文
 
@@ -33,18 +42,29 @@ macOS、Linux 和 Android 下载为预览版。
 
 #### 修复
 
-- 修复 PowerShell 启用严格模式时初始化失败的问题。启动后会显示配置文件的提示符，原生编辑器可以接收下一条命令。对应 [#1118](https://github.com/Kuddev/nebula/issues/1118)。
-- 修复反复调整窗格宽度后终端光标跳到其他逻辑行的问题。对应 [#1091](https://github.com/Kuddev/nebula/issues/1091) 中的宽度调整问题。
+- 修复 PowerShell 启用严格模式时初始化失败的问题。启动后会显示配置文件的提示符，原生编辑器可以接收下一条命令。 对应 [#1118](https://github.com/Kuddev/nebula/issues/1118)。
+- 修复反复调整终端宽度时光标错行和回看位置跳动的问题。 对应 [#1091](https://github.com/Kuddev/nebula/issues/1091)。
+- 修复终端结果原文视图的选中复制。复制的片段保留原换行、空行和缩进。 对应 [#1036](https://github.com/Kuddev/nebula/issues/1036)。
+- 修复慢速连接上进行 SFTP 上传时，SSH 终端输入长时间等待的问题。 对应 [#1088](https://github.com/Kuddev/nebula/issues/1088)。
+- 修复原生 SSH 登录到仅允许一个会话通道、或探测时会断开连接的网关时失败的问题。 对应 [#634](https://github.com/Kuddev/nebula/issues/634)。
+- 修复从 PowerShell 窗格启动 WSL 后收不到 Codex 完成事件的问题。 对应 [#550](https://github.com/Kuddev/nebula/issues/550)。
+- 修复按 ID 启动 WSL 或执行管理命令时，自动 Hook 配置写入错误发行版的问题。
+- 修复 SFTP 下载目录和跨主机复制时，把分别指向同一目录的链接误判为循环的问题。
+- 修复光标在第二行时，从屏幕开头擦除到光标却保留第一行的问题。
+- 修复靠近终端右侧时，删除过多字符会误删光标左侧内容的问题。
+- 修复 Windows 托盘菜单和提示文字未使用 Pebrel 界面语言的问题。 对应 [#1104](https://github.com/Kuddev/nebula/issues/1104)。
 
 ### Contributors
 
 <p>
   <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
   <a href="https://github.com/not-exist"><img src="https://avatars.githubusercontent.com/u/121529946?v=4&amp;s=96" width="48" height="48" alt="not-exist" title="not-exist" /></a>
+  <a href="https://github.com/GuangminJu"><img src="https://avatars.githubusercontent.com/u/51586231?v=4&amp;s=96" width="48" height="48" alt="GuangminJu" title="GuangminJu" /></a>
 </p>
 
 - [@Kuddev](https://github.com/Kuddev)
 - [@not-exist](https://github.com/not-exist)
+- [@GuangminJu](https://github.com/GuangminJu)
 
 ## 2.6.2 - 2026-11-29
 
