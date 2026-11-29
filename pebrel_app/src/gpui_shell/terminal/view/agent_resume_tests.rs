@@ -36,6 +36,7 @@ fn agent_resume_and_fork_rules_append_quoted_arguments_and_respect_enabled_toggl
                 source: "codex".into(),
                 session_id: Some("session-1".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -57,6 +58,7 @@ fn agent_resume_and_fork_rules_append_quoted_arguments_and_respect_enabled_toggl
                 source: "antigravity".into(),
                 session_id: Some("conv-3".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -82,6 +84,7 @@ fn agent_resume_and_fork_rules_append_quoted_arguments_and_respect_enabled_toggl
                 source: "claude".into(),
                 session_id: Some("session-4".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -132,6 +135,7 @@ fn agent_resume_and_fork_rules_append_quoted_arguments_and_respect_enabled_toggl
                 source: "claude".into(),
                 session_id: Some("session-invalid-secret".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -163,6 +167,7 @@ fn agent_resume_and_fork_rules_append_quoted_arguments_and_respect_enabled_toggl
                 source: "codex".into(),
                 session_id: Some("session-cmd".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -239,6 +244,7 @@ fn agent_resume_blocked_recovery_yields_to_manual_sessions_and_running_commands(
                 source: "codex".into(),
                 session_id: Some("session-old".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
@@ -279,6 +285,7 @@ fn agent_resume_blocked_recovery_yields_to_manual_sessions_and_running_commands(
                 source: "claude".into(),
                 session_id: Some("session-manual".into()),
                 session_file: None,
+                permission_mode: None,
             })
         );
         assert!(!view.can_retry_without_rule());
@@ -303,6 +310,7 @@ fn agent_resume_blocked_recovery_yields_to_manual_sessions_and_running_commands(
                 source: "codex".into(),
                 session_id: Some("session-old-2".into()),
                 session_file: None,
+                permission_mode: None,
             },
             cx,
         );
