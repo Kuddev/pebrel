@@ -44,7 +44,11 @@ jobs:
           ditto "$mount/Pebrel.app" "$RUNNER_TEMP/Pebrel.app"
           hdiutil detach "$mount"
           codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
-          "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation"
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation"
+      - name: Exercise the actual Appearance controls and native picker
+        if: success() || failure()
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_picker.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/picker"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -52,3 +56,6 @@ jobs:
           path: |
             ${{ runner.temp }}/observation/observations.json
             ${{ runner.temp }}/observation/*/screen-*.png
+            ${{ runner.temp }}/observation/*/phases.jsonl
+            ${{ runner.temp }}/observation/picker/picker.json
+            ${{ runner.temp }}/observation/picker/picker-*.png

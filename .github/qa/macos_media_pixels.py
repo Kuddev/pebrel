@@ -51,19 +51,23 @@ def frame_color(screenshot):
     return best if counts[best] >= len(points) * 0.6 else None
 
 
-def control(binary, action, pid):
-    result = subprocess.run([str(binary), action, str(pid)], capture_output=True, text=True,
+def control(binary, action, pid, *args):
+    result = subprocess.run([str(binary), action, str(pid), *map(str, args)], capture_output=True, text=True,
                             check=True, timeout=8)
     return json.loads(result.stdout)
 
 
 class Samples:
-    def __init__(self, window, destination):
+    def __init__(self, window, destination, pid, utility):
         self.window = window
+        self.pid = pid
+        self.utility = utility
         self.destination = destination
         self.snap = destination / "latest.png"
         self.start = time.monotonic()
         self.saved = set()
+        self.records = destination / "phases.jsonl"
+        self.samples = 0
 
     def read(self):
         result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l",
@@ -74,7 +78,14 @@ class Samples:
         if color not in self.saved:
             shutil.copy(self.snap, self.destination / f"screen-{color}.png")
             self.saved.add(color)
-        return [round(time.monotonic() - self.start, 3), color]
+        row = [round(time.monotonic() - self.start, 3), color]
+        self.samples += 1
+        entry = {"sample": row}
+        if self.samples == 1 or self.samples % 9 == 0:
+            entry["window"] = control(self.utility, "window", self.pid)
+        with self.records.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry) + "\n")
+        return row
 
     def sequence(self, seconds):
         ends = time.monotonic() + seconds
@@ -131,13 +142,17 @@ def exercise(app, utility, media, kind, case, duration, output, root, check_paus
         pid = ctx.snapshot()["process_id"]
         control(utility, "show", pid)
         window = control(utility, "window", pid)
-        samples = Samples(window["id"], destination)
+        samples = Samples(window["id"], destination, pid, utility)
         seq = samples.sequence(duration)
         data = {"kind": kind, "file": media.name, "window": window["id"], "samples": seq,
                 "transitions": transitions(seq)}
         if check_pause and len(set(data["transitions"])) >= 4:
-            data["hidden"] = pause_probe(samples, utility, pid, "hide", "show")
-            data["minimized"] = pause_probe(samples, utility, pid, "minimize", "restore")
+            for label, hide, show in [("hidden", "hide", "show"), ("minimized", "minimize", "restore")]:
+                try:
+                    data[label] = pause_probe(samples, utility, pid, hide, show)
+                except Exception as error:
+                    data[label] = {"accepted": False, "error": f"{type(error).__name__}: {error}"}
+                control(utility, "show", pid)
         return data
     finally:
         ctx.stop(force=True)
