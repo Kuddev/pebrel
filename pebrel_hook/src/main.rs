@@ -599,46 +599,39 @@ mod tests {
         use std::io::{Error, ErrorKind};
         use std::time::Duration;
 
-        let mut missing_waited = Duration::ZERO;
-        let missing = super::forward_local_with_retry(
-            || Err(Error::from(ErrorKind::NotFound)),
-            |step| missing_waited += step,
-            super::LOCAL_UNAVAILABLE_RETRY_BUDGET,
-            super::LOCAL_BUSY_RETRY_BUDGET,
-        );
+        let run = |send: &mut dyn FnMut() -> std::io::Result<()>| {
+            let mut waited = Duration::ZERO;
+            let outcome = super::forward_local_with_retry(
+                send,
+                |step| waited += step,
+                super::LOCAL_UNAVAILABLE_RETRY_BUDGET,
+                super::LOCAL_BUSY_RETRY_BUDGET,
+            );
+            (outcome, waited)
+        };
+
+        let (missing, missing_waited) = run(&mut || Err(Error::from(ErrorKind::NotFound)));
         assert_eq!(missing.as_str(), Outcome::PipeUnavailable.as_str());
         assert_eq!(missing_waited, super::LOCAL_UNAVAILABLE_RETRY_BUDGET);
 
         let mut busy_attempts = 0usize;
-        let busy_waited = std::cell::Cell::new(Duration::ZERO);
-        let busy_recovered = super::forward_local_with_retry(
-            || {
-                busy_attempts += 1;
-                if busy_waited.get() < Duration::from_millis(250) {
-                    #[cfg(windows)]
-                    return Err(Error::from_raw_os_error(super::ERROR_PIPE_BUSY));
-                    #[cfg(not(windows))]
-                    return Err(Error::from(ErrorKind::WouldBlock));
-                }
-                Ok(())
-            },
-            |step| busy_waited.set(busy_waited.get() + step),
-            super::LOCAL_UNAVAILABLE_RETRY_BUDGET,
-            super::LOCAL_BUSY_RETRY_BUDGET,
-        );
+        let (busy_recovered, busy_waited) = run(&mut || {
+            busy_attempts += 1;
+            if busy_attempts <= 16 {
+                #[cfg(windows)]
+                return Err(Error::from_raw_os_error(super::ERROR_PIPE_BUSY));
+                #[cfg(not(windows))]
+                return Err(Error::from(ErrorKind::WouldBlock));
+            }
+            Ok(())
+        });
         assert_eq!(busy_recovered.as_str(), Outcome::Sent.as_str());
         assert!(busy_attempts > 10);
-        assert!(busy_waited.get() >= Duration::from_millis(250));
-        assert!(busy_waited.get() < super::LOCAL_BUSY_RETRY_BUDGET);
+        assert!(busy_waited >= Duration::from_millis(250));
+        assert!(busy_waited < super::LOCAL_BUSY_RETRY_BUDGET);
 
-        let mut exhausted_waited = Duration::ZERO;
-        let busy_exhausted = super::forward_local_with_retry(
-            || Err(Error::from(ErrorKind::WouldBlock)),
-            |step| exhausted_waited += step,
-            super::LOCAL_UNAVAILABLE_RETRY_BUDGET,
-            super::LOCAL_BUSY_RETRY_BUDGET,
-        );
-        assert_eq!(busy_exhausted.as_str(), Outcome::PipeUnavailable.as_str());
+        let (exhausted, exhausted_waited) = run(&mut || Err(Error::from(ErrorKind::WouldBlock)));
+        assert_eq!(exhausted.as_str(), Outcome::PipeUnavailable.as_str());
         assert_eq!(exhausted_waited, super::LOCAL_BUSY_RETRY_BUDGET);
     }
 }

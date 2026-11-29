@@ -379,11 +379,36 @@ static SNAPSHOT_CACHE: std::sync::LazyLock<std::sync::Mutex<SnapshotCacheCell>> 
 
 /// 测试：清空快照缓存（下一次调用强制走慢路径）。
 #[cfg(test)]
-fn reset_snapshot_cache_for_test() {
+pub(crate) fn reset_snapshot_cache_for_test() {
     *SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+/// 测试：查询当前快照缓存中是否已经包含指定 `pid`。
+#[cfg(test)]
+pub(crate) fn snapshot_cache_contains_for_test(pid: u32) -> bool {
+    SNAPSHOT_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|(_, processes)| processes.contains_key(&pid))
+}
+
+/// seam 测试共享的互斥：注入伪枚举期间独占快照缓存状态。
+#[cfg(test)]
+pub(crate) fn cache_test_state() -> &'static std::sync::Mutex<()> {
+    static STATE: std::sync::LazyLock<std::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+    &STATE
+}
+
 fn with_cached_snapshot<T>(read: impl FnOnce(&ProcessSnapshotMap) -> T) -> Option<T> {
+    read_cached_snapshot(None, read)
+}
+
+fn read_cached_snapshot<T>(
+    require_pid: Option<u32>,
+    read: impl FnOnce(&ProcessSnapshotMap) -> T,
+) -> Option<T> {
     // 快路径：锁只覆盖新鲜度判定与纯读闭包（微秒级）。全机枚举绝不在这把
     // 锁内发生——hook 路由校验（`is_within_tree`）与看门狗共用这把锁，
     // 枚举挪进锁内会把 UI 线程挂在一次可达秒级的 `ps` 上。
@@ -391,6 +416,7 @@ fn with_cached_snapshot<T>(read: impl FnOnce(&ProcessSnapshotMap) -> T) -> Optio
         let cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((taken, processes)) = cache.as_ref()
             && taken.elapsed() < SNAPSHOT_TTL
+            && require_pid.is_none_or(|pid| processes.contains_key(&pid))
         {
             return Some(read(processes));
         }
@@ -400,13 +426,17 @@ fn with_cached_snapshot<T>(read: impl FnOnce(&ProcessSnapshotMap) -> T) -> Optio
     let fresh = enumerate().ok()?;
     let completed_at = std::time::Instant::now();
     let mut cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    // 并发补位只认仍然陈旧的槽：不把别人刚发布的更新表换回自己的。
-    let stale = !cache.as_ref().is_some_and(|(taken, _)| taken.elapsed() < SNAPSHOT_TTL);
-    if stale {
+    // 并发补位只认仍然陈旧的槽，或尚未包含目标短命 `pid` 的较旧槽。
+    let publish = cache.as_ref().is_none_or(|(taken, processes)| {
+        taken.elapsed() >= SNAPSHOT_TTL
+            || require_pid
+                .is_some_and(|pid| !processes.contains_key(&pid) && completed_at >= *taken)
+    });
+    if publish {
         *cache = Some((completed_at, fresh));
+        return cache.as_ref().map(|(_, processes)| read(processes));
     }
-    let (_, processes) = cache.as_ref()?;
-    Some(read(processes))
+    Some(read(if require_pid.is_some() { &fresh } else { &cache.as_ref()?.1 }))
 }
 
 /// 事件路由的第二因子：`pid` 是否真的运行在 `root_pid` 这个 pane 里。
@@ -441,6 +471,17 @@ const SNAPSHOT_TTL: std::time::Duration = std::time::Duration::from_millis(250);
 /// 把真正活着的那个顶掉（`claude --resume` 之后指向一个已经结束的会话）。
 pub fn nearest_agent_ancestor(pid: u32) -> Option<(u32, String)> {
     with_cached_snapshot(|processes| resolve_agent_ancestor(processes, pid)).flatten()
+}
+
+/// 沿 `pid` 的祖先链找最近的 AI CLI 进程；若缓存快照新鲜但尚未包含该 `pid`
+/// （例如刚拉起的短命 hook helper），则锁外补采一次并更新缓存。
+pub fn nearest_agent_ancestor_live(pid: u32) -> Option<(u32, String)> {
+    (pid != 0)
+        .then(|| {
+            read_cached_snapshot(Some(pid), |processes| resolve_agent_ancestor(processes, pid))
+        })
+        .flatten()
+        .flatten()
 }
 
 /// Find the closest matching process using either a snapshot or live records.
@@ -496,8 +537,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        ProcessEntry, ProcessRow, busy_descendant, descendants_from_snapshot, display_name,
-        is_interactive_shell_command, is_stateless_process, resolve_agent_ancestor,
+        ProcessEntry, ProcessRow, busy_descendant, cache_test_state, descendants_from_snapshot,
+        display_name, is_interactive_shell_command, is_stateless_process, resolve_agent_ancestor,
         resolve_within_tree, verified_parentage,
     };
 
@@ -572,13 +613,6 @@ mod tests {
                 .err()
                 .expect("no snapshot is not proof of idle");
         }
-    }
-
-    /// seam 测试共享的互斥：注入伪枚举期间独占快照缓存状态。
-    fn cache_test_state() -> &'static std::sync::Mutex<()> {
-        static STATE: std::sync::LazyLock<std::sync::Mutex<()>> =
-            std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-        &STATE
     }
 
     fn fake_snapshot_map() -> std::collections::HashMap<u32, (u32, String)> {
@@ -737,6 +771,35 @@ mod tests {
         // 链上没有任何认得的 CLI：不许瞎猜。
         let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "nebula-hook.exe")]);
         assert_eq!(resolve_agent_ancestor(&plain, 200), None);
+    }
+
+    #[test]
+    fn live_ancestor_lookup_refreshes_fresh_cache_when_pid_is_missing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _guard = cache_test_state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        static INCLUDE_HELPER: AtomicBool = AtomicBool::new(false);
+        fn fake_snapshot() -> Result<HashMap<u32, (u32, String)>, String> {
+            let mut map = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "claude.exe")]);
+            if INCLUDE_HELPER.load(Ordering::SeqCst) {
+                map.extend(named_table(&[(300, 200, "cmd.exe"), (400, 300, "pebrel-hook.exe")]));
+            }
+            Ok(map)
+        }
+        INCLUDE_HELPER.store(false, Ordering::SeqCst);
+        super::set_test_snapshot_hook(Some(fake_snapshot));
+        super::reset_snapshot_cache_for_test();
+        assert_eq!(super::nearest_agent_ancestor(400), None);
+        assert!(!super::snapshot_cache_contains_for_test(400));
+
+        INCLUDE_HELPER.store(true, Ordering::SeqCst);
+        assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
+        assert!(super::snapshot_cache_contains_for_test(400));
+        let calls = super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst);
+        assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
+        assert_eq!(super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst), calls);
+        super::set_test_snapshot_hook(None);
+        super::reset_snapshot_cache_for_test();
     }
 
     #[test]

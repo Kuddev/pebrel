@@ -40,6 +40,21 @@ fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &m
 
     let (view, window, receiver) = open(cx);
     view.update(window, |view, cx| {
+        let empty = || crate::process_tree::ActivityEvidence {
+            agent: None,
+            primary_present: None,
+            child_present: false,
+            busy: false,
+        };
+        let submit_saved = |view: &mut TerminalView,
+                            saved: crate::session::AgentSession,
+                            cx: &mut Context<TerminalView>| {
+            view.restore_agent(saved, cx);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.flush_pending_shell_command(cx);
+            feed(view, b"agy --conversation cold-99");
+            view.flush_pending_runtime_submit(cx);
+        };
         view.session.as_mut().unwrap().shell_pid = 4242;
         view.suggest.suggest_env = crate::display::SuggestEnv::Local;
         let saved = crate::session::AgentSession {
@@ -61,13 +76,7 @@ fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &m
         view.command_started = started;
         view.reconcile_shell_activity(cx);
         assert!(!view.activity_probe_pending);
-        let empty = crate::process_tree::ActivityEvidence {
-            agent: None,
-            primary_present: None,
-            child_present: false,
-            busy: false,
-        };
-        view.apply_activity_evidence(started, 4242, None, Ok(empty), cx);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
         assert!(view.pending_runtime_submit.is_some(), "deferred Enter must stay armed");
         assert_eq!(view.running_program.as_deref(), Some("antigravity"));
         assert_eq!(view.session_agent(), Some(saved.clone()));
@@ -87,13 +96,7 @@ fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &m
         // An empty probe at 15s (< 30s cold-recovery grace) must not prematurely
         // declare the recovery exited.
         view.runtime_submit_sent_at = Some(Instant::now() - Duration::from_secs(15));
-        let empty = crate::process_tree::ActivityEvidence {
-            agent: None,
-            primary_present: None,
-            child_present: false,
-            busy: false,
-        };
-        view.apply_activity_evidence(started, 4242, None, Ok(empty), cx);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
         assert_eq!(view.running_program.as_deref(), Some("antigravity"));
         assert_eq!(view.session_agent(), Some(saved.clone()));
         assert!(view.recovery_pending());
@@ -108,44 +111,24 @@ fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &m
         };
         view.apply_activity_evidence(started, 4242, None, Ok(running), cx);
         assert!(view.command_child_observed);
-        let exited = crate::process_tree::ActivityEvidence {
-            agent: None,
-            primary_present: None,
-            child_present: false,
-            busy: false,
-        };
-        view.apply_activity_evidence(started, 4242, None, Ok(exited), cx);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
         assert!(view.running_program.is_none());
         assert!(view.can_retry_recovery());
         assert_eq!(view.session_agent(), Some(saved.clone()));
 
         // 5. Negative control: an unintegrated shell that never spawns a child
         // still finishes once the 30s cold-recovery grace elapses.
-        view.restore_agent(saved.clone(), cx);
-        feed(view, b"\x1b]133;A\x07user@host:~$ ");
-        view.flush_pending_shell_command(cx);
-        feed(view, b"agy --conversation cold-99");
-        view.flush_pending_runtime_submit(cx);
+        submit_saved(view, saved.clone(), cx);
         let started = view.command_started;
         view.runtime_submit_sent_at =
             Some(Instant::now() - COLD_RECOVERY_AGENT_EXIT_GRACE - Duration::from_secs(1));
-        let never_spawned = crate::process_tree::ActivityEvidence {
-            agent: None,
-            primary_present: None,
-            child_present: false,
-            busy: false,
-        };
-        view.apply_activity_evidence(started, 4242, None, Ok(never_spawned), cx);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
         assert!(view.running_program.is_none());
         assert!(view.can_retry_recovery());
 
         // 6. Fast explicit shell completion (`CommandDone`) after Enter still
         // finishes immediately inside the 30s grace window.
-        view.restore_agent(saved, cx);
-        feed(view, b"\x1b]133;A\x07user@host:~$ ");
-        view.flush_pending_shell_command(cx);
-        feed(view, b"agy --conversation cold-99");
-        view.flush_pending_runtime_submit(cx);
+        submit_saved(view, saved, cx);
         view.process_event(Event::CommandDone { exit_code: Some(1), empty_prompt_zone: false }, cx);
         assert!(view.running_program.is_none());
         assert!(view.can_retry_recovery());

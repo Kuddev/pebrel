@@ -4,6 +4,7 @@
 //! decouples pipe I/O from envelope parsing (`parse_envelope` / process-tree
 //! lookup) so simultaneous multi-session startup bursts never hit `ERROR_PIPE_BUSY`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -38,24 +39,33 @@ const RAW_QUEUE_CAPACITY: usize = 256;
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
-struct StopSignal(usize);
+struct StopSignal {
+    handle: usize,
+    stopped: AtomicBool,
+}
 
 impl StopSignal {
     fn new() -> Option<Self> {
         // SAFETY: manual-reset, initially unsignaled anonymous event.
         let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        (!handle.is_null())
+            .then_some(Self { handle: handle as usize, stopped: AtomicBool::new(false) })
     }
 
     fn handle(&self) -> HANDLE {
-        self.0 as HANDLE
+        self.handle as HANDLE
     }
 
     fn signal(&self) {
-        // SAFETY: `self.0` stays a valid event handle until `Drop`.
+        self.stopped.store(true, Ordering::Release);
+        // SAFETY: `self.handle` stays a valid event handle until `Drop`.
         unsafe {
             SetEvent(self.handle());
         }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 }
 
@@ -131,7 +141,7 @@ fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) {
             std::env::set_var(LEGACY_HOOK_EXE_ENV, &p);
         };
     }
-    match start_server(&name, move |bytes, client_pid| dispatch_raw(&bytes, client_pid, &sink)) {
+    match start_server(&name, move |message| dispatch_raw(&message, &sink)) {
         Some(server) => {
             *SERVER.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(server);
@@ -140,33 +150,30 @@ fn spawn_pipe_server(sink: impl Fn(AiHookEvent) -> bool + Send + 'static) {
     }
 }
 
-fn dispatch_raw(
-    bytes: &[u8],
-    client_pid: Option<u32>,
-    sink: &impl Fn(AiHookEvent) -> bool,
-) -> bool {
-    // Resolve the nearest AI CLI ancestor before `parse_envelope` performs any
-    // bounded disk verification so short-lived hook helpers are caught while
-    // still present in the live/cached process snapshot.
-    let agent_pid =
-        client_pid.and_then(crate::process_tree::nearest_agent_ancestor).map(|(pid, _)| pid);
-    let Some(mut event) = parse_envelope(bytes) else {
+fn dispatch_raw(message: &RawHookMessage, sink: &impl Fn(AiHookEvent) -> bool) -> bool {
+    let Some(mut event) = parse_envelope(&message.bytes) else {
         return true;
     };
-    event.client_pid = client_pid;
-    event.agent_pid = agent_pid;
+    event.client_pid = message.owner.client_pid;
+    event.agent_pid = message.owner.agent_pid;
     log::debug!("ai_hook: {event:?}");
     sink(event)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ClientOwner {
+    client_pid: Option<u32>,
+    agent_pid: Option<u32>,
+}
+
 struct RawHookMessage {
     bytes: Vec<u8>,
-    client_pid: Option<u32>,
+    owner: ClientOwner,
 }
 
 fn start_server(
     name: &str,
-    handler: impl Fn(Vec<u8>, Option<u32>) -> bool + Send + 'static,
+    handler: impl Fn(RawHookMessage) -> bool + Send + 'static,
 ) -> Option<Server> {
     let stop = Arc::new(StopSignal::new()?);
     let (raw_tx, raw_rx) = mpsc::sync_channel::<RawHookMessage>(RAW_QUEUE_CAPACITY);
@@ -187,8 +194,14 @@ fn start_server(
     let parser_thread = std::thread::Builder::new()
         .name("pebrel-ai-parse".into())
         .spawn(move || {
-            while let Ok(message) = raw_rx.recv() {
-                if !handler(message.bytes, message.client_pid) {
+            while !parser_stop.is_stopped() {
+                let Ok(message) = raw_rx.recv() else {
+                    break;
+                };
+                if parser_stop.is_stopped() {
+                    break;
+                }
+                if !handler(message) {
                     parser_stop.signal();
                     break;
                 }
@@ -220,7 +233,7 @@ unsafe impl Send for PipeHandle {}
 
 enum ArmOutcome {
     Pending(PipeHandle),
-    Connected((PipeHandle, Option<u32>)),
+    Connected((PipeHandle, ClientOwner)),
 }
 
 impl PipeHandle {
@@ -258,26 +271,21 @@ impl PipeHandle {
         handle.overlapped.hEvent = event;
         // SAFETY: `pipe` and heap-pinned `overlapped` stay valid until completion/cancel in `Drop`.
         let ok = unsafe { ConnectNamedPipe(handle.pipe, &mut *handle.overlapped) };
-        if ok != 0 {
+        let err = if ok == 0 { unsafe { GetLastError() } } else { 0 };
+        if ok != 0 || err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA {
             handle.connected = true;
-            let pid = handle.client_pid();
-            return Some(ArmOutcome::Connected((handle, pid)));
-        }
-        let err = unsafe { GetLastError() };
-        if err == ERROR_IO_PENDING {
+            let owner = handle.client_owner();
+            Some(ArmOutcome::Connected((handle, owner)))
+        } else if err == ERROR_IO_PENDING {
             handle.io_pending = true;
             Some(ArmOutcome::Pending(handle))
-        } else if err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA {
-            handle.connected = true;
-            let pid = handle.client_pid();
-            Some(ArmOutcome::Connected((handle, pid)))
         } else {
             log::warn!("ai_hook: ConnectNamedPipe failed; error={err}");
             None
         }
     }
 
-    fn complete_connect(mut self) -> Option<(Self, Option<u32>)> {
+    fn complete_connect(mut self) -> Option<(Self, ClientOwner)> {
         let mut transferred = 0u32;
         // SAFETY: `self.event` signaled for this pending connect.
         let ok = unsafe { GetOverlappedResult(self.pipe, &*self.overlapped, &mut transferred, 0) };
@@ -290,15 +298,22 @@ impl PipeHandle {
             }
         }
         self.connected = true;
-        let pid = self.client_pid();
-        Some((self, pid))
+        let owner = self.client_owner();
+        Some((self, owner))
     }
 
-    fn client_pid(&self) -> Option<u32> {
+    fn client_owner(&self) -> ClientOwner {
         let mut pid = 0u32;
         // SAFETY: `self.pipe` is a live connected pipe handle.
-        let ok = unsafe { GetNamedPipeClientProcessId(self.pipe, &mut pid) };
-        (ok != 0 && pid != 0).then_some(pid)
+        let client_pid = (unsafe { GetNamedPipeClientProcessId(self.pipe, &mut pid) } != 0
+            && pid != 0)
+            .then_some(pid);
+        // Capture the nearest AI CLI ancestor on connect while the short-lived
+        // write-only helper is still observable, before queuing behind parser I/O.
+        let agent_pid = client_pid
+            .and_then(crate::process_tree::nearest_agent_ancestor_live)
+            .map(|(pid, _)| pid);
+        ClientOwner { client_pid, agent_pid }
     }
 
     fn reset_overlapped(&mut self) {
@@ -342,35 +357,16 @@ struct ReadingSlot {
     handle: PipeHandle,
     chunk: Box<[u8; 4096]>,
     buf: Vec<u8>,
-    client_pid: Option<u32>,
+    owner: ClientOwner,
     deadline: Instant,
 }
 
 impl ReadingSlot {
-    fn new(handle: PipeHandle, client_pid: Option<u32>, timeout: Duration) -> Self {
-        Self {
-            handle,
-            chunk: Box::new([0u8; 4096]),
-            buf: Vec::with_capacity(4096),
-            client_pid,
-            deadline: Instant::now() + timeout,
-        }
-    }
-
     fn finish(&mut self) -> ReadStep {
         ReadStep::Finished(RawHookMessage {
             bytes: std::mem::take(&mut self.buf),
-            client_pid: self.client_pid,
+            owner: self.owner,
         })
-    }
-
-    fn append(&mut self, count: usize) -> bool {
-        let count = count.min(self.chunk.len());
-        if self.buf.len().saturating_add(count) > MAX_MESSAGE_BYTES {
-            return false;
-        }
-        self.buf.extend_from_slice(&self.chunk[..count]);
-        true
     }
 
     fn pump_read(&mut self) -> ReadStep {
@@ -388,16 +384,14 @@ impl ReadingSlot {
                 )
             };
             if ok == 0 {
-                let err = unsafe { GetLastError() };
-                if err == ERROR_IO_PENDING {
-                    self.handle.io_pending = true;
-                    return ReadStep::Pending;
-                }
-                if err == ERROR_BROKEN_PIPE {
-                    return self.finish();
-                }
-                if err != ERROR_MORE_DATA {
-                    return ReadStep::Discarded;
+                match unsafe { GetLastError() } {
+                    ERROR_IO_PENDING => {
+                        self.handle.io_pending = true;
+                        return ReadStep::Pending;
+                    },
+                    ERROR_BROKEN_PIPE => return self.finish(),
+                    ERROR_MORE_DATA => {},
+                    _ => return ReadStep::Discarded,
                 }
             }
             if let Some(step) = self.consume_completed_chunk() {
@@ -408,10 +402,7 @@ impl ReadingSlot {
 
     fn complete_read(&mut self) -> ReadStep {
         self.handle.io_pending = false;
-        if let Some(step) = self.consume_completed_chunk() {
-            return step;
-        }
-        self.pump_read()
+        self.consume_completed_chunk().unwrap_or_else(|| self.pump_read())
     }
 
     fn consume_completed_chunk(&mut self) -> Option<ReadStep> {
@@ -431,9 +422,11 @@ impl ReadingSlot {
         } else if read == 0 {
             return Some(self.finish());
         }
-        if !self.append(read as usize) {
+        let count = (read as usize).min(self.chunk.len());
+        if self.buf.len().saturating_add(count) > MAX_MESSAGE_BYTES {
             return Some(ReadStep::Discarded);
         }
+        self.buf.extend_from_slice(&self.chunk[..count]);
         None
     }
 }
@@ -450,18 +443,24 @@ fn enqueue_message(raw_tx: &mpsc::SyncSender<RawHookMessage>, message: RawHookMe
 }
 
 fn accept_connected(
-    (handle, client_pid): (PipeHandle, Option<u32>),
+    (handle, owner): (PipeHandle, ClientOwner),
     readers: &mut Vec<ReadingSlot>,
     raw_tx: &mpsc::SyncSender<RawHookMessage>,
 ) -> bool {
-    let mut reader = ReadingSlot::new(handle, client_pid, READ_TIMEOUT);
+    let mut reader = ReadingSlot {
+        handle,
+        chunk: Box::new([0u8; 4096]),
+        buf: Vec::with_capacity(4096),
+        owner,
+        deadline: Instant::now() + READ_TIMEOUT,
+    };
     match reader.pump_read() {
+        ReadStep::Pending if readers.len() < MAX_CONCURRENT_READERS => {
+            readers.push(reader);
+            true
+        },
         ReadStep::Pending => {
-            if readers.len() < MAX_CONCURRENT_READERS {
-                readers.push(reader);
-            } else {
-                log::warn!("ai_hook: too many concurrent slow pipe writers; dropping connection");
-            }
+            log::warn!("ai_hook: too many concurrent slow pipe writers; dropping connection");
             true
         },
         ReadStep::Finished(message) => enqueue_message(raw_tx, message),
@@ -473,9 +472,13 @@ fn refill_listeners(
     wide: &[u16],
     listeners: &mut Vec<PipeHandle>,
     readers: &mut Vec<ReadingSlot>,
+    stop: &StopSignal,
     raw_tx: &mpsc::SyncSender<RawHookMessage>,
 ) -> bool {
     while listeners.len() < LISTEN_INSTANCES {
+        if stop.is_stopped() {
+            return false;
+        }
         match PipeHandle::arm_listener(wide) {
             Some(ArmOutcome::Pending(slot)) => listeners.push(slot),
             Some(ArmOutcome::Connected(connected)) => {
@@ -492,23 +495,26 @@ fn refill_listeners(
 fn serve_overlapped(
     wide: Vec<u16>,
     mut listeners: Vec<PipeHandle>,
-    preconnected: Vec<(PipeHandle, Option<u32>)>,
+    preconnected: Vec<(PipeHandle, ClientOwner)>,
     stop: Arc<StopSignal>,
     raw_tx: mpsc::SyncSender<RawHookMessage>,
 ) {
     let mut readers: Vec<ReadingSlot> = Vec::new();
     for connected in preconnected {
-        if !accept_connected(connected, &mut readers, &raw_tx) {
+        if stop.is_stopped() || !accept_connected(connected, &mut readers, &raw_tx) {
             return;
         }
     }
-    if !refill_listeners(&wide, &mut listeners, &mut readers, &raw_tx) {
+    if !refill_listeners(&wide, &mut listeners, &mut readers, &stop, &raw_tx) {
         return;
     }
 
     let mut handles: Vec<HANDLE> =
         Vec::with_capacity(1 + LISTEN_INSTANCES + MAX_CONCURRENT_READERS);
     loop {
+        if stop.is_stopped() {
+            return;
+        }
         if listeners.is_empty() && readers.is_empty() {
             log::warn!("ai_hook: no Windows pipe instances available; AI turn events disabled");
             return;
@@ -518,23 +524,17 @@ fn serve_overlapped(
         handles.extend(listeners.iter().map(|slot| slot.event));
         handles.extend(readers.iter().map(|slot| slot.handle.event));
 
-        let timeout_ms = if readers.is_empty() {
-            INFINITE
-        } else {
-            let now = Instant::now();
-            let remaining = readers
-                .iter()
-                .map(|r| r.deadline.saturating_duration_since(now))
-                .min()
-                .unwrap_or(Duration::ZERO);
-            u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX - 1)
-        };
+        let timeout_ms = readers
+            .iter()
+            .map(|reader| reader.deadline.saturating_duration_since(Instant::now()))
+            .min()
+            .map_or(INFINITE, |rem| u32::try_from(rem.as_millis()).unwrap_or(u32::MAX - 1));
 
         // SAFETY: `handles` holds <= 33 (<= MAXIMUM_WAIT_OBJECTS 64) live event handles.
         let wait = unsafe {
             WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, timeout_ms)
         };
-        if wait == WAIT_OBJECT_0 {
+        if wait == WAIT_OBJECT_0 || stop.is_stopped() {
             return;
         }
         let listener_start = WAIT_OBJECT_0 + 1;
@@ -542,12 +542,11 @@ fn serve_overlapped(
         let reader_end = reader_start + readers.len() as u32;
 
         if wait >= listener_start && wait < reader_start {
-            let slot = listeners.swap_remove((wait - listener_start) as usize);
-            if !refill_listeners(&wide, &mut listeners, &mut readers, &raw_tx) {
-                return;
-            }
-            if let Some(connected) = slot.complete_connect()
-                && !accept_connected(connected, &mut readers, &raw_tx)
+            let connected =
+                listeners.swap_remove((wait - listener_start) as usize).complete_connect();
+            if stop.is_stopped()
+                || connected.is_some_and(|conn| !accept_connected(conn, &mut readers, &raw_tx))
+                || !refill_listeners(&wide, &mut listeners, &mut readers, &stop, &raw_tx)
             {
                 return;
             }
@@ -581,7 +580,7 @@ fn serve_overlapped(
 mod tests {
     use super::*;
     use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     fn unique_pipe_name(label: &str) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -602,51 +601,55 @@ mod tests {
         Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "pipe remained busy"))
     }
 
+    fn wait_until(predicate: impl Fn() -> bool, reason: &str) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "{reason}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn burst_clients_never_fail_while_parser_is_slow() {
         const CLIENTS: usize = 16;
         let pipe = unique_pipe_name("burst");
         let (tx, rx) = mpsc::channel();
-        let server = start_server(&pipe, move |bytes, client_pid| {
+        let server = start_server(&pipe, move |message| {
             // Simulate a slow Antigravity disk verification / process snapshot.
             std::thread::sleep(Duration::from_millis(30));
-            tx.send((bytes, client_pid)).is_ok()
+            tx.send((message.bytes, message.owner.client_pid)).is_ok()
         })
         .expect("pipe server should start");
 
         let barrier = Arc::new(std::sync::Barrier::new(CLIENTS));
-        let mut threads = Vec::with_capacity(CLIENTS);
-        for idx in 0..CLIENTS {
-            let pipe = pipe.clone();
-            let barrier = Arc::clone(&barrier);
-            threads.push(std::thread::spawn(move || {
-                let payload = format!(
-                    "nebula-hook/1 source=claude pane={idx}\n{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"burst-{idx}\"}}"
-                );
-                barrier.wait();
-                connect_and_write(&pipe, payload.as_bytes()).unwrap_or_else(|err| {
-                    panic!("client {idx} failed to deliver hook during burst: {err}");
-                });
-            }));
-        }
+        let threads: Vec<_> = (0..CLIENTS)
+            .map(|idx| {
+                let (pipe, barrier) = (pipe.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    let payload = format!(
+                        "nebula-hook/1 source=claude pane={idx}\n{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"burst-{idx}\"}}"
+                    );
+                    barrier.wait();
+                    connect_and_write(&pipe, payload.as_bytes()).unwrap_or_else(|err| {
+                        panic!("client {idx} failed to deliver hook during burst: {err}");
+                    });
+                })
+            })
+            .collect();
         for handle in threads {
             handle.join().unwrap();
         }
 
-        let mut received = Vec::with_capacity(CLIENTS);
-        for _ in 0..CLIENTS {
-            let (bytes, client_pid) = rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("every burst client event must be parsed and delivered");
-            assert_eq!(client_pid, Some(std::process::id()));
-            received.push(String::from_utf8(bytes).unwrap());
-        }
-        assert_eq!(received.len(), CLIENTS);
+        let received: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                let (bytes, client_pid) =
+                    rx.recv_timeout(Duration::from_secs(5)).expect("burst event delivered");
+                assert_eq!(client_pid, Some(std::process::id()));
+                String::from_utf8(bytes).unwrap()
+            })
+            .collect();
         for idx in 0..CLIENTS {
-            assert!(
-                received.iter().any(|msg| msg.contains(&format!("burst-{idx}"))),
-                "missing burst-{idx}"
-            );
+            assert!(received.iter().any(|msg| msg.contains(&format!("burst-{idx}"))));
         }
         drop(server);
     }
@@ -655,22 +658,137 @@ mod tests {
     fn stalled_client_does_not_block_other_clients_or_shutdown() {
         let pipe = unique_pipe_name("stalled");
         let (tx, rx) = mpsc::channel();
-        let server = start_server(&pipe, move |bytes, _pid| tx.send(bytes).is_ok())
+        let server = start_server(&pipe, move |message| tx.send(message.bytes).is_ok())
             .expect("pipe server should start");
 
         let _stalled = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
         let payload = b"nebula-hook/1 source=claude pane=9\n{\"hook_event_name\":\"Stop\",\"session_id\":\"healthy\"}";
         connect_and_write(&pipe, payload).expect("healthy client must bypass stalled writer");
-
-        let received = rx.recv_timeout(Duration::from_secs(2)).expect("healthy event delivered");
-        assert_eq!(received, payload);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("healthy event"), payload);
 
         let started = Instant::now();
         drop(server);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "shutdown must cancel stalled reader promptly"
-        );
+        assert!(started.elapsed() < Duration::from_secs(2), "shutdown must cancel stalled reader");
         drop(_stalled);
+    }
+
+    #[test]
+    fn exited_client_behind_slow_parser_keeps_its_agent_ancestry() {
+        use std::collections::HashMap;
+
+        struct SnapshotHookGuard;
+        impl Drop for SnapshotHookGuard {
+            fn drop(&mut self) {
+                crate::process_tree::set_test_snapshot_hook(None);
+                crate::process_tree::reset_snapshot_cache_for_test();
+            }
+        }
+
+        let _cache_guard =
+            crate::process_tree::cache_test_state().lock().unwrap_or_else(|e| e.into_inner());
+        let _hook_guard = SnapshotHookGuard;
+        static CLIENT_LIVE: AtomicBool = AtomicBool::new(false);
+        fn fake_snapshot() -> Result<HashMap<u32, (u32, String)>, String> {
+            let mut map =
+                HashMap::from([(100, (4, "pwsh.exe".into())), (200, (100, "claude.exe".into()))]);
+            if CLIENT_LIVE.load(Ordering::SeqCst) {
+                map.extend([
+                    (300, (200, "cmd.exe".into())),
+                    (std::process::id(), (300, "pebrel-hook.exe".into())),
+                ]);
+            }
+            Ok(map)
+        }
+        CLIENT_LIVE.store(false, Ordering::SeqCst);
+        crate::process_tree::set_test_snapshot_hook(Some(fake_snapshot));
+        crate::process_tree::reset_snapshot_cache_for_test();
+
+        let pipe = unique_pipe_name("ancestry");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::channel();
+        let server = start_server(&pipe, move |message| {
+            if message.bytes == b"blocker" {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                return true;
+            }
+            dispatch_raw(&message, &|event| events_tx.send(event).is_ok())
+        })
+        .expect("pipe server should start");
+
+        // Block parser on message 1 and warm the snapshot cache without self_pid.
+        connect_and_write(&pipe, b"blocker").unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("parser entered blocker");
+
+        // Short-lived helper spawns and connects while the parser is still blocked.
+        let self_pid = std::process::id();
+        let hook = |event| {
+            format!(
+                "nebula-hook/1 source=claude pane=7\n{{\"hook_event_name\":\"{event}\",\"session_id\":\"after-clear\"}}"
+            )
+        };
+        CLIENT_LIVE.store(true, Ordering::SeqCst);
+        connect_and_write(&pipe, hook("SessionStart").as_bytes()).unwrap();
+        wait_until(
+            || crate::process_tree::snapshot_cache_contains_for_test(self_pid),
+            "accept thread must resolve live client ancestry",
+        );
+
+        // Helper exits and the snapshot cache expires before the parser resumes.
+        CLIENT_LIVE.store(false, Ordering::SeqCst);
+        crate::process_tree::reset_snapshot_cache_for_test();
+        assert_eq!(crate::process_tree::nearest_agent_ancestor_live(self_pid), None);
+        release_tx.send(()).unwrap();
+
+        let event = events_rx.recv_timeout(Duration::from_secs(2)).expect("SessionStart delivered");
+        assert_eq!((event.client_pid, event.agent_pid), (Some(self_pid), Some(200)));
+        assert_eq!(event.session_id.as_deref(), Some("after-clear"));
+
+        // Negative control: once gone, a later connect carries no agent ancestry.
+        connect_and_write(&pipe, hook("Stop").as_bytes()).unwrap();
+        let later = events_rx.recv_timeout(Duration::from_secs(2)).expect("later hook dispatched");
+        assert_eq!((later.client_pid, later.agent_pid), (Some(self_pid), None));
+        drop(server);
+    }
+
+    #[test]
+    fn shutdown_cancels_queued_parser_backlog_without_draining_it() {
+        const BACKLOG: usize = 24;
+        let pipe = unique_pipe_name("shutdown-backlog");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let processed = Arc::new(AtomicUsize::new(0));
+        let processed_parser = Arc::clone(&processed);
+
+        let server = start_server(&pipe, move |_message| {
+            if processed_parser.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            } else {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        })
+        .expect("pipe server should start");
+
+        connect_and_write(&pipe, b"first").unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("parser entered first message");
+        for idx in 0..BACKLOG {
+            connect_and_write(&pipe, format!("queued-{idx}").as_bytes()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+
+        let stop = Arc::clone(&server.stop);
+        let dropper = std::thread::spawn(move || {
+            let started = Instant::now();
+            drop(server);
+            started.elapsed()
+        });
+        wait_until(|| stop.is_stopped(), "Server::drop must signal stop promptly");
+        release_tx.send(()).unwrap();
+        let elapsed = dropper.join().unwrap();
+        assert_eq!(processed.load(Ordering::SeqCst), 1);
+        assert!(elapsed < Duration::from_millis(500), "shutdown drained backlog ({elapsed:?})");
     }
 }

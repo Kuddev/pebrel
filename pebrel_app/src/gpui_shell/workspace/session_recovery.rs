@@ -58,22 +58,16 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) -> usize {
         let active_tab = session.active_tab.min(session.tabs.len().saturating_sub(1));
-        let mut background_agent_slots = 0usize;
-        let mut restored = 0usize;
-        for (index, tab) in session.tabs.iter().enumerate() {
-            if self.restore_tab_at_with_stagger(
-                tab,
-                resume_ai,
-                self.tabs.len(),
-                index == active_tab,
-                &mut background_agent_slots,
-                window,
-                cx,
-            ) {
-                restored += 1;
-            }
-        }
-        restored
+        let mut slots = 0usize;
+        session
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| {
+                let stagger = (*index != active_tab).then_some(&mut slots);
+                self.restore_tab_with_stagger(tab, resume_ai, self.tabs.len(), stagger, window, cx)
+            })
+            .count()
     }
 
     /// 启动恢复：断路器跳闸就隔离现场并走干净路径；标签重建后提示
@@ -145,26 +139,15 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut background_agent_slots = 0usize;
-        self.restore_tab_at_with_stagger(
-            tab,
-            resume_ai,
-            at,
-            true,
-            &mut background_agent_slots,
-            window,
-            cx,
-        )
+        self.restore_tab_with_stagger(tab, resume_ai, at, None, window, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn restore_tab_at_with_stagger(
+    fn restore_tab_with_stagger(
         &mut self,
         tab: &crate::session::TabSession,
         resume_ai: bool,
         at: usize,
-        immediate_agent_restore: bool,
-        background_agent_slots: &mut usize,
+        mut background_agent_slots: Option<&mut usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -233,11 +216,12 @@ impl NebulaWorkspace {
                 && !command_owns_input
                 && let Some(agent) = agent
             {
-                let delay = if immediate_agent_restore {
-                    std::time::Duration::ZERO
-                } else {
-                    *background_agent_slots = background_agent_slots.saturating_add(1);
-                    AGENT_RESTORE_STAGGER.saturating_mul((*background_agent_slots) as u32)
+                let delay = match background_agent_slots.as_deref_mut() {
+                    Some(slots) => {
+                        *slots = slots.saturating_add(1);
+                        AGENT_RESTORE_STAGGER.saturating_mul(*slots as u32)
+                    },
+                    None => std::time::Duration::ZERO,
                 };
                 pane.view.update(cx, |view, cx| {
                     view.restore_agent_with_delay(agent.clone(), delay, cx);
@@ -380,6 +364,7 @@ mod cold_start_tests {
         use gpui_component::Root;
         use pebrel_terminal::event::Event;
         use pebrel_terminal::event_loop::Msg;
+        use pebrel_terminal::vte::ansi::Processor;
         use std::time::Duration;
 
         cx.update(|cx| {
@@ -446,21 +431,21 @@ mod cold_start_tests {
         let receivers = window.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
                 assert!(workspace.restore_update_session(&session, true, window, cx));
-                assert_eq!(workspace.tabs.len(), 3);
-                assert_eq!(workspace.active, 1);
+                assert_eq!((workspace.tabs.len(), workspace.active), (3, 1));
 
-                // Every saved agent must already be durable in snapshots before
-                // any stagger timer elapses.
+                // Every saved agent must already be durable in snapshots before any timer elapses.
                 let snapshot = workspace.snapshot_session(cx);
-                assert_eq!(snapshot.tabs.len(), 3);
-                for (tab, expected_id) in
-                    snapshot.tabs.iter().zip(["bg-first", "active-center", "bg-last"])
-                {
-                    let Some(LayoutSession::Pane { agent: Some(agent), .. }) = &tab.layout else {
-                        panic!("expected restored agent in snapshot");
-                    };
-                    assert_eq!(agent.session_id.as_deref(), Some(expected_id));
-                }
+                let ids: Vec<_> = snapshot
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| match &tab.layout {
+                        Some(LayoutSession::Pane { agent: Some(agent), .. }) => {
+                            agent.session_id.as_deref()
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ids, ["bg-first", "active-center", "bg-last"]);
 
                 // Install test PTYs and feed shell prompt readiness into all 3 tabs.
                 workspace
@@ -472,13 +457,11 @@ mod cold_start_tests {
                         };
                         panes[0].view.update(cx, |view, cx| {
                             let receiver = view.install_completion_test_session();
-                            {
-                                let mut term = view.session.as_ref().unwrap().term.lock();
-                                let mut parser = pebrel_terminal::vte::ansi::Processor::<
-                                    pebrel_terminal::vte::ansi::StdSyncHandler,
-                                >::default();
-                                parser.advance(&mut *term, b"\x1b]133;A\x07user@host:~$ ");
-                            }
+                            let mut parser: Processor = Processor::new();
+                            parser.advance(
+                                &mut *view.session.as_ref().unwrap().term.lock(),
+                                b"\x1b]133;A\x07user@host:~$ ",
+                            );
                             view.remote_files_test_event(Event::Wakeup, cx);
                             receiver
                         })
@@ -487,10 +470,10 @@ mod cold_start_tests {
             })
         });
 
-        let submitted_text = |receiver: &std::sync::mpsc::Receiver<Msg>| -> String {
+        let submitted_text = |receiver: &std::sync::mpsc::Receiver<Msg>| {
             let bytes: Vec<u8> = receiver
                 .try_iter()
-                .filter_map(|message| match message {
+                .filter_map(|msg| match msg {
                     Msg::Input(bytes) => Some(bytes.into_owned()),
                     _ => None,
                 })
@@ -510,16 +493,11 @@ mod cold_start_tests {
         assert_eq!(submitted_text(&receivers[0]), "agy --conversation bg-first");
         assert!(submitted_text(&receivers[2]).is_empty());
 
-        // Focusing background tab 2 releases its stagger immediately without
-        // waiting for the remaining timer.
+        // Focusing background tab 2 releases its stagger immediately without duplicate replay.
         window.update(|window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.activate_tab(2, window, cx);
-            });
+            workspace.update(cx, |workspace, cx| workspace.activate_tab(2, window, cx));
         });
         assert_eq!(submitted_text(&receivers[2]), "claude --resume bg-last");
-
-        // Advancing past the original timer must not duplicate the submission.
         window.executor().advance_clock(AGENT_RESTORE_STAGGER + Duration::from_millis(50));
         window.run_until_parked();
         assert!(submitted_text(&receivers[2]).is_empty());

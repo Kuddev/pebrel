@@ -53,9 +53,11 @@ compounding failure modes:
      to 24 concurrent overlapped readers with a 1s per-reader deadline on `pebrel-ai-pipe`,
      re-arming each listening slot immediately on accept and cancelling pending I/O cleanly
      before freeing handles on shutdown.
-   - Forward raw `(bytes, client_pid)` frames through a bounded `sync_channel(256)` to a
-     dedicated `pebrel-ai-parse` thread that resolves `nearest_agent_ancestor` before
-     `parse_envelope` and keeps Antigravity `ProbeWorker` submissions serialized.
+   - Capture both `client_pid` and its nearest AI CLI ancestor (`nearest_agent_ancestor_live`)
+     on connect before queuing `(bytes, owner)` through a bounded `sync_channel(256)` to a
+     dedicated `pebrel-ai-parse` thread, so short-lived write-only helpers keep their verified
+     `agent_pid` even behind slow parser probes and `Server::drop` cancels any queued backlog
+     immediately via `StopSignal`.
    - Preserve `PIPE_ACCESS_INBOUND` write-only compatibility with older `pebrel-hook` binaries.
 3. **Distinguish transient pipe busy from missing host in `pebrel_hook`**
    ([`pebrel_hook/src/main.rs`](../../../../pebrel_hook/src/main.rs)):
@@ -103,6 +105,9 @@ compounding failure modes:
 - `gpui_shell::workspace::session_recovery::cold_start_tests::multi_tab_restore_runs_active_tab_immediately_and_staggers_background_agents`
 - `ai_hook::windows::tests::burst_clients_never_fail_while_parser_is_slow`
 - `ai_hook::windows::tests::stalled_client_does_not_block_other_clients_or_shutdown`
+- `ai_hook::windows::tests::exited_client_behind_slow_parser_keeps_its_agent_ancestry`
+- `ai_hook::windows::tests::shutdown_cancels_queued_parser_backlog_without_draining_it`
+- `process_tree::tests::live_ancestor_lookup_refreshes_fresh_cache_when_pid_is_missing`
 - `pebrel_hook::tests::busy_pipe_retries_longer_than_missing_endpoint`
 - Existing `ai_hook::native_events::subagent_tests` and `platform::regular_file::tests` suites.
 
