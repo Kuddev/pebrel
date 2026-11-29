@@ -1,0 +1,42 @@
+name: Observe Intel pointer timing at main and GIF revisions
+on:
+  push:
+    branches:
+      - qa/astra-intel-pointer-observation-20261129
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-26-intel
+    timeout-minutes: 85
+    env:
+      PYTHONUTF8: "1"
+      RUST_TOOLCHAIN: "1.97.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          target: target/ci
+          revision: dependencies-v1
+          save-if: "false"
+      - name: Compare ordinary gestures and scheduled delayed events
+        run: |
+          cp .github/qa/intel_pointer.py "$RUNNER_TEMP/intel_pointer.py"
+          python "$RUNNER_TEMP/intel_pointer.py" "$RUNNER_TEMP/pebrel-pointer-observations"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-pointer-observations
+          path: ${{ runner.temp }}/pebrel-pointer-observations
+          if-no-files-found: warn
+          retention-days: 7
