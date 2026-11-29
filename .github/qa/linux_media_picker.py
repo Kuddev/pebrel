@@ -28,17 +28,18 @@ class UI:
         xdotool(self.display, "key", "--clearmodifiers", *keys)
         time.sleep(.4)
 
-    def click(self, x, y):
-        xdotool(self.display,"mousemove",round(x),round(y),"click","1")
+    def click(self, x, y, count=1):
+        xdotool(self.display,"mousemove",round(x),round(y),"click","--repeat",count,"--delay",65,"1")
         time.sleep(.45)
 
-    def inspect(self, stage):
+    def inspect(self, stage, native=False):
         image = ImageGrab.grab(xdisplay=self.display).convert("RGB")
         self.w,self.h = image.size
         image.save(self.out / (stage+".png"))
         scaled=ImageOps.grayscale(image).resize((self.w*2,self.h*2))
-        local_background = scaled.filter(ImageFilter.BoxBlur(15))
-        scaled = ImageChops.subtract(scaled, local_background).point(lambda d: 0 if d > 22 else 255)
+        if not native:
+            local_background = scaled.filter(ImageFilter.BoxBlur(15))
+            scaled = ImageChops.subtract(scaled, local_background).point(lambda d: 0 if d > 22 else 255)
         buf=io.BytesIO()
         scaled.save(buf,format="PNG")
         proc=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],input=buf.getvalue(),capture_output=True,check=True,timeout=15)
@@ -60,13 +61,13 @@ class UI:
         self.history.append({"stage":stage,"labels":[" ".join(v[0] for v in row) for row in lines.values()]})
         return words
 
-    def pick(self,stage,label,low=0,high=1):
+    def pick(self,stage,label,low=0,high=1,native=False,count=1):
         for attempt in range(3):
-            words=self.inspect(stage)
+            words=self.inspect(stage, native=native)
             options=[entry for entry in words if norm(entry[0])==norm(label) and low*self.w<=entry[1]<=high*self.w]
             if options:
                 item=min(options,key=lambda a: (a[2],a[1]))
-                self.click(item[1],item[2])
+                self.click(item[1],item[2],count)
                 return item
             time.sleep(.4)
         raise RuntimeError(f"could not find {label} in {stage}")
@@ -94,6 +95,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         fixtures(root)
+        bookmark=Path(os.environ["XDG_CONFIG_HOME"])/"gtk-3.0"/"bookmarks"
+        bookmark.parent.mkdir(parents=True, exist_ok=True)
+        bookmark.write_text(root.as_uri()+" Media fixtures\n", encoding="utf-8")
         ctx=ConformanceContext(app,"linux",root/"config",root/"work",out,40)
         ctx.prepare()
         config=ctx.config_dir/"pebrel_settings.txt"
@@ -130,11 +134,15 @@ def main():
                 ui.pick(kind+"-action",action)
                 time.sleep(1.2)
                 ui.inspect(kind+"-native-dialog")
-                ui.key("ctrl+l")
-                xdotool(ui.display,"type","--clearmodifiers","--delay","8",str(root/fixture))
-                ui.key("Return")
-                time.sleep(.6)
-                ui.key("Return")
+                if backend == "wayland":
+                    ui.pick(kind+"-native-folders","Media fixtures",high=.32,native=True)
+                    ui.pick(kind+"-native-files",fixture,low=.12,native=True,count=2)
+                else:
+                    ui.key("ctrl+l")
+                    xdotool(ui.display,"type","--clearmodifiers","--delay","8",str(root/fixture))
+                    ui.key("Return")
+                    time.sleep(.6)
+                    ui.key("Return")
                 check_config(config,{"background_media_kind":kind,"background_image":str(root/fixture)})
                 report["checks"].append("native-import-"+kind)
                 previous=label
