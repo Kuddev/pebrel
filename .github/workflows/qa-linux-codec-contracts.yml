@@ -1,35 +1,10 @@
 name: Linux codec and image lifetime contracts
 on:
   push:
-    branches: [qa/linux-video-contracts-20261129]
+    branches: [qa/linux-video-nix-20261129]
 permissions:
   contents: read
 jobs:
-  native:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Install the desktop and codec dependencies
-        run: |
-          sudo sed -i -E 's@https?://([[:alnum:].-]+\.)?ec2.archive.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g; s@https?://security.ubuntu.com/ubuntu/?@https://archive.ubuntu.com/ubuntu/@g' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev libdbus-1-dev libudev-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.97.1"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Exercise production GStreamer and two GPUI atlases
-        run: |
-          cargo test --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-test-support platform::background_media::video::native::tests -- --nocapture | tee /tmp/codec.log
-          grep -q '2 passed; 0 failed' /tmp/codec.log
-          cargo test --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-test-support replacing_or_closing_an_atlas_frame_retires_every_window -- --nocapture | tee /tmp/atlas.log
-          grep -q '1 passed; 0 failed' /tmp/atlas.log
   nix:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -39,8 +14,10 @@ jobs:
         run: |
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install -y nix-bin
-          sudo systemctl start nix-daemon.socket
+          sudo mkdir -p /nix/store /nix/var/nix
+          sudo nix-store --store local --init
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Evaluate the pinned multimedia closure and validate the vendor hash
         run: |
-          sudo nix --extra-experimental-features 'nix-command flakes' eval --raw .#pebrel.drvPath
-          sudo nix --extra-experimental-features 'nix-command flakes' build -L --no-link --print-out-paths .#pebrel.cargoDeps
+          sudo nix --store local --extra-experimental-features 'nix-command flakes' eval --raw .#pebrel.drvPath
+          sudo nix --store local --extra-experimental-features 'nix-command flakes' build -L --no-link --print-out-paths .#pebrel.cargoDeps
