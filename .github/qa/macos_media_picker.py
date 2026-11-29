@@ -37,6 +37,34 @@ class WindowUI:
         self.history.append({"stage": stage, "labels": labels, "window": window})
         return window, labels
 
+    def dialog(self, label, media):
+        def key(code, flags=0):
+            control(self.utility, "dialogKey", self.pid, code, flags)
+
+        def screen(stage):
+            # The native Open panel is hosted by AppKit's XPC service on macOS.
+            # Capture the disposable runner display so panel and sheet share coordinates.
+            image = self.out / f"picker-dialog-{label}-{stage}.png"
+            subprocess.run(["/usr/sbin/screencapture", "-x", str(image)], check=True, timeout=8)
+            labels = control(self.utility, "ocr", self.pid, image)
+            self.history.append({"stage": f"dialog-{label}-{stage}", "labels": labels})
+            return labels
+
+        time.sleep(0.8)
+        screen("opened")
+        key(5, CMD | SHIFT)
+        time.sleep(0.6)
+        subprocess.run(["/usr/bin/pbcopy"], input=str(media.resolve()), text=True, check=True)
+        key(9, CMD)
+        time.sleep(0.6)
+        screen("path")
+        key(36)
+        time.sleep(0.65)
+        screen("selected")
+        key(36)
+        time.sleep(0.75)
+        screen("returned")
+
     def pick(self, stage, label, low_x=0, high_x=1, mode="exact"):
         for _ in range(3):
             window, labels = self.inspect(stage)
@@ -64,7 +92,12 @@ def wait_config(config, expected):
     deadline = time.monotonic() + 7
     while time.monotonic() < deadline:
         current = config_values(config)
-        if all(current.get(key, "") == value for key, value in expected.items()):
+        def matches(key, value):
+            observed = current.get(key, "")
+            if key == "background_image" and value and observed:
+                return Path(observed).resolve() == Path(value).resolve()
+            return observed == value
+        if all(matches(key, value) for key, value in expected.items()):
             return
         time.sleep(0.1)
     raise ValueError(f"settings did not persist {expected}, observed media kind={current.get('background_media_kind')} "
@@ -114,15 +147,7 @@ def main():
             wait_config(config, {"background_media_kind": "video"})
             report["checks"].append("selected-video")
             ui.pick("video", "Choose video", mode="contains")
-            time.sleep(1)
-            ui.key(5, CMD | SHIFT)
-            time.sleep(0.55)
-            subprocess.run(["/usr/bin/pbcopy"], input=str(root / "loop.mp4"), text=True, check=True)
-            ui.key(9, CMD)
-            time.sleep(0.45)
-            ui.key(36)
-            time.sleep(0.7)
-            ui.key(36)
+            ui.dialog("video", root / "loop.mp4")
             wait_config(config, {"background_image": str(root / "loop.mp4")})
             report["checks"].append("native-import-video")
             ui.pick("video-imported", "Video", low_x=0.65)
@@ -131,15 +156,7 @@ def main():
                 wait_config(config, {"background_media_kind": "gif", "background_image": ""})
                 report["checks"].append("switched-to-gif-and-cleared-video")
                 ui.pick("gif", "Choose GIF", mode="contains")
-                time.sleep(1)
-                ui.key(5, CMD | SHIFT)
-                time.sleep(0.55)
-                subprocess.run(["/usr/bin/pbcopy"], input=str(root / "forever.gif"), text=True, check=True)
-                ui.key(9, CMD)
-                time.sleep(0.45)
-                ui.key(36)
-                time.sleep(0.7)
-                ui.key(36)
+                ui.dialog("gif", root / "forever.gif")
                 wait_config(config, {"background_image": str(root / "forever.gif")})
                 report["checks"].append("native-import-gif")
                 ui.pick("gif-imported", "Animated GIF", low_x=0.65)

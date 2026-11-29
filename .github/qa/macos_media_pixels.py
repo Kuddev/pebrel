@@ -31,7 +31,7 @@ def fixtures(root):
                        duration=int(FRAME_SECS * 1000), disposal=2, **kwargs)
     encoder = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-f", "rawvideo",
                "-pixel_format", "rgb24", "-video_size", "160x120", "-framerate", "4",
-               "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "loop.mp4")]
+               "-i", "-", "-c:v", "libx264", "-g", "1", "-bf", "0", "-pix_fmt", "yuv420p", str(root / "loop.mp4")]
     subprocess.run(encoder, input=b"".join(f.tobytes() * 3 for f in frames), check=True)
     frames[0].save(root / "still.png")
 
@@ -168,9 +168,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pebrel-wallpaper-") as temporary:
         root = Path(temporary)
         fixtures(root)
-        cases = [("video", "loop.mp4", "video", 13, True),
+        cases = [("video", "loop.mp4", "video", 19, True),
                  ("static-gif", "forever.gif", "image", 3, False),
-                 ("animated-gif", "forever.gif", "gif", 13 if args.gif else 5, args.gif)]
+                 ("animated-gif", "forever.gif", "gif", 19 if args.gif else 5, args.gif)]
         if args.gif:
             cases += [("finite-gif", "once.gif", "gif", 12, False)]
         for case, name, kind, duration, pause in cases:

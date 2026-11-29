@@ -120,12 +120,16 @@ case "click":
         usleep(30000)
     }
     output(["posted": true])
-case "key":
+case "key", "dialogKey":
     guard args.count == 5, let key = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
     for down in [true, false] {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { exit(4) }
         event.flags = CGEventFlags(rawValue: flags)
-        event.postToPid(pid)
+        if args[1] == "dialogKey" {
+            event.post(tap: .cghidEventTap)
+        } else {
+            event.postToPid(pid)
+        }
     }
     output(["posted": true])
 default:
