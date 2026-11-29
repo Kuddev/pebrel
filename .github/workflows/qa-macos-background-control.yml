@@ -1,0 +1,69 @@
+name: Observe native Intel desktop controls
+on:
+  push:
+    branches: [qa/macos-background-pr1120-native-20261129]
+    paths: [.github/workflows/qa-macos-background-control.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controls:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare the standard Cocoa control and external observer
+        id: media
+        run: |
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
+          xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
+      - name: Operate a standard Cocoa window and open panel from outside the process
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_reference.py "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/reference"
+      - name: Mount the prior Intel candidate for comparison
+        id: candidate
+        if: always() && steps.media.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/15303058394/zip" > "$RUNNER_TEMP/bundle.zip"
+          echo "e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691  $RUNNER_TEMP/bundle.zip" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/mount"
+          ditto -x -k "$RUNNER_TEMP/bundle.zip" "$RUNNER_TEMP/packaged"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" "$RUNNER_TEMP"/packaged/*.dmg
+          ditto "$RUNNER_TEMP/mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
+          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$exe")" = "$(uname -m)"
+      - name: Select both media files from the product settings
+        if: always() && steps.candidate.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_picker.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/picker" --gif
+      - name: Observe the same product window through minimize and restore
+        if: always() && steps.candidate.outcome == 'success'
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-desktop-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/observation/reference/*.json
+            ${{ runner.temp }}/observation/reference/picker-*.png
+            ${{ runner.temp }}/observation/picker/picker.json
+            ${{ runner.temp }}/observation/picker/picker-*.png
+            ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/*/phases.jsonl
+            ${{ runner.temp }}/observation/*/screen-*.png
+          retention-days: 7

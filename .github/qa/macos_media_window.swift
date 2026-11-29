@@ -8,6 +8,128 @@ func output(_ object: Any) {
     let bytes = try! JSONSerialization.data(withJSONObject: object)
     print(String(decoding: bytes, as: UTF8.self))
 }
+
+func axValue(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func axElement(_ value: CFTypeRef?) -> AXUIElement? {
+    guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+func axDescription(_ element: AXUIElement) -> [String: Any] {
+    var result: [String: Any] = [:]
+    var id: pid_t = 0
+    if AXUIElementGetPid(element, &id) == .success { result["pid"] = id }
+    for name in [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute] {
+        if let string = axValue(element, name) as? String { result[name] = String(string.prefix(120)) }
+    }
+    if let value = axValue(element, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+        var point = CGPoint.zero
+        if AXValueGetValue(value as! AXValue, .cgPoint, &point) {
+            result["position"] = [point.x, point.y]
+        }
+    }
+    if let value = axValue(element, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+        var size = CGSize.zero
+        if AXValueGetValue(value as! AXValue, .cgSize, &size) { result["size"] = [size.width, size.height] }
+    }
+    if let mini = axValue(element, kAXMinimizedAttribute) as? Bool { result["minimized"] = mini }
+    return result
+}
+
+func hitAt(_ point: CGPoint) -> [String: Any] {
+    var item: AXUIElement?
+    let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &item)
+    var report: [String: Any] = ["status": status.rawValue, "point": [point.x, point.y]]
+    if let item { report["element"] = axDescription(item) }
+    return report
+}
+
+func desktopWindows(_ pid: pid_t) -> [[String: Any]] {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    return windows.compactMap { window in
+        guard let owner = window[kCGWindowOwnerPID as String] as? Int32,
+              let layer = window[kCGWindowLayer as String] as? Int,
+              let ownerName = window[kCGWindowOwnerName as String] as? String else { return nil }
+        let isPanelService = ownerName.lowercased().contains("panel")
+        guard (owner == pid || owner == front || isPanelService) && (-1...20).contains(layer) else { return nil }
+        return ["pid": owner, "owner": ownerName, "layer": layer, "id": window[kCGWindowNumber as String] ?? 0,
+                "title": window[kCGWindowName as String] ?? "", "bounds": window[kCGWindowBounds as String] ?? [:]]
+    }
+}
+
+func desktopState(_ pid: pid_t) -> [String: Any] {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    let windows = axValue(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let focused = axElement(axValue(app, kAXFocusedWindowAttribute)).map(axDescription)
+    return ["cg": desktopWindows(pid), "ax": windows.map(axDescription),
+            "focused": focused.map { $0 as Any } ?? NSNull(), "trusted": AXIsProcessTrusted()]
+}
+
+final class ReferenceWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let path: URL
+    var observations: [[String: Any]] = []
+    var window: NSWindow?
+    var panel: NSOpenPanel?
+
+    init(_ path: URL) { self.path = path }
+
+    func record(_ event: String, selected: String? = nil) {
+        observations.append(["event": event, "visible": window?.isVisible ?? false,
+                            "minimized": window?.isMiniaturized ?? false,
+                            "panelVisible": panel?.isVisible ?? false, "selected": selected ?? ""])
+        if let data = try? JSONSerialization.data(withJSONObject: observations) { try? data.write(to: path, options: .atomic) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let win = NSWindow(contentRect: NSRect(x: 140, y: 180, width: 520, height: 300),
+                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        win.title = "Media acceptance control"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        let button = NSButton(title: "Choose video", target: self, action: #selector(choose(_:)))
+        button.frame = NSRect(x: 170, y: 110, width: 180, height: 38)
+        win.contentView?.addSubview(button)
+        window = win
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        record("window-opened")
+        Timer.scheduledTimer(withTimeInterval: 70, repeats: false) { _ in NSApp.terminate(nil) }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) { record("did-minimize") }
+    func windowDidDeminiaturize(_ notification: Notification) { record("did-restore") }
+
+    @objc func choose(_ sender: Any?) {
+        let open = NSOpenPanel()
+        open.canChooseFiles = true
+        open.canChooseDirectories = false
+        open.allowsMultipleSelection = false
+        open.prompt = "Select a terminal background video"
+        panel = open
+        record("button-pressed")
+        open.begin { response in
+            self.record(response == .OK ? "selected" : "cancelled", selected: open.url?.path)
+        }
+        Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { _ in self.record("panel-state") }
+    }
+}
+
+if args.count == 3 && args[1] == "reference" {
+    let reference = ReferenceWindow(URL(fileURLWithPath: args[2]))
+    let application = NSApplication.shared
+    application.setActivationPolicy(.regular)
+    application.delegate = reference
+    withExtendedLifetime(reference) { application.run() }
+    exit(0)
+}
 if args.count == 2 && args[1] == "motion" {
     output(["reducedMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
     exit(0)
@@ -48,6 +170,7 @@ func click(_ point: CGPoint, count: Int = 1) {
     guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                              mouseCursorPosition: point, mouseButton: .left) else { exit(4) }
     move.post(tap: .cghidEventTap)
+    usleep(50000)
     for index in 1...count {
         for kind: CGEventType in [.leftMouseDown, .leftMouseUp] {
             guard let event = CGEvent(mouseEventSource: nil, mouseType: kind,
@@ -59,6 +182,8 @@ func click(_ point: CGPoint, count: Int = 1) {
     }
 }
 switch args[1] {
+case "state":
+    output(desktopState(pid))
 case "window":
     let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
@@ -132,18 +257,29 @@ case "visibilityCycle":
         let visible = waitFor(1.5, { !app.isHidden && app.isActive })
         output(["accepted": didHide && visible, "observedHidden": didHide, "restored": visible])
     } else {
-        guard args.count == 7, let x = Double(args[5]), let y = Double(args[6]) else { exit(2) }
+        guard args.count == 8, let x = Double(args[5]), let y = Double(args[6]) else { exit(2) }
         var value: CFTypeRef?
         let lookup = AXUIElementCopyAttributeValue(ax, kAXFocusedWindowAttribute as CFString, &value)
-        let win: AXUIElement? = value.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ?
-                                                   ($0 as! AXUIElement) : nil }
+        let win = axElement(value)
+        let button = win.flatMap { axElement(axValue($0, kAXMinimizeButtonAttribute)) }
+        let point = CGPoint(x: x, y: y)
+        let hit = hitAt(point)
         let wasVisible = onscreen() && !app.isHidden
         guard wasVisible else { output(["accepted": false, "initiallyOnscreen": false]); exit(0) }
-        // Click the yellow button in the captured product window, then check
-        // that the same WindowServer ID leaves the screen with the app unhidden.
-        click(CGPoint(x: x, y: y))
-        let mini = waitFor(1.5) { !onscreen() && !app.isHidden }
+        let before = desktopState(pid)
+        var status: Int32? = nil
+        switch args[7] {
+        case "click": click(point)
+        case "ax":
+            if let button { status = AXUIElementPerformAction(button, kAXPressAction as CFString).rawValue }
+        case "key": postKey(46) // Command-M
+        default: exit(2)
+        }
+        let mini = waitFor(1.5) {
+            !app.isHidden && (!onscreen() || win.flatMap { axBool($0, kAXMinimizedAttribute) } == true)
+        }
         let axMinimized = win.flatMap { axBool($0, kAXMinimizedAttribute) }
+        let disappeared = !onscreen()
         if mini { Thread.sleep(forTimeInterval: 3.15) }
         if let win {
             _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
@@ -155,9 +291,14 @@ case "visibilityCycle":
             config.createsNewApplicationInstance = false
             NSWorkspace.shared.openApplication(at: bundle, configuration: config) { _, _ in }
         }
-        let restored = waitFor(2) { onscreen() && !app.isHidden && app.isActive }
+        let restored = waitFor(2) {
+            onscreen() && !app.isHidden && app.isActive && win.flatMap { axBool($0, kAXMinimizedAttribute) } != true
+        }
         output(["accepted": mini && restored, "observedMinimized": mini, "restored": restored,
-                "windowID": target, "axWindowStatus": lookup.rawValue,
+                "windowID": target, "windowDisappeared": disappeared, "axWindowStatus": lookup.rawValue,
+                "method": args[7], "hit": hit, "before": before,
+                "button": button.map { axDescription($0) as Any } ?? NSNull(),
+                "actionStatus": status.map { $0 as Any } ?? NSNull(),
                 "axMinimized": axMinimized.map { $0 as Any } ?? NSNull()])
     }
 case "ocr":
@@ -177,8 +318,9 @@ case "click", "dialogClick":
     guard args.count >= 5, let x = Double(args[3]), let y = Double(args[4]) else { exit(2) }
     guard args[1] == "dialogClick" || app.isActive else { exit(2) }
     let count = args.count == 6 && args[5] == "double" ? 2 : 1
+    let hit = hitAt(CGPoint(x: x, y: y))
     click(CGPoint(x: x, y: y), count: count)
-    output(["posted": true])
+    output(["posted": true, "hit": hit])
 case "key", "dialogKey":
     guard args.count == 5, let key = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
     for down in [true, false] {
@@ -189,6 +331,17 @@ case "key", "dialogKey":
         } else {
             event.postToPid(pid)
         }
+    }
+    output(["posted": true])
+case "dialogText":
+    guard args.count == 4 else { exit(2) }
+    let units = Array(args[3].utf16)
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { exit(4) }
+        units.withUnsafeBufferPointer {
+            if let pointer = $0.baseAddress { event.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: pointer) }
+        }
+        event.post(tap: .cghidEventTap)
     }
     output(["posted": true])
 default:

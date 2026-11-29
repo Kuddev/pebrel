@@ -48,6 +48,19 @@ class WindowUI:
         self.history.append({"stage": stage, "labels": labels, "window": window})
         return window, labels
 
+    def open_settings(self):
+        self.key(43, CMD)
+        for attempt in range(3):
+            time.sleep(0.7)
+            window, labels = self.inspect(f"settings-open-{attempt}")
+            titles = [normal(item["text"]) for item in labels]
+            if any("appearance" in title for title in titles):
+                return
+            if attempt == 1 and "tabs" in titles:
+                box = window["bounds"]
+                clicked = control(self.utility, "click", self.pid, box["X"] + 145, box["Y"] + 26)
+                self.history.append({"stage": "settings-toolbar", "click": clicked})
+
     def dialog(self, label, media):
         def key(code, flags=0):
             control(self.utility, "dialogKey", self.pid, code, flags)
@@ -58,17 +71,30 @@ class WindowUI:
             image = self.out / f"picker-dialog-{label}-{stage}.png"
             subprocess.run(["/usr/sbin/screencapture", "-x", str(image)], check=True, timeout=8)
             labels = control(self.utility, "ocr", self.pid, image)
-            self.history.append({"stage": f"dialog-{label}-{stage}", "labels": labels})
-            return labels
+            state = control(self.utility, "state", self.pid)
+            self.history.append({"stage": f"dialog-{label}-{stage}", "labels": labels, "native": state})
+            words = {normal(row["text"]) for row in labels}
+            panel = ("cancel" in words and bool(words & {"documents", "newfolder", "recents"})) or any(
+                "dialog" in row.get("AXSubrole", "").lower() for row in state["ax"]
+            ) or any("openandsavepanel" in normal(row["owner"]) for row in state["cg"])
+            return labels, panel
 
         display = control(self.utility, "window", self.pid)["display"]
 
         def click(row, double=False):
-            control(self.utility, "dialogClick", self.pid, row["x"] * display["width"],
-                    row["y"] * display["height"], "double" if double else "single")
+            result = control(self.utility, "dialogClick", self.pid, row["x"] * display["width"],
+                             row["y"] * display["height"], "double" if double else "single")
+            self.history.append({"stage": f"dialog-{label}-click", "label": row["text"], **result})
 
-        time.sleep(0.8)
-        opened = screen("opened")
+        for attempt in range(4):
+            time.sleep(0.8)
+            opened, panel = screen(f"opened-{attempt}")
+            if panel:
+                break
+            if attempt == 1:
+                self.pick(f"retry-choose-{label}", f"Choose {label}", mode="contains")
+        else:
+            raise RuntimeError(f"the native Open panel did not appear for {label}")
         documents = [row for row in opened if normal(row["text"]) == "documents"]
         if any(normal(row["text"]) == "cancel" for row in opened) and documents:
             click(min(documents, key=lambda row: row["x"]))
@@ -76,19 +102,20 @@ class WindowUI:
             # Finder's Documents shortcut works inside a native Open panel.
             key(31, CMD | SHIFT)
         time.sleep(0.6)
-        rows = screen("documents")
+        rows, _ = screen("documents")
         token = normal(media.stem).split("pebrel")[0]
         files = [row for row in rows if token in normal(row["text"])]
         if files:
             click(files[0], double=True)
         else:
-            # Hosted Intel desktops can exclude the AppKit service from screen
-            # captures. Select the fixture by name through Finder type selection.
-            letters = {"v": 9, "i": 34, "o": 31, "l": 37, "e": 14, "t": 17,
-                       "c": 8, "p": 35, "r": 15}
-            for letter in token:
-                key(letters[letter])
-            time.sleep(0.35)
+            key(5, CMD | SHIFT)  # Go to Folder
+            time.sleep(0.45)
+            key(0, CMD)
+            control(self.utility, "dialogText", self.pid, str(media))
+            time.sleep(0.5)
+            screen("typed-path")
+            key(36)
+            time.sleep(0.65)
             key(36)
         time.sleep(0.6)
         screen("returned")
@@ -102,9 +129,10 @@ class WindowUI:
             if choices:
                 item = min(choices, key=lambda e: (len(e["text"]), e["x"]))
                 box = window["bounds"]
-                control(self.utility, "click", self.pid,
-                        box["X"] + item["x"] * box["Width"],
-                        box["Y"] + item["y"] * box["Height"])
+                posted = control(self.utility, "click", self.pid,
+                                 box["X"] + item["x"] * box["Width"],
+                                 box["Y"] + item["y"] * box["Height"])
+                self.history.append({"stage": f"{stage}-click", "label": item["text"], **posted})
                 time.sleep(0.4)
                 return
             time.sleep(0.25)
@@ -161,8 +189,7 @@ def main():
             ui = WindowUI(args.utility, pid, out)
             control(args.utility, "show", pid)
             time.sleep(0.5)
-            ui.key(43, CMD)
-            time.sleep(1.0)
+            ui.open_settings()
             ui.pick("settings", "Appearance", high_x=0.5, mode="contains")
             window, labels = ui.inspect("appearance-section")
             if not any("custombackground" in normal(it["text"]) and it["x"] < 0.52 for it in labels):
