@@ -125,6 +125,11 @@ def main() -> int:
                     ctx.detect_shell()
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
+                    ctx.prompt(
+                        'child=$(LANG=C /usr/bin/locale charmap) && control=$(LC_ALL=C /usr/bin/locale charmap) '
+                        '&& [ -n "$child" ] && [ "$child" = "$control" ] && printf "NEBULA_GUI_%s\\n" LOCALE_OVERRIDE_OK'
+                    )
+                    ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE_OVERRIDE_OK"))
                     ctx.prompt('printf "NEBULA_GUI_CWD=%s_END\\n" "$PWD"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_CWD=" + re.escape(str(Path.home())) + r"_END"))
                     verify_rendered_text(ctx, text_probe, log)
