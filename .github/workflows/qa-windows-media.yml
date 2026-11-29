@@ -1,0 +1,71 @@
+name: Windows published wallpaper pixels
+on:
+  push:
+    branches: [qa/windows-wallpaper-release-20261129]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Make the same eight-color input for both architectures
+        run: |
+          python -m pip install pillow
+          if ! command -v ffmpeg; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          fi
+          python .github/qa/windows_media.py fixtures fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: palette-fixtures
+          path: fixtures
+          retention-days: 5
+  windows:
+    needs: fixture
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x64
+            sha: bd483730d3b7529649d328d4b05c0e972c510a75a3f712ec40c3a7bc5d2e061b
+          - os: windows-11-arm
+            arch: arm64
+            sha: 591f43ace91e45909623dab112e685cda452f21fc66abf393a51dd0a3954a8ae
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: palette-fixtures
+          path: fixtures
+      - name: Verify the published ZIP and read foreground client pixels
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHITECTURE: ${{ matrix.arch }}
+          EXPECTED: ${{ matrix.sha }}
+        run: |
+          python -m pip install pillow
+          $name = "Pebrel-v2.6.3-windows-$env:ARCHITECTURE.zip"
+          gh release download v2.6.3 -R Kuddev/pebrel --pattern $name --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $env:EXPECTED) { throw "Release ZIP hash mismatch" }
+          python .github/qa/windows_media.py $archive fixtures observations
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-${{ matrix.arch }}-background
+          path: observations
+          retention-days: 7
