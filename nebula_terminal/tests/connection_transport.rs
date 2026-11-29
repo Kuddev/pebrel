@@ -69,3 +69,15 @@ fn connection_reports_survive_native_conpty_in_execution_order() {
     assert_eq!(owner, reports[0].1);
     assert_eq!(argv, "cmd.exe\0/d\0/c\0exit 7");
 }
+
+#[test]
+fn nested_wsl_prepares_before_the_first_guest_command() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nested_wsl_hooks.ps1");
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

@@ -331,6 +331,13 @@ pub enum Subcommands {
     /// Test system notification (toast) delivery.
     #[cfg(windows)]
     NotifyTest,
+    /// Prepare the selected guest before the PowerShell integration enters WSL.
+    #[cfg(windows)]
+    #[clap(hide = true)]
+    PrepareWslHooks {
+        #[clap(last = true)]
+        args: Vec<String>,
+    },
     /// Install (or --remove) AI hooks plus the Pebrel Runtime Skill for
     /// Codex and Claude Code.
     SetupAi(SetupAiOptions),

@@ -194,6 +194,20 @@ class RemoteHooksTests(unittest.TestCase):
             with patch.dict(os.environ, {"PATH": str(configured)}):
                 self.assertEqual(files.find_program("codex"), str(preferred))
 
+    def test_initial_wsl_codex_launch_is_detected_before_its_config_directory_exists(self):
+        adapter = module("remote_files")
+        binary = self.root / "bin/codex"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$1\"\n")
+        binary.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": str(binary.parent)}):
+            self.assertFalse(adapter.snapshot()["providers"]["codex"])
+            first = adapter.snapshot(detect_codex=True)
+            self.assertTrue(first["providers"]["codex"])
+            self.assertEqual(first["codex_version"], "--version\n")
+            self.assertEqual(first["codex_features"], "features\n")
+        self.assertFalse((self.root / ".codex").exists())
+
     def test_compare_and_swap_does_not_overwrite_concurrent_user_edit(self):
         files = module("remote_files")
         snapshot = files.snapshot()

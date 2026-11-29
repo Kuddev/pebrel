@@ -303,6 +303,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Subcommands::View(options)) => std::process::exit(native_view_cli::run(options)),
         #[cfg(windows)]
         Some(Subcommands::NotifyTest) => std::process::exit(crate::notify::notify_test()),
+        #[cfg(windows)]
+        Some(Subcommands::PrepareWslHooks { args }) => {
+            crate::platform::wsl_hooks::prepare_nested(&args);
+        },
         Some(Subcommands::SetupAi(options)) => {
             #[cfg(windows)]
             if let Some(distro) = &options.wsl {
