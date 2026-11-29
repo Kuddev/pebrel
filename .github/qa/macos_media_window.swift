@@ -8,6 +8,10 @@ func output(_ object: Any) {
     let bytes = try! JSONSerialization.data(withJSONObject: object)
     print(String(decoding: bytes, as: UTF8.self))
 }
+if args.count == 2 && args[1] == "motion" {
+    output(["reducedMotion": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+    exit(0)
+}
 if args.count == 2 && args[1] == "desktop" {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)

@@ -290,6 +290,7 @@ pub fn run_shell(
 
 /// 组件库/主题/快捷键/用户配置的一次性初始化。
 fn init(cx: &mut App, startup_window: config::StartupWindow) {
+    crate::platform::observe_reduced_motion(cx);
     crate::platform::notifications::init_gpui(cx);
     crate::platform::acrylic::init(cx);
     // 图标字库独立注册，系统正文无需为提示符和界面图标加载完整 Maple。

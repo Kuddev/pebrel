@@ -4,7 +4,6 @@ on:
     branches: [qa/macos-background-candidate-20261129]
 permissions:
   contents: read
-  actions: read
 jobs:
   native:
     strategy:
@@ -13,18 +12,16 @@ jobs:
         include:
           - os: macos-26
             native: arm64
-            artifact: 15302692971
-            digest: de3fc1acfbe54cd17348ddd2834e65ef02a9b7f6c385d4c3b71db6d2845325d1
+            target: aarch64
           - os: macos-26-intel
             native: x86_64
-            artifact: 15303058394
-            digest: e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691
-          - os: macos-15-intel
-            native: x86_64
-            artifact: 15303058394
-            digest: e327132c4cc7070e247f24e2a94c4eb1ace5314602fc030b2d2e5fe68bc78691
+            target: x86_64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 120
+    env:
+      RUST_TOOLCHAIN: '1.97.1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,40 +29,47 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Mount the candidate built from d8a58103 on this architecture
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build and package the normal GPUI product
         env:
-          GH_TOKEN: ${{ github.token }}
           NATIVE_ARCH: ${{ matrix.native }}
-          ARTIFACT: ${{ matrix.artifact }}
-          DIGEST: ${{ matrix.digest }}
+          PACKAGE_ARCH: ${{ matrix.target }}
         run: |
           test "$(uname -m)" = "$NATIVE_ARCH"
-          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/bundle.zip"
-          echo "$DIGEST  $RUNNER_TEMP/bundle.zip" | shasum -a 256 --check
-          mkdir "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/wallpaper-mount"
-          ditto -x -k "$RUNNER_TEMP/bundle.zip" "$RUNNER_TEMP/packaged"
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          product_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
+          bash scripts/package-macos.sh --binary target/release/pebrel --version "$product_version" --channel preview --preview-id media --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/packaged"
+          mkdir "$RUNNER_TEMP/wallpaper-mount"
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/wallpaper-mount" "$RUNNER_TEMP"/packaged/*.dmg
           ditto "$RUNNER_TEMP/wallpaper-mount/Pebrel Preview.app" "$RUNNER_TEMP/Pebrel.app"
           hdiutil detach "$RUNNER_TEMP/wallpaper-mount"
           codesign --verify --deep --strict "$RUNNER_TEMP/Pebrel.app"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$RUNNER_TEMP/Pebrel.app/Contents/Info.plist")
-          test "$(lipo -archs "$RUNNER_TEMP/Pebrel.app/Contents/MacOS/$executable")" = "$NATIVE_ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-dmg-${{ matrix.native }}
+          path: ${{ runner.temp }}/packaged/*.dmg
+          retention-days: 7
       - name: Prepare synthetic media and window observation
         id: media
         run: |
           python3 -m venv "$RUNNER_TEMP/media-env"
           "$RUNNER_TEMP/media-env/bin/pip" install Pillow==12.1.1 imageio-ffmpeg==0.6.0
           xcrun swiftc .github/qa/macos_media_window.swift -o "$RUNNER_TEMP/media-window"
-      - name: Observe the native desktop with a standard AppKit window
-        timeout-minutes: 1
-        run: |
-          mkdir -p "$RUNNER_TEMP/observation"
-          "$RUNNER_TEMP/media-window" desktop > "$RUNNER_TEMP/observation/desktop.json"
-          cat "$RUNNER_TEMP/observation/desktop.json"
       - name: Verify moving pixels, finite loops and visibility
+        run: |
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif --playback
+      - name: Verify the system Reduce Motion setting holds video and GIF on their first frames
         if: always() && steps.media.outcome == 'success'
         run: |
-          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_pixels.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation" --gif
+          caffeinate -di "$RUNNER_TEMP/media-env/bin/python" .github/qa/macos_media_motion.py "$RUNNER_TEMP/Pebrel.app" "$RUNNER_TEMP/media-window" "$RUNNER_TEMP/observation/motion" --gif
       - name: Verify media selection and switching in Appearance
         if: always() && steps.media.outcome == 'success'
         run: |
@@ -73,10 +77,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: candidate-wallpaper-${{ matrix.os }}-${{ matrix.native }}
+          name: candidate-wallpaper-${{ matrix.native }}
           path: |
-            ${{ runner.temp }}/observation/desktop.json
             ${{ runner.temp }}/observation/observations.json
+            ${{ runner.temp }}/observation/system-playback.json
+            ${{ runner.temp }}/observation/motion/motion.json
+            ${{ runner.temp }}/observation/motion/*/screen-*.png
             ${{ runner.temp }}/observation/*/screen-*.png
             ${{ runner.temp }}/observation/*/phases.jsonl
             ${{ runner.temp }}/observation/picker/picker.json

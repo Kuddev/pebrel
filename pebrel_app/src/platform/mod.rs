@@ -44,6 +44,8 @@ pub(crate) mod process_output;
 pub(crate) mod process_snapshot;
 #[cfg(all(windows, feature = "gpui-shell"))]
 pub(crate) mod quick_window;
+#[cfg(all(feature = "gpui-shell", target_os = "macos"))]
+mod reduced_motion;
 pub(crate) mod regular_file;
 pub(crate) mod serial_port;
 #[cfg(feature = "gpui-shell")]
@@ -73,6 +75,11 @@ pub(crate) mod wsl_guest_shell;
 pub(crate) mod wsl_hooks;
 
 pub use capabilities::CAPABILITIES;
+
+#[cfg(all(feature = "gpui-shell", target_os = "macos"))]
+pub(crate) use reduced_motion::observe as observe_reduced_motion;
+#[cfg(all(feature = "gpui-shell", not(target_os = "macos")))]
+pub(crate) fn observe_reduced_motion(_: &mut gpui::App) {}
 
 /// Play the system's default notification sound.
 ///
