@@ -24,7 +24,7 @@ def checked(command, *, env, cwd, data=None):
 
 def run(image, codex_bin, expectation, report):
     image = image.resolve()
-    with tempfile.TemporaryDirectory(prefix="pebrel-hook-qa-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="appimage-remount-") as tmp:
         root = Path(tmp)
         user = root / "user's test home"
         codex = user / ".codex"
