@@ -110,6 +110,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expect-restored", choices=("yes", "no"), required=True)
     args = parser.parse_args()
+    args.app = args.app.resolve()
+    args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -132,9 +134,10 @@ def main():
                                            "--width=1600", "--height=1000", "--idle-time=0", "--use-pixman"],
                                           env=desktop, stdout=log, stderr=log, start_new_session=True)
                 poll(lambda: (runtime / "pebrel-geometry").exists(), bool, "Wayland socket")
-            cases = [run_case(args.app, root, desktop, mode)
-                     for mode in ("ordinary-restore", "explicit-directory", "explicit-grid")]
+            cases = []
             result["desktops"][backend] = cases
+            for mode in ("ordinary-restore", "explicit-directory", "explicit-grid"):
+                cases.append(run_case(args.app, root, desktop, mode))
             for case in cases:
                 actual = [case["first_window"]["width"], case["first_window"]["height"]]
                 restore = case["mode"] == "ordinary-restore" or (case["mode"] == "explicit-directory"
