@@ -241,6 +241,10 @@ fn resync(cx: &mut App) {
             Err(error) => cx.global_mut::<GlobalShortcuts>().failure = Some(error),
         }
         cx.global_mut::<GlobalShortcuts>().requested[index] = latest[index].clone();
+        if cx.global::<GlobalShortcuts>().pending.is_some() {
+            // Leave the other edited key unacknowledged until this portal approval finishes.
+            break;
+        }
     }
 }
 
