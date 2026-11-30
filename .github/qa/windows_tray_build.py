@@ -56,7 +56,8 @@ Path("tray-source.json").write_text(json.dumps({
     "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "tray_source_sha256": hashlib.sha256(source.encode()).hexdigest(),
     "probe": "native call results, registration/selection readout and synthetic attention fixture",
-    "product_logic_changed": False,
+    "product_logic_changed_by_probe": False,
+    "product_revision": "175e84ed9f613da3269a4f595b2229f35c3cee19",
 }, indent=2) + "\n", encoding="utf-8")
 subprocess.run(["cargo", "build", "--locked", "--config", ".github/ci-profile.toml",
                 "--profile", "ci", "-p", "pebrel", "--bin", "pebrel",

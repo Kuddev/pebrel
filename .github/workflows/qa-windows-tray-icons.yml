@@ -4,6 +4,9 @@ on:
     branches: [fix/tray-icon-sync-dot-20261129]
     paths:
       - .github/qa/windows_tray_build.py
+      - pebrel_app/src/app_icon.rs
+      - pebrel_app/src/app_icon/**
+      - pebrel_app/src/gpui_shell/mod.rs
       - .github/workflows/qa-windows-tray-icons.yml
 permissions:
   contents: read
@@ -52,7 +55,7 @@ jobs:
             target/ci/pebrel.exe
             tray-source.json
           retention-days: 3
-      - name: Observe the ordinary user's native shell and product icons
+      - name: Observe the product in the current native shell context
         shell: pwsh
         run: |
           python -m pip install pillow pywinauto
