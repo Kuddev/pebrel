@@ -1,7 +1,7 @@
 name: Windows tray same-binary observations
 on:
   push:
-    branches: [qa/taskbar-refresh-cxx-20261201]
+    branches: [qa/taskbar-product-cxx-20261201]
     paths:
       - .github/workflows/qa-windows-tray-reuse.yml
       - .github/qa/windows_tray_observe.py
@@ -24,8 +24,7 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONUTF8: "1"
-      PEBREL_QA_PALETTE_INPUT: synthetic-shared-settings
-      PEBREL_QA_ICON_DIAGNOSTIC: shell-modes
+      PEBREL_QA_ICON_DIAGNOSTIC: product-default
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +35,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46347146870
+          run-id: 46529122951
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
       - uses: actions/checkout@v4
@@ -55,7 +54,7 @@ jobs:
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='6656a92d628e2192931fe524b7218a73b089718c' and d['product_revision']=='175e84ed9f613da3269a4f595b2229f35c3cee19'"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='a17be802381938e292a1c1069078769ec46c9c80' and d['product_revision']=='c1d23cee8149359fd3b55620b40f4b4e0fd40c0e'"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/

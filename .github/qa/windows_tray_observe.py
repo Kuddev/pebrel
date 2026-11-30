@@ -303,7 +303,28 @@ def choose_icon_in_settings(native, hwnd, name, output):
             finally:
                 for key in reversed(keys):
                     native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 2, 0)
-    wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
+    trigger = wait_for("Change icon accessibility button", lambda: named("Change icon:", "Button"), 15)
+    rectangle = trigger.rectangle()
+    attempts = {"requested": name, "name": trigger.window_text(),
+                "rect": [rectangle.left, rectangle.top, rectangle.right, rectangle.bottom]}
+    from pywinauto import mouse
+    point = ((rectangle.left + rectangle.right) // 2, (rectangle.top + rectangle.bottom) // 2)
+    attempts["mouse_point"] = point
+    mouse.click(coords=point)
+    deadline = time.monotonic() + 2
+    while not named("Choose app icon") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    attempts["opened_by_mouse"] = bool(named("Choose app icon"))
+    if not attempts["opened_by_mouse"]:
+        # The control exposes a real Enter binding; record this alternate user
+        # path explicitly instead of treating a missing dialog as an open picker.
+        trigger = wait_for("current icon trigger", lambda: named("Change icon:", "Button"), 5)
+        trigger.set_focus()
+        send_keys("{ENTER}")
+        attempts["keyboard_enter_used"] = True
+    with (output / "picker-open-attempts.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(attempts) + "\n")
+    wait_for("Choose app icon dialog", lambda: named("Choose app icon"), 10)
     group = "Blue" if name == "cobalt" else "Neutral"
     wait_for(group + " icon filter", lambda: named(group, "RadioButton"), 15).click_input()
     label = {"titanium": "Titanium", "graphite": "Graphite", "cobalt": "Cobalt"}[name]
