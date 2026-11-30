@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import Carbon
+import Vision
 
 func output(_ value: Any) {
     print(String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self))
@@ -79,6 +80,25 @@ func state() -> [String: Any] {
 }
 switch action {
 case "state": output(state())
+case "ocr":
+    guard args.count == 4 else { exit(2) }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    request.recognitionLanguages = ["en-US"]
+    try VNImageRequestHandler(url: URL(fileURLWithPath: args[3])).perform([request])
+    output((request.results ?? []).compactMap { item -> [String: Any]? in
+        guard let text = item.topCandidates(1).first?.string else { return nil }
+        return ["text": text, "x": item.boundingBox.midX, "y": 1 - item.boundingBox.midY]
+    })
+case "click":
+    guard args.count == 5, let x = Double(args[3]), let y = Double(args[4]) else { exit(2) }
+    let point = CGPoint(x: x, y: y)
+    for kind: CGEventType in [.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(50000)
+    }
+    output(["posted": true])
 case "key":
     guard args.count == 5, let code = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
     let source = CGEventSource(stateID: .hidSystemState)
