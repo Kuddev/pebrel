@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/qa-windows-tray-reuse.yml
       - .github/qa/windows_tray_observe.py
+      - .github/qa/windows_taskbar_observe.py
 permissions:
   contents: read
   actions: read
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46307134324
+          run-id: 46347146870
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
       - uses: actions/checkout@v4
@@ -51,7 +52,7 @@ jobs:
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='cd754706ecbf9f03c2d935f1c3011722b690f9ba'"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='6656a92d628e2192931fe524b7218a73b089718c' and d['product_revision']=='175e84ed9f613da3269a4f595b2229f35c3cee19'"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/

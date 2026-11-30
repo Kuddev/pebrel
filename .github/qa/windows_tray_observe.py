@@ -60,6 +60,7 @@ class Native:
             (self.user, "SendMessageTimeoutW", ctypes.c_ssize_t,
              [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]),
             (self.user, "SetForegroundWindow", wt.BOOL, [wt.HWND]),
+            (self.user, "GetForegroundWindow", wt.HWND, []),
             (self.user, "ShowWindow", wt.BOOL, [wt.HWND, ctypes.c_int]),
             (self.user, "GetDpiForWindow", wt.UINT, [wt.HWND]),
             (self.user, "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
@@ -203,7 +204,8 @@ def show_notification_area(native):
     buttons = Desktop(backend="uia").window(handle=bar).descendants(control_type="Button")
     for button in buttons:
         name = button.window_text()
-        if name in ("Notification Chevron", "Show hidden icons", "显示隐藏的图标"):
+        if name in ("Notification Chevron", "Show hidden icons", "Hidden icons menu",
+                    "显示隐藏的图标", "隐藏图标菜单"):
             button.click_input()
             time.sleep(0.4)
             break
@@ -262,9 +264,14 @@ def choose_icon_in_settings(native, hwnd, name, output):
     from pywinauto import Desktop
     from pywinauto.keyboard import send_keys
     from PIL import ImageGrab
+    # The ARM runner retained the Start menu over the product. Verify the input
+    # recipient before sending the settings shortcut or interpreting missing controls.
+    send_keys("{ESC}")
     native.user.ShowWindow(hwnd, 9)
-    native.user.SetForegroundWindow(hwnd)
     window = Desktop(backend="uia").window(handle=hwnd)
+    window.set_focus()
+    wait_for("product foreground before settings",
+             lambda: native.user.GetForegroundWindow() == hwnd, 10)
     def named(prefix, control=None):
         for item in window.descendants(control_type=control) if control else window.descendants():
             try:
@@ -274,7 +281,11 @@ def choose_icon_in_settings(native, hwnd, name, output):
                 continue
         return None
     if not named("Change icon:"):
-        send_keys("^,")
+        settings_button = named("Settings", "Button")
+        if settings_button is not None:
+            settings_button.click_input()
+        else:
+            send_keys("^,")
     wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
     group = "Blue" if name == "cobalt" else "Neutral"
     wait_for(group + " icon filter", lambda: named(group, "RadioButton"), 15).click_input()
@@ -374,7 +385,10 @@ def worker(executable, output):
                     box = rectangle["rect"]
                     if box[2] > box[0] and box[3] > box[1]:
                         screen.crop(tuple(box)).save(output / (prefix + "-tray.png"))
+                from windows_taskbar_observe import shell_properties, taskbar_buttons
                 entry = {"name": name, "attention": attention, "state": state, "rectangle": rectangle,
+                         "shell_properties": shell_properties(main),
+                         "taskbar_buttons": taskbar_buttons(native, screen, output, prefix),
                          "window_icon": native.window_icon(main, output / (prefix + "-window.png"))}
                 report["samples"].append(entry)
                 if not state["registered"]:
@@ -396,6 +410,8 @@ def worker(executable, output):
         time.sleep(2)
         report["multiple_instances"] = {"primary_pid": app.pid, "peer_pid": peer.pid,
             "primary": native.state(tray), "peer": native.state(peer_tray),
+            "primary_shell_properties": shell_properties(main),
+            "peer_shell_properties": shell_properties(peer_window),
             "primary_icon": native.window_icon(main, output / "primary-after-peer-change.png"),
             "peer_icon": native.window_icon(peer_window, output / "peer-after-change.png")}
         show_notification_area(native)
