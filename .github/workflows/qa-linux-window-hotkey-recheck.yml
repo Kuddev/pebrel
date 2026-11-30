@@ -1,0 +1,47 @@
+name: Recheck fixed X11 hotkeys against an independent system grab
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-linux-window-hotkey-recheck.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-hotkey-product-Linux
+          run-id: 46350020380
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/product
+      - name: Prepare a disposable X11 desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils openbox libasound2t64 libegl1 libgl1 libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xinput0 libxcb-xkb1
+          chmod +x "$RUNNER_TEMP/product/pebrel" "$RUNNER_TEMP/product/pebrel-hook"
+          test "$(cat "$RUNNER_TEMP/product/source.txt")" = 7c3c23f6c8d3ed82407bf1f123f19d016e1f4005
+      - name: Observe independent key delivery and the same product window
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash -euo pipefail <<'X11'
+          openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
+          desktop_pid=$!
+          trap 'kill "$desktop_pid"' EXIT
+          sleep 1
+          python3 .github/qa/window_hotkey_candidate.py "$RUNNER_TEMP/product/pebrel" "$RUNNER_TEMP/observed"
+          X11
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-hotkey-X11-reference
+          path: |
+            ${{ runner.temp }}/observed/visibility.json
+            ${{ runner.temp }}/observed/heartbeat.txt
+          retention-days: 7

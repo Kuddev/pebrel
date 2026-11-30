@@ -45,6 +45,9 @@ def main():
     else:
         command = ["/bin/sh", "-c", 'while :; do date +%s >> "$1"; sleep 1; done', "heartbeat", str(beat)]
     report = {"checks": [], "errors": [], "observations": {}}
+    if os.name != "nt":
+        from x11_hotkey_reference import observe
+        report["nativeReference"] = observe(lambda: X11(0).press("p"))
     with (args.output / "launch.log").open("wb") as log:
         process = subprocess.Popen([str(args.app), "--working-directory", str(work), "-e", *command],
                                    env=env, stdout=log, stderr=log)
@@ -90,6 +93,9 @@ def main():
             if window: native.close(window)
             try: process.wait(timeout=8)
             except subprocess.TimeoutExpired: process.terminate(); process.wait(timeout=5)
+    report["settings"] = {key: value for key, value in (row.split("=", 1) for row in settings.read_text().splitlines() if "=" in row)
+                          if key in ("window_toggle_hotkey", "quick_terminal_hotkey", "quick_terminal_mode")}
+    report["launchDiagnostic"] = (args.output / "launch.log").read_text(errors="replace")[-3000:]
     (args.output / "visibility.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"checks": report["checks"], "errors": report["errors"]}))
     return int(bool(report["errors"]))
