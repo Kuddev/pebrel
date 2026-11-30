@@ -48,6 +48,8 @@ def main():
     if os.name != "nt":
         from x11_hotkey_reference import observe
         report["nativeReference"] = observe(lambda: X11(0).press("p"))
+    else:
+        report["nativeReference"] = Win32(0).reference()
     with (args.output / "launch.log").open("wb") as log:
         process = subprocess.Popen([str(args.app), "--working-directory", str(work), "-e", *command],
                                    env=env, stdout=log, stderr=log)
@@ -68,7 +70,7 @@ def main():
                 from x11_hotkey_reference import FocusEvents
                 focus_observer = FocusEvents(window)
                 report["observations"]["beforePress"] = native.windows()
-            native.press("P")
+            report["observations"]["firstKey"] = native.press("P")
             if focus_observer:
                 time.sleep(0.1)
                 report["observations"]["focusEvents"] = focus_observer.read()
@@ -76,7 +78,9 @@ def main():
             report["observations"]["hidden"] = poll(native.windows, hidden, "hide by system hotkey")
             before = beat.stat().st_size; time.sleep(1.3); assert beat.stat().st_size > before
             report["checks"].append("hidden-window-keeps-shell")
-            native.press("P"); report["observations"]["shown"] = poll(native.windows, focused, "same window restored")
+            report["observations"]["secondKey"] = native.press("P")
+            report["observations"]["secondPress"] = native.windows()
+            report["observations"]["shown"] = poll(native.windows, focused, "same window restored")
             report["checks"].append("same-window-hide-show")
             native.minimize(window); poll(native.windows, lambda d: bool(item(d)) and item(d)["minimized"], "native minimize")
             native.press("P"); poll(native.windows, focused, "restore minimized window")

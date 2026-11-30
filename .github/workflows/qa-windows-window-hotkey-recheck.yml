@@ -1,0 +1,39 @@
+name: Recheck fixed Win32 hotkeys against native registration
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-windows-window-hotkey-recheck.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-hotkey-product-Windows
+          run-id: 46350020380
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/product
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify the fixed product and exercise native hotkeys
+        shell: pwsh
+        run: |
+          if ((Get-Content "$env:RUNNER_TEMP/product/source.txt").Trim() -ne '7c3c23f6c8d3ed82407bf1f123f19d016e1f4005') { throw 'wrong product source' }
+          python scripts/conformance/windows_standard_user.py .github/qa/window_hotkey_candidate.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-hotkey-Win32-reference
+          path: |
+            ${{ runner.temp }}/observed/visibility.json
+            ${{ runner.temp }}/observed/heartbeat.txt
+          retention-days: 7

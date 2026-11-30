@@ -46,6 +46,10 @@ class Win32:
             ("ShowWindow", w.BOOL, [w.HWND, ctypes.c_int]), ("SetForegroundWindow", w.BOOL, [w.HWND]),
             ("PostMessageW", w.BOOL, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
             ("keybd_event", None, [w.BYTE, w.BYTE, w.DWORD, ctypes.c_size_t]),
+            ("GetAsyncKeyState", ctypes.c_short, [ctypes.c_int]),
+            ("RegisterHotKey", w.BOOL, [w.HWND, ctypes.c_int, w.UINT, w.UINT]),
+            ("UnregisterHotKey", w.BOOL, [w.HWND, ctypes.c_int]),
+            ("PeekMessageW", w.BOOL, [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]),
         ]:
             function = getattr(self.api, name); function.restype = result; function.argtypes = arguments
     def windows(self):
@@ -65,6 +69,28 @@ class Win32:
         key = 0x78 if letter == "F9" else ord(letter.upper())
         for code in (0x11, 0x12, key): self.api.keybd_event(code, 0, 0, 0); time.sleep(0.035)
         for code in (key, 0x12, 0x11): self.api.keybd_event(code, 0, 2, 0); time.sleep(0.035)
+        return {"key": key, "released": {str(code): not bool(self.api.GetAsyncKeyState(code) & 0x8000) for code in (0x11,0x12,key)}}
+    def reference(self):
+        identifier = 0x5312
+        if not self.api.RegisterHotKey(None, identifier, 0x4000 | 0x1 | 0x2, ord("P")):
+            return {"registered": False, "error": ctypes.get_last_error()}
+        result = {"registered": True, "presses": []}
+        try:
+            for index in range(3):
+                sent = self.press("P")
+                deadline = time.monotonic() + 3
+                received = False
+                while time.monotonic() < deadline:
+                    message = self.w.MSG()
+                    while self.api.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                        if message.message == 0x0312 and message.wParam == identifier: received = True
+                    if received: break
+                    time.sleep(0.02)
+                result["presses"].append({"index": index, "received": received, "sent": sent})
+                time.sleep(0.2)
+            return result
+        finally:
+            self.api.UnregisterHotKey(None, identifier)
     def activate(self, window): self.api.ShowWindow(window, 9); self.api.SetForegroundWindow(window)
     def minimize(self, window): self.api.ShowWindow(window, 6)
     def close(self, window): self.api.PostMessageW(window, 0x0010, 0, 0)
