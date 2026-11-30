@@ -1,0 +1,41 @@
+name: Native global shortcut multi-window and process lifetime
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-windows-window-hotkey-lifecycle.yml, .github/qa/window_hotkey_lifecycle.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-hotkey-product-Windows
+          run-id: 46370174049
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/product
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Observe native MRU, ownership and restart
+        shell: pwsh
+        run: |
+          if ((Get-Content "$env:RUNNER_TEMP/product/source.txt").Trim() -ne '117b1da92777f1869690d4e046766a03bf3dbf18') { throw 'wrong product source' }
+          python .github/qa/window_hotkey_lifecycle.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/lifecycle"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-hotkey-lifecycle
+          path: |
+            ${{ runner.temp }}/lifecycle/lifecycle.json
+            ${{ runner.temp }}/lifecycle/*-heartbeat.txt
+            ${{ runner.temp }}/lifecycle/*-launch.log
+            ${{ runner.temp }}/product/source.txt
+          retention-days: 7
