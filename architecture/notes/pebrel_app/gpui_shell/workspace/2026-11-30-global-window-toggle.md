@@ -25,6 +25,12 @@ An independent X11 run observed `FocusOut(NotifyGrab)` followed by ungrab focus
 events while `_NET_ACTIVE_WINDOW` stayed on the same Pebrel window. Treating this
 as ordinary loss of focus made the shortcut recall an already foreground window.
 
+A native two-window negative control found that hiding workspace B automatically
+activated workspace A. Re-selecting MRU on the next shortcut hid A as well. Both
+HWNDs survived and all injected modifiers were released. The shortcut therefore
+retains its hidden target and recalls that entry without another notification
+target selection.
+
 The pinned Windows backend registers `MOD_NOREPEAT`; each pressed event is already
 a distinct native activation. Its release event comes from a separate 50 ms key-state
 poller, so a release-dependent application latch can suppress the next real press.
@@ -56,8 +62,11 @@ without saving the rejected key. The response must contain the requested action 
 the settings feedback includes the desktop-assigned trigger description. Session ids
 and activation tokens remain tied to the action that produced them.
 
-The normal-window action selects the most recently used regular window. A visible
-foreground window hides; all other states recall and foreground the same window.
+The normal-window action selects the most recently used regular window when it
+does not own a hidden window. A visible foreground window hides; the next action
+recalls that exact window even if the OS activated a different workspace after
+hiding it. A closed or externally revealed target releases this ownership. Other
+states recall and foreground the selected window directly.
 No tab, PTY, window or process is created by this action. Changing or disabling a
 shortcut restores any windows hidden through it. Private instances do not compete
 for global shortcuts. Mac visibility restoration deminiaturizes before orderFront.
