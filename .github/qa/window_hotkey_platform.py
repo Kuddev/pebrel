@@ -70,6 +70,12 @@ class Win32:
         for code in (0x11, 0x12, key): self.api.keybd_event(code, 0, 0, 0); time.sleep(0.035)
         for code in (key, 0x12, 0x11): self.api.keybd_event(code, 0, 2, 0); time.sleep(0.035)
         return {"key": key, "released": {str(code): not bool(self.api.GetAsyncKeyState(code) & 0x8000) for code in (0x11,0x12,key)}}
+    def available(self, letter):
+        identifier = 0x5313
+        accepted = bool(self.api.RegisterHotKey(None, identifier, 0x4000 | 0x1 | 0x2, ord(letter.upper())))
+        result = {"available": accepted, "error": 0 if accepted else ctypes.get_last_error()}
+        if accepted: self.api.UnregisterHotKey(None, identifier)
+        return result
     def reference(self):
         identifier = 0x5312
         if not self.api.RegisterHotKey(None, identifier, 0x4000 | 0x1 | 0x2, ord("P")):

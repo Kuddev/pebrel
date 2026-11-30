@@ -36,7 +36,7 @@ def main():
     beat = args.output / "heartbeat.txt"
     settings = config / "pebrel_settings.txt"
     settings.write_text("keep_session=0\ntray=0\nrestore_session=0\nresume_ai=0\nfetch=0\nai_hooks=0\n"
-                        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+F9\n"
+                        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+Q\n"
                         "window_toggle_hotkey=Ctrl+Alt+P\n", encoding="utf-8")
     env = os.environ.copy(); env.update(PEBREL_CONFIG_DIR=str(config), NEBULA_CONFIG_DIR=str(config))
     if os.name == "nt":
@@ -50,7 +50,9 @@ def main():
         from x11_hotkey_reference import observe
         report["nativeReference"] = observe(lambda: X11(0).press("p"))
     else:
-        report["nativeReference"] = Win32(0).reference()
+        reference = Win32(0)
+        report["nativeReference"] = reference.reference()
+        report["availableBeforeLaunch"] = {key: reference.available(key) for key in ("P", "Q", "O")}
     with (args.output / "launch.log").open("wb") as log:
         arguments = [str(args.app), "--working-directory", str(work), "-e", *command]
         if os.name == "nt":
@@ -102,14 +104,20 @@ def main():
             native.press("P"); poll(native.windows, focused, "restore minimized window")
             report["checks"].append("restore-minimized")
             native.press("P"); poll(native.windows, hidden, "hide before second action")
-            native.press("F9"); poll(native.windows, focused, "quick key independently recalls")
+            native.press("Q"); poll(native.windows, focused, "quick key independently recalls")
             report["checks"].append("independent-global-actions")
             for _ in range(4): native.press("P"); time.sleep(0.12)
             poll(native.windows, focused, "rapid toggles settled"); time.sleep(0.75); assert focused(native.windows())
             report["checks"].append("rapid-repeat")
             native.press("P"); poll(native.windows, hidden, "hidden before new key")
             change(settings, "Ctrl+Alt+O"); poll(native.windows, focused, "edit reveals hidden window", timeout=6)
-            native.press("P"); time.sleep(0.6); assert focused(native.windows())
+            report["observations"]["afterRebindRevealed"] = native.windows()
+            if os.name == "nt":
+                report["oldKeyReleased"] = native.available("P")
+                report["newKeyOwned"] = not native.available("O")["available"]
+            native.press("P"); time.sleep(0.6)
+            report["observations"]["afterOldKey"] = native.windows()
+            assert focused(native.windows()), "old P changed the window after hot change"
             native.press("O"); poll(native.windows, hidden, "new key hides")
             native.press("O"); poll(native.windows, focused, "new key shows")
             report["checks"].append("live-rebind")
@@ -118,7 +126,9 @@ def main():
             native.press("O"); time.sleep(0.6); assert focused(native.windows())
             report["checks"].append("disabled-key-released")
         except Exception as error:
-            report["errors"].append(str(error)); report["observations"]["failure"] = native.windows()
+            import traceback
+            report["errors"].append(str(error)); report["failureTraceback"] = traceback.format_exc()
+            report["observations"]["failure"] = native.windows()
         finally:
             if focus_observer:
                 report["observations"]["laterFocusEvents"] = focus_observer.read()

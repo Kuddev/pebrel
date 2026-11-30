@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: window-hotkey-product-Windows
-          run-id: 46350020380
+          run-id: 46370174049
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/product
       - uses: actions/setup-python@v5
@@ -26,7 +26,7 @@ jobs:
       - name: Verify the fixed product and exercise native hotkeys
         shell: pwsh
         run: |
-          if ((Get-Content "$env:RUNNER_TEMP/product/source.txt").Trim() -ne '7c3c23f6c8d3ed82407bf1f123f19d016e1f4005') { throw 'wrong product source' }
+          if ((Get-Content "$env:RUNNER_TEMP/product/source.txt").Trim() -ne '117b1da92777f1869690d4e046766a03bf3dbf18') { throw 'wrong product source' }
           python .github/qa/window_hotkey_candidate.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
