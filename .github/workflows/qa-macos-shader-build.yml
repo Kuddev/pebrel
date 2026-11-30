@@ -1,0 +1,76 @@
+name: Build fixed macOS native shader candidate
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-macos-shader-build.yml]
+permissions:
+  contents: read
+env:
+  PRODUCT_REVISION: 3d50d98a
+  RUST_TOOLCHAIN: '1.97.1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_TERM_COLOR: never
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            native: arm64
+            package: aarch64
+            published: arm64
+            digest: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-15-intel
+            native: x86_64
+            package: x86_64
+            published: x64
+            digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 115
+    env:
+      NATIVE_ARCH: ${{ matrix.native }}
+      PACKAGE_ARCH: ${{ matrix.package }}
+      PUBLISHED_ARCH: ${{ matrix.published }}
+      PUBLISHED_SHA256: ${{ matrix.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check out the fixed product source
+        run: |
+          git fetch --no-tags --depth=1 origin "$PRODUCT_REVISION"
+          git checkout --detach "$PRODUCT_REVISION"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$PRODUCT_REVISION")"
+          test "$(uname -m)" = "$NATIVE_ARCH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build the stable GPUI binary and package its disk image
+        run: |
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          test "$(lipo -archs target/release/pebrel)" = "$NATIVE_ARCH"
+          test "$(lipo -archs target/release/pebrel-hook)" = "$NATIVE_ARCH"
+          version=$(sed -n 's/^version = "\([^" ]*\)"/\1/p' pebrel_app/Cargo.toml | head -1)
+          bash scripts/package-macos.sh --channel preview --preview-id shader --binary target/release/pebrel --version "$version" --architecture "$PACKAGE_ARCH" --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          shasum -a 256 ./*.dmg > image.sha256
+          echo "$PRODUCT_REVISION" > source.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-shader-image-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/package/*.dmg
+            ${{ runner.temp }}/package/image.sha256
+            ${{ runner.temp }}/package/source.txt
+          retention-days: 7
