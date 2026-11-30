@@ -8,7 +8,7 @@ import subprocess
 import time
 
 CTRL_ALT = (1 << 18) | (1 << 19)
-F9 = 101
+F9 = 35
 F10 = 109
 
 
@@ -43,7 +43,7 @@ def main():
     beat = args.output / "heartbeat.txt"
     (config / "pebrel_settings.txt").write_text(
         "keep_session=0\nrestore_session=0\nresume_ai=0\ntray=0\nfetch=0\nai_hooks=0\n"
-        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+F9\n",
+        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+P\n",
         encoding="utf-8")
     heartbeat = 'while :; do date +%s >> "$1"; sleep 1; done'
     command = ["/usr/bin/open", "-n", "-W", "-a", str(args.app),

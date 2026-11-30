@@ -46,11 +46,28 @@ switch action {
 case "state": output(state())
 case "key":
     guard args.count == 5, let code = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
+    let source = CGEventSource(stateID: .hidSystemState)
+    let modifiers: [(UInt64, CGKeyCode)] = [(1 << 18, 59), (1 << 19, 58), (1 << 17, 56), (1 << 20, 55)]
+    var active: UInt64 = 0
+    for (mask, modifier) in modifiers where flags & mask != 0 {
+        active |= mask
+        let event = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: true)
+        event?.flags = CGEventFlags(rawValue: active)
+        event?.post(tap: .cghidEventTap)
+        usleep(25000)
+    }
     for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
         event?.flags = CGEventFlags(rawValue: flags)
         event?.post(tap: .cghidEventTap)
-        usleep(45000)
+        usleep(60000)
+    }
+    for (mask, modifier) in modifiers.reversed() where flags & mask != 0 {
+        active &= ~mask
+        let event = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false)
+        event?.flags = CGEventFlags(rawValue: active)
+        event?.post(tap: .cghidEventTap)
+        usleep(25000)
     }
     output(["posted": true, "keyCode": code, "flags": flags])
 case "activate":
