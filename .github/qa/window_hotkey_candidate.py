@@ -53,6 +53,7 @@ def main():
                                    env=env, stdout=log, stderr=log)
         native = Win32(process.pid) if os.name == "nt" else X11(process.pid)
         window = None
+        focus_observer = None
         try:
             first = poll(native.windows, lambda d: bool([w for w in d["windows"] if w["visible"]]), "product window")
             window = next(w["id"] for w in first["windows"] if w["visible"])
@@ -63,7 +64,16 @@ def main():
             native.activate(window); poll(native.windows, focused, "initial focus")
             poll(lambda: beat.stat().st_size if beat.exists() else 0, bool, "shell heartbeat")
             time.sleep(2.5)
-            native.press("P"); report["observations"]["hidden"] = poll(native.windows, hidden, "hide by system hotkey")
+            if os.name != "nt":
+                from x11_hotkey_reference import FocusEvents
+                focus_observer = FocusEvents(window)
+                report["observations"]["beforePress"] = native.windows()
+            native.press("P")
+            if focus_observer:
+                time.sleep(0.1)
+                report["observations"]["focusEvents"] = focus_observer.read()
+                report["observations"]["afterPress"] = native.windows()
+            report["observations"]["hidden"] = poll(native.windows, hidden, "hide by system hotkey")
             before = beat.stat().st_size; time.sleep(1.3); assert beat.stat().st_size > before
             report["checks"].append("hidden-window-keeps-shell")
             native.press("P"); report["observations"]["shown"] = poll(native.windows, focused, "same window restored")
@@ -90,6 +100,9 @@ def main():
         except Exception as error:
             report["errors"].append(str(error)); report["observations"]["failure"] = native.windows()
         finally:
+            if focus_observer:
+                report["observations"]["laterFocusEvents"] = focus_observer.read()
+                focus_observer.close()
             if window: native.close(window)
             try: process.wait(timeout=8)
             except subprocess.TimeoutExpired: process.terminate(); process.wait(timeout=5)

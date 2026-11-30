@@ -1,4 +1,4 @@
-name: Recheck fixed X11 hotkeys against an independent system grab
+name: Recheck X11 shortcut grabs and native focus transitions
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]
