@@ -223,6 +223,51 @@ class ShellFileInfo(ctypes.Structure):
                 ("display", wt.WCHAR * 260), ("type_name", wt.WCHAR * 80)]
 
 
+def extract_icon_location(path):
+    """Use the old ICO's actual IExtractIcon contract required by SHUpdateImage."""
+    shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    parse = shell.SHParseDisplayName
+    parse.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                      wt.ULONG, ctypes.POINTER(wt.ULONG)]
+    parse.restype = ctypes.c_long
+    bind = shell.SHBindToParent
+    bind.argtypes = [ctypes.c_void_p, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p),
+                     ctypes.POINTER(ctypes.c_void_p)]
+    bind.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes, ole.CoTaskMemFree.restype = [ctypes.c_void_p], None
+    pidl, folder, child, extractor = (ctypes.c_void_p() for _ in range(4))
+    def require(result, operation):
+        if result < 0:
+            raise RuntimeError(f"{operation}: {result:#x}")
+    try:
+        require(parse(str(path), None, ctypes.byref(pidl), 0, None), "SHParseDisplayName")
+        folder_iid = Guid.parse("000214e6-0000-0000-c000-000000000046")
+        require(bind(pidl, ctypes.byref(folder_iid), ctypes.byref(folder), ctypes.byref(child)),
+                "SHBindToParent")
+        table = ctypes.cast(folder, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        get_object = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND, wt.UINT,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(Guid), ctypes.POINTER(wt.UINT),
+            ctypes.POINTER(ctypes.c_void_p))(table[10])
+        extractor_iid = Guid.parse("000214fa-0000-0000-c000-000000000046")
+        children = (ctypes.c_void_p * 1)(child.value)
+        require(get_object(folder, None, 1, children, ctypes.byref(extractor_iid), None,
+                           ctypes.byref(extractor)), "IShellFolder.GetUIObjectOf")
+        table = ctypes.cast(extractor, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        get_location = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.UINT, wt.LPWSTR,
+            wt.UINT, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wt.UINT))(table[3])
+        text, index, flags = ctypes.create_unicode_buffer(32768), ctypes.c_int(), wt.UINT()
+        require(get_location(extractor, 0, text, len(text), ctypes.byref(index), ctypes.byref(flags)),
+                "IExtractIcon.GetIconLocation")
+        return {"icon_file": text.value, "file_index": index.value, "flags": flags.value}
+    finally:
+        for pointer in (extractor, folder):
+            if pointer:
+                table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])(pointer)
+        if pidl:
+            ole.CoTaskMemFree(pidl)
+
+
 def icon_cache_entry(path):
     shell = ctypes.WinDLL("shell32")
     get_info = shell.SHGetFileInfoW
@@ -231,17 +276,13 @@ def icon_cache_entry(path):
     index = ShellFileInfo()
     if not get_info(str(path), 0, ctypes.byref(index), ctypes.sizeof(index), 0x4000):
         raise RuntimeError("SHGetFileInfo system image index failed")
-    location = ShellFileInfo()
-    if not get_info(str(path), 0, ctypes.byref(location), ctypes.sizeof(location), 0x1000):
-        raise RuntimeError("SHGetFileInfo icon location failed")
-    return {"system_index": index.index, "icon_file": location.display, "file_index": location.index}
+    return {"system_index": index.index, **extract_icon_location(path)}
 
 
 def update_cached_icon(entry):
     update = ctypes.WinDLL("shell32").SHUpdateImageW
     update.argtypes, update.restype = [wt.LPCWSTR, ctypes.c_int, wt.UINT, ctypes.c_int], None
-    # This isolated fixture uses a real ICO, so it is a filename, not a simulated document.
-    update(entry["icon_file"], entry["file_index"], 0, entry["system_index"])
+    update(entry["icon_file"], entry["file_index"], entry["flags"], entry["system_index"])
 
 
 def stable_icon_diagnostic(native, windows, choose, selected, output):
