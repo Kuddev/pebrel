@@ -247,6 +247,8 @@ pub fn run_shell(
     let _acrylic = crate::platform::acrylic::RunGuard::default();
     let _ai_config_guard = crate::ai_hook::spawn_config_guard();
     // 驻留由工作区持有隐藏窗口；真正关闭最后窗口时统一退出并回收服务。
+    #[cfg(windows)]
+    crate::app_icon::windows::prepare();
     let application = gpui_platform::application()
         .with_assets(NebulaAssets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed);
