@@ -258,22 +258,11 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
     let state = cx.global_mut::<GlobalShortcuts>();
     let mut events = Vec::new();
     if state.native.is_some() {
-        while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            for action in ACTIONS {
-                let index = action.index();
-                if state.keys[index].is_none_or(|key| key.id() != event.id) {
-                    continue;
-                }
-                match event.state {
-                    HotKeyState::Pressed if !state.held[index] => {
-                        state.held[index] = true;
-                        events.push((action, None));
-                    },
-                    HotKeyState::Released => state.held[index] = false,
-                    _ => {},
-                }
-            }
-        }
+        events.extend(
+            dispatch_events(&state.keys, &mut state.held, GlobalHotKeyEvent::receiver().try_iter())
+                .into_iter()
+                .map(|action| (action, None)),
+        );
     }
     #[cfg(target_os = "linux")]
     if let Some(portals) = &state.portals {
@@ -310,4 +299,60 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
         events.clear();
     }
     events
+}
+
+fn dispatch_events(
+    keys: &[Option<HotKey>; 2],
+    held: &mut [bool; 2],
+    events: impl Iterator<Item = GlobalHotKeyEvent>,
+) -> Vec<Shortcut> {
+    let mut actions = Vec::new();
+    for event in events {
+        for action in ACTIONS {
+            let index = action.index();
+            if keys[index].is_none_or(|key| key.id() != event.id) {
+                continue;
+            }
+            match event.state {
+                HotKeyState::Pressed if !held[index] => {
+                    held[index] = true;
+                    actions.push(action);
+                },
+                HotKeyState::Released => held[index] = false,
+                _ => {},
+            }
+        }
+    }
+    actions
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    #[test]
+    fn one_receiver_routes_both_actions_and_preserves_distinct_presses() {
+        let quick: HotKey = "ctrl+`".parse().unwrap();
+        let toggle: HotKey = "ctrl+alt+p".parse().unwrap();
+        let event = |key: HotKey, state| GlobalHotKeyEvent { id: key.id(), state };
+        let mut held = [false; 2];
+        let events = [
+            event(toggle, HotKeyState::Pressed),
+            event(toggle, HotKeyState::Pressed),
+            event(quick, HotKeyState::Pressed),
+            event(toggle, HotKeyState::Released),
+            event(toggle, HotKeyState::Pressed),
+        ];
+        assert_eq!(
+            dispatch_events(&[Some(quick), Some(toggle)], &mut held, events.into_iter()),
+            [Shortcut::WindowToggle, Shortcut::QuickTerminal, Shortcut::WindowToggle]
+        );
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut [false; 2],
+                [event(toggle, HotKeyState::Pressed)].into_iter()
+            ),
+            [Shortcut::WindowToggle]
+        );
+    }
 }

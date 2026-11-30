@@ -788,3 +788,53 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
+fn global_window_row_captures_keys_and_reports_unavailable_registration(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::gpui_shell::settings_fixture::SettingsPaneHost;
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+    });
+    let before = std::fs::read(pebrel_settings::settings_path()).ok();
+    let mut pane_out = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.keymap_binds.clear();
+            pane.runtime.window_toggle_hotkey.clear();
+            pane.settings_search_input
+                .update(cx, |input, cx| input.replace_all("show hide", window, cx));
+        });
+        pane_out = Some(pane.clone());
+        let host = cx.new(|_| SettingsPaneHost { pane });
+        gpui_component::Root::new(host, window, cx)
+    });
+    let pane = pane_out.unwrap();
+    cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_section), 7);
+    let selector: &'static str =
+        Box::leak(format!("settings-keymap-row-{WINDOW_TOGGLE_ROW}").into_boxed_str());
+    let bounds = cx.debug_bounds(selector).expect("global window shortcut row is visible");
+    assert!(bounds.size.height >= px(32.0) && bounds.bottom() <= px(700.0));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    assert_eq!(pane.read_with(cx, |pane, _| pane.keymap_capture), Some(WINDOW_TOGGLE_ROW));
+    cx.simulate_keystrokes("ctrl-alt-shift-f12");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| {
+        pane.keymap_shortcut_feedback
+            .as_ref()
+            .is_some_and(|(error, text)| *error && !text.is_empty())
+    }));
+    assert!(!pane.read_with(cx, |pane, _| pane.keymap_shortcut_pending));
+    assert_eq!(std::fs::read(pebrel_settings::settings_path()).ok(), before);
+    assert!(pane.read_with(cx, |pane, _| pane.runtime.window_toggle_hotkey.is_empty()));
+}
