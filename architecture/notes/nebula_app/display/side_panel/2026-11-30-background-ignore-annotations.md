@@ -2,7 +2,7 @@
 
 ## Status
 
-Backported to the stable branch; native integration verification pending.
+Backported and verified on the stable branch with the five native platforms.
 
 ## Context
 
@@ -115,6 +115,13 @@ an expand — re-arms one full snapshot instead of leaving the tree permanently
 short.
 
 ## Validation
+
+An isolated 300 ms Git wrapper compared the production click path on the same
+synthetic repository. The baseline invoked Git during expand and collapse; the
+candidate invoked it in neither click. These measured timings describe only that
+fixture. The complete stable integration passed five native platforms.
+[Production comparison](https://github.com/Kuddev/pebrel/actions/runs/46335612157) ·
+[Stable integration](https://github.com/Kuddev/pebrel/actions/runs/46347597888)
 
 Unit tests cover the two-stage publication order (rows without marks first,
 annotated rows second), that the bare stage keeps the previous marks while the

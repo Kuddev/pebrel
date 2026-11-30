@@ -20,6 +20,11 @@
       "id": "macos-video-pauses-when-inactive",
       "commit": "8d8a6a6e35321135cd4189090d0271446879f4c7",
       "verification": "On Apple Silicon macOS 26 and Intel macOS 15, the published v2.6.3 H.264 wallpaper changed through seven colors while a separate Cocoa window had focus and the sampled product region stayed visible. The corrected stable package kept the same visible product window at one frame, then resumed consecutive colors when focus returned. Looping playback, hiding, minimizing and restoring also passed. The integrated production source is identical to tested 0dbd24e4. https://github.com/Kuddev/pebrel/actions/runs/46277027377/job/141390468616 https://github.com/Kuddev/pebrel/actions/runs/46277027377/job/141390468335"
+    },
+    {
+      "id": "files-sidebar-toggle-git-stall",
+      "commit": "ffac74b5f65610df93cd7d65d05d57d7111877ff",
+      "verification": "The production SidePanel click path was compared on a real synthetic Git tree with a controlled 300 ms git wrapper. Baseline e9a318c1 expanded/collapsed in 306/304 ms and invoked git once/twice. Candidate 38dee1ab invoked no git on either click and preserved directory rows. Its side-panel suite passed 87 cases with 3 ignored; 755ee922 adds symlink, plain-directory and missing-root regressions without changing production behavior. The integrated stable head ffac74b5 has identical side-panel sources and passed all five native platforms. https://github.com/Kuddev/pebrel/actions/runs/46335612157/job/141575149490 https://github.com/Kuddev/pebrel/actions/runs/46347597888"
     }
   ]
 }
