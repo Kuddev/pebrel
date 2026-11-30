@@ -44,7 +44,7 @@ jobs:
                archive_bytes=(Get-Item $archive).Length; binary_sha256=(Get-FileHash $binary[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() } |
               ConvertTo-Json | Set-Content "observations/$version-source.json" -Encoding utf8
             foreach ($mode in @('default', 'disabled')) {
-              python scripts/qa/windows_capture_observe.py --binary $binary[0].FullName --output "observations/$version-$mode" --composition $mode
+              python scripts/qa/windows_capture_observe.py --binary $binary[0].FullName --output "observations/$version-$mode" --composition $mode --phases hover
               if ($LASTEXITCODE -ne 0) { $failed = $true }
             }
           }
