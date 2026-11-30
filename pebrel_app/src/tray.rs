@@ -2,7 +2,7 @@
 //!
 //! 终端最常见的姿态是「压在别的窗口底下跑着 agent」：任务栏闪烁会被忽略、
 //! toast 会过期，而托盘图标一直在。任一 agent 停下来等输入时图标翻转成
-//! attention 态（右下角橙点），右键菜单列出所有 agent pane 与状态，点击
+//! attention 态（右上角小橙点），右键菜单列出所有 agent pane 与状态，点击
 //! 直达来源 pane——复用 toast 点击同一条 [`EventType::FocusWindow`] 路径，
 //! 因此聚焦语义（还原最小化、选中 tab、聚焦 pane）与通知横幅完全一致。
 //!
@@ -558,7 +558,7 @@ mod win {
         apply_enabled(hwnd);
     }
 
-    /// 从内嵌 logo 造两个 HICON：常态 + attention（右下角橙点）。
+    /// 从内嵌 logo 造两个 HICON：常态 + attention（右上角小橙点）。
     /// 失败退化为空句柄——Shell_NotifyIconW 会用系统默认图标，托盘仍可用。
     fn build_icons() -> (
         windows_sys::Win32::UI::WindowsAndMessaging::HICON,
@@ -575,37 +575,9 @@ mod win {
         let normal = create_icon(size, base.as_raw());
 
         let mut attention_pixels = base.clone();
-        draw_attention_dot(&mut attention_pixels, size);
+        crate::app_icon::draw_attention_dot(attention_pixels.as_mut(), size);
         let attention = create_icon(size, attention_pixels.as_raw());
         (normal, attention)
-    }
-
-    /// 右下角实心橙点（约 5/8 直径比）。挑警示橙而不是主题 accent：托盘
-    /// 图标不知道主题，且橙点在亮暗任务栏上对比都够。
-    fn draw_attention_dot(pixels: &mut image::RgbaImage, size: u32) {
-        let radius = (size as f32) * 0.30;
-        let center = (size as f32) - radius - 0.5;
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 - center;
-                let dy = y as f32 - center;
-                let distance = (dx * dx + dy * dy).sqrt();
-                // 1px 羽化边，免得小尺寸下是一颗锯齿方块。
-                let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    let pixel = pixels.get_pixel_mut(x, y);
-                    let blend = |src: u8, dst: u8| -> u8 {
-                        (src as f32 * coverage + dst as f32 * (1.0 - coverage)) as u8
-                    };
-                    *pixel = image::Rgba([
-                        blend(255, pixel[0]),
-                        blend(140, pixel[1]),
-                        blend(0, pixel[2]),
-                        blend(255, pixel[3]),
-                    ]);
-                }
-            }
-        }
     }
 
     /// RGBA（直 alpha）→ HICON：32bpp 预乘 BGRA DIB + 单色掩码。
