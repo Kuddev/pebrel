@@ -440,6 +440,15 @@
       "available_fonts": "可用字体"
     },
     "keymap": {
+      "global_desktop_saved": "快捷键已保存，桌面实际绑定：{combo}。",
+      "global_unavailable": "全局快捷键不可用：{error}。请在按键映射中选择其他组合。",
+      "window_toggle": "显示 / 隐藏 Pebrel",
+      "window_toggle_help": "全局唤起上次工作区，再按隐藏，终端继续运行。默认不绑定。",
+      "global_pending": "正在应用快捷键；如桌面请求授权，请完成授权。",
+      "global_saved": "快捷键已保存并生效。",
+      "global_disabled": "快捷键已禁用，已恢复此前隐藏的工作区。",
+      "global_failed": "无法应用快捷键：{error}",
+      "global_conflict": "此快捷键已分配给 Pebrel 的其他动作，请换一个组合。",
       "conflict": "{combo} 同时绑定了「{first}」与「{second}」——只有排前面的「{first}」会触发",
       "help": "点击快捷键后按新组合键；Backspace 清空，Esc 取消。右侧可清空或恢复默认。",
       "clear": "清空快捷键（传给终端）",
