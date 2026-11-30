@@ -9,7 +9,7 @@ use objc2_av_foundation::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSURL};
-use objc2_quartz_core::CATransaction;
+use objc2_quartz_core::{CALayer, CATransaction};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -32,13 +32,56 @@ impl Drop for NativeVideo {
 
 /// 每个窗口一层：裁剪视图承担卡片圆角，播放图层按共享布局放置。
 struct Placement {
-    clip: Retained<NSView>,
+    surface: NativeSurface,
     layer: Retained<AVPlayerLayer>,
 }
 
-impl Drop for Placement {
+/// Shared AppKit placement geometry for video and procedural native backgrounds.
+pub(crate) struct NativeSurface {
+    clip: Retained<NSView>,
+}
+
+impl Drop for NativeSurface {
     fn drop(&mut self) {
         self.clip.removeFromSuperview();
+    }
+}
+
+impl NativeSurface {
+    pub(crate) fn active(&self) -> bool {
+        self.clip.window().is_some_and(|window| {
+            window.occlusionState().contains(NSWindowOcclusionState::Visible)
+                && !window.isMiniaturized()
+                && window.isKeyWindow()
+        })
+    }
+
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.clip.setHidden(!enabled);
+    }
+
+    pub(crate) fn place(layer: &CALayer, window: &Window) -> anyhow::Result<Self> {
+        place_surface(layer, window)
+    }
+
+    pub(crate) fn arrange(
+        &self,
+        layer: &CALayer,
+        dimensions: Option<CGSize>,
+        layout: &super::Layout,
+        window: &Window,
+    ) {
+        arrange(
+            self,
+            layer,
+            layout.bounds,
+            layout.anchor,
+            dimensions,
+            layout,
+            layout.radius,
+            layout.opacity,
+            window,
+        );
     }
 }
 
@@ -108,16 +151,10 @@ impl NativeVideo {
         if became_ready {
             self.ready = true;
         }
-        let visible = enabled
-            && self.placements.values().any(|placement| {
-                placement.clip.window().is_some_and(|window| {
-                    window.occlusionState().contains(NSWindowOcclusionState::Visible)
-                        && !window.isMiniaturized()
-                        && window.isKeyWindow()
-                })
-            });
+        let visible =
+            enabled && self.placements.values().any(|placement| placement.surface.active());
         for placement in self.placements.values() {
-            placement.clip.setHidden(!enabled);
+            placement.surface.set_enabled(enabled);
         }
         let playing = unsafe { self.player.rate() } != 0.0;
         if visible && !reduce_motion && !playing {
@@ -139,26 +176,26 @@ impl NativeVideo {
         let placement = &self.placements[&id];
         let video = unsafe { self.player.currentItem().map(|item| item.presentationSize()) }
             .filter(|size| size.width > 0.0 && size.height > 0.0);
-        arrange(
-            placement,
-            layout.bounds,
-            layout.anchor,
-            video,
-            layout,
-            layout.radius,
-            layout.opacity,
-            window,
-        );
+        placement.surface.arrange(&placement.layer, video, layout, window);
         Ok(())
     }
 }
 fn place(player: &AVQueuePlayer, window: &Window) -> anyhow::Result<Placement> {
+    let layer = unsafe { AVPlayerLayer::playerLayerWithPlayer(Some(player)) };
+    if let Some(gravity) = unsafe { AVLayerVideoGravityResize } {
+        unsafe { layer.setVideoGravity(gravity) };
+    }
+    let surface = NativeSurface::place(&layer, window)?;
+    Ok(Placement { surface, layer })
+}
+
+fn place_surface(layer: &CALayer, window: &Window) -> anyhow::Result<NativeSurface> {
     let mtm = MainThreadMarker::new()
-        .ok_or_else(|| anyhow::anyhow!("video background must be placed on the main thread"))?;
+        .ok_or_else(|| anyhow::anyhow!("native wallpaper must be placed on the main thread"))?;
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
-        anyhow::bail!("video background requires an AppKit window");
+        anyhow::bail!("native wallpaper requires an AppKit window");
     };
-    // GPUI 的绘制视图在其窗口存活期间有效；这里只取强引用，不转移所有权。
+    // The GPUI view owns its lifetime; keep a strong reference while placing its sibling.
     let gpui_view = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }
         .ok_or_else(|| anyhow::anyhow!("missing GPUI view"))?;
     let content = unsafe { gpui_view.superview() }
@@ -168,19 +205,15 @@ fn place(player: &AVQueuePlayer, window: &Window) -> anyhow::Result<Placement> {
     let clip_layer = clip.layer().ok_or_else(|| anyhow::anyhow!("clip view has no layer"))?;
     clip_layer.setMasksToBounds(true);
     clip_layer.setGeometryFlipped(true);
-    let layer = unsafe { AVPlayerLayer::playerLayerWithPlayer(Some(player)) };
-    if let Some(gravity) = unsafe { AVLayerVideoGravityResize } {
-        unsafe { layer.setVideoGravity(gravity) };
-    }
-    clip_layer.addSublayer(&layer);
-    // 紧贴 GPUI 视图之下：位于可选的模糊材质视图之上，不遮挡任何 GPUI 内容。
+    clip_layer.addSublayer(layer);
     content.addSubview_positioned_relativeTo(&clip, NSWindowOrderingMode::Below, Some(&gpui_view));
-    Ok(Placement { clip, layer })
+    Ok(NativeSurface { clip })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn arrange(
-    placement: &Placement,
+    placement: &NativeSurface,
+    layer: &CALayer,
     bounds: Bounds<Pixels>,
     anchor: Bounds<Pixels>,
     video: Option<CGSize>,
@@ -227,10 +260,10 @@ fn arrange(
     if let Some(clip_layer) = placement.clip.layer() {
         clip_layer.setCornerRadius(f64::from(f32::from(radius)));
     }
-    placement.layer.setHidden(video_frame.is_none());
+    layer.setHidden(video_frame.is_none());
     if let Some(frame) = video_frame {
-        placement.layer.setFrame(frame);
+        layer.setFrame(frame);
     }
-    placement.layer.setOpacity(opacity);
+    layer.setOpacity(opacity);
     CATransaction::commit();
 }

@@ -43,3 +43,5 @@
 
 - 本机命令输出归档的代次、容量与发布顺序见 [最近输出的持久化边界](../architecture/notes/pebrel_app/recent_output/2026-09-21-bounded-local-output.md)。
 - 登录项的启动意图、首窗静默与显式独立实例的运行时和会话归属见 [`启动边界`](../architecture/notes/pebrel_app/platform/startup/)。
+
+- macOS程序化背景的Metal资源、异步编译和共享图层放置依据见[原生背景](../architecture/notes/pebrel_app/platform/2026-11-30-native-procedural-wallpaper.md)。

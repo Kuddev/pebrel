@@ -11,12 +11,17 @@ use super::super::{
 use crate::platform::video_underlay::{Layout, NativeVideo};
 use gpui::{App, AsyncApp, Bounds, Pixels, Task, Window, point, px};
 use std::{path::PathBuf, time::Duration};
+#[cfg(feature = "shader-background")]
+#[path = "procedural.rs"]
+mod procedural;
 
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Default)]
 pub(in crate::gpui_shell::wallpaper) struct Animated {
     effect_config: pebrel_settings::BackgroundEffects,
     source: Option<Source>,
+    #[cfg(feature = "shader-background")]
+    shader: Option<gpui::Entity<procedural::Procedural>>,
 }
 struct Source {
     video: NativeVideo,
@@ -29,11 +34,22 @@ pub(in crate::gpui_shell::wallpaper) fn configure(
     source_changed: bool,
     cx: &mut App,
 ) {
-    let state = &mut cx.global_mut::<VisualEffects>().animated;
-    let effects_changed = state.effect_config != rt.background_effects;
-    state.effect_config = rt.background_effects.clone();
-    if effects_changed && rt.background_effects.preset() != "off" {
+    let effects_changed =
+        cx.global::<VisualEffects>().animated.effect_config != rt.background_effects;
+    cx.global_mut::<VisualEffects>().animated.effect_config = rt.background_effects.clone();
+    #[cfg(feature = "shader-background")]
+    if effects_changed {
+        let shader = (rt.background_effects.preset() != "off" && shader_available())
+            .then(|| cx.new(|cx| procedural::Procedural::new(rt.background_effects.clone(), cx)));
+        cx.global_mut::<VisualEffects>().animated.shader = shader;
+        cx.defer(refresh_surface_opacity);
+    }
+    if effects_changed && rt.background_effects.preset() != "off" && !shader_available() {
         show_shader_error(cx);
+    }
+    #[cfg(feature = "shader-background")]
+    if let Some(shader) = cx.global::<VisualEffects>().animated.shader.clone() {
+        shader.update(cx, |state, cx| state.set_enabled(rt.background_image_opacity > 0.0, cx));
     }
     if rt.background_media_kind != pebrel_settings::BackgroundMediaKind::Video {
         if cx.global_mut::<VisualEffects>().animated.source.take().is_some() {
@@ -96,8 +112,9 @@ fn tick(cx: &mut App) {
     if !cx.has_global::<VisualEffects>() {
         return;
     }
+    let shader_ready = shader_ready(cx);
     let Some(source) = cx.global_mut::<VisualEffects>().animated.source.as_mut() else { return };
-    match source.video.tick(&windows, source.enabled, reduce_motion) {
+    match source.video.tick(&windows, source.enabled && !shader_ready, reduce_motion) {
         Ok(true) => {
             cx.defer(refresh_surface_opacity);
             cx.refresh_windows();
@@ -115,21 +132,32 @@ fn tick(cx: &mut App) {
 pub(in crate::gpui_shell::wallpaper) fn source_failed(cx: &App) -> bool {
     cx.global::<VisualEffects>().animated.source.as_ref().is_some_and(|s| s.video.failed())
 }
-pub(in crate::gpui_shell::wallpaper) fn shader_ready(_: &App) -> bool {
+pub(in crate::gpui_shell::wallpaper) fn shader_ready(cx: &App) -> bool {
+    #[cfg(feature = "shader-background")]
+    return cx
+        .try_global::<VisualEffects>()
+        .and_then(|e| e.animated.shader.as_ref())
+        .is_some_and(|shader| shader.read(cx).has_front());
+    #[cfg(not(feature = "shader-background"))]
     false
 }
 pub(in crate::gpui_shell::wallpaper) fn media_ready(cx: &App) -> bool {
     underlay_ready(cx)
 }
 pub(in crate::gpui_shell::wallpaper) fn underlay_ready(cx: &App) -> bool {
-    cx.try_global::<VisualEffects>()
-        .and_then(|e| e.animated.source.as_ref())
-        .is_some_and(|s| s.enabled && s.video.ready())
+    shader_ready(cx)
+        || cx
+            .try_global::<VisualEffects>()
+            .and_then(|e| e.animated.source.as_ref())
+            .is_some_and(|s| s.enabled && s.video.ready())
 }
 pub(in crate::gpui_shell::wallpaper) fn video_available() -> bool {
     NativeVideo::available()
 }
 pub(in crate::gpui_shell::wallpaper) fn shader_available() -> bool {
+    #[cfg(feature = "shader-background")]
+    return crate::platform::shader_underlay::Program::available();
+    #[cfg(not(feature = "shader-background"))]
     false
 }
 pub(in crate::gpui_shell::wallpaper) fn media_available(
@@ -145,6 +173,12 @@ pub(in crate::gpui_shell::wallpaper) fn paint(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    #[cfg(feature = "shader-background")]
+    if let Some(shader) = cx.global::<VisualEffects>().animated.shader.clone()
+        && shader.update(cx, |state, cx| state.paint(bounds, under_chrome, layout, window, cx))
+    {
+        return true;
+    }
     let radius = if under_chrome { px(0.0) } else { crate::gpui_shell::theme::card_radius(cx) };
     let opacity = underlay_layer_opacity(cx);
     let Some(source) = cx.global_mut::<VisualEffects>().animated.source.as_mut() else {
@@ -182,5 +216,16 @@ pub(in crate::gpui_shell::wallpaper) fn reload_media(cx: &mut App) {
     }
 }
 pub(in crate::gpui_shell::wallpaper) fn reload_shader(cx: &mut App) {
+    #[cfg(feature = "shader-background")]
+    if shader_available() {
+        let settings = cx.global::<VisualEffects>().animated.effect_config.clone();
+        let shader = (settings.preset() != "off")
+            .then(|| cx.new(|cx| procedural::Procedural::new(settings, cx)));
+        cx.global_mut::<VisualEffects>().animated.shader = shader;
+        tick(cx);
+        refresh_surface_opacity(cx);
+        cx.refresh_windows();
+        return;
+    }
     show_shader_error(cx);
 }

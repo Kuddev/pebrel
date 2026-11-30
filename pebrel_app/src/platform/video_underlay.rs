@@ -14,7 +14,7 @@ pub(crate) struct Layout {
 #[cfg(all(target_os = "macos", feature = "video-background"))]
 mod macos;
 #[cfg(all(target_os = "macos", feature = "video-background"))]
-pub(crate) use macos::NativeVideo;
+pub(crate) use macos::{NativeSurface, NativeVideo};
 
 #[cfg(not(all(target_os = "macos", feature = "video-background")))]
 mod unavailable {

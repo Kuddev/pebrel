@@ -167,3 +167,6 @@ impl Platform {
 
 #[cfg(test)]
 pub(crate) mod profile_test_isolation;
+
+#[cfg(feature = "shader-background")]
+pub(crate) mod shader_underlay;
