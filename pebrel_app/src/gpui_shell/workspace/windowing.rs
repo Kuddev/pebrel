@@ -1258,6 +1258,8 @@ pub(crate) fn focus_notification(pane_id: Option<u64>, cx: &mut App) {
 }
 
 fn focus_entry(entry: &WindowEntry, pane_id: Option<u64>, cx: &mut App) {
+    // Explicit recall must also foreground the application on macOS.
+    cx.activate(true);
     let workspace = entry.workspace.clone();
     let _ = entry.handle.update(cx, move |_, window, cx| {
         let _ = workspace.update(cx, |workspace, cx| {
