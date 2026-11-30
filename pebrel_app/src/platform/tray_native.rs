@@ -120,9 +120,7 @@ fn render(
     state: &Snapshot,
     previous: Option<Native>,
 ) -> Result<Native, Box<dyn std::error::Error>> {
-    let language =
-        crate::i18n::LanguagePreference::from(pebrel_settings::RuntimeSettings::load().language)
-            .resolved();
+    let language = crate::tray::menu_language();
     let menu = Menu::new();
     let show = MenuItem::new(language.text(crate::i18n::Message::TrayShow), true, None);
     let quit = MenuItem::new(language.text(crate::i18n::Message::TrayQuit), true, None);
