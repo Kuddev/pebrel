@@ -1,0 +1,56 @@
+name: Native settings card visual acceptance
+on:
+  push:
+    branches: [qa/cx-pr1114-settings-20261201]
+permissions:
+  contents: read
+jobs:
+  settings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      PRODUCT: 438743091c3708a3dcb770cea7a8cc3ac48b5d24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT }}
+          persist-credentials: false
+      - name: Set up the native desktop and build dependencies
+        run: |
+          printf '%s\tpriority:%s\n' 'https://archive.ubuntu.com/ubuntu/' 1 'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev libdbus-1-dev libudev-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxi-dev libxcb-cursor0 xvfb xauth x11-utils xdotool openbox dbus-x11 mesa-vulkan-drivers tesseract-ocr-eng tesseract-ocr python3-pil
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: '-release-check-v2'
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Build one pinned product for all four captures
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-shell
+          mkdir evidence
+          git rev-parse HEAD > evidence/product-source.txt
+          sha256sum target/ci/pebrel > evidence/binary.sha256
+      - uses: actions/checkout@v4
+        with:
+          path: observer
+          sparse-checkout: .github/qa
+          persist-credentials: false
+      - name: Photograph the native background settings in four states
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -ec 'openbox > "$RUNNER_TEMP/openbox-glass.log" 2>&1 & /usr/bin/python3 observer/.github/qa/settings_glass.py target/ci/pebrel evidence'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-glass-native
+          path: evidence
+          retention-days: 7
+          if-no-files-found: warn

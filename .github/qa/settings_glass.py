@@ -1,0 +1,110 @@
+"""Photograph the actual X11 Settings window with four isolated configurations."""
+import csv
+import io
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from PIL import Image, ImageGrab
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=8).strip()
+
+
+def screenshot(wid, path):
+    info = command('xwininfo', '-id', wid)
+    x, y, width, height = (int(re.search(key + r':\s*(-?\d+)', info)[1]) for key in
+                           ['Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height'])
+    if width < 900 or height < 600:
+        raise RuntimeError(f'unexpected client area: {width}x{height}')
+    ImageGrab.grab((x, y, x + width, y + height), xdisplay=os.environ['DISPLAY']).save(path)
+    tsv = command('tesseract', str(path), 'stdout', '-l', 'eng', '--psm', '11', 'tsv')
+    return [(r['text'].casefold().strip(' .:'), int(r['left']), int(r['top']),
+             int(r['width']), int(r['height'])) for r in csv.DictReader(io.StringIO(tsv), delimiter='\t')
+            if r['text'].strip()]
+
+
+def select(wid, target, frame):
+    for _ in range(3):
+        words = screenshot(wid, frame)
+        for text, x, y, w, h in words:
+            if text == target and x < 245:
+                command('xdotool', 'mousemove', '--window', wid, str(x + w // 2), str(y + h // 2), 'click', '1')
+                time.sleep(0.6)
+                return
+        time.sleep(0.4)
+    raise RuntimeError(f'{target} missing from native settings sidebar: {words}')
+
+
+def observe(binary, out, theme, enabled, wallpaper):
+    case = f'{theme}-{"on" if enabled else "off"}'
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory)
+        config = home / 'config'
+        config.mkdir()
+        opts = f'theme={theme}\nlocale=en\nfollow_system_theme=false\ntabs_position=sidebar\n'
+        if enabled:
+            opts += f'background_image={wallpaper}\nbackground_image_opacity=1.0\nbackground_image_cover_chrome=true\n'
+        (config / 'pebrel_settings.txt').write_text(opts, encoding='utf-8')
+        env = dict(os.environ, HOME=str(home), PEBREL_CONFIG_DIR=str(config), XDG_CONFIG_HOME=str(home/'xdg'),
+                   XDG_DATA_HOME=str(home/'data'), XDG_CACHE_HOME=str(home/'cache'), XDG_SESSION_TYPE='x11')
+        env.pop('WAYLAND_DISPLAY', None)
+        app = subprocess.Popen([binary], cwd=home, env=env, start_new_session=True)
+        try:
+            limit = time.monotonic() + 40
+            while time.monotonic() < limit and app.poll() is None:
+                result = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)],
+                                        text=True, capture_output=True)
+                if result.stdout.strip():
+                    wid = result.stdout.splitlines()[-1]
+                    break
+                time.sleep(0.3)
+            else:
+                raise RuntimeError(f'{case}: no visible window belonging to PID {app.pid}')
+            command('xdotool', 'windowsize', '--sync', wid, '1150', '800', 'windowmove', wid, '40', '50',
+                    'windowactivate', '--sync', wid, 'key', '--clearmodifiers', 'ctrl+comma')
+            time.sleep(1)
+            frame = out / (case + '.png')
+            select(wid, 'appearance', frame)
+            select(wid, 'background', frame)
+            command('xdotool', 'mousemove', '1500', '950')
+            time.sleep(0.8)
+            words = screenshot(wid, frame)
+            content = [w[0] for w in words if w[1] > 255]
+            if 'background' not in content:
+                raise RuntimeError(f'{case}: background settings missing from content: {content}')
+            return {'case': case, 'theme': theme, 'wallpaper': enabled, 'pid': app.pid,
+                    'clientWindow': wid, 'content': content, 'image': frame.name}
+        finally:
+            if app.poll() is None:
+                os.killpg(app.pid, signal.SIGTERM)
+                try:
+                    app.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    os.killpg(app.pid, signal.SIGKILL)
+                    app.wait()
+
+
+def main():
+    binary, out = map(lambda arg: Path(arg).resolve(), sys.argv[1:])
+    wallpaper = out / 'fixture.png'
+    fixture = Image.new('RGB', (4, 2))
+    fixture.putdata([(25, 48, 104), (84, 172, 193), (189, 89, 115), (208, 174, 53),
+                     (83, 167, 101), (52, 49, 118), (191, 125, 84), (69, 125, 161)])
+    fixture.resize((1100, 800), Image.Resampling.BILINEAR).save(wallpaper)
+    results = []
+    for theme in ('Nord', 'NordLight'):
+        for enabled in (False, True):
+            results.append(observe(binary, out, theme, enabled, wallpaper))
+            (out / 'captures.json').write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()
