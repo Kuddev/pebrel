@@ -78,14 +78,23 @@ try:
     time.sleep(.5)
     assert heartbeat() > before, "terminal stopped while shortcut-hidden"
     report["checks"].append("portal-dispatch-minimizes-same-window-and-keeps-shell")
+    activation_supported = '"xdg_activation_v1"' in initial
+    report["compositorActivationProtocol"] = activation_supported
     control("Pulse", "window-toggle", "qa-show-token")
-    wait(lambda: re.search(r'activate\("qa-show-token", wl_surface[#@]\d+\)', protocol()), "recall did not forward its portal activation token")
+    if activation_supported:
+        wait(lambda: re.search(r'activate\("qa-show-token", wl_surface[#@]\d+\)', protocol()), "recall did not forward its portal activation token")
+        report["checks"].append("recall-forwards-token-without-new-window")
+    else:
+        report["activationStatus"] = "not exercised: compositor does not advertise xdg_activation_v1"
+        time.sleep(.3)
     assert re.findall(r"get_toplevel\(new id xdg_toplevel[#@](\d+)\)", protocol()) == surfaces
-    report["checks"].append("recall-forwards-token-without-new-window")
     control("Pulse", "quick-terminal", "qa-quick-token")
-    wait(lambda: re.search(r'activate\("qa-quick-token", wl_surface[#@]\d+\)', protocol()), "quick action did not receive its own portal token")
+    if activation_supported:
+        wait(lambda: re.search(r'activate\("qa-quick-token", wl_surface[#@]\d+\)', protocol()), "quick action did not receive its own portal token")
+        report["checks"].append("quick-existing-has-independent-session-and-token")
+    else:
+        time.sleep(.3)
     assert re.findall(r"get_toplevel\(new id xdg_toplevel[#@](\d+)\)", protocol()) == surfaces
-    report["checks"].append("quick-existing-has-independent-session-and-token")
     # Both changes must remain pending until each distinct action is acknowledged.
     settings.write_text(settings.read_text().replace("ctrl+alt+p", "ctrl+alt+k").replace("ctrl+alt+q", "ctrl+alt+j"))
     def both_rebound():
