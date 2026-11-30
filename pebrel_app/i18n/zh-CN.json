@@ -143,7 +143,10 @@
   },
   "tray": {
     "show": "显示 Pebrel",
-    "quit": "退出"
+    "quit": "退出",
+    "agent_waiting": "{agent} — 等待输入",
+    "tip_waiting": "Pebrel — {count} 个 agent 等待输入",
+    "tip_running": "Pebrel — {count} 个 agent 运行中"
   },
   "notification": {
     "bell": "终端响铃",
