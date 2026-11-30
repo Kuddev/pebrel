@@ -7,7 +7,8 @@ import signal
 import subprocess
 import time
 from macos_window_hotkey_baseline import call, poll, CTRL_ALT
-F9 = 12
+Q = 12
+CMD_ALT = (1 << 20) | (1 << 19)
 
 P = 35
 O = 31
@@ -43,10 +44,10 @@ def main():
                    "-e", "/bin/sh", "-c", heartbeat, "heartbeat", str(beat)]
     report = {"checks": [], "observations": {}, "errors": []}
     reference_path = args.output / "quick-key-reference.json"
-    reference = subprocess.Popen([str(args.utility), "reference", str(reference_path), str(F9)])
+    reference = subprocess.Popen([str(args.utility), "reference", str(reference_path), str(Q)])
     try:
         poll(lambda: json.loads(reference_path.read_text()) if reference_path.exists() else [], bool, "independent Q registration")
-        call(args.utility, "key", args.app, F9, CTRL_ALT)
+        call(args.utility, "key", args.app, Q, CTRL_ALT)
         report["quickNativeReference"] = poll(lambda: json.loads(reference_path.read_text()),
                                             lambda rows: any(row["event"] == "pressed" for row in rows), "independent Q delivery")
     except Exception as error:
@@ -106,8 +107,9 @@ def main():
             assert any("saved and active" in row["text"].lower() for row in labels), labels
             report["checks"].append("real-settings-capture-save-feedback")
             for label, code, expected in (("same-registered", P, "saved and active"),
-                                          ("other-global", F9, "already assigned")):
+                                          ("other-global", Q, "already assigned")):
                 pick(label + "-capture", "hide pebrel")
+                inspect(label + "-recording")
                 press(code)
                 time.sleep(0.75)
                 if not visible(state()):
@@ -119,8 +121,32 @@ def main():
                         report["errors"].append(label + ": no native recording result feedback")
                     else:
                         report["checks"].append(label + "-capture-feedback")
-                call(args.utility, "key", args.app, 53, 0)  # Escape leaves any pending recording.
-                time.sleep(0.25)
+            pick("cancel-capture", "hide pebrel")
+            inspect("cancel-recording")
+            saved_before_cancel = settings.read_bytes()
+            call(args.utility, "key", args.app, 53, 0)
+            time.sleep(0.25)
+            inspect("cancel-result")
+            assert settings.read_bytes() == saved_before_cancel, "cancelling recording changed saved settings"
+            report["checks"].append("cancel-recording-keeps-settings-page-and-binding")
+            pick("command-capture", "hide pebrel")
+            inspect("command-recording")
+            call(args.utility, "key", args.app, P, CMD_ALT)
+            poll(lambda: settings.read_text().lower(), lambda text: any(line.startswith("window_toggle_hotkey=") and "win" in line and "alt" in line for line in text.splitlines()), "Command-Option recording was saved")
+            _, command_labels = inspect("command-saved")
+            assert any("saved and active" in row["text"].lower() for row in command_labels), command_labels
+            pick("return-command", "back to workspace")
+            call(args.utility, "key", args.app, P, CMD_ALT)
+            poll(state, hidden, "recorded Command-Option key hides")
+            call(args.utility, "key", args.app, P, CMD_ALT)
+            poll(state, focused, "recorded Command-Option key recalls")
+            report["checks"].append("command-option-recording-and-native-dispatch")
+            call(args.utility, "key", args.app, 43, 1 << 20)
+            pick("reopen-navigation", "key bindings")
+            pick("restore-control-capture", "hide pebrel")
+            press(P)
+            poll(lambda: settings.read_text().lower(), lambda text: "window_toggle_hotkey=ctrl+alt+p" in text, "restore control binding through Settings")
+            inspect("restored-control")
             pick("return", "back to workspace")
             press(P)
             report["observations"]["hidden"] = poll(state, hidden, "window-toggle hid the existing window")
@@ -137,7 +163,7 @@ def main():
             poll(state, focused, "visible background window was recalled")
             report["checks"].append("background-window-recall")
             press(P); poll(state, hidden, "hidden before independent quick key")
-            press(F9)
+            press(Q)
             try:
                 poll(state, focused, "quick-terminal key remains independently dispatched")
                 report["checks"].append("both-global-actions-dispatched")
@@ -171,7 +197,9 @@ def main():
             assert state()["applications"][0]["pid"] == pid
             subprocess.run(["screencapture", "-x", str(args.output / "candidate.png")], check=True)
         except Exception as error:
+            import traceback
             report["errors"].append(str(error))
+            report["failureTraceback"] = traceback.format_exc()
             report["observations"]["failure"] = state()
             subprocess.run(["screencapture", "-x", str(args.output / "failure.png")], check=False)
         finally:

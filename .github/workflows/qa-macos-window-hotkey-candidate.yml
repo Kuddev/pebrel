@@ -25,7 +25,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: window-hotkey-image-${{ matrix.arch }}
-          run-id: 46349340193
+          run-id: 46364262070
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/package
       - name: Verify and install the fixed candidate
@@ -33,7 +33,7 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           cd "$RUNNER_TEMP/package"
-          test "$(cat source.txt)" = 7c3c23f6c8d3ed82407bf1f123f19d016e1f4005
+          test "$(cat source.txt)" = 117b1da92777f1869690d4e046766a03bf3dbf18
           shasum -a 256 --check image.sha256
           mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
           cp source.txt image.sha256 "$RUNNER_TEMP/observed/"
