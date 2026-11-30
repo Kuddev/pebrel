@@ -27,9 +27,10 @@ def set_property(hwnd, number, text):
     put = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
         ctypes.POINTER(PropertyKey), ctypes.POINTER(PropVariant))(table[6])
     commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table[7])
-    buffer = ctypes.create_unicode_buffer(text)
+    buffer = ctypes.create_unicode_buffer(text) if text is not None else None
     value = PropVariant()
-    value.vt, value.value.text = 31, ctypes.cast(buffer, ctypes.c_void_p).value
+    if buffer is not None:
+        value.vt, value.value.text = 31, ctypes.cast(buffer, ctypes.c_void_p).value
     key = PropertyKey(Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), number)
     try:
         for result in (put(store, ctypes.byref(key), ctypes.byref(value)), commit(store)):
@@ -82,13 +83,16 @@ def child(mode, directory, index):
             wanted = (directory / "choice.txt").read_text(encoding="utf-8").strip()
             if wanted != selected:
                 path = sources[wanted]
-                if mode == "window-properties":
+                if mode == "window-properties" or mode == "clear-properties" and selected is None:
                     set_property(hwnd, 2, '"' + sys.executable + '"')
                     set_property(hwnd, 4, "Pebrel QA window-properties")
                     set_property(hwnd, 3, path + ",0")
                     set_property(hwnd, 5, identity)
-                elif mode == "window-id":
+                elif mode in ("window-id", "class-icon", "name-event"):
                     set_property(hwnd, 5, identity)
+                elif mode == "clear-properties":
+                    for key in (2, 3, 4):
+                        set_property(hwnd, key, None)
                 new_icons = []
                 for slot, size in ((0, 16), (1, 32)):
                     icon = load(None, path, 1, size, size, 0x10)
@@ -96,6 +100,18 @@ def child(mode, directory, index):
                         raise ctypes.WinError(ctypes.get_last_error())
                     new_icons.append(icon)
                     send(hwnd, 0x0080, slot, icon)
+                    if mode == "class-icon":
+                        change_class = user.SetClassLongPtrW
+                        change_class.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                        change_class.restype = ctypes.c_size_t
+                        ctypes.set_last_error(0)
+                        previous = change_class(hwnd, -34 if slot == 0 else -14, icon)
+                        if not previous and ctypes.get_last_error():
+                            raise ctypes.WinError(ctypes.get_last_error())
+                if mode == "name-event":
+                    notify = user.NotifyWinEvent
+                    notify.argtypes, notify.restype = [wt.DWORD, wt.HWND, wt.LONG, wt.LONG], None
+                    notify(0x800C, hwnd, 0, 0)
                 for icon in icons:
                     destroy_icon(icon)
                 icons, selected = new_icons, wanted
@@ -119,7 +135,7 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("window-properties", "window-id", "process-id", "window-icon"):
+    for mode in ("clear-properties", "class-icon", "name-event"):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
