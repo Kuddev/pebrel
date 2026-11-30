@@ -1,8 +1,13 @@
 name: Verify stable macOS QuickTerminal background recall
 on:
-  push:
-    branches: [qa/macos-stable-quick-recall-omni-20261130]
-    paths: [.github/workflows/qa-macos-stable-quick-recall.yml, .github/qa/macos_quick_recall.py, .github/qa/macos_quick_recall.swift]
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Native architecture to validate
+        type: choice
+        options: [arm64, x86_64, both]
+        default: both
+        required: true
 permissions:
   contents: read
 env:
@@ -15,13 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-26
-            arch: aarch64
-            native: arm64
-          - os: macos-15-intel
-            arch: x86_64
-            native: x86_64
+        include: ${{ fromJSON(inputs.arch == 'arm64' && '[{"os":"macos-26","arch":"aarch64","native":"arm64"}]' || inputs.arch == 'x86_64' && '[{"os":"macos-15-intel","arch":"x86_64","native":"x86_64"}]' || '[{"os":"macos-26","arch":"aarch64","native":"arm64"},{"os":"macos-15-intel","arch":"x86_64","native":"x86_64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 115
     steps:
@@ -33,7 +32,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/observer"
           cp .github/qa/macos_quick_recall.py .github/qa/macos_quick_recall.swift "$RUNNER_TEMP/observer/"
           git fetch --no-tags --depth=1 origin "$PRODUCT_REVISION"
-          git checkout --detach "$PRODUCT_REVISION"
+          python3 - <<'PYCODE'
+          import os,subprocess
+          allowed={f'pebrel_app/assets/icons/nebula-provider-{name}.svg' for name in ('anthropic','azure','deepseek','doubao','gemini')}
+          changed=set(subprocess.check_output(['git','diff','--name-only'],text=True).splitlines())
+          assert changed <= allowed, changed
+          subprocess.run(['git','diff','--ignore-space-at-eol','--exit-code'],check=True)
+          # This fresh CI checkout contains only verified line-ending conversion differences.
+          subprocess.run(['git','checkout','--force','--detach',os.environ['PRODUCT_REVISION']],check=True)
+          PYCODE
           test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
           test "$(uname -m)" = '${{ matrix.native }}'
       - uses: actions/setup-python@v5
