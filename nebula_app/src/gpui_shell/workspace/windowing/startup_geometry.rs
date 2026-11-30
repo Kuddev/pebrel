@@ -428,7 +428,13 @@ mod tests {
                 (3, runtime_window_startup(cwd.clone(), None).unwrap()),
             ] {
                 assert!(matches!(&launch, WorkspaceStartup::NewTerminal { cwd: actual } if actual == &cwd));
-                load_restore_from(id, &launch, true, cx, || Some(saved));
+                load_restore_from(
+                    id,
+                    &launch,
+                    crate::platform::CAPABILITIES.restore_directory_window_size,
+                    cx,
+                    || Some(saved),
+                );
                 assert!(restored_size(id, cx));
                 assert!(!restored_size(id + 1, cx));
                 let options = regular_options(id, false, 230.0, cx);
