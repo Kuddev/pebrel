@@ -184,3 +184,120 @@ def live_window_state(native, windows):
             "visible": bool(visible(hwnd)), "valid": valid,
             "rect": [rect.left, rect.top, rect.right, rect.bottom]})
     return state
+
+
+def set_relaunch_icon(hwnd, icon):
+    """Change one property in an isolated fixture window; keep its app identity."""
+    shell = ctypes.WinDLL("shell32")
+    get_store = shell.SHGetPropertyStoreForWindow
+    get_store.argtypes = [wt.HWND, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    get_store.restype = ctypes.c_long
+    interface = ctypes.c_void_p()
+    iid = Guid.parse("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
+    result = get_store(hwnd, ctypes.byref(iid), ctypes.byref(interface))
+    if result < 0:
+        raise RuntimeError(f"SHGetPropertyStoreForWindow: {result:#x}")
+    table = ctypes.cast(interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    set_value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+                                  ctypes.POINTER(PropertyKey), ctypes.POINTER(PropVariant))(table[6])
+    commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table[7])
+    release = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])
+    text = ctypes.create_unicode_buffer(str(icon) + ",0")
+    value = PropVariant()
+    value.vt = 31
+    value.value.text = ctypes.cast(text, ctypes.c_void_p).value
+    key = PropertyKey(Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 3)
+    try:
+        result = set_value(interface, ctypes.byref(key), ctypes.byref(value))
+        if result < 0:
+            raise RuntimeError(f"SetValue relaunch icon: {result:#x}")
+        result = commit(interface)
+        if result < 0:
+            raise RuntimeError(f"Commit relaunch icon: {result:#x}")
+    finally:
+        release(interface)
+
+
+class ShellFileInfo(ctypes.Structure):
+    _fields_ = [("icon", wt.HANDLE), ("index", ctypes.c_int), ("attributes", wt.DWORD),
+                ("display", wt.WCHAR * 260), ("type_name", wt.WCHAR * 80)]
+
+
+def icon_cache_entry(path):
+    shell = ctypes.WinDLL("shell32")
+    get_info = shell.SHGetFileInfoW
+    get_info.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ShellFileInfo), wt.UINT, wt.UINT]
+    get_info.restype = ctypes.c_size_t
+    index = ShellFileInfo()
+    if not get_info(str(path), 0, ctypes.byref(index), ctypes.sizeof(index), 0x4000):
+        raise RuntimeError("SHGetFileInfo system image index failed")
+    location = ShellFileInfo()
+    if not get_info(str(path), 0, ctypes.byref(location), ctypes.sizeof(location), 0x1000):
+        raise RuntimeError("SHGetFileInfo icon location failed")
+    return {"system_index": index.index, "icon_file": location.display, "file_index": location.index}
+
+
+def update_cached_icon(entry):
+    update = ctypes.WinDLL("shell32").SHUpdateImageW
+    update.argtypes, update.restype = [wt.LPCWSTR, ctypes.c_int, wt.UINT, ctypes.c_int], None
+    # This isolated fixture uses a real ICO, so it is a filename, not a simulated document.
+    update(entry["icon_file"], entry["file_index"], 0, entry["system_index"])
+
+
+def stable_icon_diagnostic(native, windows, choose, selected, output):
+    """Evaluate an atomic fixed-path ICO with shell notifications on the same binary."""
+    import os
+    import time
+    from PIL import ImageGrab
+    source = Path(shell_properties(windows[0])["relaunch_icon"].removesuffix(",0"))
+    stable = source.parent / "qa-fixed-taskbar.ico"
+    stable.write_bytes(source.read_bytes())
+    for hwnd in windows:
+        set_relaunch_icon(hwnd, stable)
+    refresh_taskbar_registration(windows)
+    time.sleep(1)
+    report = {"initial_windows": live_window_state(native, windows), "steps": []}
+    for name, palette in (("cobalt", 3), ("titanium", 0)):
+        choose(name)
+        deadline = time.monotonic() + 10
+        while True:
+            locations = [Path(shell_properties(hwnd)["relaunch_icon"].removesuffix(",0"))
+                         for hwnd in windows]
+            if selected(palette) and all(path.name.startswith(name + "-") for path in locations):
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("Both product palettes did not converge during stable-icon diagnostic")
+            time.sleep(0.1)
+        source = locations[0]
+        if source == stable:
+            raise RuntimeError("Product observer did not publish the new immutable icon")
+        for hwnd in windows:
+            set_relaunch_icon(hwnd, stable)
+        cache_entry = icon_cache_entry(stable)
+        before = ImageGrab.grab(all_screens=True)
+        before.save(output / ("stable-" + name + "-before-desktop.png"))
+        entry = {"palette": name, "cache_entry": cache_entry,
+                 "before": taskbar_buttons(native, before, output, "stable-" + name + "-before")}
+        temporary = stable.with_suffix(".pending")
+        temporary.write_bytes(source.read_bytes())
+        os.replace(temporary, stable)
+        entry["update_item"] = notify_icon_change(str(stable) + ",0")
+        time.sleep(1)
+        screen = ImageGrab.grab(all_screens=True)
+        prefix = "stable-" + name + "-after-item"
+        screen.save(output / (prefix + "-desktop.png"))
+        entry["after_item"] = taskbar_buttons(native, screen, output, prefix)
+        update_cached_icon(cache_entry)
+        time.sleep(1)
+        screen = ImageGrab.grab(all_screens=True)
+        prefix = "stable-" + name + "-after-image"
+        screen.save(output / (prefix + "-desktop.png"))
+        entry["after_image"] = taskbar_buttons(native, screen, output, prefix)
+        entry["windows"] = live_window_state(native, windows)
+        report["steps"].append(entry)
+        import json
+        (output / "stable-icon-diagnostic.json").write_text(json.dumps(report, indent=2) + "\n",
+                                                          encoding="utf-8")
+        if entry["windows"] != report["initial_windows"]:
+            raise RuntimeError("Stable icon diagnostic changed windows or focus")
+    return report

@@ -478,6 +478,11 @@ def worker(executable, output):
         report["windows_after_registration"] = {
             "primary": native.windows(app.pid), "peer": native.windows(peer.pid),
             "primary_shell": shell_properties(main), "peer_shell": shell_properties(peer_window)}
+        from windows_taskbar_observe import stable_icon_diagnostic
+        report["stable_icon_diagnostic"] = stable_icon_diagnostic(
+            native, [main, peer_window], choose,
+            lambda palette: native.state(tray)["palette"] == palette
+                and native.state(peer_tray)["palette"] == palette, output)
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
         report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")
