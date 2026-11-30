@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; independent review completed. Native screenshot collection is in progress.
+Implemented; independently reviewed and verified with Android native acceptance.
 
 ## Context
 
@@ -75,9 +75,12 @@ failures and 14 Rust cases passed their required outcomes. The latter includes a
 real SSH loopback with blocked discovery and a blackholed route. Optimized Preview
 run `46413894179` passed four real Activity/DocumentsUI/OpenSSH cases; its final
 artifact retrieval failed after APK cleanup removed the private screenshot path.
-The follow-up stores images in a public test directory. The conversation screen's
-outer ownership was reviewed; native UI cases exercise the terminal and Files
-entry points sharing the attachment action.
+The follow-up passed all four native cases and stored images in a public test
+directory. Run `46433361860` then reused the stable APK and waited for the picker
+and upload dialog to close and the visible draft to settle. Its first-upload and
+reconnect-upload images were independently opened and showed the attachment path
+and success message. The conversation screen's outer ownership was reviewed;
+native UI cases exercise the terminal and Files entry points sharing the action.
 
 ## Supersedes
 
