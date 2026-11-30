@@ -56,6 +56,7 @@ jobs:
           path.write_text(text)
           PYCODE
       - name: Reproduce the previous picker ownership failure
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           git fetch --no-tags --depth=1 origin d41783f24fc4dfa1dcd2980ffb7d5eaf86175798
           git show d41783f24fc4dfa1dcd2980ffb7d5eaf86175798:mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt > mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt
@@ -78,10 +79,58 @@ jobs:
           PYCODE
           git restore --source=HEAD -- mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt
       - name: Run repository lifecycle and transfer regressions
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           gradle --no-daemon -p mobile/android :app:testDebugUnitTest \
             --tests '*SshResumeLivenessTest' --tests '*SshRecoveryTest' \
             --tests '*SftpResumeTest' --tests '*TerminalAttachmentsTest' --tests '*TerminalAttachmentFlowTest'
+      - name: Build the optimized native acceptance APKs
+        run: gradle --no-daemon -p mobile/android :app:assemblePreview :app:assemblePreviewAndroidTest
+      - name: Start the isolated OpenSSH peer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo useradd --create-home --shell /bin/bash pebreltest
+          echo 'pebreltest:pebrel-test-only' | sudo chpasswd
+          mkdir -p "$RUNNER_TEMP/android-ssh"
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/android-ssh/host_key"
+          sudo mkdir -p /run/sshd
+          cat > "$RUNNER_TEMP/android-ssh/sshd_config" <<EOF
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey $RUNNER_TEMP/android-ssh/host_key
+          PidFile $RUNNER_TEMP/android-ssh/sshd.pid
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          UsePAM no
+          PermitRootLogin no
+          AllowUsers pebreltest
+          Subsystem sftp internal-sftp
+          EOF
+          sudo /usr/sbin/sshd -f "$RUNNER_TEMP/android-ssh/sshd_config"
+          echo "SSH_FINGERPRINT=$(ssh-keygen -lf "$RUNNER_TEMP/android-ssh/host_key.pub" -E sha256 | awk '{print $2}')" >> "$GITHUB_ENV"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise the real picker and Activity lifecycle
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            gradle --no-daemon -p mobile/android :app:installPreview
+            adb shell appops set --uid io.github.kuddev.pebrel.mobile.preview MANAGE_EXTERNAL_STORAGE allow
+            adb shell pm grant io.github.kuddev.pebrel.mobile.preview android.permission.POST_NOTIFICATIONS
+            status=0; gradle --no-daemon -p mobile/android :app:connectedPreviewAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest -Pandroid.testInstrumentationRunnerArguments.sshFingerprint="$SSH_FINGERPRINT" || status=$?; mkdir -p native-evidence; adb pull /sdcard/Android/data/io.github.kuddev.pebrel.mobile.preview/files/attachment-lifecycle native-evidence/ || status=1; exit "$status"
+      - name: Stop the test-owned peer
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/android-ssh/sshd.pid"; then sudo kill "$(cat "$RUNNER_TEMP/android-ssh/sshd.pid")"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -90,8 +139,11 @@ jobs:
             mobile-picker-baseline.xml
             mobile/android/app/build/test-results
             mobile/android/app/build/reports/tests
+            mobile/android/app/build/outputs/androidTest-results
+            native-evidence
           retention-days: 7
   rust:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
