@@ -1,0 +1,43 @@
+name: Mutter global shortcut activation token observation
+on:
+  push:
+    branches: [qa/mutter-window-toggle-20261130]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-hotkey-product-Linux
+          run-id: 46370174049
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/product
+      - name: Prepare an activation-capable disposable compositor
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils openbox mutter python3-dbus python3-gi dbus-x11 libglib2.0-bin imagemagick libasound2t64 libegl1 libgl1 libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xinput0 libxcb-xkb1 fonts-dejavu-core
+          chmod +x "$RUNNER_TEMP/product/pebrel" "$RUNNER_TEMP/product/pebrel-hook"
+          test "$(cat "$RUNNER_TEMP/product/source.txt")" = 117b1da92777f1869690d4e046766a03bf3dbf18
+      - name: Observe both action tokens on the real protocol
+        env:
+          SHORTCUT_COMPOSITOR: mutter
+          SHORTCUT_EXPECT_OLD_REBIND: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          mkdir -p mutter-observation
+          cp "$RUNNER_TEMP/product/source.txt" "$RUNNER_TEMP/product/sha256.json" mutter-observation/
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' /usr/bin/python3 scripts/conformance/portal_shortcut/wayland_product.py "$RUNNER_TEMP/product/pebrel" "$GITHUB_WORKSPACE/mutter-observation"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutter-window-toggle-observation
+          path: mutter-observation
+          if-no-files-found: error
+          retention-days: 7

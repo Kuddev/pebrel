@@ -105,8 +105,13 @@ try:
     def both_rebound():
         events = [json.loads(line) for line in (OUT / "portal.jsonl").read_text().splitlines()]
         return any(event.get("action") == "quick-terminal" and event.get("trigger") == "CTRL+ALT+J" for event in events) and any(event.get("action") == "window-toggle" and event.get("trigger") == "CTRL+ALT+K" for event in events)
-    wait(both_rebound, "editing both shortcut settings acknowledged only one action", 8)
-    report["checks"].append("two-external-key-edits-both-reach-portal")
+    if os.environ.get("SHORTCUT_EXPECT_OLD_REBIND") == "1":
+        time.sleep(6)
+        assert not both_rebound(), "old rebind defect did not reproduce"
+        report["knownFailure"] = "old product applies only one of two external shortcut edits"
+    else:
+        wait(both_rebound, "editing both shortcut settings acknowledged only one action", 8)
+        report["checks"].append("two-external-key-edits-both-reach-portal")
     report["heartbeatLines"] = heartbeat()
     report["applicationAlive"] = application.poll() is None
     assert report["applicationAlive"]
