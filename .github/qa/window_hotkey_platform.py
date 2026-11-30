@@ -25,7 +25,7 @@ class X11:
         active = self.command("xdotool", "getactivewindow")
         return {"windows": windows, "active": int(active.stdout.strip()) if active.returncode == 0 else 0}
     def press(self, letter):
-        result = self.command("xdotool", "key", "--clearmodifiers", "ctrl+alt+" + letter)
+        result = self.command("xdotool", "key", "--clearmodifiers", "ctrl+alt+" + (letter if letter.startswith("F") else letter.lower()))
         if result.returncode: raise RuntimeError(result.stderr)
     def activate(self, window): self.command("xdotool", "windowactivate", "--sync", str(window))
     def minimize(self, window): self.command("xdotool", "windowminimize", str(window))

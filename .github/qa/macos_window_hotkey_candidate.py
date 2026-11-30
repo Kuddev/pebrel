@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 from macos_window_hotkey_baseline import call, poll, CTRL_ALT
-F9 = 101
+F9 = 12
 
 P = 35
 O = 31
@@ -34,7 +34,7 @@ def main():
     beat = args.output / "heartbeat.txt"
     settings = config / "pebrel_settings.txt"
     settings.write_text("keep_session=0\nrestore_session=0\nresume_ai=0\ntray=0\nfetch=0\nai_hooks=0\n"
-                        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+F9\n"
+                        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+Q\n"
                         "language=en-US\nwindow_toggle_hotkey=\n", encoding="utf-8")
     heartbeat = 'while :; do date +%s >> "$1"; sleep 1; done'
     launch_args = ["/usr/bin/open", "-n", "-W", "-a", str(args.app),
@@ -45,10 +45,10 @@ def main():
     reference_path = args.output / "quick-key-reference.json"
     reference = subprocess.Popen([str(args.utility), "reference", str(reference_path), str(F9)])
     try:
-        poll(lambda: json.loads(reference_path.read_text()) if reference_path.exists() else [], bool, "independent F9 registration")
+        poll(lambda: json.loads(reference_path.read_text()) if reference_path.exists() else [], bool, "independent Q registration")
         call(args.utility, "key", args.app, F9, CTRL_ALT)
         report["quickNativeReference"] = poll(lambda: json.loads(reference_path.read_text()),
-                                            lambda rows: any(row["event"] == "pressed" for row in rows), "independent F9 delivery")
+                                            lambda rows: any(row["event"] == "pressed" for row in rows), "independent Q delivery")
     except Exception as error:
         report["quickNativeReferenceError"] = str(error)
     finally:

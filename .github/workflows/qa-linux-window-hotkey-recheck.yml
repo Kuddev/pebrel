@@ -1,4 +1,4 @@
-name: Recheck X11 shortcut grabs and native focus transitions
+name: Recheck literal X11 shortcuts and native focus transitions
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]
