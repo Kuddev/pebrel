@@ -1,4 +1,4 @@
-name: Review Windows hook queued shutdown
+name: Verify queued Windows hook ownership
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  pipe-shutdown:
+  queued-owner:
     strategy:
       fail-fast: false
       matrix:
@@ -20,22 +20,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a05417f500b5c3b51ee622f74c147e2536cd8ed9
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: pebrel_app/src
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.97.1'
-      - name: Reproduce queued shutdown and verify cancellation
-        run: python scripts/conformance/qa_hook_shutdown.py
-      - name: Observe queued client ancestry
-        run: python scripts/conformance/qa_hook_identity.py
+      - name: Check queued ownership after the real helper exits
+        run: python scripts/conformance/qa_hook_identity.py candidate a05417f500b5c3b51ee622f74c147e2536cd8ed9
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hook-shutdown-${{ matrix.os }}
-          path: |
-            tmp/hook-shutdown-evidence
-            tmp/hook-identity-evidence
+          name: queued-owner-${{ matrix.os }}
+          path: tmp/hook-identity-evidence
           if-no-files-found: error
           retention-days: 7

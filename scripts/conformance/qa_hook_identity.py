@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,13 +22,12 @@ pub fn review_queued_client_identity() {
     let (blocked_tx, blocked_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
-    let server = start_server(&pipe, move |bytes, pid| {
-        if bytes == b"blocker" {
+    let server = start_server(&pipe, move |message| {
+        if message.bytes == b"blocker" {
             blocked_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            return true;
+            return release_rx.recv_timeout(Duration::from_secs(8)).is_ok();
         }
-        dispatch_raw(&bytes, pid, &|event| event_tx.send(event).is_ok())
+        dispatch_raw(&message, &|event| event_tx.send(event).is_ok())
     }).unwrap();
     {
         let mut stream = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
@@ -54,7 +54,7 @@ pub fn review_queued_client_identity() {
     println!("QUEUE_IDENTITY live_owner={:?} queued_owner={:?} client_pid={:?}",
         live_owner.as_ref().map(|value| value.0), event.agent_pid, event.client_pid);
     assert_eq!(event.client_pid, Some(child.id()));
-    assert!(event.agent_pid.is_none(), "queued client unexpectedly retained its ancestry");
+    assert_eq!(event.agent_pid, Some(std::process::id()), "queued event lost its live owner");
     drop(server);
 }
 """
@@ -98,8 +98,12 @@ fn main() {
     if args.get(1).is_some_and(|value| value == "--client") {
         let directory = std::path::PathBuf::from(&args[3]);
         {
+            use std::os::windows::io::AsRawHandle;
             let mut stream = std::fs::OpenOptions::new().write(true).open(&args[2]).unwrap();
             stream.write_all(b"nebula-hook/1 source=claude pane=1\n{}").unwrap();
+            // Wait for the listener to read the bytes, while the parser is still blocked.
+            let flushed = unsafe { windows_sys::Win32::Storage::FileSystem::FlushFileBuffers(stream.as_raw_handle()) };
+            assert_ne!(flushed, 0, "{}", std::io::Error::last_os_error());
         }
         std::fs::write(directory.join("client-ready"), b"ready").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -115,10 +119,14 @@ fn main() {
 
 
 def main() -> None:
+    source_root = Path(sys.argv[1]).resolve()
+    revision = subprocess.check_output(["git", "-C", str(source_root), "rev-parse", "HEAD"], text=True).strip()
+    if revision != sys.argv[2]:
+        raise ValueError(f"expected {sys.argv[2]}, checked out {revision}")
     OUT.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="pebrel-identity-review-"))
     (directory / "src").mkdir()
-    source = ROOT / "pebrel_app/src/ai_hook/windows.rs"
+    source = source_root / "pebrel_app/src/ai_hook/windows.rs"
     transport = directory / "src/transport.rs"
     transport.write_text(source.read_text(encoding="utf-8") + PROBE, encoding="utf-8")
     manifest = """[package]
@@ -133,8 +141,8 @@ legacy-shell = []
 """
     (directory / "Cargo.toml").write_text(manifest, encoding="utf-8")
     wrapper = WRAPPER.replace("__TRANSPORT__", transport.as_posix())
-    wrapper = wrapper.replace("__PROCESS_TREE__", (ROOT / "pebrel_app/src/process_tree.rs").as_posix())
-    wrapper = wrapper.replace("__PROCESS_SNAPSHOT__", (ROOT / "pebrel_app/src/platform/process_snapshot.rs").as_posix())
+    wrapper = wrapper.replace("__PROCESS_TREE__", (source_root / "pebrel_app/src/process_tree.rs").as_posix())
+    wrapper = wrapper.replace("__PROCESS_SNAPSHOT__", (source_root / "pebrel_app/src/platform/process_snapshot.rs").as_posix())
     (directory / "src/main.rs").write_text(wrapper, encoding="utf-8")
     build = subprocess.run(
         ["cargo", "+1.97.1", "build", "--manifest-path", str(directory / "Cargo.toml")],
@@ -148,11 +156,11 @@ legacy-shell = []
     env["PEBREL_IDENTITY_QA_DIR"] = str(directory)
     result = subprocess.run([str(parent)], env=env, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
     (OUT / "identity.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-    summary = {"source_commit": "2eeab57745902cba3565b7eace412491ce898f24", "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "exit_code": result.returncode, "witness": result.stdout.strip(), "scope": "Unmodified transport, process_tree and native Windows process snapshot source; minimal envelope parser and AgentKind adapter."}
+    summary = {"source_commit": revision, "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "exit_code": result.returncode, "witness": result.stdout.strip(), "scope": "Unmodified transport, process_tree and native Windows process snapshot source; minimal envelope parser and AgentKind adapter."}
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary), flush=True)
     assert result.returncode == 0
-    assert "queued_owner=None" in result.stdout
+    assert "queued_owner=Some(" in result.stdout
 
 
 if __name__ == "__main__":
