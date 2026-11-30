@@ -8,11 +8,12 @@ import subprocess
 import sys
 import time
 import tomllib
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "portal-evidence"
 BASELINE = "5b906f73"
-CANDIDATE = "ccb55a5b"
+CANDIDATE = "ebcecece"
 ADAPTER = "pebrel_app/src/platform/global_shortcut/portal.rs"
 
 
@@ -43,8 +44,8 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     versions = {pkg["name"]: pkg["version"] for pkg in packages}
-    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[[test]]\nname="dispatch"\npath="dispatch.rs"\n[dependencies]\n'
-    for name in ("futures", "global-hotkey", "serde_json", "log"):
+    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[[test]]\nname="dispatch"\npath="dispatch.rs"\n[[test]]\nname="focus"\npath="focus.rs"\n[dependencies]\n'
+    for name in ("futures", "global-hotkey", "serde_json", "log", "x11rb"):
         manifest += f'{name}="={versions[name]}"\n'
     manifest += f'ashpd={{version="={versions["ashpd"]}",default-features=false,features=["global_shortcuts","async-io"]}}\n'
     manifest += f'tokio={{version="={versions["tokio"]}",features=["rt","time","sync","macros"]}}\n'
@@ -56,6 +57,16 @@ def main():
     functions = dispatcher[dispatcher.index("fn dispatch_events("):]
     (build / "dispatch.rs").write_text("use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};\n" + declarations + functions)
     (OUT / "dispatcher-source.txt").write_text(f"{CANDIDATE}\n{dispatcher_path}\nsha256 {hashlib.sha256(dispatcher.encode()).hexdigest()}\n")
+    fork = "8088bac944afedf2fc3056bf968fbbcea3cdc87d"
+    with urllib.request.urlopen(f"https://raw.githubusercontent.com/Kuddev/zed/{fork}/crates/gpui_linux/src/linux/x11/client.rs", timeout=30) as response:
+        client = response.read().decode()
+    helper = client[client.index("fn changes_keyboard_focus("):client.index("// Adapted from:", client.index("fn changes_keyboard_focus("))]
+    test_start = client.index("    #[test]\n    fn passive_grabs_preserve_focus_but_real_focus_changes_are_applied")
+    test_end = client.index("\n    fn test_keymap", test_start)
+    (build / "focus.rs").write_text("use x11rb::protocol::xproto;\n" + helper + client[test_start:test_end])
+    assert "Event::FocusIn(event) if changes_keyboard_focus(event.mode)" in client
+    assert "Event::FocusOut(event) if changes_keyboard_focus(event.mode)" in client
+    (OUT / "focus-source.txt").write_text(f"{fork}\ncrates/gpui_linux/src/linux/x11/client.rs\nsha256 {hashlib.sha256(client.encode()).hexdigest()}\n")
     summary = []
     for variant, revision in (("baseline", BASELINE), ("candidate", CANDIDATE)):
         output = OUT / variant
@@ -77,6 +88,12 @@ def main():
     summary.append({"scope": "production dispatcher and its original regression tests", "source": CANDIDATE, "exit": dispatch.returncode, "output": dispatch.stdout})
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary[-1]), flush=True)
+    focus = command(["cargo", "test", "--manifest-path", str(build / "Cargo.toml"), "--test", "focus", "--", "--nocapture"], cwd=ROOT, timeout=120)
+    (OUT / "focus-tests.log").write_text(focus.stdout + focus.stderr)
+    summary.append({"scope": "exact pinned X11 focus mode helper and original positive/negative regression", "source": fork, "exit": focus.returncode, "output": focus.stdout})
+    (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary[-1]), flush=True)
+    assert focus.returncode == 0, "X11 focus mode regression failed"
     assert summary[0]["nativeExit"] != 0, "baseline failed to reproduce unordered signal consumption"
     assert summary[1]["nativeExit"] == 0, "candidate portal contract failed"
     assert dispatch.returncode == 0, "native event routing regressions failed"
