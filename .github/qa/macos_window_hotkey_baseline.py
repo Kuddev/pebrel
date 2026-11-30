@@ -45,7 +45,7 @@ def main():
         "keep_session=0\nrestore_session=0\nresume_ai=0\ntray=0\nfetch=0\nai_hooks=0\n"
         "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+F9\n",
         encoding="utf-8")
-    heartbeat = "while :; do date +%s >> "$1"; sleep 1; done"
+    heartbeat = 'while :; do date +%s >> "$1"; sleep 1; done'
     command = ["/usr/bin/open", "-n", "-W", "-a", str(args.app),
                "--env", f"PEBREL_CONFIG_DIR={config}", "--env", f"NEBULA_CONFIG_DIR={config}",
                "--env", "LANG=en_US.UTF-8", "--args", "--working-directory", str(work),
