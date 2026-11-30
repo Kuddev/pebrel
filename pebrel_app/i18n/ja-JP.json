@@ -1129,6 +1129,7 @@
     "green": "グリーン"
   },
   "wallpaper": {
+    "video_codec": "Linux で H.264 動画を再生するには、GStreamer の base、good、libav プラグインをインストールしてください。",
     "load_failed": "背景画像を読み込めませんでした。読み取り可能な PNG、JPEG、WebP、GIF、BMP 画像を選択してください。",
     "too_large": "背景画像がメモリ制限を超えています。より小さい画像を選択してください。",
     "kind": "背景の種類",

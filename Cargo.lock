@@ -6378,6 +6378,7 @@ dependencies = [
  "html-escape",
  "image",
  "libc",
+ "libloading",
  "log",
  "markdown",
  "mlua",
