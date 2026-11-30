@@ -696,10 +696,14 @@ fn paint_wallpaper(
     if matches!(layer, WallpaperLayer::Window) && !layout.cover_chrome {
         return;
     }
-    if effects.kind.is_animated() {
-        if !matches!(layer, WallpaperLayer::Preview) && under_chrome == layout.cover_chrome {
-            animated::paint(bounds, under_chrome, layout, window, cx);
-        }
+    let animated_source = effects.kind.is_animated();
+    if !matches!(layer, WallpaperLayer::Preview)
+        && under_chrome == layout.cover_chrome
+        && animated::paint(bounds, under_chrome, layout, window, cx)
+    {
+        return;
+    }
+    if animated_source {
         return;
     }
     let effects = cx.global::<VisualEffects>();
