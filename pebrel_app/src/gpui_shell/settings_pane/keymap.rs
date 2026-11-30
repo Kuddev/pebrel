@@ -837,6 +837,10 @@ fn global_window_row_captures_keys_and_reports_unavailable_registration(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::gpui_shell::settings_fixture::SettingsPaneHost;
+    let filter = "gpui_shell::settings_pane::keymap::global_window_row_captures_keys_and_reports_unavailable_registration";
+    if crate::platform::profile_test_isolation::run_exact_child(filter, None) {
+        return;
+    }
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_reduce_motion(true);
