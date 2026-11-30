@@ -84,7 +84,10 @@ public final class FinalFrames extends Instrumentation {
         try {
             click("Input actions", true);
             click("Attach file", false);
-            waitFor("system picker opened", () -> root() != null && root().getPackageName().toString().contains("documentsui"));
+            waitFor("system picker opened", () -> {
+                AccessibilityNodeInfo view = root();
+                return view != null && view.getPackageName() != null && view.getPackageName().toString().contains("documentsui");
+            });
             if (reconnect) {
                 java.lang.reflect.Field field = repository.getClass().getDeclaredField("sshConnections");
                 field.setAccessible(true);
