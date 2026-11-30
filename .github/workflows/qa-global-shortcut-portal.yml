@@ -1,0 +1,30 @@
+name: Ordered global-shortcut portal comparison
+on:
+  push:
+    branches: [qa/global-shortcut-portal-20261130]
+permissions:
+  contents: read
+jobs:
+  portal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the isolated D-Bus provider dependencies
+        run: |
+          bash scripts/install-ci-ubuntu-packages.sh --no-install-recommends python3-dbus python3-gi libglib2.0-bin dbus-x11 libx11-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - name: Compare exact production adapters
+        run: /usr/bin/python3 scripts/conformance/portal_shortcut/run.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shortcut-portal-comparison
+          path: portal-evidence
+          if-no-files-found: error
+          retention-days: 7
