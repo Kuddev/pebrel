@@ -61,6 +61,8 @@ class Native:
              [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]),
             (self.user, "SetForegroundWindow", wt.BOOL, [wt.HWND]),
             (self.user, "GetForegroundWindow", wt.HWND, []),
+            (self.user, "MapVirtualKeyW", wt.UINT, [wt.UINT, wt.UINT]),
+            (self.user, "keybd_event", None, [wt.BYTE, wt.BYTE, wt.DWORD, ctypes.c_size_t]),
             (self.user, "ShowWindow", wt.BOOL, [wt.HWND, ctypes.c_int]),
             (self.user, "GetDpiForWindow", wt.UINT, [wt.HWND]),
             (self.user, "GetSystemMetrics", ctypes.c_int, [ctypes.c_int]),
@@ -291,7 +293,16 @@ def choose_icon_in_settings(native, hwnd, name, output):
         if settings_button is not None:
             settings_button.click_input()
         else:
-            send_keys("^,")
+            # Send the physical Ctrl+OEM_COMMA chord used by the product binding.
+            # The previous key simulation did not open settings on the ARM desktop.
+            keys = (0x11, 0xBC)
+            try:
+                for key in keys:
+                    native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 0, 0)
+                time.sleep(0.05)
+            finally:
+                for key in reversed(keys):
+                    native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 2, 0)
     wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
     group = "Blue" if name == "cobalt" else "Neutral"
     wait_for(group + " icon filter", lambda: named(group, "RadioButton"), 15).click_input()
