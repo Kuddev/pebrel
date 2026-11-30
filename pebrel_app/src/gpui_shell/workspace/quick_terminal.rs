@@ -39,6 +39,7 @@ struct Pending {
     reply: oneshot::Sender<Result<(), String>>,
     portal: crate::platform::global_shortcut::Portal,
 }
+type Capture = Box<dyn FnOnce(String, &mut App) -> bool>;
 struct GlobalShortcuts {
     native: Option<GlobalHotKeyManager>,
     keys: [Option<HotKey>; 2],
@@ -49,7 +50,7 @@ struct GlobalShortcuts {
     desktop_triggers: [Option<String>; 2],
     pending: Option<Pending>,
     failure: Option<String>,
-    suppress_until: Option<std::time::Instant>,
+    capture: Option<Capture>,
     portals: Option<[crate::platform::global_shortcut::Portal; 2]>,
 }
 impl Global for GlobalShortcuts {}
@@ -86,7 +87,7 @@ impl NebulaWorkspace {
             desktop_triggers: [None, None],
             pending: None,
             failure: None,
-            suppress_until: None,
+            capture: None,
             portals: None,
         };
         if crate::platform::global_shortcut::uses_portal(window) {
@@ -253,12 +254,19 @@ pub(crate) fn desktop_trigger(action: Shortcut, cx: &App) -> Option<String> {
     cx.try_global::<GlobalShortcuts>()?.desktop_triggers[action.index()].clone()
 }
 
-/// Capturing an already registered key must not hide the settings window.
-pub(crate) fn suppress_capture(cx: &mut App) {
+/// The view owns capture validity; the service holds only its weak callback.
+pub(crate) fn capture(callback: impl FnOnce(String, &mut App) -> bool + 'static, cx: &mut App) {
     if cx.has_global::<GlobalShortcuts>() {
-        cx.global_mut::<GlobalShortcuts>().suppress_until =
-            Some(std::time::Instant::now() + Duration::from_millis(500));
+        cx.global_mut::<GlobalShortcuts>().capture = Some(Box::new(callback));
     }
+}
+
+/// A registered native key is captured through its global event, once.
+pub(crate) fn captures(combo: &str, cx: &App) -> bool {
+    cx.try_global::<GlobalShortcuts>().is_some_and(|state| {
+        state.capture.is_some()
+            && parse(combo).ok().flatten().is_some_and(|key| state.keys.contains(&Some(key)))
+    })
 }
 
 fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
@@ -322,9 +330,9 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
             }
         }
     }
-    if state.suppress_until.is_some_and(|deadline| std::time::Instant::now() < deadline) {
-        events.clear();
-    }
+    let captured = events.first().and_then(|(action, _)| {
+        state.capture.take().map(|capture| (capture, state.combos[action.index()].clone()))
+    });
     if !retired.is_empty() {
         // Session close/join may wait for D-Bus; never block a settings frame.
         cx.background_executor()
@@ -332,6 +340,11 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
                 drop(retired);
             })
             .detach();
+    }
+    if let Some((capture, combo)) = captured
+        && capture(combo, cx)
+    {
+        events.clear();
     }
     events
 }
