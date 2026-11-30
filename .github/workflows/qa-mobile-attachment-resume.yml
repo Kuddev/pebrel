@@ -86,6 +86,15 @@ jobs:
             --tests '*SftpResumeTest' --tests '*TerminalAttachmentsTest' --tests '*TerminalAttachmentFlowTest'
       - name: Build the optimized native acceptance APKs
         run: gradle --no-daemon -p mobile/android :app:assemblePreview :app:assemblePreviewAndroidTest
+      - name: Preserve the accepted APKs for evidence-only reruns
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-native-apks-${{ github.sha }}
+          path: |
+            mobile/android/app/build/outputs/apk/preview/*.apk
+            mobile/android/app/build/outputs/apk/androidTest/preview/*.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Start the isolated OpenSSH peer
         run: |
           sudo apt-get update
@@ -126,7 +135,7 @@ jobs:
             gradle --no-daemon -p mobile/android :app:installPreview
             adb shell appops set --uid io.github.kuddev.pebrel.mobile.preview MANAGE_EXTERNAL_STORAGE allow
             adb shell pm grant io.github.kuddev.pebrel.mobile.preview android.permission.POST_NOTIFICATIONS
-            status=0; gradle --no-daemon -p mobile/android :app:connectedPreviewAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest -Pandroid.testInstrumentationRunnerArguments.sshFingerprint="$SSH_FINGERPRINT" || status=$?; mkdir -p native-evidence; adb pull /sdcard/Android/data/io.github.kuddev.pebrel.mobile.preview/files/attachment-lifecycle native-evidence/ || status=1; exit "$status"
+            status=0; gradle --no-daemon -p mobile/android :app:connectedPreviewAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest -Pandroid.testInstrumentationRunnerArguments.sshFingerprint="$SSH_FINGERPRINT" || status=$?; mkdir -p native-evidence; adb pull /sdcard/Download/pebrel-attachment-lifecycle native-evidence/ || status=1; exit "$status"
       - name: Stop the test-owned peer
         if: always()
         run: |

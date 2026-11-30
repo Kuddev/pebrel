@@ -51,7 +51,9 @@ class SshAttachmentLifecycleTest {
         item.click()
     }
     private fun evidence(name: String) {
-        val root = File(context.getExternalFilesDir(null), "attachment-lifecycle").apply { mkdirs() }
+        // The test runner uninstalls its APKs before the host collects evidence.
+        val root = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "pebrel-attachment-lifecycle").apply { check(isDirectory || mkdirs()) }
         check(device.takeScreenshot(File(root, "$name.png")))
         File(root, "$name.json").writeText(org.json.JSONObject().put("stage", name)
             .put("sessions", org.json.JSONArray(repository.sessions.value.map {
