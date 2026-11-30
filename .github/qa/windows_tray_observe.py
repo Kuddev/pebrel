@@ -327,11 +327,24 @@ if __name__ == "__main__":
     if sys.argv[1] == "--worker":
         raise SystemExit(worker(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()))
     native = Native()
-    bar = shell_ready(native)
-    if bar:
-        pid = wt.DWORD()
-        native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
-        # This is the disposable runner's Explorer, before the product is launched.
-        subprocess.run(["taskkill.exe", "/PID", str(pid.value), "/F"], check=True, capture_output=True)
-        wait_for("old Explorer exit", lambda: not shell_ready(native))
-    raise SystemExit(run_python([__file__, "--worker", sys.argv[1], sys.argv[2]]))
+    bar = wait_for("existing runner Explorer", lambda: shell_ready(native), 30)
+    pid = wt.DWORD()
+    native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
+    api = WindowsTokens()
+    open_process = api.kernel.OpenProcess
+    open_process.restype, open_process.argtypes = wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]
+    process = open_process(0x1000, False, pid.value)
+    if not process:
+        raise ctypes.WinError(ctypes.get_last_error())
+    token = wt.HANDLE()
+    try:
+        api.require(api.security.OpenProcessToken(process, 0x000B, ctypes.byref(token)))
+        if api.elevated(token):
+            raise RuntimeError("Existing Explorer is elevated; no normal shell token available")
+        print("Using the existing ordinary Explorer logon context, pid=" + str(pid.value), flush=True)
+        code = api.run(token, [sys.executable, __file__, "--worker", sys.argv[1], sys.argv[2]])
+    finally:
+        if token:
+            api.kernel.CloseHandle(token)
+        api.kernel.CloseHandle(process)
+    raise SystemExit(code)

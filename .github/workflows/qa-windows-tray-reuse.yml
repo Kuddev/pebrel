@@ -31,7 +31,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46279303941
+          run-id: 46307134324
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='2625f69afdd67826a609ed5f8db1191f49970537'"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='cd754706ecbf9f03c2d935f1c3011722b690f9ba'"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
