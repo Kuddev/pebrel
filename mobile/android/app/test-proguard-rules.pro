@@ -8,3 +8,5 @@
 # annotation to be discarded; this does not suppress missing runtime APIs.
 -dontwarn javax.lang.model.element.Modifier
 -checkdiscard class com.google.errorprone.annotations.IncompatibleModifiers
+
+-keep class io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest { *; }
