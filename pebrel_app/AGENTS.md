@@ -42,3 +42,5 @@
 
 - 本机命令输出归档的代次、容量与发布顺序见 [最近输出的持久化边界](../architecture/notes/pebrel_app/recent_output/2026-09-21-bounded-local-output.md)。
 - 登录项的启动意图、首窗静默与显式独立实例的运行时和会话归属见 [`启动边界`](../architecture/notes/pebrel_app/platform/startup/)。
+
+- 多实例图标偏好同步与异步旧值拒绝见 [`app_icon`](../architecture/notes/pebrel_app/app_icon/)。
