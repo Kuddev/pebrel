@@ -1,0 +1,116 @@
+name: Observe final attachment frames in the verified stable APK
+on:
+  push:
+    branches: [fix/mobile-attachment-resume-omni-20261130]
+    paths: [.github/workflows/qa-mobile-final-frames.yml, .github/qa/android-final-frames/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-native-apks-f3f209077699c5207b77060e38a9750c775f6f39
+          run-id: 46425544815
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified-apks
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Verify and reuse the stable product APK
+        shell: python
+        run: |
+          import hashlib,json,os,pathlib,shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'verified-apks'
+          source=list(root.rglob('product-source.txt'))
+          assert len(source)==1 and source[0].read_text().strip()=='b8d5e3aa8dd5e1c2cb795814c762713b4e8ddbdb'
+          apks=[p for p in root.rglob('*.apk') if 'androidTest' not in p.name]
+          assert len(apks)==1,apks
+          shutil.copy(apks[0],pathlib.Path(os.environ['RUNNER_TEMP'])/'product.apk')
+          out=pathlib.Path('final-frame-evidence');out.mkdir()
+          (out/'source.json').write_text(json.dumps({'source':source[0].read_text().strip(),'artifactRun':46425544815,'sha256':hashlib.sha256(apks[0].read_bytes()).hexdigest()},indent=2))
+      - name: Compile only the finite instrumentation observer
+        run: |
+          sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
+          android_api="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir -p "$RUNNER_TEMP/probe/classes" "$RUNNER_TEMP/probe/dex"
+          javac -source 17 -target 17 -classpath "$android_api" -d "$RUNNER_TEMP/probe/classes" .github/qa/android-final-frames/FinalFrames.java
+          "$sdk_tools/aapt2" link -I "$android_api" --manifest .github/qa/android-final-frames/AndroidManifest.xml -o "$RUNNER_TEMP/probe/unsigned.apk"
+          "$sdk_tools/d8" --lib "$android_api" --min-api 26 --output "$RUNNER_TEMP/probe/dex" "$RUNNER_TEMP"/probe/classes/qa/pebrel/*.class
+          cd "$RUNNER_TEMP/probe/dex"
+          zip -q ../unsigned.apk classes.dex
+          "$sdk_tools/zipalign" -f 4 ../unsigned.apk ../observer.apk
+          cd "$GITHUB_WORKSPACE"
+          # Same public development signing identity as the verified Preview APK.
+          "$sdk_tools/apksigner" sign --ks mobile/android/pebrel-preview.p12 --ks-type PKCS12 --ks-key-alias pebrel-preview --ks-pass pass:android --key-pass pass:android "$RUNNER_TEMP/probe/observer.apk"
+      - name: Start the synthetic OpenSSH peer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo useradd --create-home --shell /bin/bash pebreltest
+          echo 'pebreltest:pebrel-test-only' | sudo chpasswd
+          mkdir -p "$RUNNER_TEMP/frame-ssh"
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/frame-ssh/host_key"
+          sudo mkdir -p /run/sshd
+          cat > "$RUNNER_TEMP/frame-ssh/sshd_config" <<CONFIG
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey $RUNNER_TEMP/frame-ssh/host_key
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          UsePAM no
+          PermitRootLogin no
+          AllowUsers pebreltest
+          Subsystem sftp internal-sftp
+          CONFIG
+          sudo /usr/sbin/sshd -f "$RUNNER_TEMP/frame-ssh/sshd_config"
+          echo "SSH_FINGERPRINT=$(ssh-keygen -lf "$RUNNER_TEMP/frame-ssh/host_key.pub" -E sha256 | awk '{print $2}')" >> "$GITHUB_ENV"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Wait for final UI state in the existing product
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install "$RUNNER_TEMP/product.apk"
+            adb install "$RUNNER_TEMP/probe/observer.apk"
+            adb shell appops set --uid io.github.kuddev.pebrel.mobile.preview MANAGE_EXTERNAL_STORAGE allow
+            adb shell pm grant io.github.kuddev.pebrel.mobile.preview android.permission.POST_NOTIFICATIONS
+            adb shell am instrument -w -e sshFingerprint "$SSH_FINGERPRINT" qa.pebrel.finalframes/qa.pebrel.FinalFrames > final-frame-evidence/instrumentation.txt
+            adb pull /sdcard/Download/pebrel-attachment-final final-frame-evidence/
+      - name: Verify completed observations and uploaded fixture bytes
+        shell: python
+        run: |
+          import json,pathlib,subprocess
+          root=pathlib.Path('final-frame-evidence/pebrel-attachment-final')
+          data=json.loads((root/'summary.json').read_text())
+          assert data.get('errors')==[],data
+          assert [c['stage'] for c in data['checks']]==['first-final','reconnect-final']
+          for case in data['checks']:
+              assert case['pickerClosed'] and case['uploadDialogClosed'] and case['visiblePath'] and case['status']=='ready'
+              path=pathlib.Path(case['draft'].strip().strip("'"))
+              assert path.is_relative_to('/home/pebreltest/.cache/pebrel/attachments')
+              assert subprocess.check_output(['sudo','-u','pebreltest','cat',str(path)])==b'final-frame-fixture\n'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-final-frames
+          path: final-frame-evidence
+          retention-days: 7

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="qa.pebrel.finalframes">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+  <application android:label="Attachment final-frame probe" />
+  <instrumentation android:name="qa.pebrel.FinalFrames" android:targetPackage="io.github.kuddev.pebrel.mobile.preview" />
+</manifest>
