@@ -9,6 +9,8 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -45,6 +47,14 @@ jobs:
         run: |
           python3 mobile/tools/build_ghostty.py
           python3 mobile/tools/build_russh.py
+      - name: Use the Maven Central mirror after runner-side rate limiting
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          path = Path('mobile/android/settings.gradle.kts')
+          text = path.read_text().replace('mavenCentral()', 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()')
+          path.write_text(text)
+          PYCODE
       - name: Reproduce the previous picker ownership failure
         run: |
           git fetch --no-tags --depth=1 origin d41783f24fc4dfa1dcd2980ffb7d5eaf86175798
@@ -59,9 +69,11 @@ jobs:
           root = ET.parse(p).getroot()
           cases = root.findall('testcase')
           assert {c.get('name') for c in cases} == {'pickerResultSurvivesReconnectionAndWaitsForTheSameTab', 'uploadKeepsItsTransferWhenTheRepositoryReplacesTheTransport'}
+          expected = {'pickerResultSurvivesReconnectionAndWaitsForTheSameTab': 'picker result must wait for the same tab',
+                      'uploadKeepsItsTransferWhenTheRepositoryReplacesTheTransport': 'upload must survive replacement of the same tab transport'}
           for case in cases:
               failure = case.find('failure')
-              assert failure is not None and 'AssertionError' in failure.get('type', '')
+              assert failure is not None and expected[case.get('name')] in failure.get('message', '')
           pathlib.Path('mobile-picker-baseline.xml').write_bytes(p.read_bytes())
           PYCODE
           git restore --source=HEAD -- mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt

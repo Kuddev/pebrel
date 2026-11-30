@@ -147,7 +147,8 @@ class TerminalAttachmentFlowTest {
         }
         compose.waitUntil(5000) { SshRecoveryTest.Terminal.started.size == 2 }
         compose.runOnIdle { picker.finish(uri) }
-        compose.onNodeWithText(context.getString(R.string.attachment_uploading)).assertIsDisplayed()
+        assertTrue("picker result must wait for the same tab", compose.onAllNodesWithText(
+            context.getString(R.string.attachment_uploading)).fetchSemanticsNodes().isNotEmpty())
         assertFalse(server.operations.contains("begin_upload"))
         val replacement = SshRecoveryTest.Terminal.started.last()
         compose.runOnIdle { replacement.callbacks.onTransportReady(replacement.real) }
@@ -174,7 +175,8 @@ class TerminalAttachmentFlowTest {
         val replacement = SshRecoveryTest.Terminal.started.last()
         compose.runOnIdle { replacement.callbacks.onTransportReady(replacement.real) }
         server.releaseWrite.countDown()
-        compose.waitUntil(5000) { !repository.drafts.value[id].isNullOrEmpty() }
+        try { compose.waitUntil(5000) { !repository.drafts.value[id].isNullOrEmpty() } }
+        catch (_: ComposeTimeoutException) { fail("upload must survive replacement of the same tab transport") }
         assertSame(files, repository.sessions.value.single().files)
         assertEquals(2, server.uploadTokens.size)
         assertEquals(1, server.uploadTokens.toSet().size)

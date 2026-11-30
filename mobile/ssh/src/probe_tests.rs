@@ -49,7 +49,7 @@ impl server::Handler for Peer {
         bytes: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        session.data(channel, bytes)?;
+        session.data(channel, bytes.to_vec())?;
         Ok(())
     }
 }
