@@ -210,6 +210,36 @@ def show_notification_area(native):
     return bar
 
 
+def finish_hosted_privacy_screen(output):
+    """Finish only the fresh GitHub runner's visible Windows setup page."""
+    from pywinauto import Desktop
+    from PIL import ImageGrab
+    facts = []
+    for attempt in range(8):
+        matched = None
+        for window in Desktop(backend="uia").windows():
+            try:
+                texts = [item.window_text() for item in window.descendants(control_type="Text")]
+                if any("Choose privacy settings for your device" in text for text in texts):
+                    matched = window
+                    break
+            except Exception:
+                continue
+        if matched is None:
+            facts.append({"attempt": attempt, "privacy_page": False})
+            break
+        buttons = [item for item in matched.descendants(control_type="Button")
+                   if item.window_text() in ("Next", "Accept") and item.is_visible() and item.is_enabled()]
+        names = [item.window_text() for item in buttons]
+        facts.append({"attempt": attempt, "privacy_page": True, "buttons": names})
+        ImageGrab.grab(all_screens=True).save(output / f"runner-privacy-{attempt}.png")
+        if len(buttons) != 1:
+            break
+        buttons[0].click_input()
+        time.sleep(1)
+    (output / "runner-shell-setup.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+
+
 def worker(executable, output):
     from PIL import ImageGrab
     from pywinauto.keyboard import send_keys
@@ -326,6 +356,9 @@ if __name__ == "__main__":
         raise SystemExit("Requires an isolated GitHub-hosted Windows runner")
     if sys.argv[1] == "--worker":
         raise SystemExit(worker(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()))
+    output = Path(sys.argv[2]).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    finish_hosted_privacy_screen(output)
     native = Native()
     bar = wait_for("existing runner Explorer", lambda: shell_ready(native), 30)
     pid = wt.DWORD()
