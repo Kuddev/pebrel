@@ -1,0 +1,98 @@
+"""Observe real desktop visibility and a synthetic running shell using only native APIs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+from window_hotkey_platform import X11, Win32
+
+
+def poll(callback, predicate, label, timeout=20):
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        last = callback()
+        if predicate(last): return last
+        time.sleep(0.1)
+    raise RuntimeError(f"{label}: {last}")
+
+
+def change(settings, value):
+    lines = [row for row in settings.read_text().splitlines() if not row.startswith("window_toggle_hotkey=")]
+    lines.append("window_toggle_hotkey=" + value)
+    settings.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app", type=Path); parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    args.app = args.app.resolve(); args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=True)
+    config = args.output / "config"; config.mkdir()
+    work = args.output / "work"; work.mkdir()
+    beat = args.output / "heartbeat.txt"
+    settings = config / "pebrel_settings.txt"
+    settings.write_text("keep_session=0\ntray=0\nrestore_session=0\nresume_ai=0\nfetch=0\nai_hooks=0\n"
+                        "auto_check_updates=0\nquick_terminal_mode=existing\nquick_terminal_hotkey=Ctrl+Alt+F9\n"
+                        "window_toggle_hotkey=Ctrl+Alt+P\n", encoding="utf-8")
+    env = os.environ.copy(); env.update(PEBREL_CONFIG_DIR=str(config), NEBULA_CONFIG_DIR=str(config))
+    if os.name == "nt":
+        script = args.output / "heartbeat.ps1"
+        script.write_text("while ($true) { [IO.File]::AppendAllText($args[0], 'tick`n'); Start-Sleep -Milliseconds 500 }", encoding="utf-8")
+        command = ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(beat)]
+    else:
+        command = ["/bin/sh", "-c", 'while :; do date +%s >> "$1"; sleep 1; done', "heartbeat", str(beat)]
+    report = {"checks": [], "errors": [], "observations": {}}
+    with (args.output / "launch.log").open("wb") as log:
+        process = subprocess.Popen([str(args.app), "--working-directory", str(work), "-e", *command],
+                                   env=env, stdout=log, stderr=log)
+        native = Win32(process.pid) if os.name == "nt" else X11(process.pid)
+        window = None
+        try:
+            first = poll(native.windows, lambda d: bool([w for w in d["windows"] if w["visible"]]), "product window")
+            window = next(w["id"] for w in first["windows"] if w["visible"])
+            report.update(productPID=process.pid, productWindowID=window)
+            def item(data): return next((w for w in data["windows"] if w["id"] == window), None)
+            def hidden(data): return process.poll() is None and bool(item(data)) and not item(data)["visible"]
+            def focused(data): return bool(item(data)) and item(data)["visible"] and not item(data)["minimized"] and data["active"] == window
+            native.activate(window); poll(native.windows, focused, "initial focus")
+            poll(lambda: beat.stat().st_size if beat.exists() else 0, bool, "shell heartbeat")
+            time.sleep(2.5)
+            native.press("P"); report["observations"]["hidden"] = poll(native.windows, hidden, "hide by system hotkey")
+            before = beat.stat().st_size; time.sleep(1.3); assert beat.stat().st_size > before
+            report["checks"].append("hidden-window-keeps-shell")
+            native.press("P"); report["observations"]["shown"] = poll(native.windows, focused, "same window restored")
+            report["checks"].append("same-window-hide-show")
+            native.minimize(window); poll(native.windows, lambda d: bool(item(d)) and item(d)["minimized"], "native minimize")
+            native.press("P"); poll(native.windows, focused, "restore minimized window")
+            report["checks"].append("restore-minimized")
+            native.press("P"); poll(native.windows, hidden, "hide before second action")
+            native.press("F9"); poll(native.windows, focused, "quick key independently recalls")
+            report["checks"].append("independent-global-actions")
+            for _ in range(4): native.press("P"); time.sleep(0.12)
+            poll(native.windows, focused, "rapid toggles settled"); time.sleep(0.75); assert focused(native.windows())
+            report["checks"].append("rapid-repeat")
+            native.press("P"); poll(native.windows, hidden, "hidden before new key")
+            change(settings, "Ctrl+Alt+O"); poll(native.windows, focused, "edit reveals hidden window", timeout=6)
+            native.press("P"); time.sleep(0.6); assert focused(native.windows())
+            native.press("O"); poll(native.windows, hidden, "new key hides")
+            native.press("O"); poll(native.windows, focused, "new key shows")
+            report["checks"].append("live-rebind")
+            native.press("O"); poll(native.windows, hidden, "hidden before disable")
+            change(settings, ""); poll(native.windows, focused, "disable reveals hidden window", timeout=6)
+            native.press("O"); time.sleep(0.6); assert focused(native.windows())
+            report["checks"].append("disabled-key-released")
+        except Exception as error:
+            report["errors"].append(str(error)); report["observations"]["failure"] = native.windows()
+        finally:
+            if window: native.close(window)
+            try: process.wait(timeout=8)
+            except subprocess.TimeoutExpired: process.terminate(); process.wait(timeout=5)
+    (args.output / "visibility.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"checks": report["checks"], "errors": report["errors"]}))
+    return int(bool(report["errors"]))
+
+
+if __name__ == "__main__": raise SystemExit(main())
