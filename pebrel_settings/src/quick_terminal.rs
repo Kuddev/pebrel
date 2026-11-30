@@ -59,7 +59,6 @@ mod tests {
         assert_eq!(unset.quick_terminal_hotkey, DEFAULT_QUICK_TERMINAL_HOTKEY);
         assert_eq!(cleared.quick_terminal_hotkey, "");
     }
-    use super::*;
 
     #[test]
     fn preferences_round_trip_and_invalid_dimensions_fall_back() {

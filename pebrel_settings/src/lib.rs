@@ -1419,6 +1419,7 @@ pub fn format_hex_rgb(rgb: Rgb8) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn environment_refresh_defaults_and_round_trips() {
         for text in ["", "refresh_environment=\n", "refresh_environment=invalid\n"] {
