@@ -39,6 +39,12 @@ pub struct TrayAgent {
     pub needs_attention: bool,
 }
 
+/// 托盘在独立线程上构建，拿不到 GPUI 应用状态里的语言，只能读已保存的设置。
+pub(crate) fn menu_language() -> crate::i18n::UiLanguage {
+    crate::i18n::LanguagePreference::from(pebrel_settings::RuntimeSettings::load().language)
+        .resolved()
+}
+
 #[cfg(all(windows, feature = "legacy-shell"))]
 pub use win::init;
 #[cfg(all(windows, feature = "gpui-shell"))]
@@ -65,6 +71,7 @@ mod win {
     use super::TrayAgent;
     #[cfg(feature = "legacy-shell")]
     use crate::event::{Event, EventType};
+    use crate::i18n::{Message, UiLanguage};
 
     /// 托盘回调（lParam 携带鼠标消息；未 SETVERSION 的经典 v0 语义，
     /// Win7 至今行为一致，不依赖 v4 的坐标打包）。
@@ -352,6 +359,7 @@ mod win {
     fn build_menu(
         agents: &[TrayAgent],
         include_quit: bool,
+        language: UiLanguage,
     ) -> windows_sys::Win32::UI::WindowsAndMessaging::HMENU {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, MF_SEPARATOR, MF_STRING,
@@ -367,21 +375,26 @@ mod win {
             for (index, agent) in agents.iter().enumerate() {
                 // 状态点进文案：菜单不画自定义图形，实心/空心圈已经把
                 // 「等你」和「在跑」分开。
-                let mark = if agent.needs_attention { "● " } else { "○ " };
-                let suffix = if agent.needs_attention { " — 等待输入" } else { "" };
-                let text = wide(&format!("{mark}{}{suffix}", agent.label));
+                let text = wide(&if agent.needs_attention {
+                    format!(
+                        "● {}",
+                        language.format(Message::TrayAgentWaiting, &[("agent", &agent.label)])
+                    )
+                } else {
+                    format!("○ {}", agent.label)
+                });
                 AppendMenuW(menu, MF_STRING, MENU_AGENT_BASE + index, text.as_ptr());
             }
             // 没有 agent 时整组都不存在，避免空提示或孤立分隔线占据菜单顶部。
             if !agents.is_empty() {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
-            let show = wide(&format!("显示 {}", crate::brand::NAME));
+            let show = wide(language.text(Message::TrayShow));
             AppendMenuW(menu, MF_STRING, MENU_SHOW, show.as_ptr());
             // 旧壳没有托盘「退出」：真退出是 window+detached 都空。GPUI hide
             // 之后可能只剩托盘，所以只在 GPUI 回调路径上加这一项。
             if include_quit {
-                let quit = wide(&format!("退出 {}", crate::brand::NAME));
+                let quit = wide(language.text(Message::TrayQuit));
                 AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
             }
             menu
@@ -402,7 +415,7 @@ mod win {
         // SAFETY: 菜单由本函数持有/销毁。SetForegroundWindow + WM_NULL 保留
         // TrackPopupMenu 在托盘场景中点外部收合的行为。
         unsafe {
-            let menu = build_menu(&agents, GPUI_COMMAND.get().is_some());
+            let menu = build_menu(&agents, GPUI_COMMAND.get().is_some(), super::menu_language());
             if menu.is_null() {
                 return;
             }
@@ -465,9 +478,11 @@ mod win {
             let tip = if agent_count == 0 {
                 crate::brand::NAME.to_owned()
             } else if attention_count > 0 {
-                format!("{} — {attention_count} 个 agent 等待输入", crate::brand::NAME)
+                super::menu_language()
+                    .format(Message::TrayTipWaiting, &[("count", &attention_count.to_string())])
             } else {
-                format!("{} — {agent_count} 个 agent 运行中", crate::brand::NAME)
+                super::menu_language()
+                    .format(Message::TrayTipRunning, &[("count", &agent_count.to_string())])
             };
             copy_tip(&mut data.szTip, &tip);
             // SAFETY: data 完整初始化且 hwnd 属于本线程。
@@ -702,7 +717,7 @@ mod win {
             // 两条菜单路径都覆盖空/非空；不修改进程级回调或真实托盘状态。
             for include_quit in [false, true] {
                 for entries in [&[][..], &agents[..]] {
-                    let menu = Menu(build_menu(entries, include_quit));
+                    let menu = Menu(build_menu(entries, include_quit, UiLanguage::ZhCn));
                     assert!(!menu.0.is_null());
                     let show_index = if entries.is_empty() { 0 } else { 3 };
                     // SAFETY: 句柄有效，索引受构建的菜单长度约束，字符缓冲可写。
@@ -739,6 +754,34 @@ mod win {
                     }
                 }
             }
+        }
+
+        #[test]
+        fn native_tray_menu_follows_ui_language() {
+            let agents = [TrayAgent {
+                window: winit::window::WindowId::dummy(),
+                pane: 22,
+                label: "Claude".into(),
+                needs_attention: true,
+            }];
+            let menu = Menu(build_menu(&agents, true, UiLanguage::EnUs));
+            let text = |index| {
+                let mut text = [0u16; 128];
+                // SAFETY: 句柄有效，索引受构建的菜单长度约束，字符缓冲可写。
+                let count = unsafe {
+                    GetMenuStringW(
+                        menu.0,
+                        index,
+                        text.as_mut_ptr(),
+                        text.len() as i32,
+                        MF_BYPOSITION,
+                    )
+                };
+                String::from_utf16(&text[..count as usize]).unwrap()
+            };
+            assert_eq!(text(0), "● Claude — waiting for input");
+            assert_eq!(text(2), "Show Pebrel");
+            assert_eq!(text(3), "Quit");
         }
     }
 }
