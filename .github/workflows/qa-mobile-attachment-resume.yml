@@ -1,0 +1,70 @@
+name: Mobile SSH resume and attachment regression
+on:
+  push:
+    branches: [fix/mobile-attachment-resume-omni-20261130]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Select the pinned NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: android-ssh
+          target: |
+            mobile/ssh/target/aarch64-linux-android/release
+            mobile/ssh/target/x86_64-linux-android/release
+          extra-key: ndk-27.2.12479018
+      - uses: actions/cache/restore@v4
+        with:
+          path: mobile/android/ghostty/build/upstream
+          key: android-vt-linux-${{ hashFiles('mobile/android/ghostty/UPSTREAM.json', 'mobile/tools/build_ghostty.py') }}
+      - name: Build native transport and terminal
+        env:
+          GIT_CEILING_DIRECTORIES: ${{ github.workspace }}/mobile/android
+        run: |
+          python3 mobile/tools/build_ghostty.py
+          python3 mobile/tools/build_russh.py
+      - name: Run repository lifecycle and transfer regressions
+        run: |
+          gradle --no-daemon -p mobile/android :app:testDebugUnitTest \
+            --tests '*SshResumeLivenessTest' --tests '*SshRecoveryTest' \
+            --tests '*SftpResumeTest' --tests '*TerminalAttachmentsTest'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-resume-unit-${{ github.sha }}
+          path: |
+            mobile/android/app/build/test-results
+            mobile/android/app/build/reports/tests
+          retention-days: 7
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - name: Verify native SSH ownership
+        run: cargo test --manifest-path mobile/ssh/Cargo.toml --locked
