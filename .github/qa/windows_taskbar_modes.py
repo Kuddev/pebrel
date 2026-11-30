@@ -90,6 +90,65 @@ def write_shortcut(path, executable, arguments, identity, icon):
            ctypes.cast(ctypes.create_unicode_buffer(str(path.parent)), ctypes.c_void_p), None)
 
 
+def refresh_implicit_shortcuts(executable, identity, icon):
+    """Only update links with this exact AppID and executable in the disposable shell."""
+    directory = Path(os.environ["APPDATA"]) / "Microsoft/Internet Explorer/Quick Launch/ImplicitAppShortcuts"
+    paths = list(directory.glob("*/*.lnk")) if directory.is_dir() else []
+    report = {"candidate_count": len(paths), "matched": []}
+    ole = ctypes.WinDLL("ole32")
+    create = ole.CoCreateInstance
+    create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
+                       ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    def table(pointer):
+        return ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    def require(code, operation):
+        if code < 0: raise RuntimeError(f"{operation}: {code:#x}")
+    for path in paths:
+        link, store, file = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        clsid, iid = Guid.parse("00021401-0000-0000-c000-000000000046"), Guid.parse("000214f9-0000-0000-c000-000000000046")
+        matched = False
+        try:
+            require(create(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(link)), "Create ShellLink")
+            query = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p))(table(link)[0])
+            iid_file = Guid.parse("0000010b-0000-0000-c000-000000000046")
+            require(query(link, ctypes.byref(iid_file), ctypes.byref(file)), "Query IPersistFile")
+            load = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, wt.DWORD)(table(file)[5])
+            require(load(file, str(path), 2), "Load implicit link")
+            iid_store = Guid.parse("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
+            require(query(link, ctypes.byref(iid_store), ctypes.byref(store)), "Query properties")
+            get_value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PropertyKey), ctypes.POINTER(PropVariant))(table(store)[5])
+            key, value = PropertyKey(Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5), PropVariant()
+            try:
+                require(get_value(store, ctypes.byref(key), ctypes.byref(value)), "Read AppID")
+                app_id = ctypes.wstring_at(value.value.text) if value.vt == 31 else None
+            finally:
+                ole.PropVariantClear.argtypes = [ctypes.POINTER(PropVariant)]
+                ole.PropVariantClear(ctypes.byref(value))
+            if app_id != identity: continue
+            get_path = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPWSTR, ctypes.c_int, ctypes.c_void_p, wt.DWORD)(table(link)[3])
+            target = ctypes.create_unicode_buffer(32768)
+            require(get_path(link, target, len(target), None, 4), "Read shortcut target")
+            if not Path(target.value).samefile(executable): continue
+            get_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPWSTR, ctypes.c_int, ctypes.POINTER(ctypes.c_int))(table(link)[16])
+            old, old_index = ctypes.create_unicode_buffer(32768), ctypes.c_int()
+            require(get_icon(link, old, len(old), ctypes.byref(old_index)), "Read previous icon")
+            put_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, ctypes.c_int)(table(link)[17])
+            save = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, wt.BOOL)(table(file)[6])
+            require(put_icon(link, icon, 0), "Update owned implicit icon")
+            require(save(file, str(path), True), "Save owned implicit icon")
+            report["matched"].append({"path": str(path), "old_icon": old.value,
+                "new_icon": icon, "identity": identity})
+            matched = True
+        finally:
+            for pointer in (file, store, link):
+                if pointer: ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table(pointer)[2])(pointer)
+        if matched:
+            from windows_taskbar_observe import notify_icon_change
+            notify_icon_change(str(path))
+    return report
+
+
 def child(mode, directory, index):
     user, ole = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("ole32")
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, wt.DWORD], ctypes.c_long
@@ -190,7 +249,7 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("start-menu-link-created", "start-menu-link-registered"):
+    for mode in ("start-menu-link-implicit",):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
@@ -243,6 +302,7 @@ def observe_modes(native, sources, output):
                     if time.monotonic() > deadline:
                         raise RuntimeError("Native mode fixture palette timed out")
                     time.sleep(0.1)
+                implicit = refresh_implicit_shortcuts(sys.executable, identity, sources[palette])
                 samples = []
                 for delay in (1.5, 3.5):
                     time.sleep(delay)
@@ -252,7 +312,8 @@ def observe_modes(native, sources, output):
                     samples.append({"seconds_after_previous": delay,
                         "taskbar": taskbar_buttons(native, screen, directory, prefix,
                             extra_labels=("org.qa.taskbar.palette", "python"))})
-                result["steps"].append({"palette": palette, "windows": states, "samples": samples})
+                result["steps"].append({"palette": palette, "windows": states, "samples": samples,
+                                        "implicit_shortcuts": implicit})
             report.append(result)
         finally:
             (directory / "stop").touch()
