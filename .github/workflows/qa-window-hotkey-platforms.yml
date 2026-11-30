@@ -2,7 +2,7 @@ name: Observe native Windows and Linux global shortcuts
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]
-    paths: [.github/workflows/qa-window-hotkey-platforms.yml, .github/qa/window_hotkey_candidate.py, .github/qa/window_hotkey_platform.py]
+    paths: [.github/workflows/qa-window-hotkey-platforms.yml]
 permissions:
   contents: read
 env:
@@ -27,7 +27,7 @@ jobs:
           import os, pathlib, shutil, subprocess
           target = pathlib.Path(os.environ['RUNNER_TEMP']) / 'hotkey-observer'
           target.mkdir()
-          for name in ('window_hotkey_candidate.py', 'window_hotkey_platform.py'):
+          for name in ('window_hotkey_candidate.py', 'window_hotkey_platform.py', 'x11_hotkey_reference.py'):
               shutil.copy(pathlib.Path('.github/qa') / name, target / name)
           subprocess.run(['git','fetch','--no-tags','--depth=1','origin',os.environ['PRODUCT_REVISION']],check=True)
           subprocess.run(['git','checkout','--detach',os.environ['PRODUCT_REVISION']],check=True)

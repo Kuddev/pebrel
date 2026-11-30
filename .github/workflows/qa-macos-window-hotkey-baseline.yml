@@ -2,7 +2,7 @@ name: Observe existing macOS global window shortcut
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]
-    paths: [.github/workflows/qa-macos-window-hotkey-baseline.yml, .github/qa/macos_window_hotkey.swift, .github/qa/macos_window_hotkey_baseline.py]
+    paths: [.github/workflows/qa-macos-window-hotkey-baseline.yml, .github/qa/macos_window_hotkey_baseline.py]
 permissions:
   contents: read
   actions: read
