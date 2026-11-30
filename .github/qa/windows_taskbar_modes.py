@@ -41,6 +41,7 @@ def set_property(hwnd, number, text):
 
 
 def write_shortcut(path, executable, arguments, identity, icon):
+    existed = path.exists()
     ole = ctypes.WinDLL("ole32")
     create = ole.CoCreateInstance
     create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
@@ -79,8 +80,14 @@ def write_shortcut(path, executable, arguments, identity, icon):
         for pointer in (file, store, link):
             if pointer:
                 ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table(pointer)[2])(pointer)
-    from windows_taskbar_observe import notify_icon_change
-    notify_icon_change(str(path))
+    shell = ctypes.WinDLL("shell32")
+    notify = shell.SHChangeNotify
+    notify.argtypes = [ctypes.c_long, wt.UINT, ctypes.c_void_p, ctypes.c_void_p]
+    notify.restype = None
+    notify(0x00000002 if not existed else 0x00002000, 0x1005,
+           ctypes.cast(ctypes.create_unicode_buffer(str(path)), ctypes.c_void_p), None)
+    notify(0x00001000, 0x1005,
+           ctypes.cast(ctypes.create_unicode_buffer(str(path.parent)), ctypes.c_void_p), None)
 
 
 def child(mode, directory, index):
@@ -183,8 +190,7 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("start-menu-link", "start-menu-link-cached",
-                 "start-menu-link-window", "start-menu-link-window-cached"):
+    for mode in ("start-menu-link-created", "start-menu-link-registered"):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
@@ -196,7 +202,20 @@ def observe_modes(native, sources, output):
             raise RuntimeError("Synthetic Start menu link already exists; do not overwrite")
         arguments = subprocess.list2cmdline([str(Path(__file__).resolve()), "--child", mode, str(directory.resolve()), "0"])
         try:
-            write_shortcut(link, sys.executable, arguments, "org.qa.taskbar.palette." + mode, sources["cobalt"])
+            identity = "org.qa.taskbar.palette." + mode
+            write_shortcut(link, sys.executable, arguments, identity, sources["cobalt"])
+            import win32com.client
+            folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
+            matches = []
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                matches = [{"name": item.Name, "path": item.Path} for item in folder.Items()
+                           if item.ExtendedProperty("System.AppUserModel.ID") == identity]
+                if matches:
+                    break
+                time.sleep(1)
+            result["apps_folder_matches"] = matches
+            result["identity"] = identity
             for index in (0, 1):
                 stream = (directory / (str(index) + ".log")).open("w", encoding="utf-8")
                 streams.append(stream)
@@ -206,7 +225,14 @@ def observe_modes(native, sources, output):
                 temporary = directory / "choice.pending"
                 temporary.write_text(palette, encoding="utf-8")
                 os.replace(temporary, directory / "choice.txt")
-                write_shortcut(link, sys.executable, arguments, "org.qa.taskbar.palette." + mode, sources[palette])
+                write_shortcut(link, sys.executable, arguments, identity, sources[palette])
+                if mode.endswith("-registered"):
+                    import winreg
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + identity) as key:
+                        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Pebrel QA palette")
+                        winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, sources[palette])
+                    from windows_taskbar_observe import notify_icon_change
+                    notify_icon_change(str(link), associations=True)
                 deadline = time.monotonic() + 20
                 while True:
                     if any(p.poll() is not None for p in processes):
@@ -217,13 +243,16 @@ def observe_modes(native, sources, output):
                     if time.monotonic() > deadline:
                         raise RuntimeError("Native mode fixture palette timed out")
                     time.sleep(0.1)
-                time.sleep(1.5)
-                screen = ImageGrab.grab(all_screens=True)
-                prefix = f"{step}-{palette}"
-                screen.save(directory / (prefix + "-desktop.png"))
-                result["steps"].append({"palette": palette, "windows": states,
-                    "taskbar": taskbar_buttons(native, screen, directory, prefix,
-                        extra_labels=("org.qa.taskbar.palette", "python"))})
+                samples = []
+                for delay in (1.5, 3.5):
+                    time.sleep(delay)
+                    screen = ImageGrab.grab(all_screens=True)
+                    prefix = f"{step}-{palette}-{len(samples)}"
+                    screen.save(directory / (prefix + "-desktop.png"))
+                    samples.append({"seconds_after_previous": delay,
+                        "taskbar": taskbar_buttons(native, screen, directory, prefix,
+                            extra_labels=("org.qa.taskbar.palette", "python"))})
+                result["steps"].append({"palette": palette, "windows": states, "samples": samples})
             report.append(result)
         finally:
             (directory / "stop").touch()
@@ -235,6 +264,12 @@ def observe_modes(native, sources, output):
             for stream in streams:
                 stream.close()
             link.unlink(missing_ok=True)
+            if mode.endswith("-registered"):
+                import winreg
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + identity)
+                except FileNotFoundError:
+                    pass
             (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return report
 
