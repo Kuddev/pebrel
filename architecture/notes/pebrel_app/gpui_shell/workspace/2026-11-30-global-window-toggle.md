@@ -21,8 +21,9 @@ events. Wayland uses application-authorized portal sessions and activation token
 One GPUI application global owns both native bindings and drains the channel once.
 The existing quick-terminal key keeps its setting and default. The new
 `window_toggle_hotkey` is empty by default and uses the existing keymap recorder.
-Native replacement registers the new key, releases the old key, and saves the
-setting; a failed save restores the previous registration. Duplicate global keys
+Native replacement registers the new key, saves the setting, then releases the
+old key. A failed save leaves the previous registration untouched; a failed old-key
+release restores the saved selection and reports any rollback error. Duplicate global keys
 and configured workspace shortcuts are rejected before persistence.
 
 Wayland reuses the same portal adapter with distinct action ids and sessions.

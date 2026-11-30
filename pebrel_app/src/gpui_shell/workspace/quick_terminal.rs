@@ -189,7 +189,9 @@ pub(crate) fn change(
     let (reply, receive) = oneshot::channel();
     let state = cx.global_mut::<GlobalShortcuts>();
     if let Some(manager) = &state.native {
-        let result = bindings::replace(manager, state.keys[index], next, || save(action, &combo));
+        let result = bindings::replace(manager, state.keys[index], next, |replacement| {
+            save(action, if replacement { &combo } else { &state.combos[index] })
+        });
         if result.is_ok() {
             state.keys[index] = next;
             state.combos[index] = combo.clone();
