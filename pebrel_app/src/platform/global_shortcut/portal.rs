@@ -1,5 +1,5 @@
 //! Wayland 全局键由桌面 portal 授权；X11 继续使用现有注册器。
-use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+use ashpd::desktop::global_shortcuts::{Activated, Deactivated, GlobalShortcuts, NewShortcut};
 use futures::StreamExt as _;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -102,8 +102,8 @@ async fn register(
     // Session 的公共序列化合同就是对象路径；不依赖库内私有 path()。
     let session_handle = serde_json::to_value(&session)?;
     let result: Result<bool, Box<dyn std::error::Error>> = async {
-        let mut events = portal.receive_activated().await?;
-        let mut releases = portal.receive_deactivated().await?;
+        // One stream preserves press/release order even when both signals are queued.
+        let mut events = portal.receive_all_signals().await?;
         let mut held = false;
         let trigger = preferred_trigger(combo);
         let shortcut = NewShortcut::new(id, description).preferred_trigger(trigger.as_deref());
@@ -118,21 +118,27 @@ async fn register(
         let _ = registered.send((combo.to_owned(), Ok(Some(binding.trigger_description().to_owned()))));
         loop {
             tokio::select! {
-                event = events.next() => {
-                    let Some(event) = event else { return Ok(false) };
-                    if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() && !held {
-                        held = true;
-                        // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
-                        let token = event.options().get("activation_token")
-                            .and_then(|value| <&str>::try_from(value).ok())
-                            .map(str::to_owned);
-                        let _ = pressed.try_send(token);
-                    }
-                },
-                release = releases.next() => {
-                    let Some(release) = release else { return Ok(false) };
-                    if release.shortcut_id() == id && Some(release.session_handle().as_str()) == session_handle.as_str() {
-                        held = false;
+                message = events.next() => {
+                    let Some(message) = message else { return Ok(false) };
+                    match message.header().member().map(|member| member.as_str()) {
+                        Some("Activated") => {
+                            let event: Activated = message.body().deserialize()?;
+                            if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() && !held {
+                                held = true;
+                                // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
+                                let token = event.options().get("activation_token")
+                                    .and_then(|value| <&str>::try_from(value).ok())
+                                    .map(str::to_owned);
+                                let _ = pressed.try_send(token);
+                            }
+                        },
+                        Some("Deactivated") => {
+                            let event: Deactivated = message.body().deserialize()?;
+                            if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() {
+                                held = false;
+                            }
+                        },
+                        _ => {},
                     }
                 },
                 changed = changes.changed() => return Ok(changed.is_ok()),
