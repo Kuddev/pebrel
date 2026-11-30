@@ -5,31 +5,49 @@ on:
 permissions:
   contents: read
   actions: read
+env:
+  PRODUCT_REVISION: f60b3dc8ffc92d50813d879d2a9b1e8eb1b71940
 jobs:
   observe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+          path: qa
+      - uses: actions/checkout@v4
         with:
-          name: window-hotkey-product-Linux
-          run-id: 46350020380
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/product
-      - name: Prepare a disposable Wayland desktop
+          persist-credentials: false
+          ref: f60b3dc8ffc92d50813d879d2a9b1e8eb1b71940
+          path: product
+      - name: Prepare a disposable Wayland desktop and native build dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils openbox weston python3-dbus python3-gi dbus-x11 libglib2.0-bin imagemagick libasound2t64 libegl1 libgl1 libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xinput0 libxcb-xkb1 fonts-dejavu-core
-          chmod +x "$RUNNER_TEMP/product/pebrel" "$RUNNER_TEMP/product/pebrel-hook"
-          test "$(cat "$RUNNER_TEMP/product/source.txt")" = 7c3c23f6c8d3ed82407bf1f123f19d016e1f4005
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config zsh libasound2-dev libdbus-1-dev libudev-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxi-dev xvfb xauth xdotool x11-utils openbox weston python3-dbus python3-gi dbus-x11 libglib2.0-bin imagemagick libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./product/.github/actions/rust-cache
+        with:
+          key: release
+          target: product/target/release
+          save-if: 'false'
+      - name: Build the fixed product
+        working-directory: product
+        run: cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+      - name: Record exact source and binary checksums
+        shell: python
+        run: |
+          import hashlib,os,pathlib
+          output=pathlib.Path('wayland-observation');output.mkdir()
+          (output/'source.txt').write_text(os.environ['PRODUCT_REVISION'])
+          for name in ['pebrel','pebrel-hook']:
+              data=(pathlib.Path('product/target/release')/name).read_bytes()
+              (output/(name+'.sha256')).write_text(hashlib.sha256(data).hexdigest())
       - name: Exercise the actual application and portal event routes
         run: |
-          mkdir -p wayland-observation
-          cp "$RUNNER_TEMP/product/source.txt" "$RUNNER_TEMP/product/sha256.json" wayland-observation/
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' /usr/bin/python3 scripts/conformance/portal_shortcut/wayland_product.py "$RUNNER_TEMP/product/pebrel" "$GITHUB_WORKSPACE/wayland-observation"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' /usr/bin/python3 qa/scripts/conformance/portal_shortcut/wayland_product.py "$GITHUB_WORKSPACE/product/target/release/pebrel" "$GITHUB_WORKSPACE/wayland-observation"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
