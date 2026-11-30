@@ -8,7 +8,7 @@ use tokio::sync::watch;
 pub(crate) struct Portal {
     change: Option<watch::Sender<String>>,
     pressed: mpsc::Receiver<Option<String>>,
-    registrations: mpsc::Receiver<(String, Result<(), String>)>,
+    registrations: mpsc::Receiver<(String, Result<Option<String>, String>)>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -19,7 +19,7 @@ impl Portal {
         description: &'static str,
     ) -> std::io::Result<Self> {
         let (change, mut changes) = watch::channel(combo);
-        let (pressed, receive) = mpsc::sync_channel(1);
+        let (pressed, receive) = mpsc::sync_channel(16);
         let (registered, registrations) = mpsc::channel();
         let worker =
             std::thread::Builder::new().name("pebrel-shortcut-portal".into()).spawn(move || {
@@ -55,7 +55,7 @@ impl Portal {
                                 },
                             }
                         } else {
-                            let _ = registered.send((combo, Ok(())));
+                            let _ = registered.send((combo, Ok(None)));
                         }
                         // 失败后只在设置变化时重试，不能反复弹出系统授权窗口。
                         if changes.changed().await.is_err() {
@@ -68,14 +68,10 @@ impl Portal {
     }
 
     pub(crate) fn take_pressed(&self) -> Option<Option<String>> {
-        let mut pressed = None;
-        while let Ok(token) = self.pressed.try_recv() {
-            pressed = Some(token);
-        }
-        pressed
+        self.pressed.try_recv().ok()
     }
 
-    pub(crate) fn take_registration(&self) -> Option<(String, Result<(), String>)> {
+    pub(crate) fn take_registration(&self) -> Option<(String, Result<Option<String>, String>)> {
         self.registrations.try_iter().last()
     }
 }
@@ -94,7 +90,7 @@ async fn register(
     id: &str,
     description: &str,
     pressed: &mpsc::SyncSender<Option<String>>,
-    registered: &mpsc::Sender<(String, Result<(), String>)>,
+    registered: &mpsc::Sender<(String, Result<Option<String>, String>)>,
     changes: &mut watch::Receiver<String>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let setup = async {
@@ -107,25 +103,36 @@ async fn register(
     let session_handle = serde_json::to_value(&session)?;
     let result: Result<bool, Box<dyn std::error::Error>> = async {
         let mut events = portal.receive_activated().await?;
+        let mut releases = portal.receive_deactivated().await?;
+        let mut held = false;
         let trigger = preferred_trigger(combo);
         let shortcut = NewShortcut::new(id, description).preferred_trigger(trigger.as_deref());
         let shortcuts = [shortcut];
-        tokio::select! {
-            result = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()) => { result?.response()?; },
+        let bound = tokio::select! {
+            result = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()) => result?.response()?,
             changed = changes.changed() => return Ok(changed.is_ok()),
             _ = tokio::time::sleep(Duration::from_secs(120)) => return Err("Desktop shortcut approval timed out".into()),
-        }
-        let _ = registered.send((combo.to_owned(), Ok(())));
+        };
+        let binding = bound.shortcuts().iter().find(|shortcut| shortcut.id() == id)
+            .ok_or("The desktop did not assign the requested shortcut")?;
+        let _ = registered.send((combo.to_owned(), Ok(Some(binding.trigger_description().to_owned()))));
         loop {
             tokio::select! {
                 event = events.next() => {
                     let Some(event) = event else { return Ok(false) };
-                    if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() {
+                    if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() && !held {
+                        held = true;
                         // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
                         let token = event.options().get("activation_token")
                             .and_then(|value| <&str>::try_from(value).ok())
                             .map(str::to_owned);
                         let _ = pressed.try_send(token);
+                    }
+                },
+                release = releases.next() => {
+                    let Some(release) = release else { return Ok(false) };
+                    if release.shortcut_id() == id && Some(release.session_handle().as_str()) == session_handle.as_str() {
+                        held = false;
                     }
                 },
                 changed = changes.changed() => return Ok(changed.is_ok()),

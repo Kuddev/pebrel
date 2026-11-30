@@ -35,7 +35,7 @@ impl Portal {
     pub(crate) fn take_pressed(&self) -> Option<Option<String>> {
         None
     }
-    pub(crate) fn take_registration(&self) -> Option<(String, Result<(), String>)> {
+    pub(crate) fn take_registration(&self) -> Option<(String, Result<Option<String>, String>)> {
         None
     }
 }

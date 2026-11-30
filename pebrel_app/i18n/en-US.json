@@ -437,6 +437,7 @@
       "available_fonts": "Available fonts"
     },
     "keymap": {
+      "global_desktop_saved": "Shortcut saved. Desktop binding: {combo}.",
       "global_unavailable": "Global shortcut unavailable: {error}. Open Key Bindings to choose another combination.",
       "window_toggle": "Show / hide Pebrel",
       "window_toggle_help": "Global shortcut for the last workspace. Press again to hide it; terminals keep running. Unbound by default.",

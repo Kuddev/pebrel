@@ -364,16 +364,26 @@ impl SettingsPane {
                         this.keymap_shortcut_feedback = Some(match result {
                             Ok(()) => {
                                 this.apply_persisted_runtime(&[(action.key(), combo.clone())], cx);
-                                (
-                                    false,
-                                    language
-                                        .text(if combo.is_empty() {
-                                            crate::i18n::Message::SettingsKeymapGlobalDisabled
-                                        } else {
-                                            crate::i18n::Message::SettingsKeymapGlobalSaved
-                                        })
-                                        .into(),
-                                )
+                                if let Some(trigger) = quick_terminal::desktop_trigger(action, cx) {
+                                    (
+                                        false,
+                                        language.format(
+                                            crate::i18n::Message::SettingsKeymapGlobalDesktopSaved,
+                                            &[("combo", &trigger)],
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        false,
+                                        language
+                                            .text(if combo.is_empty() {
+                                                crate::i18n::Message::SettingsKeymapGlobalDisabled
+                                            } else {
+                                                crate::i18n::Message::SettingsKeymapGlobalSaved
+                                            })
+                                            .into(),
+                                    )
+                                }
                             },
                             Err(error) => (
                                 true,

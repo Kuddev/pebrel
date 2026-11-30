@@ -46,6 +46,7 @@ struct GlobalShortcuts {
     requested: [String; 2],
     held: [bool; 2],
     ready: [bool; 2],
+    desktop_triggers: [Option<String>; 2],
     pending: Option<Pending>,
     failure: Option<String>,
     suppress_until: Option<std::time::Instant>,
@@ -82,6 +83,7 @@ impl NebulaWorkspace {
             combos,
             held: [false; 2],
             ready: [false; 2],
+            desktop_triggers: [None, None],
             pending: None,
             failure: None,
             suppress_until: None,
@@ -247,6 +249,10 @@ fn resync(cx: &mut App) {
     }
 }
 
+pub(crate) fn desktop_trigger(action: Shortcut, cx: &App) -> Option<String> {
+    cx.try_global::<GlobalShortcuts>()?.desktop_triggers[action.index()].clone()
+}
+
 /// Capturing an already registered key must not hide the settings window.
 pub(crate) fn suppress_capture(cx: &mut App) {
     if cx.has_global::<GlobalShortcuts>() {
@@ -277,8 +283,12 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
         if let Some(result) = result {
             let pending = state.pending.take().unwrap();
             let index = pending.action.index();
-            let result = result.and_then(|()| save(pending.action, &pending.combo));
-            if result.is_ok() {
+            let result = result.and_then(|trigger| {
+                save(pending.action, &pending.combo)?;
+                Ok(trigger)
+            });
+            if let Ok(trigger) = &result {
+                state.desktop_triggers[index] = trigger.clone();
                 state.combos[index] = pending.combo.clone();
                 state.requested[index] = pending.combo;
                 state.ready[index] = true;
@@ -289,18 +299,19 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
             } else {
                 retired.push(pending.portal);
             }
-            let _ = pending.reply.send(result);
+            let _ = pending.reply.send(result.map(|_| ()));
         }
         if let Some(portals) = &state.portals {
             for action in ACTIONS {
                 let index = action.index();
                 if let Some((_, result)) = portals[index].take_registration() {
                     state.ready[index] = result.is_ok();
-                    if let Err(error) = result {
-                        state.failure = Some(error);
+                    match result {
+                        Ok(trigger) => state.desktop_triggers[index] = trigger,
+                        Err(error) => state.failure = Some(error),
                     }
                 }
-                if let Some(token) = portals[index].take_pressed() {
+                while let Some(token) = portals[index].take_pressed() {
                     events.push((action, token));
                 }
             }
