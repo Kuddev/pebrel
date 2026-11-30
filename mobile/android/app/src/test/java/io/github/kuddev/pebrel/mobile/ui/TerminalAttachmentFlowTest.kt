@@ -160,6 +160,7 @@ class TerminalAttachmentFlowTest {
 
     @Test fun uploadKeepsItsTransferWhenTheRepositoryReplacesTheTransport() = fixture { repository, id, picker, uri, server ->
         server.failWriteOnce = true
+        server.releaseWrite = CountDownLatch(1)
         val original = SshRecoveryTest.Terminal.started.single()
         val files = repository.sessions.value.single().files
         compose.onNodeWithText("Attach").performClick()
@@ -172,6 +173,7 @@ class TerminalAttachmentFlowTest {
         compose.waitUntil(5000) { SshRecoveryTest.Terminal.started.size == 2 }
         val replacement = SshRecoveryTest.Terminal.started.last()
         compose.runOnIdle { replacement.callbacks.onTransportReady(replacement.real) }
+        server.releaseWrite.countDown()
         compose.waitUntil(5000) { !repository.drafts.value[id].isNullOrEmpty() }
         assertSame(files, repository.sessions.value.single().files)
         assertEquals(2, server.uploadTokens.size)

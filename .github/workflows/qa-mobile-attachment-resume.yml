@@ -49,7 +49,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin d41783f24fc4dfa1dcd2980ffb7d5eaf86175798
           git show d41783f24fc4dfa1dcd2980ffb7d5eaf86175798:mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt > mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt
-          if gradle --no-daemon -p mobile/android :app:testDebugUnitTest --tests '*TerminalAttachmentFlowTest.pickerResultSurvivesReconnectionAndWaitsForTheSameTab'; then
+          if gradle --no-daemon -p mobile/android :app:testDebugUnitTest --tests '*TerminalAttachmentFlowTest.pickerResultSurvivesReconnectionAndWaitsForTheSameTab' --tests '*TerminalAttachmentFlowTest.uploadKeepsItsTransferWhenTheRepositoryReplacesTheTransport'; then
             echo 'The previous picker unexpectedly kept the document'
             exit 1
           fi
@@ -58,9 +58,10 @@ jobs:
           p = pathlib.Path('mobile/android/app/build/test-results/testDebugUnitTest/TEST-io.github.kuddev.pebrel.mobile.ui.TerminalAttachmentFlowTest.xml')
           root = ET.parse(p).getroot()
           cases = root.findall('testcase')
-          assert len(cases) == 1 and cases[0].get('name') == 'pickerResultSurvivesReconnectionAndWaitsForTheSameTab'
-          failure = cases[0].find('failure')
-          assert failure is not None and 'AssertionError' in failure.get('type', '')
+          assert {c.get('name') for c in cases} == {'pickerResultSurvivesReconnectionAndWaitsForTheSameTab', 'uploadKeepsItsTransferWhenTheRepositoryReplacesTheTransport'}
+          for case in cases:
+              failure = case.find('failure')
+              assert failure is not None and 'AssertionError' in failure.get('type', '')
           pathlib.Path('mobile-picker-baseline.xml').write_bytes(p.read_bytes())
           PYCODE
           git restore --source=HEAD -- mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/ui/TerminalAttachmentFlow.kt
