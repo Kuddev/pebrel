@@ -43,3 +43,32 @@ impl Portal {
         None
     }
 }
+
+pub(crate) fn parse(combo: &str) -> Result<Option<global_hotkey::hotkey::HotKey>, String> {
+    if combo.trim().is_empty() {
+        return Ok(None);
+    }
+    // The shared recorder persists Command/Windows as `win`; the native crate
+    // calls that modifier `super` on every platform.
+    let native = combo
+        .split('+')
+        .map(|token| if token.trim().eq_ignore_ascii_case("win") { "super" } else { token.trim() })
+        .collect::<Vec<_>>()
+        .join("+");
+    native
+        .parse()
+        .map(Some)
+        .map_err(|error: global_hotkey::hotkey::HotKeyParseError| error.to_string())
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::parse;
+    #[test]
+    fn recorded_command_and_windows_modifiers_reach_the_native_binding() {
+        assert_eq!(parse("win+alt+p").unwrap(), parse("super+alt+p").unwrap());
+        assert_eq!(parse("Ctrl+WIN+Digit7").unwrap(), parse("ctrl+super+digit7").unwrap());
+        assert!(parse("win+not-a-key").is_err());
+        assert_eq!(parse(" ").unwrap(), None);
+    }
+}

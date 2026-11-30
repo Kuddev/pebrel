@@ -2,6 +2,7 @@
 mod bindings;
 
 use super::NebulaWorkspace;
+use crate::platform::global_shortcut::parse;
 use futures::channel::oneshot;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -58,13 +59,6 @@ impl Global for GlobalShortcuts {}
 fn configured() -> [String; 2] {
     let settings = pebrel_settings::RuntimeSettings::load();
     [settings.quick_terminal_hotkey, settings.window_toggle_hotkey]
-}
-fn parse(combo: &str) -> Result<Option<HotKey>, String> {
-    if combo.trim().is_empty() {
-        Ok(None)
-    } else {
-        combo.parse::<HotKey>().map(Some).map_err(|error| error.to_string())
-    }
 }
 fn save(action: Shortcut, combo: &str) -> Result<(), String> {
     pebrel_settings::persist_keys(&[(action.key(), combo.to_owned())])
