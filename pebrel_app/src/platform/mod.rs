@@ -30,6 +30,7 @@ pub(crate) mod file_picker;
 pub(crate) mod file_preview;
 #[cfg(feature = "gpui-shell")]
 pub mod fonts;
+#[cfg(feature = "gpui-shell")]
 pub(crate) mod global_shortcut;
 #[cfg(all(windows, feature = "gpui-shell"))]
 pub(crate) mod keyboard;
