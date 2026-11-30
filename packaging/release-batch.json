@@ -34,7 +34,7 @@
     {
       "id": "macos-quick-terminal-background-recall",
       "commit": "c635d34bbadcedab99c005a5e0c936d253f7e04a",
-      "verification": "On Intel and Apple Silicon Macs, published v2.6.3 received the shortcut but left Finder in front. On the verified stable revision, three background recalls per Mac returned the same window and application to the foreground. The original shell kept running, another press while active did not hide the window, and normal exit closed the application. Baseline: https://github.com/Kuddev/pebrel/actions/runs/46357584251 . Intel: https://github.com/Kuddev/pebrel/actions/runs/46434152498/job/141901526745 . Apple Silicon: https://github.com/Kuddev/pebrel/actions/runs/46435547890/job/141906449750 ."
+      "verification": "On Intel and Apple Silicon Macs, published v2.6.3 received the shortcut but left Finder in front. Three recalls per Mac brought the original window forward. Its shell kept running, another press while active did not hide it, and normal exit closed the app. A separate test on the same two disk images typed eight random digits through the system keyboard after recall. On both Macs the original shell recorded its own PID and the exact digits. Baseline: https://github.com/Kuddev/pebrel/actions/runs/46357584251 . Intel: https://github.com/Kuddev/pebrel/actions/runs/46434152498/job/141901526745 . Apple Silicon: https://github.com/Kuddev/pebrel/actions/runs/46435547890/job/141906449750 . Keyboard input: https://github.com/Kuddev/pebrel/actions/runs/46463225852 ."
     }
   ]
 }
