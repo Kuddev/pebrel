@@ -1,4 +1,4 @@
-name: Recheck Win32 shortcut delivery with an ordinary product and native sender
+name: Recheck Win32 shortcut updates with writable ordinary-user fixtures
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]

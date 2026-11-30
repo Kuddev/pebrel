@@ -53,6 +53,12 @@ def main():
         reference = Win32(0)
         report["nativeReference"] = reference.reference()
         report["availableBeforeLaunch"] = {key: reference.available(key) for key in ("P", "Q", "O")}
+        # These synthetic fixtures are created by an elevated runner, but the product
+        # deliberately uses its ordinary user token. Grant only this disposable tree.
+        sid = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"], text=True).strip()
+        access = subprocess.run(["icacls", str(args.output), "/grant", f"*{sid}:(OI)(CI)F", "/T", "/Q"], capture_output=True, text=True, timeout=15)
+        assert access.returncode == 0, access.stdout + access.stderr
+        report["fixtureAcl"] = "current synthetic runner user granted write access"
     with (args.output / "launch.log").open("wb") as log:
         arguments = [str(args.app), "--working-directory", str(work), "-e", *command]
         if os.name == "nt":
