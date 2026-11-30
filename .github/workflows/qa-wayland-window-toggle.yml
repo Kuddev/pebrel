@@ -1,0 +1,39 @@
+name: Full Wayland global shortcut dispatch
+on:
+  push:
+    branches: [qa/wayland-window-toggle-20261130]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-hotkey-product-Linux
+          run-id: 46350020380
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/product
+      - name: Prepare a disposable Wayland desktop
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils openbox weston python3-dbus python3-gi dbus-x11 libglib2.0-bin imagemagick libasound2t64 libegl1 libgl1 libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xinput0 libxcb-xkb1 fonts-dejavu-core
+          chmod +x "$RUNNER_TEMP/product/pebrel" "$RUNNER_TEMP/product/pebrel-hook"
+          test "$(cat "$RUNNER_TEMP/product/source.txt")" = 7c3c23f6c8d3ed82407bf1f123f19d016e1f4005
+      - name: Exercise the actual application and portal event routes
+        run: |
+          mkdir -p wayland-observation
+          cp "$RUNNER_TEMP/product/source.txt" "$RUNNER_TEMP/product/sha256.json" wayland-observation/
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' /usr/bin/python3 scripts/conformance/portal_shortcut/wayland_product.py "$RUNNER_TEMP/product/pebrel" "$GITHUB_WORKSPACE/wayland-observation"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wayland-window-toggle-observation
+          path: wayland-observation
+          if-no-files-found: error
+          retention-days: 7
