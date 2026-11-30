@@ -67,9 +67,13 @@ def main():
         b=next(w['id'] for w in state['windows'] if w['visible'] and w['id']!=a)
         report['observations']['sameProcessWindows']={'pid':native.pid,'first':a,'second':b}
         native.activate(b);poll(lambda:focused(native,b),bool,'second focused')
+        report['observations']['beforeSecondHide']=native.windows()
         native.press('P');poll(lambda:not visible(native,b),bool,'MRU second hidden')
+        report['observations']['afterSecondHide']=native.windows()
         assert visible(native,a),'hiding MRU hid the other regular window'
-        native.press('P');poll(lambda:focused(native,b),bool,'MRU second recalled')
+        report['observations']['secondRecallKey']=native.press('P')
+        report['observations']['afterSecondRecallKey']=native.windows()
+        poll(lambda:focused(native,b),bool,'MRU second recalled')
         native.activate(a);poll(lambda:focused(native,a),bool,'first selected as MRU')
         native.press('P');poll(lambda:not visible(native,a),bool,'selected first hidden')
         assert visible(native,b),'hiding first hid the second'
@@ -108,6 +112,7 @@ def main():
         report['checks'].append('conflicting-instance-exit-preserves-owner-and-final-exit-releases-key')
     except Exception as error:
         report['errors'].append(str(error));report['traceback']=traceback.format_exc()
+        if 'native' in locals():report['observations']['failureWindows']=native.windows()
     finally:
         for process in launches:
             if process.poll() is None:
