@@ -236,12 +236,24 @@ def finish_hosted_privacy_screen(output):
         if buttons:
             buttons[0].click_input()
         else:
-            # On the ARM64 setup page the default Next control is not exposed
-            # through a UIA Button role; activate the observed default action.
-            from pywinauto.keyboard import send_keys
-            matched.set_focus()
-            send_keys("{ENTER}")
-            facts[-1]["action"] = "default Enter on the verified privacy page"
+            # The observed ARM64 setup button has no usable UIA action.
+            # Select its large blue rectangle in the lower-right area of this
+            # verified disposable setup page; reject any ambiguous geometry.
+            from pywinauto import mouse
+            image = ImageGrab.grab(all_screens=True).convert("RGB")
+            pixels = [(x, y) for y in range(int(image.height * .55), image.height)
+                      for x in range(int(image.width * .75), image.width)
+                      if (lambda c: c[0] < 45 and 50 < c[1] < 180 and c[2] > 140)(image.getpixel((x, y)))]
+            if len(pixels) < 100:
+                break
+            left, top = min(x for x,y in pixels), min(y for x,y in pixels)
+            right, bottom = max(x for x,y in pixels), max(y for x,y in pixels)
+            if not (60 <= right-left <= 240 and 25 <= bottom-top <= 95):
+                facts[-1]["ambiguous_button"] = [left, top, right, bottom]
+                break
+            mouse.click(coords=((left+right)//2, (top+bottom)//2))
+            facts[-1]["action"] = "visible blue setup action"
+            facts[-1]["bounds"] = [left, top, right, bottom]
         time.sleep(1)
     (output / "runner-shell-setup.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
 
@@ -264,8 +276,11 @@ def choose_icon_in_settings(native, hwnd, name, output):
     if not named("Change icon:"):
         send_keys("^,")
     wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
+    group = "Blue" if name == "cobalt" else "Neutral"
+    wait_for(group + " icon filter", lambda: named(group, "RadioButton"), 15).click_input()
     label = {"titanium": "Titanium", "graphite": "Graphite", "cobalt": "Cobalt"}[name]
     wait_for(label + " icon option", lambda: named(label, "RadioButton"), 15).click_input()
+    time.sleep(0.25)
     ImageGrab.grab(all_screens=True).save(output / ("settings-" + name + "-selected.png"))
     wait_for("Use this icon", lambda: named("Use this icon", "Button"), 15).click_input()
     time.sleep(0.5)
