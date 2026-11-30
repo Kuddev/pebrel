@@ -81,3 +81,42 @@ impl SidePanel {
         )
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symlinked_repository_subdirectory_uses_its_real_ignore_rules() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repository = fixture.path().join("repository");
+        let nested = repository.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repository.join(".gitignore"), b"*.generated\n").unwrap();
+        std::fs::write(nested.join("build.generated"), b"generated").unwrap();
+        std::fs::write(nested.join("source.rs"), b"source").unwrap();
+        let alias = fixture.path().join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        let ignored = alias.join("build.generated");
+        let visible = alias.join("source.rs");
+        assert_eq!(
+            SidePanel::ignored_paths(&alias, [ignored.as_path(), visible.as_path()]),
+            Some(HashSet::from([ignored])),
+        );
+        let plain = fixture.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let unrelated = plain.join("build.generated");
+        std::fs::write(&unrelated, b"plain").unwrap();
+        assert_eq!(SidePanel::ignored_paths(&plain, [unrelated.as_path()]), None);
+        let missing = fixture.path().join("missing");
+        assert_eq!(SidePanel::ignored_paths(&missing, [visible.as_path()]), None);
+    }
+}
