@@ -54,6 +54,33 @@ def select(wid, target, frame, required=True):
     return False
 
 
+def appearance_rail(words):
+    # The verified 1150x800 captures put Network at y=461 when collapsed,
+    # and y=612 after the five Appearance rows expand. The bright wallpaper
+    # obscures the OCR of the upper labels, but leaves this lower anchor.
+    for text, x, y, *_ in words:
+        if text == 'network' and x < 245:
+            if abs(y - 461) <= 12:
+                return 'collapsed'
+            if abs(y - 612) <= 12:
+                return 'expanded'
+    return None
+
+
+def select_bright_background(wid, frame):
+    if geometry(wid)[2:] != (1150, 800):
+        raise RuntimeError('the reference coordinates require a 1150x800 client')
+    for _ in range(6):
+        rail = appearance_rail(screenshot(wid, frame))
+        if rail == 'expanded':
+            command('xdotool', 'mousemove', '--window', wid, '150', '356', 'click', '1')
+            return
+        if rail == 'collapsed':
+            command('xdotool', 'mousemove', '--window', wid, '134', '203', 'click', '1')
+        time.sleep(0.5)
+    raise RuntimeError('could not establish the expanded rail from the visible Network row')
+
+
 def observe(binary, out, theme, enabled, wallpaper):
     case = f'{theme}-{"on" if enabled else "off"}'
     with tempfile.TemporaryDirectory() as directory:
@@ -92,17 +119,21 @@ def observe(binary, out, theme, enabled, wallpaper):
                 raise RuntimeError(f'{case}: no text appeared in the native client before the shortcut')
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+comma')
             time.sleep(1)
-            for _ in range(2):
-                if select(wid, 'background', frame, required=False):
-                    break
-                select(wid, 'appearance', frame)
+            if theme == 'NordLight' and enabled:
+                select_bright_background(wid, frame)
             else:
-                select(wid, 'background', frame)
+                for _ in range(2):
+                    if select(wid, 'background', frame, required=False):
+                        break
+                    select(wid, 'appearance', frame)
+                else:
+                    select(wid, 'background', frame)
             command('xdotool', 'mousemove', '1500', '950')
             time.sleep(0.8)
             words = screenshot(wid, frame)
             content = [w[0] for w in words if w[1] > 255]
-            if 'background' not in content:
+            if not any(a.strip("‘'") == 'custom' and b.strip(".'") == 'background'
+                       for a, b in zip(content, content[1:])):
                 raise RuntimeError(f'{case}: background settings missing from content: {content}')
             return {'case': case, 'theme': theme, 'wallpaper': enabled, 'pid': app.pid,
                     'clientWindow': wid, 'content': content, 'image': frame.name}
@@ -117,7 +148,7 @@ def observe(binary, out, theme, enabled, wallpaper):
 
 
 def main():
-    binary, out = map(lambda arg: Path(arg).resolve(), sys.argv[1:])
+    binary, out = map(lambda arg: Path(arg).resolve(), sys.argv[1:3])
     wallpaper = out / 'fixture.png'
     fixture = Image.new('RGB', (4, 2))
     fixture.putdata([(25, 48, 104), (84, 172, 193), (189, 89, 115), (208, 174, 53),
@@ -126,6 +157,8 @@ def main():
     results = []
     for theme in ('Nord', 'NordLight'):
         for enabled in (False, True):
+            if '--bright-on-only' in sys.argv[3:] and (theme != 'NordLight' or not enabled):
+                continue
             results.append(observe(binary, out, theme, enabled, wallpaper))
             (out / 'captures.json').write_text(json.dumps(results, indent=2) + '\n', encoding='utf-8')
 

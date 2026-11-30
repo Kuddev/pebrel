@@ -30,9 +30,9 @@ jobs:
           printf '%s\tpriority:%s\n' 'https://archive.ubuntu.com/ubuntu/' 1 'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends xvfb xauth x11-utils xdotool openbox dbus-x11 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xinput0 libxcb-cursor0 libasound2t64 libfontconfig1 libegl1 tesseract-ocr-eng tesseract-ocr python3-pil
-      - name: Photograph the native background settings in four states
+      - name: Capture the remaining light theme with wallpaper enabled
         run: |
-          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -ec 'openbox > "$RUNNER_TEMP/openbox-glass.log" 2>&1 & /usr/bin/python3 .github/qa/settings_glass.py target/ci/pebrel evidence'
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -ec 'openbox > "$RUNNER_TEMP/openbox-glass.log" 2>&1 & /usr/bin/python3 .github/qa/settings_glass.py target/ci/pebrel evidence --bright-on-only'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
