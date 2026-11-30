@@ -1,0 +1,59 @@
+name: Verify the hidden workspace is recalled
+on:
+  push:
+    branches: [qa/cx-pr1132-paired-window-20261201]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 38e1709070fed877bc5a58d8b1642c2402fdad33
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b642a98f11a76cac497e3c2d07e4380fa1cbf006
+          path: observer
+          sparse-checkout: .github/qa
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: '-release-check-v2'
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Build the product and native console runtime
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '38e1709070fed877bc5a58d8b1642c2402fdad33') { throw 'Unexpected product revision' }
+          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture x64
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $product = New-Item -ItemType Directory "$env:RUNNER_TEMP/product"
+          Copy-Item target/ci/pebrel.exe,target/ci/pebrel-hook.exe,assets/windows/conhost/conpty.dll,assets/windows/conhost/OpenConsole.exe $product
+          git rev-parse HEAD | Out-File "$product/source.txt" -Encoding ascii
+          Get-FileHash "$product/pebrel.exe" -Algorithm SHA256 | ConvertTo-Json | Out-File "$product/hash.json"
+      - name: Run the original two-window regression on the native desktop
+        shell: pwsh
+        run: |
+          python observer/.github/qa/window_hotkey_lifecycle.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/lifecycle"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-window-native
+          path: |
+            ${{ runner.temp }}/product/source.txt
+            ${{ runner.temp }}/product/hash.json
+            ${{ runner.temp }}/lifecycle/lifecycle.json
+            ${{ runner.temp }}/lifecycle/*-heartbeat.txt
+          retention-days: 7
