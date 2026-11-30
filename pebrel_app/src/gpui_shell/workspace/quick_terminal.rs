@@ -266,9 +266,14 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
     let mut events = Vec::new();
     if state.native.is_some() {
         events.extend(
-            dispatch_events(&state.keys, &mut state.held, GlobalHotKeyEvent::receiver().try_iter())
-                .into_iter()
-                .map(|action| (action, None)),
+            dispatch_events(
+                &state.keys,
+                &mut state.held,
+                GlobalHotKeyEvent::receiver().try_iter(),
+                crate::platform::global_shortcut::NATIVE_PRESSES_ARE_DISTINCT,
+            )
+            .into_iter()
+            .map(|action| (action, None)),
         );
     }
     let mut retired = Vec::new();
@@ -335,6 +340,7 @@ fn dispatch_events(
     keys: &[Option<HotKey>; 2],
     held: &mut [bool; 2],
     events: impl Iterator<Item = GlobalHotKeyEvent>,
+    native_presses_are_distinct: bool,
 ) -> Vec<Shortcut> {
     let mut actions = Vec::new();
     for event in events {
@@ -344,7 +350,7 @@ fn dispatch_events(
                 continue;
             }
             match event.state {
-                HotKeyState::Pressed if !held[index] => {
+                HotKeyState::Pressed if !held[index] || native_presses_are_distinct => {
                     held[index] = true;
                     actions.push(action);
                 },
@@ -373,14 +379,40 @@ mod event_tests {
             event(toggle, HotKeyState::Pressed),
         ];
         assert_eq!(
-            dispatch_events(&[Some(quick), Some(toggle)], &mut held, events.into_iter()),
+            dispatch_events(&[Some(quick), Some(toggle)], &mut held, events.into_iter(), false),
             [Shortcut::WindowToggle, Shortcut::QuickTerminal, Shortcut::WindowToggle]
         );
         assert_eq!(
             dispatch_events(
                 &[None, Some(toggle)],
                 &mut [false; 2],
-                [event(toggle, HotKeyState::Pressed)].into_iter()
+                [event(toggle, HotKeyState::Pressed)].into_iter(),
+                false,
+            ),
+            [Shortcut::WindowToggle]
+        );
+    }
+
+    #[test]
+    fn native_nonrepeating_presses_do_not_wait_for_delayed_key_up() {
+        let toggle: HotKey = "ctrl+alt+p".parse().unwrap();
+        let event = |state| GlobalHotKeyEvent { id: toggle.id(), state };
+        let mut held = [false; 2];
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut held,
+                [event(HotKeyState::Pressed), event(HotKeyState::Pressed)].into_iter(),
+                true,
+            ),
+            [Shortcut::WindowToggle, Shortcut::WindowToggle]
+        );
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut held,
+                [event(HotKeyState::Released), event(HotKeyState::Pressed)].into_iter(),
+                true,
             ),
             [Shortcut::WindowToggle]
         );

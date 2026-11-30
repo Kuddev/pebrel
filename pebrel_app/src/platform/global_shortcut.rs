@@ -1,4 +1,8 @@
 //! Global-shortcut backend selection stays at the platform boundary.
+
+// Windows registers MOD_NOREPEAT. Its asynchronously polled key-up may arrive
+// after the next genuine WM_HOTKEY, so that key-up must not gate another press.
+pub(crate) const NATIVE_PRESSES_ARE_DISTINCT: bool = cfg!(windows);
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(target_os = "linux")]
