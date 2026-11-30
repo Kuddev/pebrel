@@ -1,0 +1,67 @@
+# Global shortcut ownership and ordinary-window recall
+
+## Status
+
+Implemented for native validation.
+
+## Context
+
+The existing global shortcut recalls a dedicated quick terminal. Users also need
+a configurable shortcut that hides and recalls the same ordinary workspace while
+its terminals and tasks continue running.
+
+## Evidence
+
+`GlobalHotKeyEvent::receiver()` is process-wide. The former quick-terminal pump
+consumed every event and matched only one id; adding a second consumer would lose
+events. Wayland uses application-authorized portal sessions and activation tokens.
+
+## Decision
+
+One GPUI application global owns both native bindings and drains the channel once.
+The existing quick-terminal key keeps its setting and default. The new
+`window_toggle_hotkey` is empty by default and uses the existing keymap recorder.
+Native replacement registers the new key, releases the old key, and saves the
+setting; a failed save restores the previous registration. Duplicate global keys
+and configured workspace shortcuts are rejected before persistence.
+
+Wayland reuses the same portal adapter with distinct action ids and sessions.
+Each session has one bounded input mailbox and an owned worker. Settings show a
+pending state until the desktop acknowledges registration; failure requests the
+previous combination and reports the error without saving the rejected key.
+Session ids and activation tokens remain tied to the action that produced them.
+
+The normal-window action selects the most recently used regular window. A visible
+foreground window hides; all other states recall and foreground the same window.
+No tab, PTY, window or process is created by this action. Changing or disabling a
+shortcut restores any windows hidden through it. Private instances do not compete
+for global shortcuts. Mac visibility restoration deminiaturizes before orderFront.
+
+## Rejected alternatives
+
+- A second native receiver: it would consume events belonging to the first action.
+- Routing to the quick-terminal window: its independent window and lifetime are
+  different from ordinary workspace recall.
+- Persisting before desktop registration: the UI could display a saved key that
+  never became available.
+
+## Consequences
+
+Settings and the global shortcut service have one asynchronous completion contract.
+The service belongs to the application, so closing the initial window does not
+remove the shortcuts of other live workspaces. Empty values explicitly disable
+bindings; restart reads the same settings keys.
+
+## Validation
+
+Native transaction regressions cover occupied keys and persistence failure during
+replacement and disabling. Settings cover opt-in defaults and round trips. Native
+window, settings-control, and portal acceptance are required before release.
+
+## Supersedes
+
+The single-action dispatch assumption in `workspace/quick_terminal.rs`.
+
+## Revisit when
+
+GPUI supplies an application-wide global-shortcut abstraction for all backends.

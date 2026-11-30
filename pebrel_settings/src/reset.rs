@@ -105,6 +105,7 @@ const RESET_KEYS: &[&str] = &[
     "ssh_proxy_url",
     "ssh_proxy_no_proxy",
     "quick_terminal_hotkey",
+    "window_toggle_hotkey",
     "quick_terminal_mode",
     "quick_terminal_width",
     "quick_terminal_height",
@@ -166,6 +167,17 @@ fn restore_defaults_at(path: &Path) -> io::Result<Option<PathBuf>> {
 mod tests {
     use super::*;
     use crate::{RawSettings, RuntimeSettings};
+
+    #[test]
+    fn reset_removes_the_global_window_shortcut() {
+        let reset = default_settings_text("window_toggle_hotkey=ctrl+alt+p\ncustom=keep\n");
+        assert_eq!(reset, "custom=keep\n");
+        assert!(
+            RuntimeSettings::from_raw(&RawSettings::from_text(&reset))
+                .window_toggle_hotkey
+                .is_empty()
+        );
+    }
 
     #[test]
     fn reset_restores_auto_scrollbar_visibility() {

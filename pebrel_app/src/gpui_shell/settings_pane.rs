@@ -267,6 +267,8 @@ pub struct SettingsPane {
     /// `keybind=` 行的工作镜像。模型层（combo 解析/展示/冲突/默认表）复用
     /// `display::keymap`，两壳同一套存储与语义。
     keymap_capture: Option<usize>,
+    keymap_shortcut_pending: bool,
+    keymap_shortcut_feedback: Option<(bool, String)>,
     keymap_capture_preview: String,
     keymap_binds: Vec<(String, String)>,
     /// 不透明度滑块的落盘 debounce。滑块只有 `Change` 事件（没有"松手"），

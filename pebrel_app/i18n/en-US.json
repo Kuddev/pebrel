@@ -437,6 +437,13 @@
       "available_fonts": "Available fonts"
     },
     "keymap": {
+      "window_toggle": "Show / hide Pebrel",
+      "window_toggle_help": "Global shortcut for the last workspace. Press again to hide it; terminals keep running. Unbound by default.",
+      "global_pending": "Applying shortcut. Complete the desktop approval if requested.",
+      "global_saved": "Shortcut saved and active.",
+      "global_disabled": "Shortcut disabled. Hidden workspaces have been restored.",
+      "global_failed": "Could not apply the shortcut: {error}",
+      "global_conflict": "This shortcut is already assigned in Pebrel. Choose a different combination.",
       "conflict": "{combo} is assigned to both \"{first}\" and \"{second}\"; only the earlier \"{first}\" action will run.",
       "help": "Click a shortcut and press a new combination. Backspace clears it; Esc cancels. Use the row buttons to clear or restore defaults.",
       "clear": "Clear shortcut (pass through to terminal)",

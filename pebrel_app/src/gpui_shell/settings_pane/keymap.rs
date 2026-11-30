@@ -11,6 +11,19 @@
 //! 个标了 `pub(super)`。
 
 use super::*;
+use crate::gpui_shell::workspace::quick_terminal::{self, Shortcut};
+
+const WINDOW_TOGGLE_ROW: usize = crate::display::keymap::EDITABLE_ACTIONS.len() + 1;
+
+fn global_action(row: usize) -> Option<Shortcut> {
+    if row == WINDOW_TOGGLE_ROW {
+        Some(Shortcut::WindowToggle)
+    } else if row == crate::display::keymap::QUICK_TERMINAL_ROW {
+        Some(Shortcut::QuickTerminal)
+    } else {
+        None
+    }
+}
 
 /// A bare printable key (Enter/space/letters/digits/backspace without
 /// modifiers) bound to a workspace-level action swallows normal typing. The
@@ -70,7 +83,7 @@ impl SettingsPane {
         use crate::display::keymap;
         let query = query.trim().to_lowercase();
         let matches = |text: String| query.split_whitespace().all(|word| text.contains(word));
-        (0..keymap::editable_row_count())
+        (0..keymap::editable_row_count() + 1)
             .filter(|flat| {
                 crate::platform::CAPABILITIES.quick_terminal_hotkey
                     || *flat != keymap::QUICK_TERMINAL_ROW
@@ -90,7 +103,9 @@ impl SettingsPane {
     fn keymap_row_haystack(&self, flat: usize, language: crate::display::UiLanguage) -> String {
         use crate::display::keymap;
         let custom = keymap::build_bindings(&self.keymap_binds);
-        let combo = if flat == keymap::QUICK_TERMINAL_ROW {
+        let combo = if flat == WINDOW_TOGGLE_ROW {
+            keymap::display_stored_combo(&self.runtime.window_toggle_hotkey)
+        } else if flat == keymap::QUICK_TERMINAL_ROW {
             keymap::display_stored_combo(&self.runtime.quick_terminal_hotkey)
         } else {
             keymap::EDITABLE_ACTIONS
@@ -99,7 +114,13 @@ impl SettingsPane {
                 .map(|(combo, _)| combo)
                 .unwrap_or_default()
         };
-        let (zh, en, label) = if flat == keymap::QUICK_TERMINAL_ROW {
+        let (zh, en, label) = if flat == WINDOW_TOGGLE_ROW {
+            (
+                "显示 隐藏 窗口",
+                "show hide window Pebrel",
+                language.text(crate::i18n::Message::SettingsKeymapWindowToggle),
+            )
+        } else if flat == keymap::QUICK_TERMINAL_ROW {
             (
                 "快速终端",
                 "Quick terminal",
@@ -128,7 +149,7 @@ impl SettingsPane {
         let language = crate::gpui_shell::config::ui_language(cx);
         // 快速终端热键在没实现该功能的平台上不列出：改了也没有效果。
         let quick_terminal = crate::platform::CAPABILITIES.quick_terminal_hotkey;
-        (0..keymap::editable_row_count())
+        (0..keymap::editable_row_count() + 1)
             .filter(|flat| quick_terminal || *flat != keymap::QUICK_TERMINAL_ROW)
             .filter(|flat| {
                 let haystack = self.keymap_row_haystack(*flat, language);
@@ -141,11 +162,13 @@ impl SettingsPane {
     /// 标记 + 只报第一组的提示条。
     fn keymap_clashes(&self, language: crate::display::UiLanguage) -> (Vec<bool>, Option<String>) {
         use crate::display::keymap;
-        let total = keymap::editable_row_count();
+        let total = keymap::editable_row_count() + 1;
         let custom = keymap::build_bindings(&self.keymap_binds);
         let mut combos: Vec<Option<String>> = Vec::with_capacity(total);
         for flat in 0..total {
-            let combo = if flat == keymap::QUICK_TERMINAL_ROW {
+            let combo = if flat == WINDOW_TOGGLE_ROW {
+                Some(keymap::display_stored_combo(&self.runtime.window_toggle_hotkey))
+            } else if flat == keymap::QUICK_TERMINAL_ROW {
                 Some(keymap::display_stored_combo(&self.runtime.quick_terminal_hotkey))
             } else {
                 keymap::EDITABLE_ACTIONS
@@ -156,7 +179,9 @@ impl SettingsPane {
             combos.push(combo.filter(|combo| !combo.is_empty()));
         }
         let name = |flat: usize| -> String {
-            if flat == keymap::QUICK_TERMINAL_ROW {
+            if flat == WINDOW_TOGGLE_ROW {
+                language.text(crate::i18n::Message::SettingsKeymapWindowToggle).to_owned()
+            } else if flat == keymap::QUICK_TERMINAL_ROW {
                 language.text(crate::i18n::Message::SettingsKeymapQuickTerminal).to_owned()
             } else {
                 keymap::EDITABLE_ACTIONS
@@ -197,6 +222,7 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) {
         let Some(row) = self.keymap_capture else { return };
+        quick_terminal::suppress_capture(cx);
         match crate::display::keymap::capture_gpui(keystroke) {
             crate::display::keymap::CaptureOutcome::Cancel => {
                 self.keymap_capture = None;
@@ -259,8 +285,8 @@ impl SettingsPane {
             cx.notify();
             return;
         }
-        if row == keymap::QUICK_TERMINAL_ROW {
-            self.persist(&[("quick_terminal_hotkey", combo)], cx);
+        if let Some(action) = global_action(row) {
+            self.change_global_shortcut(action, combo, cx);
             return;
         }
         let Some((action, ..)) = keymap::EDITABLE_ACTIONS.get(row - 1) else { return };
@@ -273,8 +299,8 @@ impl SettingsPane {
         use crate::display::keymap;
         self.keymap_capture = None;
         self.keymap_capture_preview.clear();
-        if row == keymap::QUICK_TERMINAL_ROW {
-            self.persist(&[("quick_terminal_hotkey", String::new())], cx);
+        if let Some(action) = global_action(row) {
+            self.change_global_shortcut(action, String::new(), cx);
             return;
         }
         let Some((action, ..)) = keymap::EDITABLE_ACTIONS.get(row - 1) else { return };
@@ -286,16 +312,92 @@ impl SettingsPane {
         use crate::display::keymap;
         self.keymap_capture = None;
         self.keymap_capture_preview.clear();
-        if row == keymap::QUICK_TERMINAL_ROW {
-            self.persist(
-                &[("quick_terminal_hotkey", keymap::DEFAULT_QUICK_TERMINAL_HOTKEY.into())],
-                cx,
-            );
+        if let Some(action) = global_action(row) {
+            let combo = if action == Shortcut::QuickTerminal {
+                keymap::DEFAULT_QUICK_TERMINAL_HOTKEY
+            } else {
+                ""
+            };
+            self.change_global_shortcut(action, combo.into(), cx);
             return;
         }
         let Some((action, ..)) = keymap::EDITABLE_ACTIONS.get(row - 1) else { return };
         keymap::GPUI.reset_action(&mut self.keymap_binds, action);
         self.persist_keybinds(cx);
+    }
+
+    fn change_global_shortcut(&mut self, action: Shortcut, combo: String, cx: &mut Context<Self>) {
+        if self.keymap_shortcut_pending {
+            return;
+        }
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let custom = crate::display::keymap::build_bindings(&self.keymap_binds);
+        let displayed = crate::display::keymap::display_stored_combo(&combo);
+        let conflict = !displayed.is_empty()
+            && crate::display::keymap::EDITABLE_ACTIONS.iter().any(|(action, ..)| {
+                crate::display::keymap::GPUI
+                    .effective_combo(action, &custom)
+                    .is_some_and(|(bound, _)| bound.eq_ignore_ascii_case(&displayed))
+            });
+        if conflict {
+            self.keymap_shortcut_feedback = Some((
+                true,
+                language.text(crate::i18n::Message::SettingsKeymapGlobalConflict).into(),
+            ));
+            cx.notify();
+            return;
+        }
+        match quick_terminal::change(action, combo.clone(), cx) {
+            Ok(receive) => {
+                self.keymap_shortcut_pending = true;
+                self.keymap_shortcut_feedback = Some((
+                    false,
+                    language.text(crate::i18n::Message::SettingsKeymapGlobalPending).into(),
+                ));
+                cx.spawn(async move |this, cx| {
+                    let result =
+                        receive.await.unwrap_or_else(|_| Err("Shortcut service stopped".into()));
+                    let _ = this.update(cx, |this, cx| {
+                        this.keymap_shortcut_pending = false;
+                        let language = crate::gpui_shell::config::ui_language(cx);
+                        this.keymap_shortcut_feedback = Some(match result {
+                            Ok(()) => {
+                                this.apply_persisted_runtime(&[(action.key(), combo.clone())], cx);
+                                (
+                                    false,
+                                    language
+                                        .text(if combo.is_empty() {
+                                            crate::i18n::Message::SettingsKeymapGlobalDisabled
+                                        } else {
+                                            crate::i18n::Message::SettingsKeymapGlobalSaved
+                                        })
+                                        .into(),
+                                )
+                            },
+                            Err(error) => (
+                                true,
+                                language.format(
+                                    crate::i18n::Message::SettingsKeymapGlobalFailed,
+                                    &[("error", &error)],
+                                ),
+                            ),
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+            Err(error) => {
+                self.keymap_shortcut_feedback = Some((
+                    true,
+                    language.format(
+                        crate::i18n::Message::SettingsKeymapGlobalFailed,
+                        &[("error", &error)],
+                    ),
+                ))
+            },
+        }
+        cx.notify();
     }
 
     /// keybind= 整表落盘 → 重载镜像 → 通知宿主热应用（工作区会重注入
@@ -365,7 +467,9 @@ impl SettingsPane {
         use crate::display::keymap;
         let language = crate::gpui_shell::config::ui_language(cx);
         let custom = keymap::build_bindings(&self.keymap_binds);
-        let label: SharedString = if flat == keymap::QUICK_TERMINAL_ROW {
+        let label: SharedString = if flat == WINDOW_TOGGLE_ROW {
+            language.text(crate::i18n::Message::SettingsKeymapWindowToggle).into()
+        } else if flat == keymap::QUICK_TERMINAL_ROW {
             language.text(crate::i18n::Message::SettingsKeymapQuickTerminal).into()
         } else {
             keymap::EDITABLE_ACTIONS
@@ -374,7 +478,12 @@ impl SettingsPane {
                 .unwrap_or_default()
                 .into()
         };
-        let (text, is_custom) = if flat == keymap::QUICK_TERMINAL_ROW {
+        let (text, is_custom) = if flat == WINDOW_TOGGLE_ROW {
+            (
+                keymap::display_stored_combo(&self.runtime.window_toggle_hotkey),
+                !self.runtime.window_toggle_hotkey.is_empty(),
+            )
+        } else if flat == keymap::QUICK_TERMINAL_ROW {
             (
                 keymap::display_stored_combo(&self.runtime.quick_terminal_hotkey),
                 self.runtime.quick_terminal_hotkey != keymap::DEFAULT_QUICK_TERMINAL_HOTKEY,
@@ -415,6 +524,7 @@ impl SettingsPane {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
+                    if this.keymap_shortcut_pending { return; }
                     if this.keymap_capture == Some(flat) {
                         this.keymap_capture = None;
                         this.keymap_capture_preview.clear();
@@ -452,6 +562,32 @@ impl SettingsPane {
         // 分组渲染（旧壳无框分组裁定）：组内可见行为空的组整组隐藏；组
         // 标题 0.86× 小字压在行块上方。
         let mut groups_block = v_flex().w_full().gap_1();
+        if visible.contains(&WINDOW_TOGGLE_ROW) {
+            groups_block = groups_block
+                .child(self.keymap_row(WINDOW_TOGGLE_ROW, clash_rows[WINDOW_TOGGLE_ROW], cx))
+                .child(
+                    div()
+                        .px_4()
+                        .pb_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.text(crate::i18n::Message::SettingsKeymapWindowToggleHelp)),
+                );
+        }
+        if let Some((failed, message)) = &self.keymap_shortcut_feedback {
+            groups_block = groups_block.child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_sm()
+                    .text_color(if *failed {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(message.clone()),
+            );
+        }
         if crate::platform::CAPABILITIES.quick_terminal_hotkey {
             groups_block = groups_block.child(self.select_row(
                 "quick_terminal_mode",

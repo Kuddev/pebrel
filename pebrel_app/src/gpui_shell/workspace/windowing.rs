@@ -4,6 +4,9 @@
 //! `NebulaWorkspace`。所有外部启动和 runtime 命令先在这里选择窗口，再把
 //! 变更投递到对应 workspace，避免多个 receiver 竞争消费同一事件流。
 
+mod window_toggle;
+pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_window};
+
 mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
 mod startup;

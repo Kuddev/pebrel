@@ -8,15 +8,19 @@ use tokio::sync::watch;
 pub(crate) struct Portal {
     change: Option<watch::Sender<String>>,
     pressed: mpsc::Receiver<Option<String>>,
-    failures: mpsc::Receiver<String>,
+    registrations: mpsc::Receiver<(String, Result<(), String>)>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Portal {
-    pub(crate) fn start(combo: String) -> std::io::Result<Self> {
+    pub(crate) fn start(
+        combo: String,
+        id: &'static str,
+        description: &'static str,
+    ) -> std::io::Result<Self> {
         let (change, mut changes) = watch::channel(combo);
         let (pressed, receive) = mpsc::sync_channel(1);
-        let (failed, failures) = mpsc::sync_channel(1);
+        let (registered, registrations) = mpsc::channel();
         let worker =
             std::thread::Builder::new().name("pebrel-shortcut-portal".into()).spawn(move || {
                 let Ok(runtime) =
@@ -28,14 +32,26 @@ impl Portal {
                     loop {
                         let combo = changes.borrow_and_update().clone();
                         if !combo.trim().is_empty() {
-                            match register(&combo, &pressed, &mut changes).await {
+                            match register(
+                                &combo,
+                                id,
+                                description,
+                                &pressed,
+                                &registered,
+                                &mut changes,
+                            )
+                            .await
+                            {
                                 Ok(true) => continue,
                                 Ok(false) => return,
                                 Err(error) => {
                                     log::warn!("Global shortcut portal unavailable: {error}");
-                                    let _ = failed.try_send(error.to_string());
+                                    let _ =
+                                        registered.send((combo.clone(), Err(error.to_string())));
                                 },
                             }
+                        } else {
+                            let _ = registered.send((combo, Ok(())));
                         }
                         // 失败后只在设置变化时重试，不能反复弹出系统授权窗口。
                         if changes.changed().await.is_err() {
@@ -44,18 +60,12 @@ impl Portal {
                     }
                 });
             })?;
-        Ok(Self { change: Some(change), pressed: receive, failures, worker: Some(worker) })
+        Ok(Self { change: Some(change), pressed: receive, registrations, worker: Some(worker) })
     }
 
     pub(crate) fn set_combo(&self, combo: String) {
         if let Some(change) = &self.change {
-            change.send_if_modified(|current| {
-                if *current == combo {
-                    return false;
-                }
-                *current = combo;
-                true
-            });
+            change.send_replace(combo);
         }
     }
 
@@ -67,8 +77,8 @@ impl Portal {
         pressed
     }
 
-    pub(crate) fn take_failure(&self) -> Option<String> {
-        self.failures.try_iter().last()
+    pub(crate) fn take_registration(&self) -> Option<(String, Result<(), String>)> {
+        self.registrations.try_iter().last()
     }
 }
 
@@ -83,7 +93,10 @@ impl Drop for Portal {
 
 async fn register(
     combo: &str,
+    id: &str,
+    description: &str,
     pressed: &mpsc::SyncSender<Option<String>>,
+    registered: &mpsc::Sender<(String, Result<(), String>)>,
     changes: &mut watch::Receiver<String>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let setup = async {
@@ -97,17 +110,19 @@ async fn register(
     let result: Result<bool, Box<dyn std::error::Error>> = async {
         let mut events = portal.receive_activated().await?;
         let trigger = preferred_trigger(combo);
-        let shortcut = NewShortcut::new("quick-terminal", "Pebrel quick terminal").preferred_trigger(trigger.as_deref());
+        let shortcut = NewShortcut::new(id, description).preferred_trigger(trigger.as_deref());
         let shortcuts = [shortcut];
         tokio::select! {
             result = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()) => { result?.response()?; },
             changed = changes.changed() => return Ok(changed.is_ok()),
+            _ = tokio::time::sleep(Duration::from_secs(120)) => return Err("Desktop shortcut approval timed out".into()),
         }
+        let _ = registered.send((combo.to_owned(), Ok(())));
         loop {
             tokio::select! {
                 event = events.next() => {
                     let Some(event) = event else { return Ok(false) };
-                    if event.shortcut_id() == "quick-terminal" && Some(event.session_handle().as_str()) == session_handle.as_str() {
+                    if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() {
                         // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
                         let token = event.options().get("activation_token")
                             .and_then(|value| <&str>::try_from(value).ok())

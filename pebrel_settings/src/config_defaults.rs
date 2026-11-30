@@ -98,7 +98,8 @@ pub fn ui_value_kind(key: &str) -> Option<UiValueKind> {
         | "background_image_fit"
         | "background_image_alignment"
         | "quick_terminal_mode"
-        | "quick_terminal_hotkey" => String,
+        | "quick_terminal_hotkey"
+        | "window_toggle_hotkey" => String,
         _ => return None,
     })
 }
