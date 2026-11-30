@@ -13,7 +13,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "portal-evidence"
 BASELINE = "5b906f73"
-CANDIDATE = "ebcecece"
+CANDIDATE = "117b1da9"
 ADAPTER = "pebrel_app/src/platform/global_shortcut/portal.rs"
 
 
@@ -44,7 +44,7 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     versions = {pkg["name"]: pkg["version"] for pkg in packages}
-    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[[test]]\nname="dispatch"\npath="dispatch.rs"\n[[test]]\nname="focus"\npath="focus.rs"\n[dependencies]\n'
+    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[[test]]\nname="dispatch"\npath="dispatch.rs"\n[[test]]\nname="focus"\npath="focus.rs"\n[[test]]\nname="parse"\npath="parse.rs"\n[dependencies]\n'
     for name in ("futures", "global-hotkey", "serde_json", "log", "x11rb"):
         manifest += f'{name}="={versions[name]}"\n'
     manifest += f'ashpd={{version="={versions["ashpd"]}",default-features=false,features=["global_shortcuts","async-io"]}}\n'
@@ -73,6 +73,10 @@ def main():
         output.mkdir(exist_ok=True)
         source = subprocess.check_output(["git", "show", f"{revision}:{ADAPTER}"], cwd=ROOT)
         (build / "portal-source.rs").write_bytes(source)
+        adapter = subprocess.check_output(["git", "show", f"{CANDIDATE}:pebrel_app/src/platform/global_shortcut.rs"], cwd=ROOT).decode()
+        parser = adapter[adapter.index("pub(crate) fn parse("):]
+        (build / "main.rs").write_text(Path(__file__).with_name("harness.rs").read_text() + "\n" + parser)
+        (build / "parse.rs").write_text(parser)
         (output / "source.txt").write_text(f'{subprocess.check_output(["git","rev-parse",revision],cwd=ROOT,text=True).strip()}\n{ADAPTER}\nsha256 {hashlib.sha256(source).hexdigest()}\n')
         compiled = command(["cargo", "build", "--manifest-path", str(build / "Cargo.toml")], cwd=ROOT, timeout=900)
         (output / "compile.log").write_text(compiled.stdout + compiled.stderr)
@@ -93,6 +97,12 @@ def main():
     summary.append({"scope": "exact pinned X11 focus mode helper and original positive/negative regression", "source": fork, "exit": focus.returncode, "output": focus.stdout})
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary[-1]), flush=True)
+    parser_test = command(["cargo", "test", "--manifest-path", str(build / "Cargo.toml"), "--test", "parse", "--", "--nocapture"], cwd=ROOT, timeout=120)
+    (OUT / "parser-tests.log").write_text(parser_test.stdout + parser_test.stderr)
+    summary.append({"scope": "production recorded modifier parser regression", "source": CANDIDATE, "exit": parser_test.returncode, "output": parser_test.stdout})
+    (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary[-1]), flush=True)
+    assert parser_test.returncode == 0, "recorded Command/Windows modifier failed"
     assert focus.returncode == 0, "X11 focus mode regression failed"
     assert summary[0]["nativeExit"] != 0, "baseline failed to reproduce unordered signal consumption"
     assert summary[1]["nativeExit"] == 0, "candidate portal contract failed"
