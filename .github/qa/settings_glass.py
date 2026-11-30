@@ -40,16 +40,18 @@ def screenshot(wid, path):
     return words_from_tsv(tsv)
 
 
-def select(wid, target, frame):
+def select(wid, target, frame, required=True):
     for _ in range(6):
         words = screenshot(wid, frame)
         for text, x, y, w, h in words:
             if text == target and x < 245:
                 command('xdotool', 'mousemove', '--window', wid, str(x + w // 2), str(y + h // 2), 'click', '1')
                 time.sleep(0.6)
-                return
+                return True
         time.sleep(0.4)
-    raise RuntimeError(f'{target} missing from native settings sidebar: {words}')
+    if required:
+        raise RuntimeError(f'{target} missing from native settings sidebar: {words}')
+    return False
 
 
 def observe(binary, out, theme, enabled, wallpaper):
@@ -90,8 +92,12 @@ def observe(binary, out, theme, enabled, wallpaper):
                 raise RuntimeError(f'{case}: no text appeared in the native client before the shortcut')
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+comma')
             time.sleep(1)
-            select(wid, 'appearance', frame)
-            select(wid, 'background', frame)
+            for _ in range(2):
+                if select(wid, 'background', frame, required=False):
+                    break
+                select(wid, 'appearance', frame)
+            else:
+                select(wid, 'background', frame)
             command('xdotool', 'mousemove', '1500', '950')
             time.sleep(0.8)
             words = screenshot(wid, frame)
