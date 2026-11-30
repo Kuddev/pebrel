@@ -131,6 +131,7 @@ impl TerminalView {
         if event.kind == AiHookKind::SessionEnd {
             self.clear_foreground_agent_state(cx);
         } else {
+            self.command_child_observed = true;
             self.running_program = Some(event.source.clone());
             if let Some(id) = event.session_id.as_deref().filter(|_| !keep_native_identity) {
                 self.ai_session_from_probe = false;
