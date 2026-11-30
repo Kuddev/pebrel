@@ -105,6 +105,22 @@ def main():
             _, labels = inspect("saved")
             assert any("saved and active" in row["text"].lower() for row in labels), labels
             report["checks"].append("real-settings-capture-save-feedback")
+            for label, code, expected in (("same-registered", P, "saved and active"),
+                                          ("other-global", F9, "already assigned")):
+                pick(label + "-capture", "hide pebrel")
+                press(code)
+                time.sleep(0.75)
+                if not visible(state()):
+                    report["errors"].append(label + ": native key hid Settings while recording")
+                    press(P); poll(state, focused, "recover Settings after registered capture")
+                else:
+                    _, capture_labels = inspect(label + "-result")
+                    if not any(expected in row["text"].lower() for row in capture_labels):
+                        report["errors"].append(label + ": no native recording result feedback")
+                    else:
+                        report["checks"].append(label + "-capture-feedback")
+                call(args.utility, "key", args.app, 53, 0)  # Escape leaves any pending recording.
+                time.sleep(0.25)
             pick("return", "back to workspace")
             press(P)
             report["observations"]["hidden"] = poll(state, hidden, "window-toggle hid the existing window")
