@@ -258,6 +258,7 @@ pub fn run_shell(
         // GPUI is the only event loop in `--gpui` mode, so it owns the same
         // per-process hook pipe before the first TerminalView spawns.
         let ai_events = crate::ai_hook::spawn_gpui_server();
+        crate::platform::observe_reduced_motion(cx);
         init(cx, startup_window);
         if initial_cwd.is_some()
             || initial_command.is_some()
