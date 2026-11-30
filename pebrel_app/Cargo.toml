@@ -50,7 +50,7 @@ features = ["wayland", "x11"]
 [target.'cfg(target_os = "linux")'.dependencies.ashpd]
 version = "=0.13.13"
 default-features = false
-features = ["global_shortcuts"]
+features = ["global_shortcuts", "settings"]
 
 [dependencies.gpui-component]
 version = "=0.5.2"
