@@ -9,7 +9,7 @@ use super::super::{
     underlay_layer_opacity,
 };
 use crate::platform::video_underlay::{Layout, NativeVideo};
-use gpui::{App, AsyncApp, Bounds, Pixels, Task, Window, point, px};
+use gpui::{App, AppContext, AsyncApp, Bounds, Pixels, Task, Window, point, px};
 use std::{path::PathBuf, time::Duration};
 #[cfg(feature = "shader-background")]
 #[path = "procedural.rs"]
