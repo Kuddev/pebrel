@@ -6,6 +6,7 @@ on:
       - .github/workflows/qa-windows-tray-reuse.yml
       - .github/qa/windows_tray_observe.py
       - .github/qa/windows_taskbar_observe.py
+      - .github/qa/windows_taskbar_modes.py
 permissions:
   contents: read
   actions: read
@@ -24,6 +25,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PEBREL_QA_PALETTE_INPUT: synthetic-shared-settings
+      PEBREL_QA_ICON_DIAGNOSTIC: shell-modes
     steps:
       - uses: actions/checkout@v4
         with:

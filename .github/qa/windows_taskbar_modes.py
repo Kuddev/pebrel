@@ -1,0 +1,175 @@
+"""Compare documented taskbar identity choices in small isolated native windows."""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes as wt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from windows_taskbar_observe import Guid, PropertyKey, PropVariant, taskbar_buttons
+
+
+def set_property(hwnd, number, text):
+    shell = ctypes.WinDLL("shell32")
+    get_store = shell.SHGetPropertyStoreForWindow
+    get_store.argtypes = [wt.HWND, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    get_store.restype = ctypes.c_long
+    iid = Guid.parse("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
+    store = ctypes.c_void_p()
+    result = get_store(hwnd, ctypes.byref(iid), ctypes.byref(store))
+    if result < 0:
+        raise RuntimeError(f"SHGetPropertyStoreForWindow: {result:#x}")
+    table = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    put = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+        ctypes.POINTER(PropertyKey), ctypes.POINTER(PropVariant))(table[6])
+    commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table[7])
+    buffer = ctypes.create_unicode_buffer(text)
+    value = PropVariant()
+    value.vt, value.value.text = 31, ctypes.cast(buffer, ctypes.c_void_p).value
+    key = PropertyKey(Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), number)
+    try:
+        for result in (put(store, ctypes.byref(key), ctypes.byref(value)), commit(store)):
+            if result < 0:
+                raise RuntimeError(f"Set/commit shell property {number}: {result:#x}")
+    finally:
+        ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])(store)
+
+
+def child(mode, directory, index):
+    user, ole = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("ole32")
+    ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, wt.DWORD], ctypes.c_long
+    result = ole.CoInitializeEx(None, 2)
+    if result < 0:
+        raise RuntimeError(f"CoInitializeEx: {result:#x}")
+    identity = "org.qa.taskbar.palette." + mode
+    if mode == "process-id":
+        set_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
+        set_id.argtypes, set_id.restype = [wt.LPCWSTR], ctypes.c_long
+        result = set_id(identity)
+        if result < 0:
+            raise RuntimeError(f"SetCurrentProcessExplicitAppUserModelID: {result:#x}")
+    create = user.CreateWindowExW
+    create.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, ctypes.c_void_p]
+    create.restype = wt.HWND
+    # A standard top-level class with no custom icon; do not activate or obscure the product.
+    hwnd = create(0x08040000, "STATIC", "Pebrel QA " + mode + " " + str(index),
+        0x10CF0000, 40 + index * 45, 40 + index * 45, 380, 180, None, None, None, None)
+    if not hwnd:
+        raise ctypes.WinError(ctypes.get_last_error())
+    load = user.LoadImageW
+    load.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+    load.restype = wt.HANDLE
+    send = user.SendMessageW
+    send.argtypes, send.restype = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t
+    destroy_icon = user.DestroyIcon
+    destroy_icon.argtypes, destroy_icon.restype = [wt.HANDLE], wt.BOOL
+    destroy_window = user.DestroyWindow
+    destroy_window.argtypes, destroy_window.restype = [wt.HWND], wt.BOOL
+    peek = user.PeekMessageW
+    peek.argtypes, peek.restype = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT], wt.BOOL
+    user.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+    user.DispatchMessageW.argtypes, user.DispatchMessageW.restype = [ctypes.POINTER(wt.MSG)], ctypes.c_ssize_t
+    icons, selected = [], None
+    sources = json.loads((directory / "sources.json").read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 90
+        while not (directory / "stop").exists() and time.monotonic() < deadline:
+            wanted = (directory / "choice.txt").read_text(encoding="utf-8").strip()
+            if wanted != selected:
+                path = sources[wanted]
+                if mode == "window-properties":
+                    set_property(hwnd, 2, '"' + sys.executable + '"')
+                    set_property(hwnd, 4, "Pebrel QA window-properties")
+                    set_property(hwnd, 3, path + ",0")
+                    set_property(hwnd, 5, identity)
+                elif mode == "window-id":
+                    set_property(hwnd, 5, identity)
+                new_icons = []
+                for slot, size in ((0, 16), (1, 32)):
+                    icon = load(None, path, 1, size, size, 0x10)
+                    if not icon:
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    new_icons.append(icon)
+                    send(hwnd, 0x0080, slot, icon)
+                for icon in icons:
+                    destroy_icon(icon)
+                icons, selected = new_icons, wanted
+                result_path = directory / (str(index) + ".json")
+                temporary = result_path.with_suffix(".pending")
+                temporary.write_text(json.dumps({"pid": os.getpid(), "hwnd": hwnd,
+                    "palette": selected, "mode": mode, "icons": icons}) + "\n", encoding="utf-8")
+                os.replace(temporary, result_path)
+            message = wt.MSG()
+            while peek(ctypes.byref(message), None, 0, 0, 1):
+                user.TranslateMessage(ctypes.byref(message))
+                user.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.05)
+    finally:
+        destroy_window(hwnd)
+        for icon in icons:
+            destroy_icon(icon)
+        ole.CoUninitialize()
+
+
+def observe_modes(native, sources, output):
+    from PIL import ImageGrab
+    report = []
+    for mode in ("window-properties", "window-id", "process-id", "window-icon"):
+        directory = output / ("mode-" + mode)
+        directory.mkdir()
+        (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
+        (directory / "choice.txt").write_text("cobalt", encoding="utf-8")
+        processes, streams = [], []
+        result = {"mode": mode, "steps": []}
+        try:
+            for index in (0, 1):
+                stream = (directory / (str(index) + ".log")).open("w", encoding="utf-8")
+                streams.append(stream)
+                processes.append(subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                    "--child", mode, str(directory.resolve()), str(index)], stdout=stream, stderr=stream))
+            for step, palette in enumerate(("cobalt", "titanium", "cobalt")):
+                temporary = directory / "choice.pending"
+                temporary.write_text(palette, encoding="utf-8")
+                os.replace(temporary, directory / "choice.txt")
+                deadline = time.monotonic() + 20
+                while True:
+                    if any(p.poll() is not None for p in processes):
+                        raise RuntimeError("Native mode fixture exited before acceptance")
+                    states = [json.loads(p.read_text()) for p in (directory / "0.json", directory / "1.json") if p.exists()]
+                    if len(states) == 2 and all(s["palette"] == palette for s in states):
+                        break
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("Native mode fixture palette timed out")
+                    time.sleep(0.1)
+                time.sleep(1.5)
+                screen = ImageGrab.grab(all_screens=True)
+                prefix = f"{step}-{palette}"
+                screen.save(directory / (prefix + "-desktop.png"))
+                result["steps"].append({"palette": palette, "windows": states,
+                    "taskbar": taskbar_buttons(native, screen, directory, prefix,
+                        extra_labels=("org.qa.taskbar.palette", "python"))})
+            report.append(result)
+        finally:
+            (directory / "stop").touch()
+            for process in processes:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=15)
+            for stream in streams:
+                stream.close()
+            (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+if __name__ == "__main__":
+    if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Requires isolated hosted Windows runner")
+    if len(sys.argv) != 5 or sys.argv[1] != "--child":
+        raise SystemExit("Expected --child MODE DIRECTORY INDEX")
+    child(sys.argv[2], Path(sys.argv[3]), int(sys.argv[4]))

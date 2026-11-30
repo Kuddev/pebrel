@@ -445,46 +445,52 @@ def worker(executable, output):
         if native.state(tray)["palette"] != native.state(peer_tray)["palette"]:
             report["multiple_instances"]["mismatch_reproduced"] = True
             raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
-        from windows_taskbar_observe import (live_window_state, notify_icon_change,
-                                             refresh_taskbar_registration)
-        report["before_shell_refresh"] = live_window_state(native, [main, peer_window])
-        report["shell_invalidation_diagnostics"] = []
-        location = report["multiple_instances"]["primary_shell_properties"]["relaunch_icon"]
-        for diagnostic, associations in (("selected-icon", False), ("associations", True)):
-            entry = notify_icon_change(location, associations=associations)
+        if os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "shell-modes":
+            from windows_taskbar_modes import observe_modes
+            sources = {entry["name"]: entry["shell_properties"]["relaunch_icon"].removesuffix(",0")
+                       for entry in report["samples"] if not entry["attention"]}
+            report["shell_mode_diagnostics"] = observe_modes(native, sources, output)
+        else:
+            from windows_taskbar_observe import (live_window_state, notify_icon_change,
+                                                 refresh_taskbar_registration)
+            report["before_shell_refresh"] = live_window_state(native, [main, peer_window])
+            report["shell_invalidation_diagnostics"] = []
+            location = report["multiple_instances"]["primary_shell_properties"]["relaunch_icon"]
+            for diagnostic, associations in (("selected-icon", False), ("associations", True)):
+                entry = notify_icon_change(location, associations=associations)
+                time.sleep(1)
+                screen = ImageGrab.grab(all_screens=True)
+                prefix = "after-" + diagnostic + "-notification"
+                screen.save(output / (prefix + "-desktop.png"))
+                entry.update({"name": diagnostic,
+                    "taskbar": taskbar_buttons(native, screen, output, prefix),
+                    "windows": live_window_state(native, [main, peer_window])})
+                report["shell_invalidation_diagnostics"].append(entry)
+            report["single_taskbar_registration_diagnostic"] = refresh_taskbar_registration([main])
             time.sleep(1)
             screen = ImageGrab.grab(all_screens=True)
-            prefix = "after-" + diagnostic + "-notification"
-            screen.save(output / (prefix + "-desktop.png"))
-            entry.update({"name": diagnostic,
-                "taskbar": taskbar_buttons(native, screen, output, prefix),
-                "windows": live_window_state(native, [main, peer_window])})
-            report["shell_invalidation_diagnostics"].append(entry)
-        report["single_taskbar_registration_diagnostic"] = refresh_taskbar_registration([main])
-        time.sleep(1)
-        screen = ImageGrab.grab(all_screens=True)
-        screen.save(output / "after-single-taskbar-registration-desktop.png")
-        report["taskbar_after_single_registration"] = taskbar_buttons(
-            native, screen, output, "after-single-taskbar-registration")
-        report["taskbar_registration_diagnostic"] = refresh_taskbar_registration([main, peer_window])
-        time.sleep(1)
-        screen = ImageGrab.grab(all_screens=True)
-        screen.save(output / "after-taskbar-registration-desktop.png")
-        report["taskbar_after_registration"] = taskbar_buttons(
-            native, screen, output, "after-taskbar-registration")
-        report["after_shell_refresh"] = live_window_state(native, [main, peer_window])
-        if report["after_shell_refresh"] != report["before_shell_refresh"]:
-            raise RuntimeError("Shell icon diagnostics changed window ownership, visibility, geometry or focus")
-        report["windows_after_registration"] = {
-            "primary": native.windows(app.pid), "peer": native.windows(peer.pid),
-            "primary_shell": shell_properties(main), "peer_shell": shell_properties(peer_window)}
-        from windows_taskbar_observe import stable_icon_diagnostic
-        report["stable_icon_diagnostic"] = stable_icon_diagnostic(
-            native, [main, peer_window], choose,
-            lambda palette: native.state(tray)["palette"] == palette
-                and native.state(peer_tray)["palette"] == palette, output)
-        from windows_taskbar_observe import group_state_diagnostic
-        report["group_state_diagnostic"] = group_state_diagnostic(native, [main, peer_window], output)
+            screen.save(output / "after-single-taskbar-registration-desktop.png")
+            report["taskbar_after_single_registration"] = taskbar_buttons(
+                native, screen, output, "after-single-taskbar-registration")
+            report["taskbar_registration_diagnostic"] = refresh_taskbar_registration([main, peer_window])
+            time.sleep(1)
+            screen = ImageGrab.grab(all_screens=True)
+            screen.save(output / "after-taskbar-registration-desktop.png")
+            report["taskbar_after_registration"] = taskbar_buttons(
+                native, screen, output, "after-taskbar-registration")
+            report["after_shell_refresh"] = live_window_state(native, [main, peer_window])
+            if report["after_shell_refresh"] != report["before_shell_refresh"]:
+                raise RuntimeError("Shell icon diagnostics changed window ownership, visibility, geometry or focus")
+            report["windows_after_registration"] = {
+                "primary": native.windows(app.pid), "peer": native.windows(peer.pid),
+                "primary_shell": shell_properties(main), "peer_shell": shell_properties(peer_window)}
+            from windows_taskbar_observe import stable_icon_diagnostic
+            report["stable_icon_diagnostic"] = stable_icon_diagnostic(
+                native, [main, peer_window], choose,
+                lambda palette: native.state(tray)["palette"] == palette
+                    and native.state(peer_tray)["palette"] == palette, output)
+            from windows_taskbar_observe import group_state_diagnostic
+            report["group_state_diagnostic"] = group_state_diagnostic(native, [main, peer_window], output)
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
         report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")

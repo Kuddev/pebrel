@@ -72,7 +72,7 @@ def shell_properties(hwnd):
     return values
 
 
-def taskbar_buttons(native, screen, output, prefix):
+def taskbar_buttons(native, screen, output, prefix, extra_labels=()):
     from pywinauto import Desktop
     bar = native.user.FindWindowW("Shell_TrayWnd", None)
     window = Desktop(backend="uia").window(handle=bar)
@@ -83,7 +83,7 @@ def taskbar_buttons(native, screen, output, prefix):
         name = item.window_text()
         identity = item.element_info.automation_id
         product = any(label in (name + " " + identity).casefold()
-                      for label in ("pebrel", "project"))
+                      for label in ("pebrel", "project") + extra_labels)
         if item.element_info.control_type not in ("Button", "MenuItem") and not product:
             continue
         rect = item.rectangle()
