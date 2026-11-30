@@ -42,6 +42,17 @@ def main():
                    "--env", "LANG=en_US.UTF-8", "--args", "--working-directory", str(work),
                    "-e", "/bin/sh", "-c", heartbeat, "heartbeat", str(beat)]
     report = {"checks": [], "observations": {}, "errors": []}
+    reference_path = args.output / "quick-key-reference.json"
+    reference = subprocess.Popen([str(args.utility), "reference", str(reference_path), str(F9)])
+    try:
+        poll(lambda: json.loads(reference_path.read_text()) if reference_path.exists() else [], bool, "independent F9 registration")
+        call(args.utility, "key", args.app, F9, CTRL_ALT)
+        report["quickNativeReference"] = poll(lambda: json.loads(reference_path.read_text()),
+                                            lambda rows: any(row["event"] == "pressed" for row in rows), "independent F9 delivery")
+    except Exception as error:
+        report["quickNativeReferenceError"] = str(error)
+    finally:
+        reference.terminate(); reference.wait(timeout=5)
     with (args.output / "launch.log").open("wb") as log:
         launch = subprocess.Popen(launch_args, stdout=log, stderr=log)
         state = lambda: call(args.utility, "state", args.app)
@@ -110,8 +121,15 @@ def main():
             poll(state, focused, "visible background window was recalled")
             report["checks"].append("background-window-recall")
             press(P); poll(state, hidden, "hidden before independent quick key")
-            press(F9); poll(state, focused, "quick-terminal key remains independently dispatched")
-            report["checks"].append("both-global-actions-dispatched")
+            press(F9)
+            try:
+                poll(state, focused, "quick-terminal key remains independently dispatched")
+                report["checks"].append("both-global-actions-dispatched")
+            except Exception as error:
+                report["errors"].append(str(error))
+                report["observations"]["quickRecallFailure"] = state()
+                press(P)
+                poll(state, focused, "primary toggle restores after quick-key failure")
             call(args.utility, "minimize", args.app)
             minimized = poll(state, lambda d: any(any(a["minimized"]) for a in d["applications"]), "native minimized state")
             report["observations"]["minimized"] = minimized

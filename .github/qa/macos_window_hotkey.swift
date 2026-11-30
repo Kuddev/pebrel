@@ -40,7 +40,8 @@ if action == "reference" {
     var registration: EventHotKeyRef?
     var handler: EventHandlerRef?
     let installed = InstallEventHandler(GetApplicationEventTarget(), referenceHandler, 1, &event, nil, &handler)
-    let registered = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey),
+    let referenceKey = args.count > 3 ? UInt32(args[3])! : UInt32(kVK_ANSI_P)
+    let registered = RegisterEventHotKey(referenceKey, UInt32(controlKey | optionKey),
                                        EventHotKeyID(signature: 0x5042524c, id: 1),
                                        GetApplicationEventTarget(), 0, &registration)
     recordReference("registered", registered == noErr ? installed : registered)

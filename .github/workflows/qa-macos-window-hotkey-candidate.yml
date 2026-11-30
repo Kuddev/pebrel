@@ -60,4 +60,6 @@ jobs:
             ${{ runner.temp }}/observed/candidate.png
             ${{ runner.temp }}/observed/heartbeat.txt
             ${{ runner.temp }}/observed/failure.png
+            ${{ runner.temp }}/observed/settings-*.png
+            ${{ runner.temp }}/observed/quick-key-reference.json
           retention-days: 7
