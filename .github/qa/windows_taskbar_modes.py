@@ -40,6 +40,49 @@ def set_property(hwnd, number, text):
         ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])(store)
 
 
+def write_shortcut(path, executable, arguments, identity, icon):
+    ole = ctypes.WinDLL("ole32")
+    create = ole.CoCreateInstance
+    create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
+                       ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    clsid, iid = Guid.parse("00021401-0000-0000-c000-000000000046"), Guid.parse("000214f9-0000-0000-c000-000000000046")
+    link, store, file = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    def require(code, name):
+        if code < 0:
+            raise RuntimeError(f"{name}: {code:#x}")
+    def table(pointer):
+        return ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    def query(pointer, identity, output):
+        method = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p))(table(pointer)[0])
+        require(method(pointer, ctypes.byref(identity), ctypes.byref(output)), "QueryInterface")
+    try:
+        require(create(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(link)), "Create ShellLink")
+        put_path = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR)(table(link)[20])
+        put_args = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR)(table(link)[11])
+        put_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, ctypes.c_int)(table(link)[17])
+        require(put_path(link, str(executable)), "ShellLink.SetPath")
+        require(put_args(link, arguments), "ShellLink.SetArguments")
+        require(put_icon(link, str(icon), 0), "ShellLink.SetIconLocation")
+        query(link, Guid.parse("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), store)
+        value, text = PropVariant(), ctypes.create_unicode_buffer(identity)
+        value.vt, value.value.text = 31, ctypes.cast(text, ctypes.c_void_p).value
+        key = PropertyKey(Guid.parse("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), 5)
+        put = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PropertyKey), ctypes.POINTER(PropVariant))(table(store)[6])
+        commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table(store)[7])
+        require(put(store, ctypes.byref(key), ctypes.byref(value)), "PropertyStore.SetValue")
+        require(commit(store), "PropertyStore.Commit")
+        query(link, Guid.parse("0000010b-0000-0000-c000-000000000046"), file)
+        save = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, wt.BOOL)(table(file)[6])
+        require(save(file, str(path), True), "PersistFile.Save")
+    finally:
+        for pointer in (file, store, link):
+            if pointer:
+                ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table(pointer)[2])(pointer)
+    from windows_taskbar_observe import notify_icon_change
+    notify_icon_change(str(path))
+
+
 def child(mode, directory, index):
     user, ole = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("ole32")
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, wt.DWORD], ctypes.c_long
@@ -47,7 +90,7 @@ def child(mode, directory, index):
     if result < 0:
         raise RuntimeError(f"CoInitializeEx: {result:#x}")
     identity = "org.qa.taskbar.palette." + mode
-    if mode == "process-id":
+    if mode in ("process-id", "start-menu-link"):
         set_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
         set_id.argtypes, set_id.restype = [wt.LPCWSTR], ctypes.c_long
         result = set_id(identity)
@@ -135,14 +178,19 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("clear-properties", "class-icon", "name-event"):
+    for mode in ("start-menu-link",):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
         (directory / "choice.txt").write_text("cobalt", encoding="utf-8")
         processes, streams = [], []
         result = {"mode": mode, "steps": []}
+        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel QA icon control.lnk"
+        if link.exists():
+            raise RuntimeError("Synthetic Start menu link already exists; do not overwrite")
+        arguments = subprocess.list2cmdline([str(Path(__file__).resolve()), "--child", mode, str(directory.resolve()), "0"])
         try:
+            write_shortcut(link, sys.executable, arguments, "org.qa.taskbar.palette." + mode, sources["cobalt"])
             for index in (0, 1):
                 stream = (directory / (str(index) + ".log")).open("w", encoding="utf-8")
                 streams.append(stream)
@@ -152,6 +200,7 @@ def observe_modes(native, sources, output):
                 temporary = directory / "choice.pending"
                 temporary.write_text(palette, encoding="utf-8")
                 os.replace(temporary, directory / "choice.txt")
+                write_shortcut(link, sys.executable, arguments, "org.qa.taskbar.palette." + mode, sources[palette])
                 deadline = time.monotonic() + 20
                 while True:
                     if any(p.poll() is not None for p in processes):
@@ -179,6 +228,7 @@ def observe_modes(native, sources, output):
                     subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=15)
             for stream in streams:
                 stream.close()
+            link.unlink(missing_ok=True)
             (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return report
 
