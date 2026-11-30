@@ -80,11 +80,11 @@ class Desktop(dbus.service.Object):
         trigger = str(info["preferred_trigger"])
         sessions[str(session)].action = str(action)
         log("bind", session=str(session), action=str(action), trigger=trigger)
-        if trigger.endswith("+Z"):
+        if str(action) == "window-toggle" and trigger.endswith("+Z"):
             return request(sender, options)
-        if trigger.endswith("+X"):
+        if str(action) == "window-toggle" and trigger.endswith("+X"):
             return request(sender, options, 1, {})
-        assigned = "wrong-action" if trigger.endswith("+Q") else str(action)
+        assigned = "wrong-action" if str(action) == "window-toggle" and trigger.endswith("+Q") else str(action)
         bindings = dbus.Array([(assigned, dbus.Dictionary({"description": str(action), "trigger_description": f"Desktop {trigger}"}, signature="sv"))], signature="(sa{sv})")
         return request(sender, options, 0, {"shortcuts": bindings})
 

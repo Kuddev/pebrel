@@ -86,13 +86,23 @@ try:
     wait(lambda: re.search(r'activate\("qa-quick-token", wl_surface[#@]\d+\)', protocol()), "quick action did not receive its own portal token")
     assert re.findall(r"get_toplevel\(new id xdg_toplevel[#@](\d+)\)", protocol()) == surfaces
     report["checks"].append("quick-existing-has-independent-session-and-token")
+    # Both changes must remain pending until each distinct action is acknowledged.
+    settings.write_text(settings.read_text().replace("ctrl+alt+p", "ctrl+alt+k").replace("ctrl+alt+q", "ctrl+alt+j"))
+    def both_rebound():
+        events = [json.loads(line) for line in (OUT / "portal.jsonl").read_text().splitlines()]
+        return any(event.get("action") == "quick-terminal" and event.get("trigger") == "CTRL+ALT+J" for event in events) and any(event.get("action") == "window-toggle" and event.get("trigger") == "CTRL+ALT+K" for event in events)
+    wait(both_rebound, "editing both shortcut settings acknowledged only one action", 8)
+    report["checks"].append("two-external-key-edits-both-reach-portal")
     report["heartbeatLines"] = heartbeat()
     report["applicationAlive"] = application.poll() is None
     assert report["applicationAlive"]
-    subprocess.run(["import", "-window", "root", str(OUT / "desktop.png")], check=True, timeout=10)
 except Exception as error:
     report["errors"].append(str(error))
 finally:
+    try:
+        subprocess.run(["import", "-window", "root", str(OUT / "desktop.png")], check=True, timeout=10)
+    except Exception as capture_error:
+        report["screenshotError"] = str(capture_error)
     for process in reversed(children):
         process.terminate()
         try:
