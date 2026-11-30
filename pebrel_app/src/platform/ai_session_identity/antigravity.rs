@@ -188,30 +188,50 @@ pub(super) fn probe_local_proc(
             continue;
         };
         let Ok(fds) = std::fs::read_dir(proc_dir.join("fd")) else { continue };
-        for fd in fds.flatten() {
-            let fd_path = fd.path();
-            let Ok(link) = std::fs::read_link(&fd_path) else { continue };
-            if link.parent() != Some(presence_root.as_path()) {
-                continue;
-            }
-            if link.to_str().and_then(crate::session::antigravity_presence_lock_id).is_none() {
-                continue;
-            }
-            if !std::fs::metadata(&fd_path).is_ok_and(|meta| meta.is_file()) {
-                continue;
-            }
-            let Some(fd_number) = fd.file_name().to_string_lossy().parse::<u32>().ok() else {
-                continue;
-            };
-            use std::fmt::Write as _;
-            let _ = writeln!(output, "{pid}\t{fd_number}\t{}\t{RECORD_MARKER}", link.display());
-            records += 1;
-            if records >= MAX_PROBE_RECORDS || output.len() >= MAX_PROBE_OUTPUT {
-                return None;
-            }
-        }
+        scan_descriptors(
+            fds,
+            || Instant::now() >= deadline,
+            |fd| {
+                let fd_path = fd.path();
+                let Ok(link) = std::fs::read_link(&fd_path) else { return Some(()) };
+                if link.parent() != Some(presence_root.as_path()) {
+                    return Some(());
+                }
+                if link.to_str().and_then(crate::session::antigravity_presence_lock_id).is_none() {
+                    return Some(());
+                }
+                if !std::fs::metadata(&fd_path).is_ok_and(|meta| meta.is_file()) {
+                    return Some(());
+                }
+                let Some(fd_number) = fd.file_name().to_string_lossy().parse::<u32>().ok() else {
+                    return Some(());
+                };
+                use std::fmt::Write as _;
+                let _ = writeln!(output, "{pid}\t{fd_number}\t{}\t{RECORD_MARKER}", link.display());
+                records += 1;
+                (records < MAX_PROBE_RECORDS && output.len() < MAX_PROBE_OUTPUT).then_some(())
+            },
+        )?;
     }
     parse_probe_output(&output)
+}
+
+#[cfg(target_os = "linux")]
+fn scan_descriptors<T>(
+    entries: impl Iterator<Item = std::io::Result<T>>,
+    mut expired: impl FnMut() -> bool,
+    mut inspect: impl FnMut(T) -> Option<()>,
+) -> Option<()> {
+    for entry in entries {
+        if expired() {
+            return None;
+        }
+        if let Ok(entry) = entry {
+            inspect(entry)?;
+        }
+    }
+    // The final entry may have consumed the remaining time.
+    (!expired()).then_some(())
 }
 
 #[cfg(test)]
@@ -220,6 +240,41 @@ mod tests {
 
     const FIRST_ID: &str = "01a079fa-4a9b-7d93-8a4a-4a7a9edaf247";
     const SECOND_ID: &str = "01a079f7-7e36-7232-882b-f06d3bde9df8";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deadline_discards_partial_results_inside_one_process() {
+        for descriptors in [1, 3] {
+            let visited = std::cell::Cell::new(0);
+            let result = scan_descriptors(
+                (0..descriptors).map(Ok),
+                || visited.get() >= 1,
+                |_| {
+                    visited.set(visited.get() + 1);
+                    Some(())
+                },
+            );
+            assert_eq!(result, None);
+            assert_eq!(visited.get(), 1);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scan_skips_unreadable_descriptors_within_the_budget() {
+        let entries = [Ok(4), Err(std::io::ErrorKind::NotFound.into()), Ok(7)];
+        let mut visited = Vec::new();
+        let result = scan_descriptors(
+            entries.into_iter(),
+            || false,
+            |fd| {
+                visited.push(fd);
+                Some(())
+            },
+        );
+        assert_eq!(result, Some(()));
+        assert_eq!(visited, [4, 7]);
+    }
 
     #[test]
     fn unique_presence_lock_identifies_the_foreground_conversation() {
