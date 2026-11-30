@@ -1,0 +1,84 @@
+name: Verify stable macOS QuickTerminal background recall
+on:
+  push:
+    branches: [qa/macos-stable-quick-recall-omni-20261130]
+    paths: [.github/workflows/qa-macos-stable-quick-recall.yml, .github/qa/macos_quick_recall.py, .github/qa/macos_quick_recall.swift]
+permissions:
+  contents: read
+env:
+  PRODUCT_REVISION: c635d34bbadcedab99c005a5e0c936d253f7e04a
+  RUST_TOOLCHAIN: '1.97.1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  CARGO_TERM_COLOR: never
+jobs:
+  recall:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: aarch64
+            native: arm64
+          - os: macos-15-intel
+            arch: x86_64
+            native: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retain observer and select the exact stable candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/observer"
+          cp .github/qa/macos_quick_recall.py .github/qa/macos_quick_recall.swift "$RUNNER_TEMP/observer/"
+          git fetch --no-tags --depth=1 origin "$PRODUCT_REVISION"
+          git checkout --detach "$PRODUCT_REVISION"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
+          test "$(uname -m)" = '${{ matrix.native }}'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: macos
+          save-if: 'false'
+      - name: Build the stable GPUI application
+        run: |
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+          test "$(lipo -archs target/release/pebrel)" = '${{ matrix.native }}'
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' nebula_app/Cargo.toml | head -1)
+          bash scripts/package-macos.sh --channel preview --preview-id quick-recall --binary target/release/pebrel --version "$version" --architecture '${{ matrix.arch }}' --build-number "$GITHUB_RUN_NUMBER" --output-directory "$RUNNER_TEMP/package"
+          echo "$PRODUCT_REVISION" > "$RUNNER_TEMP/package/source.txt"
+          shasum -a 256 "$RUNNER_TEMP"/package/*.dmg > "$RUNNER_TEMP/package/image.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-recall-stable-image-${{ matrix.native }}
+          path: ${{ runner.temp }}/package
+          retention-days: 7
+      - name: Mount the exact package and exercise real global input
+        run: |
+          mkdir -p "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
+          hdiutil attach "$RUNNER_TEMP"/package/*.dmg -mountpoint "$RUNNER_TEMP/mount" -nobrowse -quiet
+          ditto "$RUNNER_TEMP"/mount/*.app "$RUNNER_TEMP/Candidate.app"
+          hdiutil detach "$RUNNER_TEMP/mount" -quiet
+          xattr -cr "$RUNNER_TEMP/Candidate.app"
+          codesign --force --deep --sign - "$RUNNER_TEMP/Candidate.app"
+          xcrun swiftc "$RUNNER_TEMP/observer/macos_quick_recall.swift" -o "$RUNNER_TEMP/observer/quick-window"
+          cp "$RUNNER_TEMP/package/source.txt" "$RUNNER_TEMP/package/image.sha256" "$RUNNER_TEMP/observed/"
+          caffeinate -di python3 "$RUNNER_TEMP/observer/macos_quick_recall.py" "$RUNNER_TEMP/Candidate.app" "$RUNNER_TEMP/observer/quick-window" "$RUNNER_TEMP/observed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quick-recall-stable-observation-${{ matrix.native }}
+          path: |
+            ${{ runner.temp }}/observed/*.json
+            ${{ runner.temp }}/observed/*.png
+            ${{ runner.temp }}/observed/*.txt
+            ${{ runner.temp }}/observed/*.sha256
+          retention-days: 7
