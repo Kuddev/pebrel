@@ -356,7 +356,14 @@ impl Playback {
                         this.failed = true;
                         this.timer.take();
                         this.cursor.take();
-                        super::show_media_error(this.kind, cx);
+                        if error.is::<video::MissingVideoCodec>() {
+                            crate::gpui_shell::wallpaper::show_wallpaper_warning(
+                                crate::i18n::Message::WallpaperVideoCodec,
+                                cx,
+                            );
+                        } else {
+                            super::show_media_error(this.kind, cx);
+                        }
                     },
                 }
             });

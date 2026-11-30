@@ -12,7 +12,18 @@ pub(crate) fn decodes(kind: pebrel_settings::BackgroundMediaKind) -> bool {
     use pebrel_settings::BackgroundMediaKind;
     match kind {
         BackgroundMediaKind::Image => false,
-        BackgroundMediaKind::Video => cfg!(windows),
+        BackgroundMediaKind::Video => cfg!(any(windows, target_os = "linux")),
         BackgroundMediaKind::Gif => cfg!(feature = "gif-background"),
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct MissingVideoCodec;
+
+impl std::fmt::Display for MissingVideoCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Linux video requires GStreamer's base, good and libav plugins")
+    }
+}
+
+impl std::error::Error for MissingVideoCodec {}

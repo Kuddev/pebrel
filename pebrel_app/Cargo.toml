@@ -170,6 +170,10 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 naga = { version = "=29.0.4", optional = true, features = ["wgsl-in", "glsl-in", "wgsl-out", "hlsl-out"] }
 gif = { version = "=0.14.2", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies.libloading]
+version = "0.8.9"
+optional = true
+
 [build-dependencies]
 pebrel-settings = { path = "../pebrel_settings", version = "2.5.0" }
 gl_generator = { version = "0.14.0", optional = true }
@@ -363,6 +367,7 @@ gpui-shell = [
 # 真实 GPUI hitbox / 鼠标路由测试显式启用；不能放进 dev-dependencies，
 # 否则不带 gpui-shell 的默认 `cargo test -p pebrel` 也会编译整棵 GPUI。
 video-background = [
+    "dep:libloading",
     "gpui-shell",
     "dep:anyhow",
     "dep:raw-window-handle",

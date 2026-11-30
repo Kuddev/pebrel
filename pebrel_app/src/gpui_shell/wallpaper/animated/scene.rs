@@ -77,6 +77,10 @@ pub(in crate::gpui_shell::wallpaper) fn reload_media(cx: &mut App) {
     }
 }
 
+pub(in crate::gpui_shell::wallpaper) fn video_available() -> bool {
+    background_media::decodes(BackgroundMediaKind::Video) || implementation::video_available()
+}
+
 pub(in crate::gpui_shell::wallpaper) fn media_available(kind: BackgroundMediaKind) -> bool {
     background_media::decodes(kind) || implementation::media_available(kind)
 }
