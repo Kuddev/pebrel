@@ -335,6 +335,7 @@ def worker(executable, output):
                             "windowing_behavior=use_new\nlanguage=en-US\napp_icon=" + name + "\n",
                             encoding="utf-8")
     choose("cobalt")
+    file_palette_probe = os.environ.get("PEBREL_QA_PALETTE_INPUT") == "synthetic-shared-settings"
     env = os.environ.copy()
     for key in ("PEBREL_RUNTIME_ENDPOINT", "PEBREL_PROCESS_ID", "PEBREL_PANE_ID", "NEBULA_PANE_ID",
                 "PEBREL_CONFIG_FILE", "NEBULA_CONFIG_FILE", "PEBREL_GPUI_CONFIG", "NEBULA_GPUI_CONFIG"):
@@ -344,7 +345,9 @@ def worker(executable, output):
     env["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     report = {"windows_build": sys.getwindowsversion().build, "samples": [], "errors": [],
               "attention_input": "synthetic fixture; production renderer and Explorer",
-              "palette_input": "real settings Change icon, native accessibility radio, Use this icon"}
+              "palette_input": ("synthetic shared settings file through production preference observer"
+                                if file_palette_probe else
+                                "real settings Change icon, native accessibility radio, Use this icon")}
     app = None
     peer = None
     try:
@@ -385,7 +388,10 @@ def worker(executable, output):
         wait_for("registered tray icon", initially_registered, 60)
         for number, (name, palette) in enumerate((("cobalt", 3), ("titanium", 0), ("graphite", 20), ("cobalt", 3))):
             if number:
-                choose_icon_in_settings(native, main, name, output)
+                if file_palette_probe:
+                    choose(name)
+                else:
+                    choose_icon_in_settings(native, main, name, output)
             wait_for("selected " + name, lambda: native.state(tray)["palette"] == palette)
             time.sleep(0.7)
             for attention in (False, True):
@@ -422,7 +428,10 @@ def worker(executable, output):
             (h for h, cls, _ in native.windows(peer.pid) if cls == "NebulaTrayWindow"), None), 30)
         peer_window = wait_for("second process window", lambda: next(
             (h for h, cls, visible in native.windows(peer.pid) if visible and cls != "NebulaTrayWindow"), None), 30)
-        choose_icon_in_settings(native, peer_window, "titanium", output)
+        if file_palette_probe:
+            choose("titanium")
+        else:
+            choose_icon_in_settings(native, peer_window, "titanium", output)
         wait_for("peer titanium palette", lambda: native.state(peer_tray)["palette"] == 0)
         time.sleep(2)
         report["multiple_instances"] = {"primary_pid": app.pid, "peer_pid": peer.pid,

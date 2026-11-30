@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONUTF8: "1"
+      PEBREL_QA_PALETTE_INPUT: synthetic-shared-settings
     steps:
       - uses: actions/checkout@v4
         with:
