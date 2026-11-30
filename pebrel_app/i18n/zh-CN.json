@@ -437,6 +437,7 @@
       "available_fonts": "可用字体"
     },
     "keymap": {
+      "global_unavailable": "全局快捷键不可用：{error}。请在按键映射中选择其他组合。",
       "window_toggle": "显示 / 隐藏 Pebrel",
       "window_toggle_help": "全局唤起上次工作区，再按隐藏，终端继续运行。默认不绑定。",
       "global_pending": "正在应用快捷键；如桌面请求授权，请完成授权。",

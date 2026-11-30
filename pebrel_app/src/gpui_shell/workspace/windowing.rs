@@ -51,7 +51,7 @@ pub(crate) fn toggle_quick_terminal_window(cx: &mut App) {
     toggle_quick_terminal_window_with_token(cx, None);
 }
 
-pub(super) fn report_quick_terminal_failure(error: &str, cx: &mut App) -> bool {
+pub(super) fn report_global_shortcut_failure(error: &str, cx: &mut App) -> bool {
     let handle = entries_by_mru(cx).into_iter().find_map(|entry| {
         entry
             .workspace
@@ -68,7 +68,7 @@ pub(super) fn report_quick_terminal_failure(error: &str, cx: &mut App) -> bool {
                 cx,
                 crate::display::ToastKind::Warning,
                 language.format(
-                    crate::i18n::Message::SettingsQuickTerminalUnavailable,
+                    crate::i18n::Message::SettingsKeymapGlobalUnavailable,
                     &[("error", error)],
                 ),
             );

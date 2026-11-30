@@ -135,7 +135,7 @@ impl NebulaWorkspace {
                     }
                     let failure = cx.global_mut::<GlobalShortcuts>().failure.take();
                     if let Some(error) = failure
-                        && !super::windowing::report_quick_terminal_failure(&error, cx)
+                        && !super::windowing::report_global_shortcut_failure(&error, cx)
                     {
                         cx.global_mut::<GlobalShortcuts>().failure = Some(error);
                     }
