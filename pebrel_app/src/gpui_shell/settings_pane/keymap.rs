@@ -222,7 +222,6 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) {
         let Some(row) = self.keymap_capture else { return };
-        quick_terminal::suppress_capture(cx);
         match crate::display::keymap::capture_gpui(keystroke) {
             crate::display::keymap::CaptureOutcome::Cancel => {
                 self.keymap_capture = None;
@@ -233,10 +232,42 @@ impl SettingsPane {
                 self.keymap_clear_custom(row, cx);
             },
             crate::display::keymap::CaptureOutcome::Bind(combo) => {
-                self.keymap_assign(row, combo, window, cx, false);
+                if !quick_terminal::captures(&combo, cx) {
+                    self.keymap_assign(row, combo, window, cx, false);
+                }
             },
             crate::display::keymap::CaptureOutcome::Pending => {},
         }
+    }
+
+    fn capture_global_shortcut(&self, row: usize, window: &Window, cx: &mut Context<Self>) {
+        let pane = cx.entity().downgrade();
+        let handle = window.window_handle();
+        quick_terminal::capture(
+            move |combo, cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        pane.update(cx, |pane, cx| {
+                            if pane.keymap_capture != Some(row) {
+                                return false;
+                            }
+                            if !window.is_window_active()
+                                || !pane.focus_handle.contains_focused(window, cx)
+                            {
+                                pane.keymap_capture = None;
+                                pane.keymap_capture_preview.clear();
+                                cx.notify();
+                                return false;
+                            }
+                            pane.keymap_assign(row, combo, window, cx, false);
+                            true
+                        })
+                        .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            },
+            cx,
+        );
     }
 
     /// 捕获完成：一个动作只保留一条自定义绑定，但同一 combo 可以同时归属
@@ -544,6 +575,7 @@ impl SettingsPane {
                         // 焦点收到分区根：键盘事件沿根路径冒泡给捕获处理器，
                         // 搜索框不再分走按键。
                         window.focus(&this.focus_handle, cx);
+                        this.capture_global_shortcut(flat, window, cx);
                     }
                     cx.notify();
                 }),

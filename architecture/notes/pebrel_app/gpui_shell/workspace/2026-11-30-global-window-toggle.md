@@ -37,6 +37,12 @@ keys and configured workspace shortcuts are rejected before persistence. Windows
 accepts each native nonrepeating press; other native backends retain held-state
 filtering.
 
+A settings recorder also receives already-registered keys from this one service.
+The service keeps a weak callback whose owner verifies its row, keyboard focus and
+active window before accepting input. Native registered keys use that route once,
+so they do not hide the settings window or race a second GPUI key capture. Cancelled,
+blurred or closed recorders let later shortcuts resume their normal action.
+
 Wayland reuses the same portal adapter with distinct action ids and sessions.
 Each session has one bounded input mailbox and an owned worker. Its single D-Bus
 signal stream preserves activation/release order. Settings show a pending state
