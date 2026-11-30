@@ -8,6 +8,10 @@ on:
         options: [arm64, x86_64, both]
         default: both
         required: true
+      verify_input:
+        description: Test keyboard delivery using the previously verified disk images
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -17,6 +21,7 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   recall:
+    if: ${{ !inputs.verify_input }}
     strategy:
       fail-fast: false
       matrix:
@@ -88,4 +93,58 @@ jobs:
             ${{ runner.temp }}/observed/*.png
             ${{ runner.temp }}/observed/*.txt
             ${{ runner.temp }}/observed/*.sha256
+          retention-days: 7
+  original-shell-input:
+    if: inputs.verify_input
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ inputs.arch == 'both' && fromJSON('["arm64","x86_64"]') || fromJSON(format('["{0}"]', inputs.arch)) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: quick-recall-stable-image-${{ matrix.arch }}
+          run-id: ${{ matrix.arch == 'arm64' && '46435547890' || '46434152498' }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/saved-package
+      - name: Verify existing image and type into the recalled terminal
+        env:
+          NATIVE_ARCH: ${{ matrix.arch }}
+          EXPECTED_SHA: ${{ matrix.arch == 'arm64' && 'c4c83b35999d398157b2d648b022c1e0d371a9589879a6404b63a6dc7af621ac' || '9271c5c0c08084f3b16707dbabcc12d21d94ced6e75a14ec41ae93ab233973aa' }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/saved-package"
+          out="$RUNNER_TEMP/keyboard-observation"
+          mkdir -p "$out" "$RUNNER_TEMP/mount"
+          test "$(cat "$package/source.txt")" = "$PRODUCT_REVISION"
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          images=("$package"/*.dmg)
+          test "${#images[@]}" -eq 1
+          shasum -a 256 "${images[0]}" > "$out/image.sha256"
+          test "$(awk '{print $1}' "$out/image.sha256")" = "$EXPECTED_SHA"
+          cp "$package/source.txt" "$out/"
+          hdiutil attach "${images[0]}" -mountpoint "$RUNNER_TEMP/mount" -nobrowse -quiet
+          ditto "$RUNNER_TEMP"/mount/*.app "$RUNNER_TEMP/Candidate.app"
+          hdiutil detach "$RUNNER_TEMP/mount" -quiet
+          xattr -cr "$RUNNER_TEMP/Candidate.app"
+          codesign --force --deep --sign - "$RUNNER_TEMP/Candidate.app"
+          xcrun swiftc .github/qa/macos_quick_recall.swift -o "$RUNNER_TEMP/quick-window"
+          caffeinate -di python3 .github/qa/macos_quick_recall_input.py "$RUNNER_TEMP/Candidate.app" "$RUNNER_TEMP/quick-window" "$out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recalled-shell-input-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/keyboard-observation/*.json
+            ${{ runner.temp }}/keyboard-observation/*.png
+            ${{ runner.temp }}/keyboard-observation/*.txt
+            ${{ runner.temp }}/keyboard-observation/*.sha256
           retention-days: 7
