@@ -2,7 +2,13 @@ name: Mobile SSH resume and attachment regression
 on:
   push:
     branches: [fix/mobile-attachment-resume-omni-20261130]
+    paths: [mobile/**]
   workflow_dispatch:
+    inputs:
+      product_revision:
+        description: Exact product commit to validate
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -13,6 +19,11 @@ jobs:
       JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_revision || github.sha }}
+          persist-credentials: false
+      - name: Record the actual product source
+        run: git rev-parse HEAD > product-source.txt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -91,6 +102,7 @@ jobs:
         with:
           name: mobile-native-apks-${{ github.sha }}
           path: |
+            product-source.txt
             mobile/android/app/build/outputs/apk/preview/*.apk
             mobile/android/app/build/outputs/apk/androidTest/preview/*.apk
           if-no-files-found: error
@@ -145,6 +157,7 @@ jobs:
         with:
           name: mobile-resume-unit-${{ github.sha }}
           path: |
+            product-source.txt
             mobile-picker-baseline.xml
             mobile/android/app/build/test-results
             mobile/android/app/build/reports/tests
@@ -157,6 +170,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.product_revision || github.sha }}
+          persist-credentials: false
+      - name: Record the actual product source
+        run: git rev-parse HEAD > product-source.txt
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.97.1"
