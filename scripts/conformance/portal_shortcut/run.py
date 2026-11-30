@@ -46,8 +46,8 @@ def main():
     manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[dependencies]\n'
     for name in ("futures", "global-hotkey", "serde_json", "log"):
         manifest += f'{name}="={versions[name]}"\n'
-    manifest += f'ashpd={{version="={versions["ashpd"]}",default-features=false,features=["global_shortcuts"]}}\n'
-    manifest += f'tokio={{version="={versions["tokio"]}",features=["rt","time","sync"]}}\n'
+    manifest += f'ashpd={{version="={versions["ashpd"]}",default-features=false,features=["global_shortcuts","async-io"]}}\n'
+    manifest += f'tokio={{version="={versions["tokio"]}",features=["rt","time","sync","macros"]}}\n'
     (build / "Cargo.toml").write_text(manifest)
     (build / "main.rs").write_bytes(Path(__file__).with_name("harness.rs").read_bytes())
     summary = []
