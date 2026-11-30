@@ -1,7 +1,7 @@
 """Observe production tray updates in the disposable runner shell context.
 
 The QA build exposes registration/palette state and accepts synthetic attention.
-Palette changes use a settings-file edit followed by the real Ctrl+= reload path.
+Palette changes use the real settings picker through native accessibility controls.
 No AI client, private runtime discovery record, or existing profile is used.
 """
 from __future__ import annotations
@@ -240,6 +240,31 @@ def finish_hosted_privacy_screen(output):
     (output / "runner-shell-setup.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
 
 
+def choose_icon_in_settings(native, hwnd, name, output):
+    from pywinauto import Desktop
+    from pywinauto.keyboard import send_keys
+    from PIL import ImageGrab
+    native.user.ShowWindow(hwnd, 9)
+    native.user.SetForegroundWindow(hwnd)
+    send_keys("^,")
+    window = Desktop(backend="uia").window(handle=hwnd)
+    def named(prefix, control=None):
+        for item in window.descendants(control_type=control) if control else window.descendants():
+            try:
+                if item.window_text().startswith(prefix) and item.is_visible():
+                    return item
+            except Exception:
+                continue
+        return None
+    wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
+    label = {"titanium": "Titanium", "graphite": "Graphite", "cobalt": "Cobalt"}[name]
+    wait_for(label + " icon option", lambda: named(label, "RadioButton"), 15).click_input()
+    ImageGrab.grab(all_screens=True).save(output / ("settings-" + name + "-selected.png"))
+    wait_for("Use this icon", lambda: named("Use this icon", "Button"), 15).click_input()
+    time.sleep(0.5)
+    send_keys("{ESC}")
+
+
 def worker(executable, output):
     from PIL import ImageGrab
     from pywinauto.keyboard import send_keys
@@ -258,7 +283,7 @@ def worker(executable, output):
     def choose(name):
         settings.write_text("keep_session=0\ntray=1\nrestore_session=0\nresume_ai=0\n"
                             "fetch=0\nauto_check_updates=0\nai_hooks=0\n"
-                            "windowing_behavior=use_new\nui_language=en\napp_icon=" + name + "\n",
+                            "windowing_behavior=use_new\nlanguage=en-US\napp_icon=" + name + "\n",
                             encoding="utf-8")
     choose("cobalt")
     env = os.environ.copy()
@@ -270,7 +295,7 @@ def worker(executable, output):
     env["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     report = {"windows_build": sys.getwindowsversion().build, "samples": [], "errors": [],
               "attention_input": "synthetic fixture; production renderer and Explorer",
-              "palette_input": "isolated settings file, then real Ctrl+= reload"}
+              "palette_input": "real settings Change icon, native accessibility radio, Use this icon"}
     app = None
     try:
         if not shell_ready(native):
@@ -310,17 +335,16 @@ def worker(executable, output):
         wait_for("registered tray icon", initially_registered, 60)
         for number, (name, palette) in enumerate((("cobalt", 3), ("titanium", 0), ("graphite", 20), ("cobalt", 3))):
             if number:
-                choose(name)
-                native.user.ShowWindow(main, 9)
-                native.user.SetForegroundWindow(main)
-                send_keys("^=")
+                choose_icon_in_settings(native, main, name, output)
             wait_for("selected " + name, lambda: native.state(tray)["palette"] == palette)
             time.sleep(0.7)
             for attention in (False, True):
                 prefix = f"{number}-{name}-{'attention' if attention else 'normal'}"
                 show_notification_area(native)
                 native.message(tray, 0x804f, int(attention))
-                time.sleep(0.12)
+                time.sleep(0.03)
+                native.message(tray, 0x804f, int(attention))
+                time.sleep(0.03)
                 state, rectangle = native.state(tray), native.rectangle(tray)
                 screen = ImageGrab.grab(all_screens=True)
                 screen.save(output / (prefix + "-desktop.png"))
