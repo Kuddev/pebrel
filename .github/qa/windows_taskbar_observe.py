@@ -77,14 +77,20 @@ def taskbar_buttons(native, screen, output, prefix):
     bar = native.user.FindWindowW("Shell_TrayWnd", None)
     window = Desktop(backend="uia").window(handle=bar)
     buttons = []
-    for item in window.descendants(control_type="Button"):
+    for item in window.descendants():
         if not item.is_visible():
             continue
         name = item.window_text()
+        identity = item.element_info.automation_id
+        product = any(label in (name + " " + identity).casefold()
+                      for label in ("pebrel", "project"))
+        if item.element_info.control_type != "Button" and not product:
+            continue
         rect = item.rectangle()
         box = [rect.left, rect.top, rect.right, rect.bottom]
-        record = {"name": name, "rect": box, "automation_id": item.element_info.automation_id}
-        if any(label in name.casefold() for label in ("pebrel", "project")):
+        record = {"name": name, "rect": box, "automation_id": identity,
+                  "control_type": item.element_info.control_type, "product": product}
+        if product:
             path = output / f"{prefix}-taskbar-{len(buttons)}.png"
             screen.crop(tuple(box)).save(path)
             record["image"] = path.name
@@ -136,3 +142,45 @@ def refresh_taskbar_registration(windows):
             release(instance)
         if initialized >= 0:
             ole.CoUninitialize()
+
+
+def notify_icon_change(location, associations=False):
+    """Diagnostic shell cache notifications; no product or user shortcut changes."""
+    import time
+    shell = ctypes.WinDLL("shell32")
+    notify = shell.SHChangeNotify
+    notify.argtypes = [ctypes.c_long, wt.UINT, ctypes.c_void_p, ctypes.c_void_p]
+    notify.restype = None
+    # SHCNF_FLUSH waits for delivery; this void API does not acknowledge repaint.
+    flags = 0x1000
+    path = None
+    if associations:
+        event = 0x08000000  # SHCNE_ASSOCCHANGED; isolated runner comparison only.
+    else:
+        event = 0x00002000  # SHCNE_UPDATEITEM for this exact selected ICO.
+        flags |= 0x0005  # SHCNF_PATHW
+        path = ctypes.create_unicode_buffer(str(Path(location.removesuffix(",0"))))
+    started = time.monotonic()
+    notify(event, flags, ctypes.cast(path, ctypes.c_void_p) if path else None, None)
+    return {"event": event, "flags": flags, "seconds": time.monotonic() - started,
+            "path": location if path else None, "result": "notification call returned"}
+
+
+def live_window_state(native, windows):
+    """Capture visibility/geometry/ownership without activating any window."""
+    foreground = native.user.GetForegroundWindow
+    foreground.argtypes, foreground.restype = [], wt.HWND
+    get_rect = native.user.GetWindowRect
+    get_rect.argtypes, get_rect.restype = [wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL
+    visible = native.user.IsWindowVisible
+    visible.argtypes, visible.restype = [wt.HWND], wt.BOOL
+    state = {"foreground": foreground(), "windows": []}
+    for hwnd in windows:
+        pid = wt.DWORD()
+        native.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        rect = wt.RECT()
+        valid = bool(get_rect(hwnd, ctypes.byref(rect)))
+        state["windows"].append({"hwnd": hwnd, "pid": pid.value,
+            "visible": bool(visible(hwnd)), "valid": valid,
+            "rect": [rect.left, rect.top, rect.right, rect.bottom]})
+    return state

@@ -1,7 +1,7 @@
 name: Windows tray same-binary observations
 on:
   push:
-    branches: [fix/tray-icon-sync-dot-20261129]
+    branches: [qa/taskbar-refresh-cxx-20261201]
     paths:
       - .github/workflows/qa-windows-tray-reuse.yml
       - .github/qa/windows_tray_observe.py

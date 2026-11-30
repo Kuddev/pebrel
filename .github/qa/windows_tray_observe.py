@@ -445,7 +445,21 @@ def worker(executable, output):
         if native.state(tray)["palette"] != native.state(peer_tray)["palette"]:
             report["multiple_instances"]["mismatch_reproduced"] = True
             raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
-        from windows_taskbar_observe import refresh_taskbar_registration
+        from windows_taskbar_observe import (live_window_state, notify_icon_change,
+                                             refresh_taskbar_registration)
+        report["before_shell_refresh"] = live_window_state(native, [main, peer_window])
+        report["shell_invalidation_diagnostics"] = []
+        location = report["multiple_instances"]["primary_shell_properties"]["relaunch_icon"]
+        for diagnostic, associations in (("selected-icon", False), ("associations", True)):
+            entry = notify_icon_change(location, associations=associations)
+            time.sleep(1)
+            screen = ImageGrab.grab(all_screens=True)
+            prefix = "after-" + diagnostic + "-notification"
+            screen.save(output / (prefix + "-desktop.png"))
+            entry.update({"name": diagnostic,
+                "taskbar": taskbar_buttons(native, screen, output, prefix),
+                "windows": live_window_state(native, [main, peer_window])})
+            report["shell_invalidation_diagnostics"].append(entry)
         report["single_taskbar_registration_diagnostic"] = refresh_taskbar_registration([main])
         time.sleep(1)
         screen = ImageGrab.grab(all_screens=True)
@@ -458,6 +472,9 @@ def worker(executable, output):
         screen.save(output / "after-taskbar-registration-desktop.png")
         report["taskbar_after_registration"] = taskbar_buttons(
             native, screen, output, "after-taskbar-registration")
+        report["after_shell_refresh"] = live_window_state(native, [main, peer_window])
+        if report["after_shell_refresh"] != report["before_shell_refresh"]:
+            raise RuntimeError("Shell icon diagnostics changed window ownership, visibility, geometry or focus")
         report["windows_after_registration"] = {
             "primary": native.windows(app.pid), "peer": native.windows(peer.pid),
             "primary_shell": shell_properties(main), "peer_shell": shell_properties(peer_window)}
