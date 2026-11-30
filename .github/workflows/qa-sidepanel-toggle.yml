@@ -1,0 +1,41 @@
+name: Stable file-tree slow Git comparison
+on:
+  push:
+    branches: [qa/stable-sidepanel-toggle-20261130]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: qa
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: e9a318c1333d7e4dc884a961dbfbb8704f76192b
+          fetch-depth: 0
+          path: source
+      - name: Install native build dependencies
+        working-directory: source
+        run: |
+          bash scripts/install-ci-ubuntu-packages.sh --no-install-recommends build-essential cmake pkg-config zsh libasound2-dev libdbus-1-dev libudev-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxi-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source -> target
+          save-if: false
+      - name: Compare the two exact stable revisions
+        run: python3 qa/scripts/conformance/qa_sidepanel_toggle.py source
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-sidepanel-comparison
+          path: sidepanel-evidence
+          if-no-files-found: error
+          retention-days: 7
