@@ -1,0 +1,71 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+func output(_ value: Any) {
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self))
+}
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+let args = CommandLine.arguments
+if args.count < 3 { exit(2) }
+let action = args[1]
+let path = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().standardizedFileURL.path
+func applications() -> [NSRunningApplication] {
+    NSWorkspace.shared.runningApplications.filter {
+        $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == path
+    }
+}
+func state() -> [String: Any] {
+    let apps = applications()
+    let pids = Set(apps.map { $0.processIdentifier })
+    let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []
+    let windows: [[String: Any]] = all.compactMap { row in
+        guard let pid = row[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+              (row[kCGWindowLayer as String] as? Int) == 0,
+              let bounds = row[kCGWindowBounds as String] as? [String: Double],
+              (bounds["Width"] ?? 0) > 300, (bounds["Height"] ?? 0) > 200 else { return nil }
+        return ["pid": pid, "id": row[kCGWindowNumber as String]!, "bounds": bounds,
+                "onscreen": row[kCGWindowIsOnscreen as String] as? Bool ?? false]
+    }
+    let native: [[String: Any]] = apps.map { app in
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        let axWindows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        return ["pid": app.processIdentifier, "active": app.isActive, "hidden": app.isHidden,
+                "minimized": axWindows.map { attribute($0, kAXMinimizedAttribute) as? Bool ?? false }]
+    }
+    return ["applications": native, "windows": windows, "trusted": AXIsProcessTrusted(),
+            "frontmostPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0]
+}
+switch action {
+case "state": output(state())
+case "key":
+    guard args.count == 5, let code = UInt16(args[3]), let flags = UInt64(args[4]) else { exit(2) }
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = CGEventFlags(rawValue: flags)
+        event?.post(tap: .cghidEventTap)
+        usleep(45000)
+    }
+    output(["posted": true, "keyCode": code, "flags": flags])
+case "activate":
+    for app in applications() { _ = app.unhide(); _ = app.activate(options: [.activateAllWindows]) }
+    output(state())
+case "deactivate":
+    let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+    output(["accepted": finder?.activate(options: [.activateAllWindows]) ?? false])
+case "minimize":
+    guard let app = applications().first else { exit(3) }
+    let ax = AXUIElementCreateApplication(app.processIdentifier)
+    let windows = attribute(ax, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    let results = windows.map { AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue).rawValue }
+    output(["results": results])
+case "terminate":
+    output(["accepted": applications().map { $0.terminate() }])
+default: exit(2)
+}

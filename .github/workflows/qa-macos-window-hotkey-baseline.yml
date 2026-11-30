@@ -1,0 +1,62 @@
+name: Observe existing macOS global window shortcut
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-macos-window-hotkey-baseline.yml, .github/qa/macos_window_hotkey.swift, .github/qa/macos_window_hotkey_baseline.py]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: directory-geometry-image-${{ matrix.arch }}
+          run-id: 46280151260
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/package
+      - name: Verify and install the unchanged baseline
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          cd "$RUNNER_TEMP/package"
+          test "$(cat source.txt)" = cc228ac92a050355d6e7617d4a1261f8c0a1cc69
+          shasum -a 256 --check image.sha256
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
+          cp source.txt image.sha256 "$RUNNER_TEMP/observed/"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" ./*.dmg
+          ditto "$RUNNER_TEMP/mount/Pebrel Preview.app" "$RUNNER_TEMP/Baseline.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Baseline.app"
+          test "$(lipo -archs "$RUNNER_TEMP/Baseline.app/Contents/MacOS/pebrel")" = "$EXPECTED_ARCH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Send a real global shortcut and observe native window identity
+        run: |
+          xcrun swiftc .github/qa/macos_window_hotkey.swift -o "$RUNNER_TEMP/hotkey-window"
+          caffeinate -di python3 .github/qa/macos_window_hotkey_baseline.py "$RUNNER_TEMP/Baseline.app" "$RUNNER_TEMP/hotkey-window" "$RUNNER_TEMP/observed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-hotkey-baseline-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/observed/source.txt
+            ${{ runner.temp }}/observed/image.sha256
+            ${{ runner.temp }}/observed/baseline.json
+            ${{ runner.temp }}/observed/baseline.png
+            ${{ runner.temp }}/observed/heartbeat.txt
+          retention-days: 7
