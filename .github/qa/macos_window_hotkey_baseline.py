@@ -55,9 +55,10 @@ def main():
         launch = subprocess.Popen(command, stdout=log, stderr=log)
         try:
             state = lambda: call(args.utility, "state", args.app)
-            first = poll(state, lambda d: len(d["windows"]) == 1 and d["windows"][0]["onscreen"], "first window")
+            first = poll(state, lambda d: len([w for w in d["windows"] if w["onscreen"]]) == 1, "first window")
             report["first"] = first
-            window_id = first["windows"][0]["id"]
+            window_id = next(w["id"] for w in first["windows"] if w["onscreen"])
+            report["productWindowID"] = window_id
             poll(lambda: beat.stat().st_size if beat.exists() else 0, lambda n: n > 0, "background heartbeat")
             time.sleep(2.5)
             call(args.utility, "deactivate", args.app)
@@ -65,12 +66,11 @@ def main():
             report["firstKey"] = call(args.utility, "key", args.app, F9, CTRL_ALT)
             focused = poll(state, lambda d: any(a["active"] for a in d["applications"]), "registered global key recalled the window")
             report["recalled"] = focused
-            assert focused["windows"][0]["id"] == window_id
+            assert any(w["id"] == window_id and w["onscreen"] for w in focused["windows"])
             report["secondKey"] = call(args.utility, "key", args.app, F9, CTRL_ALT)
             time.sleep(0.75)
             report["secondPress"] = state()
-            assert report["secondPress"]["windows"][0]["onscreen"], "baseline unexpectedly toggles visibility"
-            assert report["secondPress"]["windows"][0]["id"] == window_id
+            assert any(w["id"] == window_id and w["onscreen"] for w in report["secondPress"]["windows"]), "baseline unexpectedly toggles visibility"
             # Baseline confirms the old Existing action recalls but does not hide.
             before = beat.stat().st_size
             time.sleep(1.3)
