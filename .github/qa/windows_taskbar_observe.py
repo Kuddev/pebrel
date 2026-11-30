@@ -84,7 +84,7 @@ def taskbar_buttons(native, screen, output, prefix):
         identity = item.element_info.automation_id
         product = any(label in (name + " " + identity).casefold()
                       for label in ("pebrel", "project"))
-        if item.element_info.control_type != "Button" and not product:
+        if item.element_info.control_type not in ("Button", "MenuItem") and not product:
             continue
         rect = item.rectangle()
         box = [rect.left, rect.top, rect.right, rect.bottom]
@@ -342,3 +342,76 @@ def stable_icon_diagnostic(native, windows, choose, selected, output):
         if entry["windows"] != report["initial_windows"]:
             raise RuntimeError("Stable icon diagnostic changed windows or focus")
     return report
+
+
+def taskbar_progress(hwnd, percent):
+    ole = ctypes.WinDLL("ole32")
+    create = ole.CoCreateInstance
+    create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
+                       ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    clsid = Guid.parse("56fdf344-fd6d-11d0-958a-006097c9a090")
+    iid = Guid.parse("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf")
+    instance = ctypes.c_void_p()
+    result = create(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(instance))
+    if result < 0:
+        raise RuntimeError(f"Create taskbar progress: {result:#x}")
+    table = ctypes.cast(instance, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    try:
+        initialize = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table[3])
+        state = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND, ctypes.c_int)(table[10])
+        value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND,
+                                  ctypes.c_uint64, ctypes.c_uint64)(table[9])
+        results = [initialize(instance), state(instance, hwnd, 2 if percent is not None else 0)]
+        if percent is not None:
+            results.append(value(instance, hwnd, percent, 100))
+        if any(code < 0 for code in results):
+            raise RuntimeError(f"Taskbar progress call failed: {results}")
+        return results
+    finally:
+        ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])(instance)
+
+
+def group_state_diagnostic(native, windows, output):
+    """Check an existing progress indicator and a later foreign taskbar group."""
+    import subprocess
+    import time
+    from PIL import ImageGrab
+    sentinel = output / "qa-foreign-taskbar-window.txt"
+    sentinel.write_text("Synthetic independent taskbar order control.\n", encoding="utf-8")
+    process = subprocess.Popen(["notepad.exe", str(sentinel)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while not any(visible for _, _, visible in native.windows(process.pid)):
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("Isolated Notepad taskbar-order control did not open")
+            time.sleep(0.2)
+        report = {"foreign_pid": process.pid, "progress": taskbar_progress(windows[0], 42)}
+        time.sleep(2)
+        screen = ImageGrab.grab(all_screens=True)
+        screen.save(output / "group-state-before-desktop.png")
+        report["before"] = {"windows": live_window_state(native, windows),
+            "taskbar": taskbar_buttons(native, screen, output, "group-state-before")}
+        report["registration"] = refresh_taskbar_registration(windows)
+        time.sleep(2)
+        screen = ImageGrab.grab(all_screens=True)
+        screen.save(output / "group-state-after-desktop.png")
+        report["after"] = {"windows": live_window_state(native, windows),
+            "taskbar": taskbar_buttons(native, screen, output, "group-state-after")}
+        for phase in ("before", "after"):
+            controls = report[phase]["taskbar"]
+            product = [item for item in controls if item["product"]]
+            foreign = [item for item in controls if "notepad" in item["name"].casefold()
+                       or "qa-foreign" in item["name"].casefold()]
+            if not product or not foreign:
+                raise RuntimeError("Taskbar order control was missing from UI Automation")
+            report[phase]["positions"] = {"product": product[0]["rect"], "foreign": foreign[0]["rect"]}
+        report["positions_preserved"] = report["before"]["positions"] == report["after"]["positions"]
+        report["windows_preserved"] = report["before"]["windows"] == report["after"]["windows"]
+        return report
+    finally:
+        taskbar_progress(windows[0], None)
+        if process.poll() is None:
+            subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                           capture_output=True, timeout=15)

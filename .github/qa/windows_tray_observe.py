@@ -483,6 +483,8 @@ def worker(executable, output):
             native, [main, peer_window], choose,
             lambda palette: native.state(tray)["palette"] == palette
                 and native.state(peer_tray)["palette"] == palette, output)
+        from windows_taskbar_observe import group_state_diagnostic
+        report["group_state_diagnostic"] = group_state_diagnostic(native, [main, peer_window], output)
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
         report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")
