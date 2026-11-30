@@ -446,6 +446,12 @@ def worker(executable, output):
             report["multiple_instances"]["mismatch_reproduced"] = True
             raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
         from windows_taskbar_observe import refresh_taskbar_registration
+        report["single_taskbar_registration_diagnostic"] = refresh_taskbar_registration([main])
+        time.sleep(1)
+        screen = ImageGrab.grab(all_screens=True)
+        screen.save(output / "after-single-taskbar-registration-desktop.png")
+        report["taskbar_after_single_registration"] = taskbar_buttons(
+            native, screen, output, "after-single-taskbar-registration")
         report["taskbar_registration_diagnostic"] = refresh_taskbar_registration([main, peer_window])
         time.sleep(1)
         screen = ImageGrab.grab(all_screens=True)
