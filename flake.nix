@@ -20,6 +20,8 @@
           alsa-lib
           dbus
           fontconfig
+          gst_all_1.gstreamer
+          gst_all_1.gst-plugins-base
           freetype
           libGL
           libgit2
@@ -43,6 +45,7 @@
         p:
         let
           libs = runtimeLibs p;
+          mediaPlugins = with p.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-libav ];
         in
         p.rustPackages_1_98.rustPlatform.buildRustPackage {
           pname = "pebrel";
@@ -52,7 +55,7 @@
 
           # 依赖变化（Cargo.lock 变更）后重算：把 cargoHash 设为 p.lib.fakeHash，
           # 运行 `nix build .#pebrel`，用报错里的 got 值更新这里。
-          cargoHash = "sha256-sWxONMlesMlyMyI3lN5ebM4m5CZ3Z+eJxQF2cL3zkpQ=";
+          cargoHash = "sha256-4uDoLXwrHIvKwcrs+buScPGXtyE0X6CDziHk7TnJekM=";
 
           # 主程序在自身所在目录查找 pebrel-hook。
           cargoBuildFlags = [
@@ -66,6 +69,7 @@
 
           nativeBuildInputs = with p; [
             cmake
+            makeWrapper
             pkg-config
           ];
           buildInputs = libs;
@@ -107,6 +111,8 @@
 
           postFixup = ''
             patchelf $out/bin/pebrel --add-rpath ${p.lib.makeLibraryPath libs}
+            wrapProgram $out/bin/pebrel \
+              --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${p.lib.makeSearchPath "lib/gstreamer-1.0" mediaPlugins}
           '';
 
           meta = {

@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Для воспроизведения видео H.264 в Linux установите плагины GStreamer base, good и libav."
+  },
   "prompt_suggestions": {
     "title": "Предсказание сообщений",
     "description": "Предлагает следующее сообщение в пустых штатных полях Claude Code, Pi и OpenCode. Действует для новых сеансов на языке приложения.",
