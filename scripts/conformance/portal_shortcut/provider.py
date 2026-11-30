@@ -100,6 +100,14 @@ class Desktop(dbus.service.Object):
     def CountSessions(self):
         return len(sessions)
 
+    @dbus.service.method("org.pebrel.PortalProbe", in_signature="ss", out_signature="")
+    def Pulse(self, action, token):
+        target = next(value for value in sessions.values() if value.action == str(action))
+        stamp = int(time.time() * 1000)
+        self.Activated(target.path, action, stamp, {"activation_token": str(token)})
+        self.Deactivated(target.path, action, stamp + 1, {})
+        log("pulse", action=str(action), session=target.path, token=str(token))
+
     @dbus.service.method("org.pebrel.PortalProbe", in_signature="suu", out_signature="u")
     def Burst(self, action, count, pid):
         target = next(value for value in sessions.values() if value.action == str(action))
