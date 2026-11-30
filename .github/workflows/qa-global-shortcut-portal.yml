@@ -15,7 +15,8 @@ jobs:
           fetch-depth: 0
       - name: Install the isolated D-Bus provider dependencies
         run: |
-          bash scripts/install-ci-ubuntu-packages.sh --no-install-recommends python3-dbus python3-gi libglib2.0-bin dbus-x11 libx11-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends python3-dbus python3-gi libglib2.0-bin dbus-x11 libx11-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.97.1'
