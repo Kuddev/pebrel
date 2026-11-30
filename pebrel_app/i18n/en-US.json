@@ -143,7 +143,10 @@
   },
   "tray": {
     "show": "Show Pebrel",
-    "quit": "Quit"
+    "quit": "Quit",
+    "agent_waiting": "{agent} — waiting for input",
+    "tip_waiting": "Pebrel — agents waiting for input: {count}",
+    "tip_running": "Pebrel — agents running: {count}"
   },
   "notification": {
     "bell": "Terminal bell",
