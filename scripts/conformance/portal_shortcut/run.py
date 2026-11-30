@@ -12,7 +12,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "portal-evidence"
 BASELINE = "5b906f73"
-CANDIDATE = "108527e4"
+CANDIDATE = "ccb55a5b"
 ADAPTER = "pebrel_app/src/platform/global_shortcut/portal.rs"
 
 
@@ -43,13 +43,19 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     versions = {pkg["name"]: pkg["version"] for pkg in packages}
-    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[dependencies]\n'
+    manifest = '[package]\nname="pebrel-portal-probe"\nversion="0.0.0"\nedition="2024"\n[workspace]\n[[bin]]\nname="portal-probe"\npath="main.rs"\n[[test]]\nname="dispatch"\npath="dispatch.rs"\n[dependencies]\n'
     for name in ("futures", "global-hotkey", "serde_json", "log"):
         manifest += f'{name}="={versions[name]}"\n'
     manifest += f'ashpd={{version="={versions["ashpd"]}",default-features=false,features=["global_shortcuts","async-io"]}}\n'
     manifest += f'tokio={{version="={versions["tokio"]}",features=["rt","time","sync","macros"]}}\n'
     (build / "Cargo.toml").write_text(manifest)
     (build / "main.rs").write_bytes(Path(__file__).with_name("harness.rs").read_bytes())
+    dispatcher_path = "pebrel_app/src/gpui_shell/workspace/quick_terminal.rs"
+    dispatcher = subprocess.check_output(["git", "show", f"{CANDIDATE}:{dispatcher_path}"], cwd=ROOT).decode()
+    declarations = dispatcher[dispatcher.index("#[derive(Clone, Copy, Debug, PartialEq, Eq)]"):dispatcher.index("const POLL_INTERVAL:")]
+    functions = dispatcher[dispatcher.index("fn dispatch_events("):]
+    (build / "dispatch.rs").write_text("use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, HotKeyState};\n" + declarations + functions)
+    (OUT / "dispatcher-source.txt").write_text(f"{CANDIDATE}\n{dispatcher_path}\nsha256 {hashlib.sha256(dispatcher.encode()).hexdigest()}\n")
     summary = []
     for variant, revision in (("baseline", BASELINE), ("candidate", CANDIDATE)):
         output = OUT / variant
@@ -66,8 +72,14 @@ def main():
         summary.append({"variant": variant, "source": revision, "compileExit": compiled.returncode, "nativeExit": witness.returncode, "nativeOutput": (output / "native.log").read_text() if (output / "native.log").exists() else "missing"})
         (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
         print(json.dumps(summary[-1]), flush=True)
+    dispatch = command(["cargo", "test", "--manifest-path", str(build / "Cargo.toml"), "--test", "dispatch", "--", "--nocapture"], cwd=ROOT, timeout=120)
+    (OUT / "dispatcher-tests.log").write_text(dispatch.stdout + dispatch.stderr)
+    summary.append({"scope": "production dispatcher and its original regression tests", "source": CANDIDATE, "exit": dispatch.returncode, "output": dispatch.stdout})
+    (OUT / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary[-1]), flush=True)
     assert summary[0]["nativeExit"] != 0, "baseline failed to reproduce unordered signal consumption"
     assert summary[1]["nativeExit"] == 0, "candidate portal contract failed"
+    assert dispatch.returncode == 0, "native event routing regressions failed"
 
 
 if __name__ == "__main__":
