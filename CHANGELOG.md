@@ -33,6 +33,7 @@ macOS, Linux, and Android downloads are Preview builds.
 - Fixed macOS video backgrounds ignoring the system Reduce Motion preference, including changes made while Pebrel is running.
 - Fixed macOS video backgrounds continuing to play after focus moved to another window. Playback now pauses and resumes when focus returns.
 - Fixed the Files drawer waiting for Git ignore checks when expanding or collapsing a directory. Ignore marks now arrive in the background.
+- Fixed Android SSH reconnecting a healthy session after returning from a document picker or the background. Selected attachments and active uploads now stay with the same tab during transport recovery.
 
 ### 中文
 
@@ -49,6 +50,7 @@ macOS、Linux 和 Android 下载为预览版。
 - 修复 macOS 视频背景忽略系统“减少动态效果”设置的问题，运行期间切换该设置也会暂停或恢复视频。
 - 修复 macOS 视频背景在焦点切换到其他窗口后继续播放的问题，切走时暂停，焦点返回后恢复播放。
 - 修复文件侧栏展开或折叠目录时同步等待 Git 忽略规则检查的问题，忽略标记改为在后台更新。
+- 修复 Android 从附件选择器或后台返回时误断开健康 SSH 连接的问题。重连期间，已选附件和正在上传的任务会保留在同一标签中。
 
 ### Contributors
 
