@@ -1,0 +1,63 @@
+name: Observe published macOS quick-window recall
+on:
+  push:
+    branches: [qa/pebrel-window-hotkey-omni-20261130]
+    paths: [.github/workflows/qa-macos-published-quick-recall.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            arch: arm64
+            asset: arm64
+            digest: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212
+          - os: macos-15-intel
+            arch: x86_64
+            asset: x64
+            digest: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and install the unchanged baseline
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          ASSET_ARCH: ${{ matrix.asset }}
+          ASSET_SHA256: ${{ matrix.digest }}
+        run: |
+          mkdir "$RUNNER_TEMP/mount" "$RUNNER_TEMP/observed"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/published.dmg" "https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-macos-$ASSET_ARCH-preview.dmg"
+          echo "$ASSET_SHA256  $RUNNER_TEMP/published.dmg" | shasum -a 256 --check
+          echo f2339a6034080f2ec83733e0afd22bffca593c3c > "$RUNNER_TEMP/observed/source.txt"
+          echo "$ASSET_SHA256  published.dmg" > "$RUNNER_TEMP/observed/image.sha256"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mount" "$RUNNER_TEMP/published.dmg"
+          ditto "$RUNNER_TEMP/mount/Pebrel.app" "$RUNNER_TEMP/Baseline.app"
+          hdiutil detach "$RUNNER_TEMP/mount"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Baseline.app"
+          test "$(lipo -archs "$RUNNER_TEMP/Baseline.app/Contents/MacOS/pebrel")" = "$EXPECTED_ARCH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Send a real global shortcut and observe native window identity
+        run: |
+          xcrun swiftc .github/qa/macos_window_hotkey.swift -o "$RUNNER_TEMP/hotkey-window"
+          caffeinate -di python3 .github/qa/macos_window_hotkey_baseline.py "$RUNNER_TEMP/Baseline.app" "$RUNNER_TEMP/hotkey-window" "$RUNNER_TEMP/observed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-quick-recall-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/observed/source.txt
+            ${{ runner.temp }}/observed/image.sha256
+            ${{ runner.temp }}/observed/baseline.json
+            ${{ runner.temp }}/observed/baseline.png
+            ${{ runner.temp }}/observed/heartbeat.txt
+            ${{ runner.temp }}/observed/native-reference.json
+          retention-days: 7
