@@ -30,6 +30,11 @@
       "id": "android-ssh-resume-attachment-lifetime",
       "commit": "b8d5e3aa8dd5e1c2cb795814c762713b4e8ddbdb",
       "verification": "The previous Android repository closed a healthy SSH tab when its resume query waited behind discovery. Old attachment-flow tests also lost a picker result and cancelled an upload across a transport replacement; both fail their exact behavior assertions before the fix. The stable source passed 26 Android tests and 16 Rust tests, including a real SSH peer answering a protocol ping during a blocked exec and a blackholed route timing out. The optimized Android 15 Preview APK passed four real MainActivity/DocumentsUI/OpenSSH cases: short background and first upload, socket loss while selecting followed by first upload, upload cancellation with SFTP still usable, and Files upload/picker cancellation. Each native case checks the existing tab or transfer owner and verifies the relevant draft or remote bytes. https://github.com/Kuddev/pebrel/actions/runs/46425544815"
+    },
+    {
+      "id": "macos-quick-terminal-background-recall",
+      "commit": "c635d34bbadcedab99c005a5e0c936d253f7e04a",
+      "verification": "On Intel and Apple Silicon Macs, published v2.6.3 received the shortcut but left Finder in front. On the verified stable revision, three background recalls per Mac returned the same window and application to the foreground. The original shell kept running, another press while active did not hide the window, and normal exit closed the application. Baseline: https://github.com/Kuddev/pebrel/actions/runs/46357584251 . Intel: https://github.com/Kuddev/pebrel/actions/runs/46434152498/job/141901526745 . Apple Silicon: https://github.com/Kuddev/pebrel/actions/runs/46435547890/job/141906449750 ."
     }
   ]
 }
