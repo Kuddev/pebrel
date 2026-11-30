@@ -27,8 +27,8 @@ and configured workspace shortcuts are rejected before persistence.
 
 Wayland reuses the same portal adapter with distinct action ids and sessions.
 Each session has one bounded input mailbox and an owned worker. Settings show a
-pending state until the desktop acknowledges registration; failure requests the
-previous combination and reports the error without saving the rejected key.
+pending state until the desktop acknowledges registration; the previous accepted session remains active until replacement succeeds. Failure
+keeps that session and reports the error without saving the rejected key.
 Session ids and activation tokens remain tied to the action that produced them.
 
 The normal-window action selects the most recently used regular window. A visible

@@ -354,11 +354,12 @@ impl SettingsPane {
                     false,
                     language.text(crate::i18n::Message::SettingsKeymapGlobalPending).into(),
                 ));
-                cx.spawn(async move |this, cx| {
+                self.keymap_shortcut_task = Some(cx.spawn(async move |this, cx| {
                     let result =
                         receive.await.unwrap_or_else(|_| Err("Shortcut service stopped".into()));
                     let _ = this.update(cx, |this, cx| {
                         this.keymap_shortcut_pending = false;
+                        this.keymap_shortcut_task = None;
                         let language = crate::gpui_shell::config::ui_language(cx);
                         this.keymap_shortcut_feedback = Some(match result {
                             Ok(()) => {
@@ -384,8 +385,7 @@ impl SettingsPane {
                         });
                         cx.notify();
                     });
-                })
-                .detach();
+                }));
             },
             Err(error) => {
                 self.keymap_shortcut_feedback = Some((

@@ -37,6 +37,7 @@ struct Pending {
     action: Shortcut,
     combo: String,
     reply: oneshot::Sender<Result<(), String>>,
+    portal: crate::platform::global_shortcut::Portal,
 }
 struct GlobalShortcuts {
     native: Option<GlobalHotKeyManager>,
@@ -48,7 +49,6 @@ struct GlobalShortcuts {
     pending: Option<Pending>,
     failure: Option<String>,
     suppress_until: Option<std::time::Instant>,
-    #[cfg(target_os = "linux")]
     portals: Option<[crate::platform::global_shortcut::Portal; 2]>,
 }
 impl Global for GlobalShortcuts {}
@@ -85,11 +85,9 @@ impl NebulaWorkspace {
             pending: None,
             failure: None,
             suppress_until: None,
-            #[cfg(target_os = "linux")]
             portals: None,
         };
-        #[cfg(target_os = "linux")]
-        if crate::platform::window_visibility::is_wayland(window) {
+        if crate::platform::global_shortcut::uses_portal(window) {
             let portals = (|| {
                 Ok::<_, std::io::Error>([
                     crate::platform::global_shortcut::Portal::start(
@@ -109,11 +107,6 @@ impl NebulaWorkspace {
                 Err(error) => state.failure = Some(error.to_string()),
             }
         } else {
-            initialize_native(&mut state);
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = window;
             initialize_native(&mut state);
         }
         cx.set_global(state);
@@ -206,13 +199,19 @@ pub(crate) fn change(
         let _ = reply.send(result);
         return Ok(receive);
     }
-    #[cfg(target_os = "linux")]
-    if let Some(portals) = &state.portals {
-        if state.combos[index] == combo {
+    if state.portals.is_some() {
+        if state.combos[index] == combo && state.ready[index] {
             let _ = reply.send(save(action, &combo));
         } else {
-            portals[index].set_combo(combo.clone());
-            state.pending = Some(Pending { action, combo, reply });
+            let (id, description) = match action {
+                Shortcut::QuickTerminal => ("quick-terminal", "Pebrel quick terminal"),
+                Shortcut::WindowToggle => ("window-toggle", "Show or hide Pebrel"),
+            };
+            // Keep the accepted session alive until replacement approval and persistence.
+            let portal =
+                crate::platform::global_shortcut::Portal::start(combo.clone(), id, description)
+                    .map_err(|error| error.to_string())?;
+            state.pending = Some(Pending { action, combo, reply, portal });
         }
         return Ok(receive);
     }
@@ -264,39 +263,57 @@ fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
                 .map(|action| (action, None)),
         );
     }
-    #[cfg(target_os = "linux")]
-    if let Some(portals) = &state.portals {
-        for action in ACTIONS {
-            let index = action.index();
-            if let Some((combo, result)) = portals[index].take_registration() {
-                state.ready[index] = result.is_ok();
-                if state.pending.as_ref().is_some_and(|p| p.action == action && p.combo == combo) {
-                    let pending = state.pending.take().unwrap();
-                    let result = result.and_then(|()| {
-                        if pending.reply.is_canceled() {
-                            Err("Shortcut editing was cancelled".into())
-                        } else {
-                            save(action, &combo)
-                        }
-                    });
-                    if result.is_ok() {
-                        state.combos[index] = combo.clone();
-                        state.requested[index] = combo;
-                    } else {
-                        portals[index].set_combo(state.combos[index].clone());
-                    }
-                    let _ = pending.reply.send(result);
-                } else if let Err(error) = result {
-                    state.failure = Some(error);
-                }
+    let mut retired = Vec::new();
+    {
+        let result = state.pending.as_ref().and_then(|pending| {
+            if pending.reply.is_canceled() {
+                Some(Err("Shortcut editing was cancelled".into()))
+            } else {
+                pending.portal.take_registration().map(|(_, result)| result)
             }
-            if let Some(token) = portals[index].take_pressed() {
-                events.push((action, token));
+        });
+        if let Some(result) = result {
+            let pending = state.pending.take().unwrap();
+            let index = pending.action.index();
+            let result = result.and_then(|()| save(pending.action, &pending.combo));
+            if result.is_ok() {
+                state.combos[index] = pending.combo.clone();
+                state.requested[index] = pending.combo;
+                state.ready[index] = true;
+                retired.push(std::mem::replace(
+                    &mut state.portals.as_mut().unwrap()[index],
+                    pending.portal,
+                ));
+            } else {
+                retired.push(pending.portal);
+            }
+            let _ = pending.reply.send(result);
+        }
+        if let Some(portals) = &state.portals {
+            for action in ACTIONS {
+                let index = action.index();
+                if let Some((_, result)) = portals[index].take_registration() {
+                    state.ready[index] = result.is_ok();
+                    if let Err(error) = result {
+                        state.failure = Some(error);
+                    }
+                }
+                if let Some(token) = portals[index].take_pressed() {
+                    events.push((action, token));
+                }
             }
         }
     }
     if state.suppress_until.is_some_and(|deadline| std::time::Instant::now() < deadline) {
         events.clear();
+    }
+    if !retired.is_empty() {
+        // Session close/join may wait for D-Bus; never block a settings frame.
+        cx.background_executor()
+            .spawn(async move {
+                drop(retired);
+            })
+            .detach();
     }
     events
 }

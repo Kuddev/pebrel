@@ -268,6 +268,7 @@ pub struct SettingsPane {
     /// `display::keymap`，两壳同一套存储与语义。
     keymap_capture: Option<usize>,
     keymap_shortcut_pending: bool,
+    keymap_shortcut_task: Option<Task<()>>,
     keymap_shortcut_feedback: Option<(bool, String)>,
     keymap_capture_preview: String,
     keymap_binds: Vec<(String, String)>,

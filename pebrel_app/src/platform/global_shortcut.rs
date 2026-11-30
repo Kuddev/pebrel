@@ -1,169 +1,41 @@
-//! Wayland 全局键由桌面 portal 授权；X11 继续使用现有注册器。
-use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
-use futures::StreamExt as _;
-use std::sync::mpsc;
-use std::time::Duration;
-use tokio::sync::watch;
+//! Global-shortcut backend selection stays at the platform boundary.
+#[cfg(target_os = "linux")]
+mod portal;
+#[cfg(target_os = "linux")]
+pub(crate) use portal::Portal;
 
-pub(crate) struct Portal {
-    change: Option<watch::Sender<String>>,
-    pressed: mpsc::Receiver<Option<String>>,
-    registrations: mpsc::Receiver<(String, Result<(), String>)>,
-    worker: Option<std::thread::JoinHandle<()>>,
+pub(crate) fn uses_portal(window: &gpui::Window) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::window_visibility::is_wayland(window)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        false
+    }
 }
 
+// Native platforms never construct a portal. Keep the unavailable contract explicit
+// so the application can own both backends without repeating OS branches.
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Portal;
+#[cfg(not(target_os = "linux"))]
 impl Portal {
     pub(crate) fn start(
-        combo: String,
-        id: &'static str,
-        description: &'static str,
+        _combo: String,
+        _id: &'static str,
+        _description: &'static str,
     ) -> std::io::Result<Self> {
-        let (change, mut changes) = watch::channel(combo);
-        let (pressed, receive) = mpsc::sync_channel(1);
-        let (registered, registrations) = mpsc::channel();
-        let worker =
-            std::thread::Builder::new().name("pebrel-shortcut-portal".into()).spawn(move || {
-                let Ok(runtime) =
-                    tokio::runtime::Builder::new_current_thread().enable_all().build()
-                else {
-                    return;
-                };
-                runtime.block_on(async move {
-                    loop {
-                        let combo = changes.borrow_and_update().clone();
-                        if !combo.trim().is_empty() {
-                            match register(
-                                &combo,
-                                id,
-                                description,
-                                &pressed,
-                                &registered,
-                                &mut changes,
-                            )
-                            .await
-                            {
-                                Ok(true) => continue,
-                                Ok(false) => return,
-                                Err(error) => {
-                                    log::warn!("Global shortcut portal unavailable: {error}");
-                                    let _ =
-                                        registered.send((combo.clone(), Err(error.to_string())));
-                                },
-                            }
-                        } else {
-                            let _ = registered.send((combo, Ok(())));
-                        }
-                        // 失败后只在设置变化时重试，不能反复弹出系统授权窗口。
-                        if changes.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            })?;
-        Ok(Self { change: Some(change), pressed: receive, registrations, worker: Some(worker) })
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Desktop shortcut portals are unavailable on this platform",
+        ))
     }
-
-    pub(crate) fn set_combo(&self, combo: String) {
-        if let Some(change) = &self.change {
-            change.send_replace(combo);
-        }
-    }
-
     pub(crate) fn take_pressed(&self) -> Option<Option<String>> {
-        let mut pressed = None;
-        while let Ok(token) = self.pressed.try_recv() {
-            pressed = Some(token);
-        }
-        pressed
+        None
     }
-
     pub(crate) fn take_registration(&self) -> Option<(String, Result<(), String>)> {
-        self.registrations.try_iter().last()
+        None
     }
-}
-
-impl Drop for Portal {
-    fn drop(&mut self) {
-        self.change.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-async fn register(
-    combo: &str,
-    id: &str,
-    description: &str,
-    pressed: &mpsc::SyncSender<Option<String>>,
-    registered: &mpsc::Sender<(String, Result<(), String>)>,
-    changes: &mut watch::Receiver<String>,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let setup = async {
-        let portal = GlobalShortcuts::new().await?;
-        let session = portal.create_session(Default::default()).await?;
-        Ok::<_, ashpd::Error>((portal, session))
-    };
-    let (portal, session) = tokio::time::timeout(Duration::from_secs(5), setup).await??;
-    // Session 的公共序列化合同就是对象路径；不依赖库内私有 path()。
-    let session_handle = serde_json::to_value(&session)?;
-    let result: Result<bool, Box<dyn std::error::Error>> = async {
-        let mut events = portal.receive_activated().await?;
-        let trigger = preferred_trigger(combo);
-        let shortcut = NewShortcut::new(id, description).preferred_trigger(trigger.as_deref());
-        let shortcuts = [shortcut];
-        tokio::select! {
-            result = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()) => { result?.response()?; },
-            changed = changes.changed() => return Ok(changed.is_ok()),
-            _ = tokio::time::sleep(Duration::from_secs(120)) => return Err("Desktop shortcut approval timed out".into()),
-        }
-        let _ = registered.send((combo.to_owned(), Ok(())));
-        loop {
-            tokio::select! {
-                event = events.next() => {
-                    let Some(event) = event else { return Ok(false) };
-                    if event.shortcut_id() == id && Some(event.session_handle().as_str()) == session_handle.as_str() {
-                        // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
-                        let token = event.options().get("activation_token")
-                            .and_then(|value| <&str>::try_from(value).ok())
-                            .map(str::to_owned);
-                        let _ = pressed.try_send(token);
-                    }
-                },
-                changed = changes.changed() => return Ok(changed.is_ok()),
-            }
-        }
-    }.await;
-    // 改键、取消和退出都显式关闭旧 session，不能遗留全局热键注册。
-    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
-    result
-}
-
-fn preferred_trigger(combo: &str) -> Option<String> {
-    use global_hotkey::hotkey::{HotKey, Modifiers};
-    let key = combo.parse::<HotKey>().ok()?;
-    let mut parts = Vec::new();
-    for (modifier, name) in [
-        (Modifiers::CONTROL, "CTRL"),
-        (Modifiers::ALT, "ALT"),
-        (Modifiers::SHIFT, "SHIFT"),
-        (Modifiers::SUPER, "LOGO"),
-    ] {
-        if key.mods.contains(modifier) {
-            parts.push(name.to_owned());
-        }
-    }
-    let name = key.key.to_string();
-    let key = match name.as_str() {
-        "Space" => "space",
-        "Enter" => "Return",
-        "Backquote" => "grave",
-        "ArrowUp" => "Up",
-        "ArrowDown" => "Down",
-        "ArrowLeft" => "Left",
-        "ArrowRight" => "Right",
-        value => value.strip_prefix("Key").or_else(|| value.strip_prefix("Digit")).unwrap_or(value),
-    };
-    parts.push(key.to_owned());
-    Some(parts.join("+"))
 }
