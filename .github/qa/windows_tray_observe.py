@@ -228,14 +228,20 @@ def finish_hosted_privacy_screen(output):
         if matched is None:
             facts.append({"attempt": attempt, "privacy_page": False})
             break
-        buttons = [item for item in matched.descendants(control_type="Button")
+        buttons = [item for item in matched.descendants()
                    if item.window_text() in ("Next", "Accept") and item.is_visible() and item.is_enabled()]
         names = [item.window_text() for item in buttons]
         facts.append({"attempt": attempt, "privacy_page": True, "buttons": names})
         ImageGrab.grab(all_screens=True).save(output / f"runner-privacy-{attempt}.png")
-        if len(buttons) != 1:
-            break
-        buttons[0].click_input()
+        if buttons:
+            buttons[0].click_input()
+        else:
+            # On the ARM64 setup page the default Next control is not exposed
+            # through a UIA Button role; activate the observed default action.
+            from pywinauto.keyboard import send_keys
+            matched.set_focus()
+            send_keys("{ENTER}")
+            facts[-1]["action"] = "default Enter on the verified privacy page"
         time.sleep(1)
     (output / "runner-shell-setup.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
 
@@ -246,7 +252,6 @@ def choose_icon_in_settings(native, hwnd, name, output):
     from PIL import ImageGrab
     native.user.ShowWindow(hwnd, 9)
     native.user.SetForegroundWindow(hwnd)
-    send_keys("^,")
     window = Desktop(backend="uia").window(handle=hwnd)
     def named(prefix, control=None):
         for item in window.descendants(control_type=control) if control else window.descendants():
@@ -256,13 +261,14 @@ def choose_icon_in_settings(native, hwnd, name, output):
             except Exception:
                 continue
         return None
+    if not named("Change icon:"):
+        send_keys("^,")
     wait_for("Change icon accessibility control", lambda: named("Change icon:"), 15).click_input()
     label = {"titanium": "Titanium", "graphite": "Graphite", "cobalt": "Cobalt"}[name]
     wait_for(label + " icon option", lambda: named(label, "RadioButton"), 15).click_input()
     ImageGrab.grab(all_screens=True).save(output / ("settings-" + name + "-selected.png"))
     wait_for("Use this icon", lambda: named("Use this icon", "Button"), 15).click_input()
     time.sleep(0.5)
-    send_keys("{ESC}")
 
 
 def worker(executable, output):
@@ -297,6 +303,7 @@ def worker(executable, output):
               "attention_input": "synthetic fixture; production renderer and Explorer",
               "palette_input": "real settings Change icon, native accessibility radio, Use this icon"}
     app = None
+    peer = None
     try:
         if not shell_ready(native):
             subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")],
@@ -362,11 +369,32 @@ def worker(executable, output):
         if len(set(hashes[:3])) != 3 or hashes[0] != hashes[3]:
             raise RuntimeError("Native window icons did not follow three palettes and round-trip")
         report["native_palette_roundtrip"] = True
+        peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
+                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        peer_tray = wait_for("second process tray", lambda: next(
+            (h for h, cls, _ in native.windows(peer.pid) if cls == "NebulaTrayWindow"), None), 30)
+        peer_window = wait_for("second process window", lambda: next(
+            (h for h, cls, visible in native.windows(peer.pid) if visible and cls != "NebulaTrayWindow"), None), 30)
+        choose_icon_in_settings(native, peer_window, "titanium", output)
+        wait_for("peer titanium palette", lambda: native.state(peer_tray)["palette"] == 0)
+        time.sleep(2)
+        report["multiple_instances"] = {"primary_pid": app.pid, "peer_pid": peer.pid,
+            "primary": native.state(tray), "peer": native.state(peer_tray),
+            "primary_icon": native.window_icon(main, output / "primary-after-peer-change.png"),
+            "peer_icon": native.window_icon(peer_window, output / "peer-after-change.png")}
+        show_notification_area(native)
+        ImageGrab.grab(all_screens=True).save(output / "multiple-instances-desktop.png")
+        if native.state(tray)["palette"] != native.state(peer_tray)["palette"]:
+            report["multiple_instances"]["mismatch_reproduced"] = True
+            raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
         report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")
         ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
     finally:
+        if peer and peer.poll() is None:
+            subprocess.run(["taskkill.exe", "/PID", str(peer.pid), "/T", "/F"], capture_output=True, timeout=15)
         if app and app.poll() is None:
             subprocess.run(["taskkill.exe", "/PID", str(app.pid), "/T", "/F"], capture_output=True, timeout=15)
         (output / "observations.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
