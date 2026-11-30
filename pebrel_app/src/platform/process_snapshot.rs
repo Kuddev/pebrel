@@ -76,6 +76,14 @@ pub(crate) fn is_codex_process_name(name: &str) -> bool {
     matches!(name, "codex" | "codex.exe") || name.starts_with("codex-")
 }
 
+/// Match Antigravity CLI process basenames across platforms, matching
+/// `AgentKind::Antigravity.aliases()` (and Linux's 15-byte `comm` limit).
+pub(crate) fn is_antigravity_process_name(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(stem, "agy" | "antigravity" | "antigravity-cli")
+}
+
 /// Parse the stable three-column `ps` output used by Unix snapshots. The
 /// command column is the remainder so executable paths containing spaces are
 /// not split into a fake fourth field.
@@ -147,5 +155,25 @@ mod tests {
             Some((42, 7, "/Applications/Nebula Preview/bin/zsh".to_owned()))
         );
         assert_eq!(parse_ps_line("header"), None);
+    }
+
+    #[test]
+    fn antigravity_process_names_match_only_known_cli_binaries() {
+        for name in [
+            "agy",
+            "agy.exe",
+            "AGY.EXE",
+            "/usr/local/bin/agy",
+            r"C:\Users\user\AppData\Local\agy\bin\agy.exe",
+            "antigravity",
+            "antigravity.exe",
+            "antigravity-cli",
+            "antigravity-cli.exe",
+        ] {
+            assert!(super::is_antigravity_process_name(name), "{name}");
+        }
+        for other in ["codex", "codex.exe", "agy-helper", "antigravity-server", ""] {
+            assert!(!super::is_antigravity_process_name(other), "{other}");
+        }
     }
 }
