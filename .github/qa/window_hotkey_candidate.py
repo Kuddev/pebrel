@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 from window_hotkey_platform import X11, Win32
 
@@ -51,8 +52,23 @@ def main():
     else:
         report["nativeReference"] = Win32(0).reference()
     with (args.output / "launch.log").open("wb") as log:
-        process = subprocess.Popen([str(args.app), "--working-directory", str(work), "-e", *command],
-                                   env=env, stdout=log, stderr=log)
+        arguments = [str(args.app), "--working-directory", str(work), "-e", *command]
+        if os.name == "nt":
+            request = args.output / "launch-request.json"
+            started = args.output / "launch-started.json"
+            request.write_text(json.dumps({"arguments": arguments}), encoding="utf-8")
+            wrapper = subprocess.Popen([sys.executable, "scripts/conformance/windows_standard_user.py",
+                                        str(Path(__file__).with_name("window_hotkey_launch.py")), str(request), str(started)],
+                                       env=env, stdout=log, stderr=log)
+            product = poll(lambda: json.loads(started.read_text()) if started.exists() else {}, bool, "ordinary product launch")
+            class Product:
+                pid = product["pid"]
+                def poll(self): return wrapper.poll()
+                def wait(self, timeout): return wrapper.wait(timeout=timeout)
+                def terminate(self): subprocess.run(["taskkill", "/PID", str(self.pid), "/T", "/F"], capture_output=True)
+            process = Product()
+        else:
+            process = subprocess.Popen(arguments, env=env, stdout=log, stderr=log)
         native = Win32(process.pid) if os.name == "nt" else X11(process.pid)
         window = None
         focus_observer = None

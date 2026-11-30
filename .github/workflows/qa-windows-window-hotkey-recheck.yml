@@ -1,4 +1,4 @@
-name: Recheck fixed Win32 hotkeys against native registration
+name: Recheck Win32 shortcut delivery with an ordinary product and native sender
 on:
   push:
     branches: [qa/pebrel-window-hotkey-omni-20261130]
@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           if ((Get-Content "$env:RUNNER_TEMP/product/source.txt").Trim() -ne '7c3c23f6c8d3ed82407bf1f123f19d016e1f4005') { throw 'wrong product source' }
-          python scripts/conformance/windows_standard_user.py .github/qa/window_hotkey_candidate.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
+          python .github/qa/window_hotkey_candidate.py "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
