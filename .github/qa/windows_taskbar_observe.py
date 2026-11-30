@@ -90,3 +90,49 @@ def taskbar_buttons(native, screen, output, prefix):
             record["image"] = path.name
         buttons.append(record)
     return buttons
+
+
+def refresh_taskbar_registration(windows):
+    """Diagnostic only: compare Explorer after re-registering the same live HWNDs.
+
+    ITaskbarList documents AddTab/DeleteTab as shell entries. This does not hide,
+    close or recreate a product window, and is not applied to the product source.
+    """
+    ole = ctypes.WinDLL("ole32")
+    ole.CoInitializeEx.argtypes = [ctypes.c_void_p, wt.DWORD]
+    ole.CoInitializeEx.restype = ctypes.c_long
+    initialized = ole.CoInitializeEx(None, 2)
+    if initialized < 0 and initialized != -2147417850:  # RPC_E_CHANGED_MODE
+        raise RuntimeError(f"CoInitializeEx: {initialized:#x}")
+    create = ole.CoCreateInstance
+    create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
+                       ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    instance = ctypes.c_void_p()
+    clsid = Guid.parse("56fdf344-fd6d-11d0-958a-006097c9a090")
+    iid = Guid.parse("56fdf342-fd6d-11d0-958a-006097c9a090")
+    try:
+        result = create(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(instance))
+        if result < 0:
+            raise RuntimeError(f"CoCreateInstance TaskbarList: {result:#x}")
+        table = ctypes.cast(instance, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        init = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(table[3])
+        add = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND)(table[4])
+        delete = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.HWND)(table[5])
+        result = init(instance)
+        if result < 0:
+            raise RuntimeError(f"ITaskbarList.HrInit: {result:#x}")
+        receipt = []
+        try:
+            for hwnd in windows:
+                receipt.append({"hwnd": hwnd, "delete_result": delete(instance, hwnd)})
+        finally:
+            for entry in receipt:
+                entry["add_result"] = add(instance, entry["hwnd"])
+        return receipt
+    finally:
+        if instance:
+            release = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])
+            release(instance)
+        if initialized >= 0:
+            ole.CoUninitialize()
