@@ -327,6 +327,12 @@ def worker(executable, output):
     output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="pebrel-tray-icons-"))
     config, project = root / "config", root / "project"
+    default_profile = os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "product-default"
+    owned_shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel.lnk"
+    if default_profile:
+        config = Path(os.environ["APPDATA"]) / "Pebrel"
+        if config.exists() or owned_shortcut.exists():
+            raise RuntimeError("Runner default profile/shortcut is not empty; preserve it")
     config.mkdir(); project.mkdir()
     settings = config / "pebrel_settings.txt"
     def choose(name):
@@ -340,8 +346,12 @@ def worker(executable, output):
     for key in ("PEBREL_RUNTIME_ENDPOINT", "PEBREL_PROCESS_ID", "PEBREL_PANE_ID", "NEBULA_PANE_ID",
                 "PEBREL_CONFIG_FILE", "NEBULA_CONFIG_FILE", "PEBREL_GPUI_CONFIG", "NEBULA_GPUI_CONFIG"):
         env.pop(key, None)
-    env["PEBREL_CONFIG_DIR"] = str(config)
-    env["NEBULA_CONFIG_DIR"] = str(config)
+    if default_profile:
+        env.pop("PEBREL_CONFIG_DIR", None)
+        env.pop("NEBULA_CONFIG_DIR", None)
+    else:
+        env["PEBREL_CONFIG_DIR"] = str(config)
+        env["NEBULA_CONFIG_DIR"] = str(config)
     env["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     report = {"windows_build": sys.getwindowsversion().build, "samples": [], "errors": [],
               "attention_input": "synthetic fixture; production renderer and Explorer",
@@ -445,7 +455,24 @@ def worker(executable, output):
         if native.state(tray)["palette"] != native.state(peer_tray)["palette"]:
             report["multiple_instances"]["mismatch_reproduced"] = True
             raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
-        if os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "shell-modes":
+        if default_profile:
+            from windows_taskbar_observe import live_window_state
+            report["owned_shortcut"] = str(owned_shortcut)
+            report["product_palette_observations"] = []
+            for palette in ("cobalt", "titanium", "cobalt"):
+                choose_icon_in_settings(native, peer_window, palette, output)
+                expected = 3 if palette == "cobalt" else 0
+                wait_for("both resident palettes " + palette,
+                    lambda: native.state(tray)["palette"] == expected and native.state(peer_tray)["palette"] == expected)
+                time.sleep(1)
+                screen = ImageGrab.grab(all_screens=True)
+                prefix = "product-two-window-" + str(len(report["product_palette_observations"])) + "-" + palette
+                screen.save(output / (prefix + "-desktop.png"))
+                report["product_palette_observations"].append({"palette": palette,
+                    "windows": live_window_state(native, [main, peer_window]),
+                    "primary_shell": shell_properties(main), "peer_shell": shell_properties(peer_window),
+                    "taskbar": taskbar_buttons(native, screen, output, prefix)})
+        elif os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "shell-modes":
             from windows_taskbar_modes import observe_modes
             sources = {entry["name"]: entry["shell_properties"]["relaunch_icon"].removesuffix(",0")
                        for entry in report["samples"] if not entry["attention"]}
@@ -501,6 +528,9 @@ def worker(executable, output):
         if app and app.poll() is None:
             subprocess.run(["taskkill.exe", "/PID", str(app.pid), "/T", "/F"], capture_output=True, timeout=15)
         (output / "observations.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if default_profile:
+            owned_shortcut.unlink(missing_ok=True)
+            shutil.rmtree(config)
         shutil.rmtree(root)
     print(json.dumps({"samples": len(report["samples"]), "errors": report["errors"]}), flush=True)
     return int(bool(report["errors"]))

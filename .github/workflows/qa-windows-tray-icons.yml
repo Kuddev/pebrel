@@ -1,7 +1,7 @@
 name: Windows tray icon synchronization observations
 on:
   push:
-    branches: [fix/tray-icon-sync-dot-20261129]
+    branches: [qa/taskbar-product-cxx-20261201]
     paths:
       - .github/qa/windows_tray_build.py
       - pebrel_app/src/app_icon.rs
@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 70
     env:
       PYTHONUTF8: "1"
+      PEBREL_QA_ICON_DIAGNOSTIC: product-default
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +62,9 @@ jobs:
           python -m pip install pillow pywinauto
           python .github/qa/windows_tray_observe.py target/ci/pebrel.exe observations
           exit $LASTEXITCODE
+      - name: Verify native shortcut ownership and icon contracts
+        run: |
+          cargo test --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-shell app_icon:: -- --test-threads=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

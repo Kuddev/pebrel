@@ -31,6 +31,36 @@ class PropVariant(ctypes.Structure):
     _fields_ = [("vt", wt.WORD), ("reserved", wt.WORD * 3), ("value", PropertyValue)]
 
 
+def shortcut_icon_location(path):
+    ole = ctypes.WinDLL("ole32")
+    create = ole.CoCreateInstance
+    create.argtypes = [ctypes.POINTER(Guid), ctypes.c_void_p, wt.DWORD,
+                       ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    link, file = ctypes.c_void_p(), ctypes.c_void_p()
+    clsid, iid = Guid.parse("00021401-0000-0000-c000-000000000046"), Guid.parse("000214f9-0000-0000-c000-000000000046")
+    def table(pointer):
+        return ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    try:
+        code = create(ctypes.byref(clsid), None, 1, ctypes.byref(iid), ctypes.byref(link))
+        if code < 0: raise RuntimeError(f"Create shortcut reader: {code:#x}")
+        query = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p))(table(link)[0])
+        iid_file = Guid.parse("0000010b-0000-0000-c000-000000000046")
+        code = query(link, ctypes.byref(iid_file), ctypes.byref(file))
+        if code < 0: raise RuntimeError(f"Query shortcut file: {code:#x}")
+        load = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPCWSTR, wt.DWORD)(table(file)[5])
+        code = load(file, str(path), 0)
+        if code < 0: raise RuntimeError(f"Load shortcut: {code:#x}")
+        get_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.LPWSTR, ctypes.c_int, ctypes.POINTER(ctypes.c_int))(table(link)[16])
+        text, index = ctypes.create_unicode_buffer(32768), ctypes.c_int()
+        code = get_icon(link, text, len(text), ctypes.byref(index))
+        if code < 0: raise RuntimeError(f"Read shortcut icon: {code:#x}")
+        return text.value + "," + str(index.value)
+    finally:
+        for pointer in (file, link):
+            if pointer: ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table(pointer)[2])(pointer)
+
+
 def shell_properties(hwnd):
     shell = ctypes.WinDLL("shell32")
     ole = ctypes.WinDLL("ole32")
@@ -64,6 +94,15 @@ def shell_properties(hwnd):
     finally:
         release(interface)
     location = values.get("relaunch_icon")
+    import os
+    if not location and os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "product-default":
+        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel.lnk"
+        values["window_relaunch_icon"] = None
+        values["icon_source"] = "owned_start_menu_shortcut"
+        values["shortcut"] = str(link)
+        values["shortcut_sha256"] = hashlib.sha256(link.read_bytes()).hexdigest()
+        location = shortcut_icon_location(link)
+        values["effective_icon"] = location
     if location:
         path = Path(location.removesuffix(",0"))
         values["icon_exists"] = path.is_file()
