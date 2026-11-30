@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Carbon
 
 func output(_ value: Any) {
     print(String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self))
@@ -11,9 +12,43 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
     return value
 }
+var referencePath: String?
+var referenceEvents: [[String: Any]] = []
+func recordReference(_ event: String, _ status: OSStatus = noErr) {
+    referenceEvents.append(["event": event, "status": status, "time": Date().timeIntervalSince1970])
+    if let path = referencePath, let data = try? JSONSerialization.data(withJSONObject: referenceEvents) {
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+}
+let referenceHandler: EventHandlerUPP = { _, event, _ in
+    guard let event else { return OSStatus(eventNotHandledErr) }
+    var identifier = EventHotKeyID()
+    let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                  nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
+    if status == noErr && identifier.id == 1 { recordReference("pressed") }
+    return noErr
+}
 let args = CommandLine.arguments
 if args.count < 3 { exit(2) }
 let action = args[1]
+if action == "reference" {
+    referencePath = args[2]
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    var registration: EventHotKeyRef?
+    var handler: EventHandlerRef?
+    let installed = InstallEventHandler(GetApplicationEventTarget(), referenceHandler, 1, &event, nil, &handler)
+    let registered = RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey),
+                                       EventHotKeyID(signature: 0x5042524c, id: 1),
+                                       GetApplicationEventTarget(), 0, &registration)
+    recordReference("registered", registered == noErr ? installed : registered)
+    if installed != noErr || registered != noErr { exit(1) }
+    app.run()
+    if let registration { UnregisterEventHotKey(registration) }
+    if let handler { RemoveEventHandler(handler) }
+    exit(0)
+}
 let path = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().standardizedFileURL.path
 func applications() -> [NSRunningApplication] {
     NSWorkspace.shared.runningApplications.filter {

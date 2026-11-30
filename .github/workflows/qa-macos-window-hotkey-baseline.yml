@@ -59,4 +59,5 @@ jobs:
             ${{ runner.temp }}/observed/baseline.json
             ${{ runner.temp }}/observed/baseline.png
             ${{ runner.temp }}/observed/heartbeat.txt
+            ${{ runner.temp }}/observed/native-reference.json
           retention-days: 7

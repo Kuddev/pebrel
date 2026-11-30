@@ -51,6 +51,21 @@ def main():
                "--env", "LANG=en_US.UTF-8", "--args", "--working-directory", str(work),
                "-e", "/bin/sh", "-c", heartbeat, "heartbeat", str(beat)]
     report = {"errors": []}
+    reference_file = args.output / "native-reference.json"
+    reference = subprocess.Popen([str(args.utility), "reference", str(reference_file)])
+    try:
+        registered = poll(lambda: json.loads(reference_file.read_text()) if reference_file.exists() else [],
+                          lambda rows: bool(rows), "independent native hotkey registration")
+        assert registered[0]["status"] == 0, registered
+        call(args.utility, "key", args.app, F9, CTRL_ALT)
+        report["nativeReference"] = poll(lambda: json.loads(reference_file.read_text()),
+                                        lambda rows: any(r["event"] == "pressed" for r in rows),
+                                        "independent Carbon hotkey received the system press")
+    except Exception as error:
+        report["referenceError"] = str(error)
+    finally:
+        reference.terminate()
+        reference.wait(timeout=5)
     with (args.output / "launch.log").open("wb") as log:
         launch = subprocess.Popen(command, stdout=log, stderr=log)
         try:
