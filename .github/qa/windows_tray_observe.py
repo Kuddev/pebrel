@@ -204,8 +204,8 @@ def show_notification_area(native):
     buttons = Desktop(backend="uia").window(handle=bar).descendants(control_type="Button")
     for button in buttons:
         name = button.window_text()
-        if name in ("Notification Chevron", "Show hidden icons", "Hidden icons menu",
-                    "显示隐藏的图标", "隐藏图标菜单"):
+        if name.casefold() in ("notification chevron", "show hidden icons", "hidden icons menu",
+                               "显示隐藏的图标", "隐藏图标菜单"):
             button.click_input()
             time.sleep(0.4)
             break
@@ -270,6 +270,12 @@ def choose_icon_in_settings(native, hwnd, name, output):
     native.user.ShowWindow(hwnd, 9)
     window = Desktop(backend="uia").window(handle=hwnd)
     window.set_focus()
+    if native.user.GetForegroundWindow() != hwnd:
+        # UIA focus can leave the Start menu foreground on the ARM desktop.
+        # Click the visible product title bar, then verify actual native focus.
+        from pywinauto import mouse
+        bounds = window.rectangle()
+        mouse.click(coords=((bounds.left + bounds.right) // 2, bounds.top + 10))
     wait_for("product foreground before settings",
              lambda: native.user.GetForegroundWindow() == hwnd, 10)
     def named(prefix, control=None):
