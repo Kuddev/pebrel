@@ -90,7 +90,7 @@ def child(mode, directory, index):
     if result < 0:
         raise RuntimeError(f"CoInitializeEx: {result:#x}")
     identity = "org.qa.taskbar.palette." + mode
-    if mode in ("process-id", "start-menu-link"):
+    if mode == "process-id" or mode.startswith("start-menu-link"):
         set_id = ctypes.WinDLL("shell32").SetCurrentProcessExplicitAppUserModelID
         set_id.argtypes, set_id.restype = [wt.LPCWSTR], ctypes.c_long
         result = set_id(identity)
@@ -118,7 +118,7 @@ def child(mode, directory, index):
     peek.argtypes, peek.restype = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT], wt.BOOL
     user.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
     user.DispatchMessageW.argtypes, user.DispatchMessageW.restype = [ctypes.POINTER(wt.MSG)], ctypes.c_ssize_t
-    icons, selected = [], None
+    icons, selected, cache = [], None, {}
     sources = json.loads((directory / "sources.json").read_text(encoding="utf-8"))
     try:
         deadline = time.monotonic() + 90
@@ -131,16 +131,20 @@ def child(mode, directory, index):
                     set_property(hwnd, 4, "Pebrel QA window-properties")
                     set_property(hwnd, 3, path + ",0")
                     set_property(hwnd, 5, identity)
-                elif mode in ("window-id", "class-icon", "name-event"):
+                elif mode in ("window-id", "class-icon", "name-event") or mode.startswith("start-menu-link-window"):
                     set_property(hwnd, 5, identity)
                 elif mode == "clear-properties":
                     for key in (2, 3, 4):
                         set_property(hwnd, key, None)
                 new_icons = []
                 for slot, size in ((0, 16), (1, 32)):
-                    icon = load(None, path, 1, size, size, 0x10)
-                    if not icon:
-                        raise ctypes.WinError(ctypes.get_last_error())
+                    icon = cache.get((wanted, size)) if mode.endswith("-cached") else None
+                    if icon is None:
+                        icon = load(None, path, 1, size, size, 0x10)
+                        if not icon:
+                            raise ctypes.WinError(ctypes.get_last_error())
+                        if mode.endswith("-cached"):
+                            cache[(wanted, size)] = icon
                     new_icons.append(icon)
                     send(hwnd, 0x0080, slot, icon)
                     if mode == "class-icon":
@@ -155,8 +159,9 @@ def child(mode, directory, index):
                     notify = user.NotifyWinEvent
                     notify.argtypes, notify.restype = [wt.DWORD, wt.HWND, wt.LONG, wt.LONG], None
                     notify(0x800C, hwnd, 0, 0)
-                for icon in icons:
-                    destroy_icon(icon)
+                if not mode.endswith("-cached"):
+                    for icon in icons:
+                        destroy_icon(icon)
                 icons, selected = new_icons, wanted
                 result_path = directory / (str(index) + ".json")
                 temporary = result_path.with_suffix(".pending")
@@ -170,7 +175,7 @@ def child(mode, directory, index):
             time.sleep(0.05)
     finally:
         destroy_window(hwnd)
-        for icon in icons:
+        for icon in set(cache.values()) if cache else icons:
             destroy_icon(icon)
         ole.CoUninitialize()
 
@@ -178,7 +183,8 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("start-menu-link",):
+    for mode in ("start-menu-link", "start-menu-link-cached",
+                 "start-menu-link-window", "start-menu-link-window-cached"):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
