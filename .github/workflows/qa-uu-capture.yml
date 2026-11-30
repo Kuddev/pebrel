@@ -1,0 +1,62 @@
+name: Investigate issue 1030 desktop capture
+on:
+  push:
+    branches: [fix/issue-1030-uu-capture-cxx-20261130]
+    paths:
+      - .github/workflows/qa-uu-capture.yml
+      - scripts/qa/windows_capture_observe.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install the pinned capture observer dependencies
+        run: python -m pip install dxcam==0.3.0 Pillow==11.3.0
+      - name: Observe published binaries without changing their source
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path observations -Force | Out-Null
+          $failed = $false
+          foreach ($version in @('v2.5.9', 'v2.6.3')) {
+            $release = Invoke-RestMethod "https://api.github.com/repos/Kuddev/pebrel/releases/tags/$version"
+            $asset = @($release.assets | Where-Object name -eq "Pebrel-$version-windows-x64.zip")
+            if ($asset.Count -ne 1) { throw "Expected one Windows asset for $version" }
+            $archive = Join-Path $env:RUNNER_TEMP "$version.zip"
+            Invoke-WebRequest $asset[0].browser_download_url -OutFile $archive
+            $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ("sha256:$hash" -ne $asset[0].digest) { throw "Release digest mismatch: $version" }
+            $unpacked = Join-Path $env:RUNNER_TEMP "capture-$version"
+            Expand-Archive $archive -DestinationPath $unpacked
+            $binary = @(Get-ChildItem $unpacked -Recurse -File -Filter pebrel.exe)
+            if ($binary.Count -ne 1) { throw "Expected one product executable for $version" }
+            @{ version=$version; release_target=$release.target_commitish; archive_sha256=$hash;
+               archive_bytes=(Get-Item $archive).Length; binary_sha256=(Get-FileHash $binary[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() } |
+              ConvertTo-Json | Set-Content "observations/$version-source.json" -Encoding utf8
+            foreach ($mode in @('default', 'disabled')) {
+              python scripts/qa/windows_capture_observe.py --binary $binary[0].FullName --output "observations/$version-$mode" --composition $mode
+              if ($LASTEXITCODE -ne 0) { $failed = $true }
+            }
+          }
+          if ($failed) { throw 'Some capture observations were incomplete; read the per-case reports' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue1030-capture-observations
+          path: |
+            observations/*-source.json
+            observations/v*-default/observation.json
+            observations/v*-default/*.png
+            observations/v*-disabled/observation.json
+            observations/v*-disabled/*.png
+          retention-days: 7
