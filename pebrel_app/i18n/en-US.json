@@ -1441,6 +1441,7 @@
     "green": "Green"
   },
   "wallpaper": {
+    "video_codec": "Install the GStreamer base, good and libav plugins to play H.264 video on Linux.",
     "load_failed": "Could not load the background image. Choose a readable PNG, JPEG, WebP, GIF or BMP image.",
     "too_large": "The background image exceeds the memory limit. Choose a smaller image.",
     "kind": "Background source",
