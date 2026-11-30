@@ -311,10 +311,12 @@ def choose_icon_in_settings(native, hwnd, name, output):
     point = ((rectangle.left + rectangle.right) // 2, (rectangle.top + rectangle.bottom) // 2)
     attempts["mouse_point"] = point
     mouse.click(coords=point)
+    def picker_ready():
+        return bool(named("Use this icon", "Button") and named("Neutral", "RadioButton"))
     deadline = time.monotonic() + 2
-    while not named("Choose app icon") and time.monotonic() < deadline:
+    while not picker_ready() and time.monotonic() < deadline:
         time.sleep(0.1)
-    attempts["opened_by_mouse"] = bool(named("Choose app icon"))
+    attempts["opened_by_mouse"] = picker_ready()
     if not attempts["opened_by_mouse"]:
         # The control exposes a real Enter binding; record this alternate user
         # path explicitly instead of treating a missing dialog as an open picker.
@@ -324,7 +326,7 @@ def choose_icon_in_settings(native, hwnd, name, output):
         attempts["keyboard_enter_used"] = True
     with (output / "picker-open-attempts.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(attempts) + "\n")
-    wait_for("Choose app icon dialog", lambda: named("Choose app icon"), 10)
+    wait_for("icon dialog action and filter controls", picker_ready, 10)
     group = "Blue" if name == "cobalt" else "Neutral"
     wait_for(group + " icon filter", lambda: named(group, "RadioButton"), 15).click_input()
     label = {"titanium": "Titanium", "graphite": "Graphite", "cobalt": "Cobalt"}[name]
@@ -424,6 +426,10 @@ def worker(executable, output):
                 else:
                     choose_icon_in_settings(native, main, name, output)
             wait_for("selected " + name, lambda: native.state(tray)["palette"] == palette)
+            if default_profile:
+                from windows_taskbar_observe import shell_properties
+                wait_for("owned shortcut " + name, lambda: name + "-" in
+                         (shell_properties(main).get("effective_icon") or ""), 10)
             time.sleep(0.7)
             for attention in (False, True):
                 prefix = f"{number}-{name}-{'attention' if attention else 'normal'}"
@@ -485,6 +491,8 @@ def worker(executable, output):
                 expected = 3 if palette == "cobalt" else 0
                 wait_for("both resident palettes " + palette,
                     lambda: native.state(tray)["palette"] == expected and native.state(peer_tray)["palette"] == expected)
+                wait_for("owned shortcut " + palette, lambda: palette + "-" in
+                         (shell_properties(main).get("effective_icon") or ""), 10)
                 time.sleep(1)
                 screen = ImageGrab.grab(all_screens=True)
                 prefix = "product-two-window-" + str(len(report["product_palette_observations"])) + "-" + palette
@@ -548,6 +556,11 @@ def worker(executable, output):
             subprocess.run(["taskkill.exe", "/PID", str(peer.pid), "/T", "/F"], capture_output=True, timeout=15)
         if app and app.poll() is None:
             subprocess.run(["taskkill.exe", "/PID", str(app.pid), "/T", "/F"], capture_output=True, timeout=15)
+        for process in (app, peer):
+            if process:
+                log = Path(tempfile.gettempdir()) / f"Pebrel-{process.pid}.log"
+                if log.is_file():
+                    shutil.copyfile(log, output / f"product-{process.pid}.log")
         (output / "observations.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if default_profile:
             owned_shortcut.unlink(missing_ok=True)
