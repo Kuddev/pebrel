@@ -805,6 +805,9 @@ impl SettingsPane {
                     .placeholder(localized_input_placeholder("backup_secret", language))
             }),
             keymap_capture: None,
+            keymap_shortcut_pending: false,
+            keymap_shortcut_task: None,
+            keymap_shortcut_feedback: None,
             keymap_capture_preview: String::new(),
             keymap_binds: pebrel_settings::keybind_pairs(),
             slider_persist: None,

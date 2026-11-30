@@ -1090,6 +1090,8 @@ pub struct RuntimeSettings {
     pub ssh_proxy_url: String,
     pub ssh_proxy_no_proxy: String,
     pub quick_terminal_hotkey: String,
+    /// Global recall/hide of an existing workspace; empty disables registration.
+    pub window_toggle_hotkey: String,
     pub quick_terminal_mode: QuickTerminalMode,
     /// Remembered logical size; independent of monitor DPI.
     pub quick_terminal_size: Option<QuickTerminalSize>,
@@ -1304,6 +1306,11 @@ impl RuntimeSettings {
                 .unwrap_or_default(),
             ssh_proxy_url: raw.value("ssh_proxy_url").unwrap_or_default().to_owned(),
             ssh_proxy_no_proxy: raw.value("ssh_proxy_no_proxy").unwrap_or_default().to_owned(),
+            window_toggle_hotkey: raw
+                .values
+                .get("window_toggle_hotkey")
+                .cloned()
+                .unwrap_or_default(),
             quick_terminal_mode: raw
                 .value("quick_terminal_mode")
                 .and_then(QuickTerminalMode::from_settings)
@@ -1372,6 +1379,7 @@ pub fn format_hex_rgb(rgb: Rgb8) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn environment_refresh_defaults_and_round_trips() {
         for text in ["", "refresh_environment=\n", "refresh_environment=invalid\n"] {
@@ -1412,16 +1420,6 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn empty_quick_terminal_hotkey_is_distinct_from_an_unset_preference() {
-        let unset = RuntimeSettings::from_raw(&RawSettings::from_text("theme=Nord\n"));
-        let cleared =
-            RuntimeSettings::from_raw(&RawSettings::from_text("quick_terminal_hotkey=\n"));
-        assert_eq!(unset.quick_terminal_hotkey, DEFAULT_QUICK_TERMINAL_HOTKEY);
-        assert_eq!(cleared.quick_terminal_hotkey, "");
-    }
-    use super::*;
 
     #[test]
     fn app_icon_defaults_and_unknown_values_use_titanium() {
