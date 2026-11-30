@@ -59,7 +59,7 @@ class Win32:
             owner = self.w.DWORD(); self.api.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
             rect = self.w.RECT()
             if owner.value == self.pid and self.api.GetWindowRect(hwnd, ctypes.byref(rect)):
-                if rect.right - rect.left > 300 and rect.bottom - rect.top > 200:
+                if (rect.right - rect.left > 300 and rect.bottom - rect.top > 200) or self.api.IsIconic(hwnd):
                     result.append({"id": hwnd, "visible": bool(self.api.IsWindowVisible(hwnd)),
                                    "minimized": bool(self.api.IsIconic(hwnd))})
             return True

@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 env:
-  PRODUCT_REVISION: 7c3c23f6c8d3ed82407bf1f123f19d016e1f4005
+  PRODUCT_REVISION: 117b1da92777f1869690d4e046766a03bf3dbf18
   CARGO_TERM_COLOR: never
 jobs:
   native:
@@ -27,7 +27,7 @@ jobs:
           import os, pathlib, shutil, subprocess
           target = pathlib.Path(os.environ['RUNNER_TEMP']) / 'hotkey-observer'
           target.mkdir()
-          for name in ('window_hotkey_candidate.py', 'window_hotkey_platform.py', 'x11_hotkey_reference.py'):
+          for name in ('window_hotkey_candidate.py', 'window_hotkey_platform.py', 'window_hotkey_launch.py', 'x11_hotkey_reference.py'):
               shutil.copy(pathlib.Path('.github/qa') / name, target / name)
           subprocess.run(['git','fetch','--no-tags','--depth=1','origin',os.environ['PRODUCT_REVISION']],check=True)
           subprocess.run(['git','checkout','--detach',os.environ['PRODUCT_REVISION']],check=True)
@@ -90,7 +90,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python scripts/conformance/windows_standard_user.py "$env:RUNNER_TEMP/hotkey-observer/window_hotkey_candidate.py" "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
+          python "$env:RUNNER_TEMP/hotkey-observer/window_hotkey_candidate.py" "$env:RUNNER_TEMP/product/pebrel.exe" "$env:RUNNER_TEMP/observed"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
