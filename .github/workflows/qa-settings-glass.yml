@@ -39,6 +39,13 @@ jobs:
           mkdir evidence
           git rev-parse HEAD > evidence/product-source.txt
           sha256sum target/ci/pebrel > evidence/binary.sha256
+          tar czf "$RUNNER_TEMP/settings-product.tar.gz" target/ci/pebrel evidence/product-source.txt evidence/binary.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-settings-product
+          path: ${{ runner.temp }}/settings-product.tar.gz
+          compression-level: 0
+          retention-days: 5
       - uses: actions/checkout@v4
         with:
           path: observer

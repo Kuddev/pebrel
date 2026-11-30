@@ -15,24 +15,33 @@ from PIL import Image, ImageGrab
 
 
 def command(*args):
-    return subprocess.check_output(args, text=True, timeout=8).strip()
+    return subprocess.check_output(args, text=True, timeout=8).rstrip('\r\n')
+
+
+def geometry(wid):
+    info = command('xwininfo', '-id', wid)
+    return tuple(int(re.search(key + r':\s*(-?\d+)', info)[1]) for key in
+                 ['Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height'])
+
+
+def words_from_tsv(tsv):
+    return [(r['text'].casefold().strip(' .:'), int(r['left']), int(r['top']),
+             int(r['width']), int(r['height']))
+            for r in csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE)
+            if (r.get('text') or '').strip()]
 
 
 def screenshot(wid, path):
-    info = command('xwininfo', '-id', wid)
-    x, y, width, height = (int(re.search(key + r':\s*(-?\d+)', info)[1]) for key in
-                           ['Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height'])
+    x, y, width, height = geometry(wid)
     if width < 900 or height < 600:
         raise RuntimeError(f'unexpected client area: {width}x{height}')
     ImageGrab.grab((x, y, x + width, y + height), xdisplay=os.environ['DISPLAY']).save(path)
     tsv = command('tesseract', str(path), 'stdout', '-l', 'eng', '--psm', '11', 'tsv')
-    return [(r['text'].casefold().strip(' .:'), int(r['left']), int(r['top']),
-             int(r['width']), int(r['height'])) for r in csv.DictReader(io.StringIO(tsv), delimiter='\t')
-            if r['text'].strip()]
+    return words_from_tsv(tsv)
 
 
 def select(wid, target, frame):
-    for _ in range(3):
+    for _ in range(6):
         words = screenshot(wid, frame)
         for text, x, y, w, h in words:
             if text == target and x < 245:
@@ -62,16 +71,25 @@ def observe(binary, out, theme, enabled, wallpaper):
             while time.monotonic() < limit and app.poll() is None:
                 result = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)],
                                         text=True, capture_output=True)
-                if result.stdout.strip():
-                    wid = result.stdout.splitlines()[-1]
+                candidates = [(w*h, win) for win in result.stdout.splitlines()
+                              for _, _, w, h in [geometry(win)] if w >= 480 and h >= 300]
+                if candidates:
+                    wid = max(candidates)[1]
                     break
                 time.sleep(0.3)
             else:
                 raise RuntimeError(f'{case}: no visible window belonging to PID {app.pid}')
-            command('xdotool', 'windowsize', '--sync', wid, '1150', '800', 'windowmove', wid, '40', '50',
-                    'windowactivate', '--sync', wid, 'key', '--clearmodifiers', 'ctrl+comma')
-            time.sleep(1)
             frame = out / (case + '.png')
+            command('xdotool', 'windowsize', '--sync', wid, '1150', '800', 'windowmove', wid, '40', '50',
+                    'windowactivate', '--sync', wid)
+            for _ in range(15):
+                if screenshot(wid, frame):
+                    break
+                time.sleep(0.4)
+            else:
+                raise RuntimeError(f'{case}: no text appeared in the native client before the shortcut')
+            command('xdotool', 'key', '--clearmodifiers', 'ctrl+comma')
+            time.sleep(1)
             select(wid, 'appearance', frame)
             select(wid, 'background', frame)
             command('xdotool', 'mousemove', '1500', '950')
