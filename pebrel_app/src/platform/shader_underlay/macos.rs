@@ -14,9 +14,9 @@ const HEIGHT: u64 = 540;
 const DRAWABLES: u64 = 3;
 const VERTEX: &str = r#"
 #include <metal_stdlib>
-vertex metal::float4 wallpaper_vertex(uint vertex [[vertex_id]]) {
+vertex metal::float4 wallpaper_vertex(uint index [[vertex_id]]) {
     const metal::float2 points[3] = { metal::float2(-1, 1), metal::float2(3, 1), metal::float2(-1, -3) };
-    return metal::float4(points[vertex], 0, 1);
+    return metal::float4(points[index], 0, 1);
 }
 "#;
 
