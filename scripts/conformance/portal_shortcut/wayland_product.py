@@ -49,7 +49,12 @@ try:
     runtime.mkdir(mode=0o700)
     os.environ["XDG_RUNTIME_DIR"] = str(runtime)
     start(["openbox"], "openbox.log")
-    compositor = start(["weston", "--backend=x11-backend.so", "--use-pixman", "--no-config", "--shell=desktop-shell.so", "--socket=pebrel-wayland", "--width=1100", "--height=780", "--idle-time=0"], "weston.log")
+    if os.environ.get("SHORTCUT_COMPOSITOR") == "mutter":
+        compositor = start(["mutter", "--nested", "--wayland", "--no-x11", "--wayland-display=pebrel-wayland"], "compositor.log")
+        report["compositor"] = "mutter"
+    else:
+        compositor = start(["weston", "--backend=x11-backend.so", "--use-pixman", "--no-config", "--shell=desktop-shell.so", "--socket=pebrel-wayland", "--width=1100", "--height=780", "--idle-time=0"], "compositor.log")
+        report["compositor"] = "weston"
     wait(lambda: (runtime / "pebrel-wayland").is_socket(), "Wayland compositor did not start")
     provider = start(["/usr/bin/python3", str(Path(__file__).with_name("provider.py")), str(OUT / "portal.jsonl")], "provider.log")
     wait(lambda: (OUT / "portal.jsonl").exists(), "isolated portal did not start")

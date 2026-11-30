@@ -45,6 +45,16 @@ jobs:
           for name in ['pebrel','pebrel-hook']:
               data=(pathlib.Path('product/target/release')/name).read_bytes()
               (output/(name+'.sha256')).write_text(hashlib.sha256(data).hexdigest())
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wayland-window-toggle-product
+          path: |
+            product/target/release/pebrel
+            product/target/release/pebrel-hook
+            wayland-observation/source.txt
+            wayland-observation/pebrel.sha256
+            wayland-observation/pebrel-hook.sha256
+          retention-days: 7
       - name: Exercise the actual application and portal event routes
         run: |
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' /usr/bin/python3 qa/scripts/conformance/portal_shortcut/wayland_product.py "$GITHUB_WORKSPACE/product/target/release/pebrel" "$GITHUB_WORKSPACE/wayland-observation"
