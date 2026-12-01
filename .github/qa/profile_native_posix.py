@@ -1,4 +1,6 @@
 """Compare a packaged release and a release build using only synthetic shell input."""
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,34 @@ from codex_profile_roundtrip import SOURCE
 from profile_codex_peer import configure, record_and_exec
 
 QUESTION = 'qa-fixture-message'
+
+
+@contextmanager
+def desktop_home():
+    tmp = tempfile.TemporaryDirectory(prefix='pebrel-profile-')
+    try:
+        yield Path(tmp.name).resolve()
+    finally:
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                tmp.cleanup()
+                break
+            except OSError as err:
+                # A terminating CLI can finish writing within its disposable home.
+                if err.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.1)
+
+
+def close_desktop(process, action):
+    action('close')
+    try: process.wait(timeout=4)
+    except sp.TimeoutExpired:
+        action('enter'); process.wait(timeout=25)
+    if process.returncode != 0:
+        raise RuntimeError(f'desktop close exited {process.returncode}')
+    return process.returncode
 
 
 def editor_signals(text):
@@ -66,8 +96,7 @@ def observe(app, hook, case, out):
     result = {'case': case, 'source': SOURCE if case == 'candidate' else 'v2.6.4',
               'platform': sys.platform, 'passed': False}
     process = None
-    with tempfile.TemporaryDirectory(prefix='pebrel-profile-') as tmp:
-        work = Path(tmp).resolve()
+    with desktop_home() as work:
         for name in ('bin', 'config', 'home'):
             (work/name).mkdir()
         trace = work/'synthetic.jsonl'
@@ -175,12 +204,7 @@ def observe(app, hook, case, out):
             before = wait('exact session checkpoint with launch options',checkpoint)
             result['snapshotProfile'] = before.get('codex_profile')
             assert result['snapshotProfile'] == expected, result
-            input_('close')
-            try: process.wait(timeout=4)
-            except sp.TimeoutExpired:
-                input_('enter'); process.wait(timeout=25)
-            result['firstExit'] = process.returncode
-            assert process.returncode == 0
+            result['firstExit'] = close_desktop(process, input_)
             saved = agent()
             result['savedOnClose'] = bool(saved and saved['session_id'] == thread and saved.get('codex_profile') == expected)
             assert result['savedOnClose']
@@ -191,6 +215,7 @@ def observe(app, hook, case, out):
             result['restored'] = second
             assert process.pid != result['initialAppPid'] and second['pid'] != first['pid']
             assert second['argv'] == (['-p',expected] if expected else []) + ['resume',thread], second
+            result['reopenedExit'] = close_desktop(process, input_)
             result['passed'] = True
         except Exception as error:
             result['failure'] = f'{type(error).__name__}: {error}'
