@@ -1,7 +1,7 @@
-name: Candidate Linux session restore comparison
+name: Stable Linux session restore comparison
 on:
   push:
-    branches: [qa/cx-1130-fixed-restore-20261201]
+    branches: [qa/cx-1130-stable-restore-20261201]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      PRODUCT_SHA: e44060c8643f13928c3be61282eea5ed1a3b572d
+      PRODUCT_SHA: 0b9116a1081fba7696a074c32aaf27be44ce0093
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
           revision: dependencies-v1
           save-if: 'false'
       - name: Build the Linux product under test
-        run: cargo --config .github/ci-profile.toml build --profile ci --locked -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
+        run: cargo --config .github/ci-profile.toml build --profile ci --locked -p nebula --bin pebrel -p nebula_hook --bin pebrel-hook --features nebula/gpui-shell
       - name: Compare bare selection, persisted identity and cold restore
         run: |
           test ! -e /usr/local/bin/agy
