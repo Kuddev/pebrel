@@ -246,6 +246,38 @@ class ShellIntegrationTests(unittest.TestCase):
         session.command("(exit 7)", b"\x1b]133;D;7\x07")
         self.assertIn(b"USER_PROMPT", session.output)
 
+    def test_login_bash_reports_only_shell_command_boundaries(self) -> None:
+        program = shutil.which("bash")
+        if not program:
+            self.skipTest("requires Bash")
+        (self.home / ".bashrc").write_text("touch rc-was-replayed\n", encoding="utf-8")
+        env = {"PROMPT_COMMAND": (SCRIPTS / "bash-login-prompt").read_text().strip(),
+               "PEBREL_BASH_LOGIN_INIT": str(SCRIPTS / "bashrc")}
+        session = ShellSession(program, self.home, ["--noprofile", "-li"], env)
+        self.addCleanup(session.close)
+        session.wait(b"\x1b]133;A\x07")
+        first = session.command("shopt -q login_shell && mkdir qa-ready", b"\x1b]133;D;0\x07")
+        self.assertEqual(first.count(b"\x1b]133;C\x07"), 1)
+        self.assertTrue((self.home / "qa-ready").is_dir())
+        self.assertFalse((self.home / "rc-was-replayed").exists())
+        session.command("read -r line; test \"$line\" = 'codex -p qa-work'", b"\x1b]133;C\x07")
+        consumed = session.command("codex -p qa-work", b"\x1b]133;D;0\x07")
+        self.assertNotIn(b"\x1b]133;C\x07", consumed)
+        self.assertIn(b"\x1b]133;C\x07", session.command("(exit 7)", b"\x1b]133;D;7\x07"))
+
+    def test_bash_startup_can_replace_the_login_prompt_hook(self) -> None:
+        program = shutil.which("bash")
+        if not program:
+            self.skipTest("requires Bash")
+        rc = self.home / "owned-rc"
+        rc.write_text("PROMPT_COMMAND='printf USER_OWNED'\n", encoding="utf-8")
+        env = {"PROMPT_COMMAND": (SCRIPTS / "bash-login-prompt").read_text().strip(),
+               "PEBREL_BASH_LOGIN_INIT": str(SCRIPTS / "bashrc")}
+        session = ShellSession(program, self.home, ["--rcfile", str(rc), "-i"], env)
+        self.addCleanup(session.close)
+        session.wait(b"USER_OWNED")
+        self.assertNotIn(b"\x1b]133;", session.command("true", b"USER_OWNED"))
+
     def test_bash_clears_mouse_reporting_after_a_killed_foreground_command(self) -> None:
         session = self.start("bash", "PROMPT_COMMAND='printf \"STATUS=%s_END\" \"$?\"'\n")
         output = session.command(r"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -KILL $$'""",

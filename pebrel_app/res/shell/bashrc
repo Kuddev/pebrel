@@ -5,7 +5,9 @@ if [[ ${__pebrel_integration_pid:-} == ${BASHPID:-$$} ]]; then
 fi
 __pebrel_integration_pid=${BASHPID:-$$}
 
-if [[ ${PEBREL_REMOTE_LOGIN:-0} == 1 ]]; then
+if [[ ${1-} == --after-login-profile && ${__pebrel_login_init-} == "${BASH_SOURCE[0]}" ]]; then
+    : # The real login shell has already run the user's profile.
+elif [[ ${PEBREL_REMOTE_LOGIN:-0} == 1 ]]; then
     # Startup source observation: Copyright 2026 l0ng-ai, Apache-2.0.
     # See THIRD-PARTY-NOTICES; Pebrel supplies the lifecycle/prompt integration.
     unset PEBREL_REMOTE_LOGIN
