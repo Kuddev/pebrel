@@ -149,6 +149,69 @@ def refresh_implicit_shortcuts(executable, identity, icon):
     return report
 
 
+
+def shell_item_icon(parsing_name, destination):
+    """Read the Shell resolver's icon independently of the taskbar's painted button."""
+    from PIL import Image
+    from windows_tray_observe import BitmapInfo
+    shell, gdi = ctypes.WinDLL("shell32"), ctypes.WinDLL("gdi32", use_last_error=True)
+    factory, bitmap, dc = ctypes.c_void_p(), wt.HBITMAP(), None
+    create = shell.SHCreateItemFromParsingName
+    create.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(Guid), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    identity = Guid.parse("bcc18b79-ba16-442f-80c4-8a59c30c463b")
+    result = {"parsing_name": parsing_name}
+    try:
+        code = create(parsing_name, None, ctypes.byref(identity), ctypes.byref(factory))
+        result["create_hresult"] = code
+        if code < 0:
+            return result
+        table = ctypes.cast(factory, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        get_image = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wt.SIZE, wt.UINT,
+                                      ctypes.POINTER(wt.HBITMAP))(table[3])
+        code = get_image(factory, wt.SIZE(32, 32), 4, ctypes.byref(bitmap))  # SIIGBF_ICONONLY
+        result["image_hresult"] = code
+        if code < 0 or not bitmap:
+            return result
+        class Bitmap(ctypes.Structure):
+            _fields_ = [("kind", wt.LONG), ("width", wt.LONG), ("height", wt.LONG),
+                        ("stride", wt.LONG), ("planes", wt.WORD), ("bits", wt.WORD),
+                        ("pixels", ctypes.c_void_p)]
+        description = Bitmap()
+        gdi.GetObjectW.argtypes, gdi.GetObjectW.restype = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p], ctypes.c_int
+        if gdi.GetObjectW(bitmap, ctypes.sizeof(description), ctypes.byref(description)) != ctypes.sizeof(description):
+            raise ctypes.WinError(ctypes.get_last_error())
+        width, height = description.width, abs(description.height)
+        if not (0 < width <= 128 and 0 < height <= 128):
+            raise RuntimeError("Unexpected Shell icon bitmap dimensions")
+        gdi.CreateCompatibleDC.argtypes, gdi.CreateCompatibleDC.restype = [wt.HDC], wt.HDC
+        gdi.DeleteDC.argtypes, gdi.DeleteDC.restype = [wt.HDC], wt.BOOL
+        gdi.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
+                                ctypes.POINTER(BitmapInfo), wt.UINT]
+        gdi.GetDIBits.restype = ctypes.c_int
+        dc = gdi.CreateCompatibleDC(None)
+        if not dc:
+            raise ctypes.WinError(ctypes.get_last_error())
+        info = BitmapInfo(size=40, width=width, height=-height, planes=1, bits=32)
+        pixels = (ctypes.c_ubyte * (width * height * 4))()
+        if gdi.GetDIBits(dc, bitmap, 0, height, pixels, ctypes.byref(info), 0) != height:
+            raise ctypes.WinError(ctypes.get_last_error())
+        raw = bytes(pixels)
+        Image.frombytes("RGBA", (width, height), raw, "raw", "BGRA").save(destination)
+        import hashlib
+        result.update(width=width, height=height, raw_sha256=hashlib.sha256(raw).hexdigest(),
+                      file=destination.name)
+        return result
+    finally:
+        if dc:
+            gdi.DeleteDC(dc)
+        if bitmap:
+            gdi.DeleteObject.argtypes, gdi.DeleteObject.restype = [wt.HGDIOBJ], wt.BOOL
+            gdi.DeleteObject(bitmap)
+        if factory:
+            table = ctypes.cast(factory, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(table[2])(factory)
+
 def child(mode, directory, index):
     user, ole = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("ole32")
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ctypes.c_void_p, wt.DWORD], ctypes.c_long
@@ -249,7 +312,7 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("start-menu-link-implicit",):
+    for mode in ("start-menu-link-resolver",):
         directory = output / ("mode-" + mode)
         directory.mkdir()
         (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
@@ -309,7 +372,15 @@ def observe_modes(native, sources, output):
                     screen = ImageGrab.grab(all_screens=True)
                     prefix = f"{step}-{palette}-{len(samples)}"
                     screen.save(directory / (prefix + "-desktop.png"))
+                    resolver = {}
+                    for label, parsing_name in (("shortcut", str(link)),
+                                                ("apps-folder", "shell:AppsFolder\\" + identity)):
+                        try:
+                            resolver[label] = shell_item_icon(parsing_name, directory / (prefix + "-" + label + ".png"))
+                        except Exception as error:
+                            resolver[label] = {"parsing_name": parsing_name, "error": f"{type(error).__name__}: {error}"}
                     samples.append({"seconds_after_previous": delay,
+                        "shell_resolver": resolver,
                         "taskbar": taskbar_buttons(native, screen, directory, prefix,
                             extra_labels=("org.qa.taskbar.palette", "python"))})
                 result["steps"].append({"palette": palette, "windows": states, "samples": samples,
