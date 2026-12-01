@@ -43,3 +43,11 @@ jobs:
           name: codex-profile-1146-windows-x64
           path: profile-results/*.json
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure() && hashFiles('target/ci/pebrel-hook.exe') != ''
+        with:
+          name: codex-profile-1146-product-03b47c08-x64
+          path: |
+            target/ci/pebrel.exe
+            target/ci/pebrel-hook.exe
+          retention-days: 3

@@ -54,7 +54,9 @@ def observe(app, hook, name):
     report = {'case': name, 'thread': THREAD, 'passed': False}
     result = OUT / (name + '.json')
     process = None
-    with tempfile.TemporaryDirectory(prefix='profile1146-', dir=OUT) as tmp:
+    # A ConPTY descendant can still hold its cwd after the GUI exits. The
+    # hosted runner owns this disposable directory; upload only the reports.
+    with tempfile.TemporaryDirectory(prefix='profile1146-', dir=OUT, delete=False) as tmp:
         work = Path(tmp).resolve()
         config = work / 'config'
         config.mkdir()
@@ -65,8 +67,8 @@ def observe(app, hook, name):
                    PATH=str(work) + os.pathsep + os.environ['PATH'], CODEX_HOME=str(work / 'empty-codex-home'),
                    QA_HOOK=str(hook), QA_TRACE=str(trace))
         screen = Windows()
-        def launch():
-            return sp.Popen([str(app), '--gpui', '--working-directory', str(work)], env=env, cwd=work)
+        def launch(*args):
+            return sp.Popen([str(app), '--gpui', *args], env=env, cwd=work)
         def window():
             handle = wait_for('visible product window', lambda: screen.window(process.pid))
             win = Desktop(backend='uia').window(handle=handle)
@@ -75,7 +77,8 @@ def observe(app, hook, name):
         def launches():
             return [v for v in records(trace) if 'argv' in v]
         try:
-            process = launch()
+            process = launch('--working-directory', str(work))
+            report['initialAppPid'] = process.pid
             win = window()
             win.type_keys('mkdir qa-ready{ENTER}', with_spaces=True, pause=.075)
             wait_for('interactive cmd shell', lambda: (work/'qa-ready').is_dir())
@@ -89,11 +92,22 @@ def observe(app, hook, name):
             expected = ['-p','qa-work'] if name == 'candidate' else []
             assert agent.get('codex_profile') == ('qa-work' if expected else None), report
             screen.close(process, report, result)
+            report['firstExit'] = process.returncode
+            saved = next(sessions(workspace(config/'session.json')), None)
+            report['savedOnClose'] = saved is not None
+            assert saved is not None and saved.get('codex_profile') == agent.get('codex_profile'), report
+            # A directory argument requests a new terminal instead of restoring.
             process = launch()
+            report['reopenedAppPid'] = process.pid
+            assert process.pid != report['initialAppPid'], report
+            window()
             second = wait_for('restored invocation', lambda: launches()[1:])
             report['restored'] = second[0]
             assert second[0]['pid'] != first[0]['pid'] and second[0]['argv'] == expected + ['resume', THREAD], report
             report['passed'] = True
+        except Exception as error:
+            report['failure'] = f'{type(error).__name__}: {error}'
+            raise
         finally:
             if process is not None and process.poll() is None:
                 sp.run(['taskkill','/PID',str(process.pid),'/T','/F'], capture_output=True, timeout=15)
@@ -118,9 +132,14 @@ def prepare():
     hooks = [next(baseline.parent.rglob('pebrel-hook.exe')), fixed.with_name('pebrel-hook.exe')]
     for file in ('conpty.dll','OpenConsole.exe'):
         shutil.copy2(ROOT/'assets/windows/conhost'/file, fixed.parent/file)
-    for name, app, hook in zip(('baseline','candidate'),(baseline,fixed),hooks):
-        sp.run([sys.executable,'scripts/conformance/windows_standard_user.py',str(Path(__file__).resolve()),'observe',str(app),str(hook),name],check=True)
     (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA}))
+    failures = []
+    for name, app, hook in zip(('baseline','candidate'),(baseline,fixed),hooks):
+        run = sp.run([sys.executable,'scripts/conformance/windows_standard_user.py',str(Path(__file__).resolve()),'observe',str(app),str(hook),name])
+        if run.returncode:
+            failures.append(name)
+    if failures:
+        raise RuntimeError('Product comparison failed: ' + ', '.join(failures))
 
 
 if __name__ == '__main__':
