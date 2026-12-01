@@ -3,6 +3,9 @@ use super::*;
 use std::collections::HashSet;
 
 #[cfg(target_os = "macos")]
+mod job_control;
+
+#[cfg(target_os = "macos")]
 pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
     let candidates = || -> Option<HashSet<u32>> {
         Some(
@@ -46,12 +49,14 @@ pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
 pub(super) fn probe_antigravity(shell_pid: u32) -> Option<AntigravityPresence> {
     let presence_root = antigravity::presence_root()?;
     let candidates = || -> Option<HashSet<u32>> {
+        let foreground = job_control::Foreground::of_shell(shell_pid)?;
         Some(
             crate::process_tree::descendants(shell_pid)
                 .ok()?
                 .into_iter()
                 .filter(|process| {
                     super::super::process_snapshot::is_antigravity_process_name(&process.executable)
+                        && foreground.contains(process.pid)
                 })
                 .map(|process| process.pid)
                 .collect(),
