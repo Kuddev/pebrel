@@ -1,0 +1,58 @@
+name: Replay the Android copy selection from the stable APK
+on:
+  push:
+    branches: [qa/stable264-android-selection-cx-20261201]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: stable-package-android
+          run-id: 46583583293
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/formal-android
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-native-apks-f3f209077699c5207b77060e38a9750c775f6f39
+          run-id: 46425544815
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/selection-test
+      - name: Verify product and instrumentation provenance
+        shell: bash
+        run: |
+          mkdir -p selection-evidence
+          product="$RUNNER_TEMP/formal-android/Pebrel-v2.6.4-android-universal-preview.apk"
+          echo "9f5ca80f84d5f3effd0cbca55c9927762843e0f659cf9bf8f897d44c98456b15  $product" | sha256sum -c -
+          test "$(cat "$RUNNER_TEMP/selection-test/product-source.txt")" = b8d5e3aa8dd5e1c2cb795814c762713b4e8ddbdb
+          test "$(git rev-parse HEAD:mobile)" = e74104fdf5b6f9512decf5e5493e2d9a1885f351
+          mapfile -t probes < <(find "$RUNNER_TEMP/selection-test" -name '*androidTest.apk')
+          test "${#probes[@]}" = 1
+          sha256sum "$product" "${probes[0]}" > selection-evidence/apk-hashes.txt
+          cp "${probes[0]}" "$RUNNER_TEMP/selection-test.apk"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/qa/stable264-selection.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable264-selection-frames
+          path: selection-evidence
+          retention-days: 7
