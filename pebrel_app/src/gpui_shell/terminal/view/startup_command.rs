@@ -137,6 +137,8 @@ impl SessionRecovery {
 pub(super) struct PendingShellCommand {
     pub(super) text: String,
     for_recovery: bool,
+    epoch: u64,
+    stagger_pending: bool,
 }
 
 fn resolved_resume_command(
@@ -190,7 +192,14 @@ impl TerminalView {
         self.recovery.failed = false;
         self.recovery.blocked_rule = None;
         self.last_command_failed = false;
-        if self.submit_with_resume_rule("codex resume".into(), "codex", true, true, cx) {
+        if self.submit_with_resume_rule(
+            "codex resume".into(),
+            "codex",
+            true,
+            true,
+            std::time::Duration::ZERO,
+            cx,
+        ) {
             cx.emit(TerminalViewEvent::Notification(crate::notify::Notification::Text {
                 body: ui_language()
                     .text(crate::i18n::Message::SessionRestoreChooseCodex)
@@ -243,12 +252,39 @@ impl TerminalView {
         })
     }
 
-    fn queue_shell_command(&mut self, text: String, for_recovery: bool, cx: &mut Context<Self>) {
+    fn queue_shell_command(
+        &mut self,
+        text: String,
+        for_recovery: bool,
+        delay: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         if text.is_empty() || self.exited.is_some() {
             return;
         }
         self.recovery.blocked_rule = None;
-        self.pending_shell_command = Some(PendingShellCommand { text, for_recovery });
+        self.pending_shell_command_epoch = self.pending_shell_command_epoch.wrapping_add(1);
+        let epoch = self.pending_shell_command_epoch;
+        let stagger_pending = !delay.is_zero();
+        self.pending_shell_command =
+            Some(PendingShellCommand { text, for_recovery, epoch, stagger_pending });
+        if stagger_pending {
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(pending) = view.pending_shell_command.as_mut()
+                        && pending.epoch == epoch
+                        && pending.stagger_pending
+                    {
+                        pending.stagger_pending = false;
+                        view.flush_pending_shell_command(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         self.flush_pending_shell_command(cx);
     }
 
@@ -257,7 +293,7 @@ impl TerminalView {
             return;
         }
         self.recovery.supersede();
-        self.queue_shell_command(text, false, cx);
+        self.queue_shell_command(text, false, std::time::Duration::ZERO, cx);
     }
 
     pub(crate) fn run_agent_session_command(&mut self, command: String, cx: &mut Context<Self>) {
@@ -266,10 +302,17 @@ impl TerminalView {
         }
         self.recovery.supersede();
         let Some(kind) = crate::ai_agents::AgentKind::parse_command(&command) else {
-            self.queue_shell_command(command, false, cx);
+            self.queue_shell_command(command, false, std::time::Duration::ZERO, cx);
             return;
         };
-        let _ = self.submit_with_resume_rule(command, kind.slug(), false, false, cx);
+        let _ = self.submit_with_resume_rule(
+            command,
+            kind.slug(),
+            false,
+            false,
+            std::time::Duration::ZERO,
+            cx,
+        );
     }
 
     fn shell_program_for_rule(&self) -> Option<&str> {
@@ -293,6 +336,7 @@ impl TerminalView {
         source: &str,
         choosing_session: bool,
         for_recovery: bool,
+        delay: std::time::Duration,
         cx: &mut Context<Self>,
     ) -> bool {
         let rule = cx
@@ -302,7 +346,7 @@ impl TerminalView {
         let program = self.shell_program_for_rule();
         match crate::agent_resume::append(base_command.clone(), &rule, self.path_quote(), program) {
             Ok(decorated) => {
-                self.queue_shell_command(decorated, for_recovery, cx);
+                self.queue_shell_command(decorated, for_recovery, delay, cx);
                 true
             },
             Err(error) => {
@@ -329,6 +373,16 @@ impl TerminalView {
                 cx.notify();
                 false
             },
+        }
+    }
+
+    /// Focusing a background tab releases any cold-restore stagger immediately.
+    pub(crate) fn release_staggered_startup_command(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_shell_command.as_mut()
+            && pending.stagger_pending
+        {
+            pending.stagger_pending = false;
+            self.flush_pending_shell_command(cx);
         }
     }
 
@@ -380,7 +434,16 @@ impl TerminalView {
 
     pub(crate) fn restore_agent(
         &mut self,
+        agent: crate::session::AgentSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_agent_with_delay(agent, std::time::Duration::ZERO, cx);
+    }
+
+    pub(crate) fn restore_agent_with_delay(
+        &mut self,
         mut agent: crate::session::AgentSession,
+        delay: std::time::Duration,
         cx: &mut Context<Self>,
     ) {
         agent.normalize_identity();
@@ -390,7 +453,8 @@ impl TerminalView {
             && self.suggest.suggest_env.is_this_machine();
         if (agent.source != "pi" && !local_omp_file) || self.ssh_destination.is_some() {
             if let Some(command) = agent.resume_command() {
-                let _ = self.submit_with_resume_rule(command, &agent.source, false, true, cx);
+                let _ =
+                    self.submit_with_resume_rule(command, &agent.source, false, true, delay, cx);
             } else if agent.source == "codex"
                 && agent.session_id.as_deref().is_none_or(str::is_empty)
             {
@@ -433,7 +497,8 @@ impl TerminalView {
                         let source = target.source.clone();
                         view.recovery.target = Some(target);
                         if let Some(command) = base_command {
-                            let _ = view.submit_with_resume_rule(command, &source, false, true, cx);
+                            let _ = view
+                                .submit_with_resume_rule(command, &source, false, true, delay, cx);
                         } else {
                             view.recovery.failed = true;
                             cx.emit(TerminalViewEvent::Notification(
@@ -540,7 +605,12 @@ impl TerminalView {
             self.recovery.choosing_session = true;
             self.recovery.submitted = false;
         }
-        self.queue_shell_command(blocked.base_command, blocked.for_recovery, cx);
+        self.queue_shell_command(
+            blocked.base_command,
+            blocked.for_recovery,
+            std::time::Duration::ZERO,
+            cx,
+        );
         if blocked.choosing_session {
             cx.emit(TerminalViewEvent::Notification(crate::notify::Notification::Text {
                 body: ui_language()
@@ -559,7 +629,7 @@ impl TerminalView {
     }
 
     pub(super) fn flush_pending_shell_command(&mut self, cx: &mut Context<Self>) {
-        if self.pending_shell_command.is_none()
+        if self.pending_shell_command.as_ref().is_none_or(|pending| pending.stagger_pending)
             || self.pending_runtime_submit.is_some()
             || self.exited.is_some()
         {

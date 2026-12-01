@@ -363,6 +363,12 @@ pub struct TerminalView {
     interactive_login: bool,
     /// `command_running` 置位的时刻，进程树探测的节流窗口从这里起算。
     command_started: Option<std::time::Instant>,
+    /// 延迟回车（`pending_runtime_submit`）真正写进 PTY 的时刻；进程树对账的
+    /// 静默宽限从真正提交起算，避免命令回显耗时吃掉冷启动窗口。
+    runtime_submit_sent_at: Option<std::time::Instant>,
+    /// 当前前台命令是否已在进程树或 Hook 中观测到真实子进程。观测到之后再消失
+    /// 可立即判退出；尚未观测到子进程时按冷启动宽限防误杀。
+    command_child_observed: bool,
     /// 上次跑进程树探测的时刻，用于节流。
     last_process_probe: Option<std::time::Instant>,
     /// 看门狗的进程树探测在后台线程在途：缓存未命中时 `ps` 全机枚举可阻塞
@@ -386,6 +392,7 @@ pub struct TerminalView {
     pub progress: crate::taskbar::TaskProgress,
     pending_runtime_submit: Option<crate::display::state::RuntimeSubmitBarrier>,
     pending_shell_command: Option<startup_command::PendingShellCommand>,
+    pending_shell_command_epoch: u64,
     recovery: startup_command::SessionRecovery,
     pub(crate) session_launch: crate::session::LaunchSession,
     /// OSC 1337 图片的串行后台解码队列和有界像素缓存。图片不进入字符网格，
@@ -912,6 +919,8 @@ impl TerminalView {
         self.port_forwards.clear();
         self.confirmation.invalidate();
         self.pending_runtime_submit = None;
+        self.runtime_submit_sent_at = None;
+        self.command_child_observed = false;
         self.pending_shell_command = None;
         self.suggest.pending_command_prompt = None;
         if self.exited.is_none() {

@@ -29,7 +29,7 @@ pub mod cell;
 mod clear;
 pub mod color;
 mod damage;
-mod grid_content;
+pub mod grid_content;
 mod inline_image;
 mod sixel;
 pub(crate) use inline_image::PendingImage;
@@ -40,6 +40,7 @@ mod keyboard_contract_tests;
 mod mouse;
 mod program_status;
 mod prompt;
+mod pty_startup;
 pub mod reading;
 mod redraw_anchor;
 mod renderable;
@@ -251,12 +252,7 @@ pub struct Term<T> {
     presentation_origin: Option<Line>,
     presentation_scroll_generation: u64,
 
-    /// One-shot suppression of the next primary-DA answer: the side-loaded
-    /// ConPTY host's bring-up DA1 query was already answered by the response
-    /// pre-primed into conin before the host spawned (see
-    /// `tty::windows::conpty`). Answering it again hits an already-unblocked
-    /// host, which forwards the report to the shell as typed input.
-    bringup_da1_pending: bool,
+    pty_startup: pty_startup::PtyStartup,
 
     /// 当前默认背景是暗还是亮，供 DECSET 2031 的订阅方使用。
     ///
@@ -291,11 +287,6 @@ pub struct Config {
     /// OSC52 support mode.
     pub osc52: Osc52,
 
-    /// Swallow the terminal's answer to the FIRST primary-DA query: set for
-    /// side-loaded ConPTY sessions whose bring-up handshake was pre-primed
-    /// (the host already got its answer before it spawned).
-    pub suppress_bringup_da1: bool,
-
     /// Use ConPTY's primary-screen row anchoring during resize.
     ///
     /// ConPTY keeps painting absolute cursor coordinates after silently
@@ -314,7 +305,6 @@ impl Default for Config {
             vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
             osc52: Default::default(),
-            suppress_bringup_da1: false,
             conpty_resize: false,
         }
     }
@@ -412,7 +402,7 @@ impl<T> Term<T> {
             scroll_region,
             event_proxy,
             damage,
-            bringup_da1_pending: config.suppress_bringup_da1,
+            pty_startup: Default::default(),
             // 默认按暗底起步：Nebula 的默认主题是深色，宿主在首次
             // `set_color_scheme` 前不会有订阅方，值不会被读到。
             color_scheme_dark: true,
