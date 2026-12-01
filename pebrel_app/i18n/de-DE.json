@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Installieren Sie die GStreamer-Plug-ins base, good und libav, um H.264-Videos unter Linux abzuspielen."
+  },
   "prompt_suggestions": {
     "title": "Nachrichtenvorhersage",
     "description": "Sagt die nächste Nachricht in leeren nativen Eingabefeldern von Claude Code, Pi und OpenCode voraus. Gilt für neue Sitzungen in der Sprache der App.",

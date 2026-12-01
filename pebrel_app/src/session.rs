@@ -20,11 +20,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::display::color::Rgb;
 
+pub(crate) mod codex_profile;
 mod identity;
 #[cfg(test)]
 mod recovery_tests;
 mod window_layout;
-pub(crate) use identity::codex_rollout_id;
+pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id};
 pub use window_layout::WindowLayout;
 pub(crate) use window_layout::combine_sessions;
 
@@ -92,9 +93,11 @@ pub enum SplitAxis {
 /// 身份来自 hook 直报或当前 Codex 会话元数据，缺 id 的
 /// claude 退化成 `--continue`（按 cwd 找最近对话，恰好匹配恢复语义）。
 ///
-/// 只存「安全启动描述」——来源名 + id，不存正文、不存启动参数原文。
+/// 只保存恢复所需的身份和明确识别的启动选项，不存正文或启动参数原文。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_profile: Option<String>,
     /// CLI identity as the hook reports it (`claude` / `codex`).
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,13 +105,15 @@ pub struct AgentSession {
     /// Native session file, interpreted only inside the owning pane environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_file: Option<String>,
+    /// 最近一次可信 Hook 报告的权限模式；只恢复白名单中的 Claude 模式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 /// Validate both Windows and guest absolute paths without consulting the host
 /// filesystem. Actual existence and native identity are checked in the owner.
-pub(crate) fn valid_native_session_file(path: &str) -> bool {
+pub(crate) fn valid_absolute_native_path(path: &str) -> bool {
     path.len() <= 4096
-        && path.ends_with(".jsonl")
         && !path.chars().any(char::is_control)
         && (path.starts_with('/')
             || path.starts_with(r"\\")
@@ -117,17 +122,24 @@ pub(crate) fn valid_native_session_file(path: &str) -> bool {
                 && matches!(path.as_bytes().get(2), Some(b'/' | b'\\'))))
 }
 
+pub(crate) fn valid_native_session_file(path: &str) -> bool {
+    valid_absolute_native_path(path) && path.ends_with(".jsonl")
+}
+
 impl AgentSession {
     /// 恢复时敲进 shell 的命令行；无法安全构造（未知来源、异形 id、codex
     /// 缺 id）时返回 `None`，只恢复布局。
     pub fn resume_command(&self) -> Option<String> {
         let agent = crate::ai_agents::AgentKind::parse(&self.source)?;
-        if agent == crate::ai_agents::AgentKind::Codex
-            && let Some(id) = self.session_file.as_deref().and_then(codex_rollout_id)
-        {
-            return agent.resume_command(id);
+        if agent == crate::ai_agents::AgentKind::Codex {
+            let id = self
+                .session_file
+                .as_deref()
+                .and_then(codex_rollout_id)
+                .or(self.session_id.as_deref())?;
+            return codex_profile::resume(agent.resume_command(id)?, self.codex_profile.as_deref());
         }
-        match self.session_id.as_deref() {
+        let command = match self.session_id.as_deref() {
             Some(id) if agent == crate::ai_agents::AgentKind::Pi && id.starts_with("pid-") => None,
             // Concurrent interactive restores otherwise contend for CodeBuddy's saved web port.
             Some(id) if agent == crate::ai_agents::AgentKind::CodeBuddy => {
@@ -146,7 +158,17 @@ impl AgentSession {
             },
             // codex 没有按目录 continue 的形式，缺 id 只能放弃接续。
             _ => None,
+        }?;
+        if agent == crate::ai_agents::AgentKind::Claude
+            && let Some(
+                mode @ ("default" | "acceptEdits" | "bypassPermissions" | "plan" | "auto"
+                | "dontAsk"),
+            ) = self.permission_mode.as_deref()
+        {
+            // Claude 普通 resume 不恢复 bypass；只重用该会话明确报告过的模式。
+            return Some(format!("{command} --permission-mode {mode}"));
         }
+        Some(command)
     }
 }
 
@@ -297,10 +319,9 @@ impl Session {
     }
 }
 
-/// `%APPDATA%\Nebula\session.json` (or the `.config` fallback), next to the
-/// settings and history files.
-fn session_path() -> PathBuf {
-    crate::display::nebula_data_dir().join("session.json")
+/// Automatic snapshots use the process's ordinary or protected administrator store.
+fn session_path() -> std::io::Result<PathBuf> {
+    crate::platform::session_storage::path()
 }
 
 /// Parse a session/workspace document, upgrading older versions in place.
@@ -316,12 +337,20 @@ fn parse(data: &str) -> Option<Session> {
 
 /// Load the previous session, if any and version-compatible.
 pub fn load() -> Option<Session> {
-    load_from(&session_path())
+    match session_path() {
+        Ok(path) => load_from(&path),
+        Err(error) => {
+            log::warn!("Could not open terminal session storage: {error}");
+            None
+        },
+    }
 }
 
-/// An update must not replace an unreadable workspace with an empty snapshot.
+/// Ordinary updates must not replace an unreadable workspace with an empty snapshot.
+/// Administrator updates retain their separately authenticated transaction snapshot.
 pub(crate) fn load_update_windows() -> std::io::Result<Vec<Session>> {
-    let data = match std::fs::read_to_string(session_path()) {
+    let data = match std::fs::read_to_string(crate::display::nebula_data_dir().join("session.json"))
+    {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(vec![Session::new(0, Vec::new())]);
@@ -350,7 +379,7 @@ pub fn save(session: &Session) {
 
 pub(crate) fn try_save(session: &Session) -> std::io::Result<()> {
     let json = serde_json::to_string(session).map_err(std::io::Error::other)?;
-    crate::atomic_file::write(&session_path(), json.as_bytes())
+    crate::atomic_file::write(&session_path()?, json.as_bytes())
 }
 
 /// Write a session as a named workspace file. Pretty-printed — workspace
@@ -387,8 +416,8 @@ pub fn was_crash(session: &Session) -> bool {
 /// `session.json` 盖掉，那份「一恢复就崩」的现场是唯一的诊断材料。顺带
 /// 也让 `boot_attempts` 自然归零，用户不必手工删文件才能恢复正常。
 pub fn quarantine() -> Option<PathBuf> {
-    let from = session_path();
-    let to = crate::display::nebula_data_dir().join("session.crashed.json");
+    let from = session_path().ok()?;
+    let to = from.with_file_name("session.crashed.json");
     std::fs::copy(&from, &to).ok()?;
     let _ = std::fs::remove_file(&from);
     Some(to)
@@ -503,6 +532,8 @@ mod tests {
                 launch: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
+                    codex_profile: None,
+                    permission_mode: None,
                     session_file: None,
                     source: "claude".into(),
                     session_id: Some("0199a213-c2a4-7cf5-8f6b-d746fbb6e86c".into()),
@@ -555,6 +586,8 @@ mod tests {
             launch: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
+                codex_profile: None,
+                permission_mode: None,
                 session_file: None,
                 source: "codex".into(),
                 session_id: Some("abc-1".into()),
@@ -569,6 +602,8 @@ mod tests {
     #[test]
     fn agent_resume_commands_are_exact_and_injection_safe() {
         let agent = |source: &str, id: Option<&str>| AgentSession {
+            codex_profile: None,
+            permission_mode: None,
             session_file: None,
             source: source.into(),
             session_id: id.map(str::to_owned),
@@ -660,6 +695,8 @@ mod tests {
                     launch: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
+                        codex_profile: None,
+                        permission_mode: None,
                         session_file: None,
                         source: "codex".into(),
                         session_id: Some((*id).into()),

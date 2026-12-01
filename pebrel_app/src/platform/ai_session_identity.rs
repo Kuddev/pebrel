@@ -15,10 +15,31 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use super::process_snapshot::is_codex_process_name;
 
+mod antigravity;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 #[cfg(windows)]
 mod windows;
+
+pub(crate) use antigravity::AntigravityPresence;
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProbeKind {
+    Codex = 1,
+    Antigravity = 2,
+}
+
+#[cfg(windows)]
+impl ProbeKind {
+    pub(super) fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Codex),
+            2 => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
 
 /// Native probe helpers run before GUI, hooks or CLI setup.
 pub(crate) fn run_helper_if_requested() -> Option<i32> {
@@ -178,6 +199,33 @@ pub(crate) fn probe_codex_session(
     }
 }
 
+/// Probe the active Antigravity conversation lock for one pane.
+pub(crate) fn probe_antigravity_session(
+    pane_id: u64,
+    exec_context: Option<&crate::runtime_exec::PaneExecContext>,
+    shell_pid: Option<u32>,
+) -> Option<AntigravityPresence> {
+    let pane_id = pane_id.to_string();
+    let context = exec_context?;
+    let instance = context.process_instance()?;
+    if let Some(distro) = context.wsl_distribution() {
+        return antigravity::probe_wsl(distro, context.wsl_user(), &pane_id, instance);
+    }
+
+    #[cfg(target_os = "linux")]
+    return antigravity::probe_local_proc(&pane_id, instance, shell_pid?);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pane_id, instance);
+        return macos::probe_antigravity(shell_pid?);
+    }
+    #[cfg(windows)]
+    {
+        let _ = (pane_id, instance);
+        windows::probe_antigravity(shell_pid?)
+    }
+}
+
 /// A local hook can use the usual process lookup unless its platform requires
 /// affirmative terminal ownership. An error means the event must not route.
 #[cfg(unix)]
@@ -215,10 +263,24 @@ fn parse_probe_context(output: &str) -> Option<CodexRollouts> {
         if !valid_uuid(id) {
             continue;
         }
-        // Codex's main interactive thread is marked as a CLI/user thread.
-        // Keep accepting older session_meta lines that lack these fields, but
-        // reject an explicit guardian/sub-agent marker.
-        if !matches_optional_string(payload, &meta, "source", "cli")
+        // 部分 Codex TUI 借 app-server 写入 vscode 来源；仅在 originator 和
+        // 主线程标记均明确匹配时接受，仍由前面的进程/文件归属限定候选。
+        let tui_via_app_server = payload
+            .get("source")
+            .or_else(|| meta.get("source"))
+            .and_then(serde_json::Value::as_str)
+            == Some("vscode")
+            && payload
+                .get("originator")
+                .or_else(|| meta.get("originator"))
+                .and_then(serde_json::Value::as_str)
+                == Some("codex-tui")
+            && payload
+                .get("thread_source")
+                .or_else(|| meta.get("thread_source"))
+                .and_then(serde_json::Value::as_str)
+                == Some("user");
+        if !(matches_optional_string(payload, &meta, "source", "cli") || tui_via_app_server)
             || !matches_optional_string(payload, &meta, "thread_source", "user")
         {
             continue;
@@ -308,6 +370,16 @@ fn wsl_probe_args(
     pane_id: &str,
     instance: &str,
 ) -> Vec<String> {
+    wsl_probe_args_for(PROBE_SCRIPT, distro, user, pane_id, instance)
+}
+
+fn wsl_probe_args_for(
+    script: &str,
+    distro: Option<&str>,
+    user: Option<&str>,
+    pane_id: &str,
+    instance: &str,
+) -> Vec<String> {
     let mut args = Vec::with_capacity(9);
     if let Some(distro) = distro {
         args.extend(["--distribution".to_owned(), distro.to_owned()]);
@@ -319,7 +391,7 @@ fn wsl_probe_args(
         "--exec".to_owned(),
         "sh".to_owned(),
         "-c".to_owned(),
-        PROBE_SCRIPT.to_owned(),
+        script.to_owned(),
         "pebrel-ai-session-probe".to_owned(),
         pane_id.to_owned(),
         instance.to_owned(),
@@ -527,6 +599,27 @@ mod tests {
             let context = parse_probe_context(&output).unwrap().select(None).unwrap();
             assert_eq!(context.session_id, ROOT_ID);
             assert_eq!(context.cwd.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn app_server_tui_metadata_requires_explicit_interactive_ownership() {
+        for (source, originator, thread, expected) in [
+            ("vscode", "codex-tui", Some("user"), Some(ROOT_ID)),
+            ("vscode", "vscode", Some("user"), None),
+            ("vscode", "codex-tui", Some("guardian"), None),
+            ("vscode", "codex-tui", None, None),
+            ("subagent", "codex-tui", Some("user"), None),
+        ] {
+            let mut payload =
+                serde_json::json!({"id":ROOT_ID,"source":source,"originator":originator});
+            if let Some(thread) = thread {
+                payload["thread_source"] = thread.into();
+            }
+            let meta = serde_json::json!({"type":"session_meta","payload":payload});
+            let output =
+                format!("42\t7\t/home/user/.codex/sessions/rollout-x-{ROOT_ID}.jsonl\t{meta}\n");
+            assert_eq!(parse_probe_records(&output).as_deref(), expected);
         }
     }
 

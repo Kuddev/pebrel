@@ -39,6 +39,15 @@ pub(crate) fn open_regular_under_root(root: &Path, rel_segments: &[&str]) -> io:
             "trusted root or ancestor is missing or a symlink",
         ));
     }
+    open_regular_under_verified_root(root, rel_segments)
+}
+
+/// Same regular-file verification as [`open_regular_under_root`] when the caller
+/// has already validated `is_dir_and_ancestors_no_symlink(root)` for this scan.
+pub(crate) fn open_regular_under_verified_root(
+    root: &Path,
+    rel_segments: &[&str],
+) -> io::Result<File> {
     let Some((&leaf, dirs)) = rel_segments.split_last() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing relative leaf"));
     };
@@ -162,8 +171,20 @@ pub(crate) fn open_regular_under_root(root: &Path, rel_segments: &[&str]) -> io:
     Ok(file)
 }
 
+#[cfg(test)]
 pub(crate) fn probe_regular_under_root(root: &Path, rel_segments: &[&str]) -> RegularProbe {
     match open_regular_under_root(root, rel_segments) {
+        Ok(_) => RegularProbe::RegularFile,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => RegularProbe::NotFound,
+        Err(_) => RegularProbe::InvalidOrError,
+    }
+}
+
+pub(crate) fn probe_regular_under_verified_root(
+    root: &Path,
+    rel_segments: &[&str],
+) -> RegularProbe {
+    match open_regular_under_verified_root(root, rel_segments) {
         Ok(_) => RegularProbe::RegularFile,
         Err(err) if err.kind() == io::ErrorKind::NotFound => RegularProbe::NotFound,
         Err(_) => RegularProbe::InvalidOrError,

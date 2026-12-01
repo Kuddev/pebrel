@@ -14,6 +14,10 @@ pub(super) struct SessionPersistence {
     saved: Option<Session>,
     quitting: bool,
     isolated: bool,
+    transient: bool,
+    latest_revision: u64,
+    /// Last snapshot revision either persisted to an armed update or checked unarmed.
+    update_checkpoint_revision: Option<u64>,
 }
 
 impl Default for SessionPersistence {
@@ -23,6 +27,9 @@ impl Default for SessionPersistence {
             saved: None,
             quitting: false,
             isolated: crate::platform::startup::instance::is_private(),
+            transient: crate::platform::startup::instance::explicitly_requested(),
+            latest_revision: 0,
+            update_checkpoint_revision: None,
         }
     }
 }
@@ -34,11 +41,16 @@ impl SessionPersistence {
     }
 
     pub(super) fn update_windows(&self) -> std::io::Result<Vec<Session>> {
-        // 管理员只在显式更新事务中落盘；commit 会在授权安装前持久保存这份内存快照。
+        // An explicit administrator update can use the current process snapshot before
+        // its first successful automatic checkpoint. Ordinary updates use saved state.
         (if self.isolated { &self.latest } else { &self.saved })
             .clone()
             .ok_or_else(|| std::io::Error::other("No durable workspace snapshot"))?
             .into_update_windows()
+    }
+
+    fn update_checkpoint_is_current(&self) -> bool {
+        !self.isolated || self.update_checkpoint_revision == Some(self.latest_revision)
     }
 
     pub(super) fn cancel_quit(&mut self) {
@@ -59,6 +71,21 @@ impl SessionPersistence {
         reason: SaveReason,
         write: impl FnOnce(&Session) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
+        self.save_with_sinks(
+            current,
+            reason,
+            write,
+            crate::update_download::handoff::checkpoint_scheduled,
+        )
+    }
+
+    fn save_with_sinks(
+        &mut self,
+        current: Option<Session>,
+        reason: SaveReason,
+        write: impl FnOnce(&Session) -> std::io::Result<()>,
+        update_checkpoint: impl FnOnce(&Session) -> std::io::Result<bool>,
+    ) -> std::io::Result<()> {
         let retry_checkpoint = reason == SaveReason::Checkpoint
             && current.as_ref().is_none_or(|session| session.tabs.is_empty());
         let system_ending = crate::platform::session_end::is_pending();
@@ -77,7 +104,10 @@ impl SessionPersistence {
                     current.filter(|session| !session.tabs.is_empty()).or_else(|| {
                         self.latest
                             .as_ref()
-                            .filter(|latest| self.saved.as_ref() != Some(latest))
+                            .filter(|latest| {
+                                self.saved.as_ref() != Some(latest)
+                                    || !self.update_checkpoint_is_current()
+                            })
                             .cloned()
                     })
                 },
@@ -91,27 +121,63 @@ impl SessionPersistence {
         if !retry_checkpoint {
             session.clean_exit = matches!(reason, SaveReason::WindowClose | SaveReason::Quit);
         }
+        if self.latest.as_ref() != Some(&session) {
+            self.latest_revision = self.latest_revision.wrapping_add(1);
+            if self.latest_revision == 0 {
+                self.update_checkpoint_revision = None;
+            }
+        }
         self.latest = Some(session.clone());
-        if self.saved.as_ref() == Some(&session) {
+        if self.saved.as_ref() == Some(&session) && self.update_checkpoint_is_current() {
+            self.quitting |= reason == SaveReason::Quit && !system_ending;
+            return Ok(());
+        }
+        if self.transient {
             self.quitting |= reason == SaveReason::Quit && !system_ending;
             return Ok(());
         }
         // A failed final write is cancellable: windows stay live and subsequent
         // checkpoints must still be able to save newly confirmed identities.
-        if self.isolated {
-            // 未预约更新时只记忆当前会话，绝不写入普通会话文件或开启常规管理员恢复。
-            if !crate::update_download::handoff::checkpoint_scheduled(&session)? {
-                self.quitting |= reason == SaveReason::Quit && !system_ending;
-                return Ok(());
+        let update_result = if !self.update_checkpoint_is_current() {
+            let result = update_checkpoint(&session);
+            if result.is_ok() {
+                self.update_checkpoint_revision = Some(self.latest_revision);
             }
+            result.map(|_| ())
         } else {
-            write(&session)?;
+            Ok(())
+        };
+        // An update transaction cannot prevent a valid automatic checkpoint.
+        // Remember each successful sink so retrying the other does not rewrite it.
+        let write_result =
+            if self.saved.as_ref() == Some(&session) { Ok(()) } else { write(&session) };
+        if write_result.is_ok() {
+            self.saved = Some(session);
         }
-        self.saved = Some(session);
+        match (write_result, update_result) {
+            (Err(workspace), Err(update)) => {
+                return Err(std::io::Error::new(
+                    workspace.kind(),
+                    format!(
+                        "Workspace save failed: {workspace}; update checkpoint failed: {update}"
+                    ),
+                ));
+            },
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            (Ok(()), Ok(())) => {},
+        }
         self.quitting |= reason == SaveReason::Quit && !system_ending;
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "session_persistence/update_sink_tests.rs"]
+mod update_sink_tests;
+
+#[cfg(test)]
+#[path = "session_persistence/scope_native_tests.rs"]
+mod scope_native_tests;
 
 #[cfg(test)]
 #[path = "session_persistence/shutdown_tests.rs"]
@@ -122,20 +188,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn isolated_windows_never_write_shared_session_storage() {
-        let mut state = SessionPersistence { isolated: true, ..SessionPersistence::default() };
-        for reason in [
-            SaveReason::Checkpoint,
-            SaveReason::TabsClosed,
-            SaveReason::WindowClose,
-            SaveReason::Quit,
-        ] {
-            let _ = state.save_with(Some(sample_session()), reason, |_| {
-                panic!("privileged session reached shared storage")
-            });
+    fn explicit_independent_instances_remain_unsaved_in_both_privilege_scopes() {
+        for isolated in [false, true] {
+            let mut state =
+                SessionPersistence { isolated, transient: true, ..SessionPersistence::default() };
+            let expected = sample_session();
+            for reason in [SaveReason::Checkpoint, SaveReason::WindowClose, SaveReason::Quit] {
+                state
+                    .save_with(Some(expected.clone()), reason, |_| {
+                        panic!("independent instance wrote an automatic workspace")
+                    })
+                    .unwrap();
+            }
+            assert!(state.saved.is_none());
+            assert_eq!(state.latest.as_ref().unwrap().tabs, expected.tabs);
         }
-        assert!(state.saved.is_none(), "ordinary privileged launches do not persist a workspace");
-        assert_eq!(state.update_windows().unwrap()[0].tabs, sample_session().tabs);
+    }
+
+    #[test]
+    fn administrator_checkpoints_write_the_selected_store_without_an_armed_update() {
+        let mut state = SessionPersistence { isolated: true, ..SessionPersistence::default() };
+        let expected = sample_session();
+        let mut writes = Vec::new();
+        state
+            .save_with(Some(expected.clone()), SaveReason::Checkpoint, |session| {
+                writes.push(session.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, [expected.clone()]);
+        assert_eq!(state.saved, Some(expected.clone()));
+        assert_eq!(state.update_windows().unwrap()[0].tabs, expected.tabs);
+    }
+
+    #[test]
+    fn both_privilege_scopes_restore_their_own_tabs_in_either_close_order() {
+        for administrator_first in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let ordinary_path = directory.path().join("ordinary/session.json");
+            let administrator_path = directory.path().join("administrator/session.json");
+            let ordinary = sample_session();
+            let mut administrator = ordinary.clone();
+            administrator.tabs[0].cwd = "D:/admin-only".into();
+            administrator.tabs[0].custom_name = Some("Administrator".into());
+            let mut ordinary_state = ordinary_window();
+            let mut administrator_state =
+                SessionPersistence { isolated: true, ..SessionPersistence::default() };
+            save_to(
+                &mut ordinary_state,
+                &ordinary_path,
+                Some(ordinary.clone()),
+                SaveReason::Checkpoint,
+            );
+            save_to(
+                &mut administrator_state,
+                &administrator_path,
+                Some(administrator.clone()),
+                SaveReason::Checkpoint,
+            );
+            // A process killed before Quit must already have a complete snapshot.
+            assert_eq!(crate::session::load_from(&ordinary_path).unwrap().tabs, ordinary.tabs);
+            assert_eq!(
+                crate::session::load_from(&administrator_path).unwrap().tabs,
+                administrator.tabs
+            );
+            if administrator_first {
+                save_to(&mut administrator_state, &administrator_path, None, SaveReason::Quit);
+                save_to(&mut ordinary_state, &ordinary_path, None, SaveReason::Quit);
+            } else {
+                save_to(&mut ordinary_state, &ordinary_path, None, SaveReason::Quit);
+                save_to(&mut administrator_state, &administrator_path, None, SaveReason::Quit);
+            }
+            let ordinary_saved = crate::session::load_from(&ordinary_path).unwrap();
+            let administrator_saved = crate::session::load_from(&administrator_path).unwrap();
+            assert_eq!(ordinary_saved.tabs, ordinary.tabs);
+            assert_eq!(administrator_saved.tabs, administrator.tabs);
+            assert!(ordinary_saved.clean_exit && administrator_saved.clean_exit);
+        }
     }
     use crate::session::{AgentSession, LayoutSession, TabSession};
 
@@ -152,6 +281,8 @@ mod tests {
             launch: None,
             cwd: tab.cwd.clone(),
             agent: Some(AgentSession {
+                codex_profile: None,
+                permission_mode: None,
                 session_file: None,
                 source: "claude".into(),
                 session_id: Some("saved-42".into()),

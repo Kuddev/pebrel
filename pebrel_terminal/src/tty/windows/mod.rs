@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Result};
 use std::iter::once;
@@ -24,7 +25,7 @@ mod powershell_launch;
 mod proxy_tests;
 
 use blocking::{UnblockedReader, UnblockedWriter};
-use command_line::cmdline;
+use command_line::{cmdline, resolve_launch_shell};
 use conpty::Conpty as Backend;
 pub use environment::refresh_environment;
 use miow::pipe::{AnonRead, AnonWrite};
@@ -152,6 +153,10 @@ impl EventedPty for Pty {
     fn child_pid(&self) -> Option<u32> {
         self.child_watcher.pid().map(std::num::NonZeroU32::get)
     }
+
+    fn bringup_da1_primed(&self) -> bool {
+        self.backend.bringup_da1_primed()
+    }
 }
 
 impl OnResize for Pty {
@@ -220,16 +225,6 @@ fn nebula_runtime_settings() -> NebulaRuntimeSettings {
     };
 
     NebulaRuntimeSettings { shell }
-}
-
-/// Whether the side-loaded OpenConsole ConPTY path is enabled
-/// (`openconsole=off` in nebula_settings.txt opts out; default on). Shared
-/// by `ConptyApi::new` and the app layer, which uses it to suppress the
-/// Term's duplicate answer to the host's pre-primed bring-up DA1 query.
-pub fn conpty_sideload_enabled() -> bool {
-    nebula_settings_value("openconsole")
-        .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-        .unwrap_or(true)
 }
 
 fn nebula_existing_file(path: PathBuf) -> Option<String> {
@@ -653,13 +648,26 @@ function global:Convert-NebulaBareEnvAssignment {
         return $null
     }
 
-    $pattern = '^(?<indent>\s*)\$env:(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<value>[^''"`$@\(\[\{;|&<>#\s][^;|&<>`]*)\s*$'
+    $pattern = '^(?<indent>\s*)\$env:(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<value>[^''"`$@()\[\]{};|&<>#,\s][^''"`$()\[\]{};|&<>#,\s]*)\s*$'
     if ($Line -notmatch $pattern) {
         return $null
     }
 
     $value = $Matches['value'].Trim()
     if ([string]::IsNullOrEmpty($value)) {
+        return $null
+    }
+
+    # A single whitespace-free value can still be an expression (e.g. 1+2).
+    # Quote only one bare command token; let PowerShell evaluate other syntax.
+    $parseErrors = $null
+    $tokens = [System.Management.Automation.PSParser]::Tokenize($value, [ref]$parseErrors)
+    if ($parseErrors.Count -ne 0 -or $tokens.Count -ne 1 -or $tokens[0].Type -ne 'Command') {
+        return $null
+    }
+
+    # 单个 token 也可能是命令或别名；存在的命令必须交给 PowerShell 执行。
+    if (Get-Command -Name $value -ErrorAction Ignore) {
         return $null
     }
 
@@ -779,6 +787,15 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
         } catch {}
 
         Start-PebrelPointerReadLine
+        # PowerShell jobs may run in this process (Start-ThreadJob); an OS
+        # process-tree check cannot see them. Jobs with unread results also
+        # need their original session for Receive-Job.
+        try {
+            $jobs = @(Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop)
+            if ($jobs.Count -eq 0 -and $global:PebrelShellToken) {
+                [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_sleep_ready=$global:PebrelShellToken$([char]7)")
+            }
+        } catch {}
         $line = $null
         if ($global:NebulaPreviousPSConsoleHostReadLine -and -not $global:NebulaPreviousReadLineRunning) {
             $global:NebulaPreviousReadLineRunning = $true
@@ -1174,6 +1191,7 @@ pub fn win32_string<S: AsRef<OsStr> + ?Sized>(value: &S) -> Vec<u16> {
 #[cfg(test)]
 mod test {
     mod bash_input;
+    mod provider_listing;
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -1250,15 +1268,6 @@ mod test {
             !NEBULA_PROMPT_PS1.contains("NEBULA|$loc|$branch"),
             "the display-only tilde path must not leak into cwd consumers"
         );
-    }
-
-    #[test]
-    fn builtin_ls_aliases_can_be_opted_out() {
-        let gate = NEBULA_PROMPT_PS1
-            .find("if (Get-NebulaBoolSetting 'builtin_ls' $true) {")
-            .expect("builtin_ls gate");
-        let alias = NEBULA_PROMPT_PS1.find("Set-Alias -Name ls ").expect("ls alias");
-        assert!(gate < alias, "the ls/ll/dir aliases must sit behind the builtin_ls gate");
     }
 
     #[test]
@@ -1413,6 +1422,38 @@ $env:PEBREL_CONFIG_DIR = Join-Path ([System.IO.Path]::GetTempPath()) 'pebrel-ps-
 $env:NEBULA_CONFIG_DIR = $env:PEBREL_CONFIG_DIR
 function global:Set-PSReadLineOption { }
 "#;
+
+    #[test]
+    fn powershell_bare_env_assignment_preserves_commands_and_expressions() {
+        let checks = r#"
+$ErrorActionPreference = 'Stop'
+foreach ($line in @(
+    '$env:PEBREL_INPUT_TEST = Read-Host ''workbench password'' -MaskInput',
+    '$env:PEBREL_INPUT_TEST = Get-Content input.txt',
+    '$env:PEBREL_INPUT_TEST = Get-Date',
+    '$env:PEBREL_INPUT_TEST = Read-Host',
+    '$env:PEBREL_INPUT_TEST = pwd',
+    '$env:PEBREL_INPUT_TEST = echo plain text',
+    '$env:PEBREL_INPUT_TEST = 1 + 2',
+    '$env:PEBREL_INPUT_TEST = 1+2',
+    '$env:PEBREL_INPUT_TEST = name$other',
+    '$env:PEBREL_INPUT_TEST = name$(Get-Date)',
+    '$env:PEBREL_INPUT_TEST = ''quoted value''',
+    '$env:PEBREL_INPUT_TEST = 1,2',
+    '$env:PEBREL_INPUT_TEST = token # comment'
+)) {
+    if ($null -ne (Convert-NebulaBareEnvAssignment $line)) { throw "Native expression was rewritten: $line" }
+}
+foreach ($value in @('sk-example-token', 'https://example.invalid/v1', 'abc+123==', 'user@example.invalid')) {
+    $line = '  $env:PEBREL_INPUT_TEST = ' + $value + '  '
+    $expected = '  $env:PEBREL_INPUT_TEST=''' + $value + ''''
+    if ((Convert-NebulaBareEnvAssignment $line) -cne $expected) { throw 'Bare token was not quoted correctly' }
+}
+"#;
+        for executable in ["powershell", "pwsh"] {
+            run_powershell_case(executable, PS_PRELUDE, checks);
+        }
+    }
 
     #[test]
     fn powershell_ls_retains_nonfilesystem_provider_objects() {

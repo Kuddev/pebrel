@@ -7,6 +7,7 @@
 - 首帧窗口尺寸、非阻塞 logo 准备与原生呈现顺序的因果记录见 [`workspace`](../architecture/notes/pebrel_app/gpui_shell/workspace/)。
 - Windows 指定目录启动时的窗口尺寸恢复见 [`startup geometry`](../architecture/notes/pebrel_app/gpui_shell/workspace/windowing/2026-11-11-directory-launch-window-size.md)。
 - 本地启动失败的诊断保留与显式 Shell 选择见 [`terminal/view`](../architecture/notes/pebrel_app/gpui_shell/terminal/view/2026-10-24-failed-local-session-retention.md)。
+- CLI `--hold` 的窗格生命周期与管理员交接见 [`hold lifetime`](../architecture/notes/pebrel_app/gpui_shell/workspace/windowing/2026-11-25-cli-hold-lifetime.md)。
 - 独立本地草稿写入的 canonical target 并发合同见 [`file_editor writers`](../architecture/notes/pebrel_app/gpui_shell/file_editor/2026-10-11-canonical-target-writers.md)。
 - GPUI 图片解码帧与 zoom/pan 几何一致性见 [`doc_tabs`](../architecture/notes/pebrel_app/gpui_shell/doc_tabs/)。
 - SFTP 图片/文本的分段预览、取消、来源身份与可写快照边界见 [`streamed previews`](../architecture/notes/pebrel_app/ssh_sftp/2026-11-02-streamed-file-previews.md)。
@@ -26,6 +27,7 @@
 - 补齐数据源选择和请求快照归 `completion.rs`，界面仅拥有任务与交互；边界依据见 [`completion`](../architecture/notes/pebrel_app/completion/)。
 - 目录历史的内存 frecency 更新保持同步，磁盘合并/写入归单个后台 worker；边界与去抖取舍见 [`directory_history`](../architecture/notes/pebrel_app/directory_history/)。
 - 旧渲染入口的窗口动画状态归 `display/animations.rs`；迁移及显式 legacy 验证依据见 [`display`](../architecture/notes/pebrel_app/display/)。
+- Files 抽屉的 ignore 标注与展开/折叠增量见 [`side_panel`](../architecture/notes/pebrel_app/display/side_panel/2026-11-13-background-ignore-annotations.md)。
 - 旧壳逐步退役时，保留共享规则的单一实现；首个滚动条边界切片见 [`scrollbar`](../architecture/notes/pebrel_app/scrollbar/)。
 - 新终端代理保持选定协议，不把 SOCKS 改写成 HTTP。见 [`terminal proxy scheme`](../architecture/notes/pebrel_app/ssh_proxy/2026-09-29-terminal-proxy-scheme.md)。
 - 新终端的绕过列表写成 curl 的 `no_proxy`，`socks5h` 按原样保存。见 [`terminal proxy bypass`](../architecture/notes/pebrel_app/ssh_proxy/2026-09-30-terminal-proxy-bypass.md)。
@@ -36,8 +38,15 @@
 - 管理员更新的受保护目录与会话恢复分别见 [`update_installation`](../architecture/notes/pebrel_app/platform/update_installation/) 和 [`update_download`](../architecture/notes/pebrel_app/update_download/)，普通会话与管理员更新状态保持独立。
 - Windows Acrylic 的运行库回退与窗口生命周期见 [`platform`](../architecture/notes/pebrel_app/platform/2026-09-22-acrylic-controller.md)。
 - Windows Acrylic 的动画期间透明回退与计时边界见 [`窗口状态切换`](../architecture/notes/pebrel_app/platform/2026-09-22-acrylic-window-transitions.md)。
+- macOS 系统减少动态效果与 GPUI 的同步归平台适配器。见[动态效果偏好](../architecture/notes/pebrel_app/platform/2026-11-29-macos-reduced-motion.md)。
+- Linux 通过桌面 Settings portal 同步动效偏好。标准键、旧桌面回退与窗口启动顺序见[平台决策](../architecture/notes/pebrel_app/platform/2026-11-29-linux-reduced-motion.md)。
 - 登录项的启动意图与首窗静默边界见 [`登录启动`](../architecture/notes/pebrel_app/platform/startup/2026-10-10-login-launch-intent.md)。
 - OSC 8 本地链接的 C1 损坏恢复、显式链接身份与后台匹配边界见 [`file_uri`](../architecture/notes/pebrel_app/file_uri/2026-11-11-c1-corrupted-osc8-file-links.md)。
 
 - 本机命令输出归档的代次、容量与发布顺序见 [最近输出的持久化边界](../architecture/notes/pebrel_app/recent_output/2026-09-21-bounded-local-output.md)。
 - 登录项的启动意图、首窗静默与显式独立实例的运行时和会话归属见 [`启动边界`](../architecture/notes/pebrel_app/platform/startup/)。
+
+- 全局快捷键的注册事务、事件分派与普通窗口显隐见 [`global window toggle`](../architecture/notes/pebrel_app/gpui_shell/workspace/2026-11-30-global-window-toggle.md)。
+
+- Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/pebrel_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
+- Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/pebrel_app/session/2026-12-01-codex-profile-restore.md)。

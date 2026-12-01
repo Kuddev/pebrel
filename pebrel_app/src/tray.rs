@@ -2,7 +2,7 @@
 //!
 //! 终端最常见的姿态是「压在别的窗口底下跑着 agent」：任务栏闪烁会被忽略、
 //! toast 会过期，而托盘图标一直在。任一 agent 停下来等输入时图标翻转成
-//! attention 态（右下角橙点），右键菜单列出所有 agent pane 与状态，点击
+//! attention 态（右上角小橙点），右键菜单列出所有 agent pane 与状态，点击
 //! 直达来源 pane——复用 toast 点击同一条 [`EventType::FocusWindow`] 路径，
 //! 因此聚焦语义（还原最小化、选中 tab、聚焦 pane）与通知横幅完全一致。
 //!
@@ -39,6 +39,12 @@ pub struct TrayAgent {
     pub needs_attention: bool,
 }
 
+/// 托盘在独立线程上构建，拿不到 GPUI 应用状态里的语言，只能读已保存的设置。
+pub(crate) fn menu_language() -> crate::i18n::UiLanguage {
+    crate::i18n::LanguagePreference::from(pebrel_settings::RuntimeSettings::load().language)
+        .resolved()
+}
+
 #[cfg(all(windows, feature = "legacy-shell"))]
 pub use win::init;
 #[cfg(all(windows, feature = "gpui-shell"))]
@@ -65,6 +71,7 @@ mod win {
     use super::TrayAgent;
     #[cfg(feature = "legacy-shell")]
     use crate::event::{Event, EventType};
+    use crate::i18n::{Message, UiLanguage};
 
     /// 托盘回调（lParam 携带鼠标消息；未 SETVERSION 的经典 v0 语义，
     /// Win7 至今行为一致，不依赖 v4 的坐标打包）。
@@ -98,6 +105,7 @@ mod win {
     /// 托盘窗口句柄（isize 形态跨线程存取；0 = 线程未起或窗口未建）。
     static HWND: AtomicIsize = AtomicIsize::new(0);
     static THREAD_STARTED: AtomicBool = AtomicBool::new(false);
+    static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
     fn state() -> std::sync::MutexGuard<'static, Shared> {
         // 中毒只表示某线程带锁 panic；清单本身是普通数据，继续用。
@@ -195,8 +203,16 @@ mod win {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CW_USEDEFAULT, CreateWindowExW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
-            TranslateMessage, WNDCLASSW, WS_OVERLAPPED,
+            RegisterWindowMessageW, TranslateMessage, WNDCLASSW, WS_OVERLAPPED,
         };
+
+        // Explorer broadcasts this to top-level windows after rebuilding the taskbar.
+        let taskbar_created = unsafe { RegisterWindowMessageW(windows_sys::w!("TaskbarCreated")) };
+        if taskbar_created != 0 {
+            let _ = TASKBAR_CREATED.set(taskbar_created);
+        } else {
+            log::warn!("tray: could not register the taskbar restart message");
+        }
 
         let class_name = wide("NebulaTrayWindow");
         // SAFETY: 类名/实例句柄在调用期间有效；重复注册返回 0 也无妨——
@@ -266,6 +282,13 @@ mod win {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DefWindowProcW, PostQuitMessage, WM_LBUTTONUP, WM_RBUTTONUP,
         };
+        if TASKBAR_CREATED.get() == Some(&msg) {
+            // The same broadcast can follow a DPI change. Delete any surviving
+            // registration before re-adding so this is safe to run repeatedly.
+            remove_icon(hwnd);
+            apply_enabled(hwnd);
+            return 0;
+        }
         match msg {
             WM_APP_TRAY => {
                 match lparam as u32 {
@@ -336,6 +359,7 @@ mod win {
     fn build_menu(
         agents: &[TrayAgent],
         include_quit: bool,
+        language: UiLanguage,
     ) -> windows_sys::Win32::UI::WindowsAndMessaging::HMENU {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             AppendMenuW, CreatePopupMenu, MF_SEPARATOR, MF_STRING,
@@ -351,21 +375,26 @@ mod win {
             for (index, agent) in agents.iter().enumerate() {
                 // 状态点进文案：菜单不画自定义图形，实心/空心圈已经把
                 // 「等你」和「在跑」分开。
-                let mark = if agent.needs_attention { "● " } else { "○ " };
-                let suffix = if agent.needs_attention { " — 等待输入" } else { "" };
-                let text = wide(&format!("{mark}{}{suffix}", agent.label));
+                let text = wide(&if agent.needs_attention {
+                    format!(
+                        "● {}",
+                        language.format(Message::TrayAgentWaiting, &[("agent", &agent.label)])
+                    )
+                } else {
+                    format!("○ {}", agent.label)
+                });
                 AppendMenuW(menu, MF_STRING, MENU_AGENT_BASE + index, text.as_ptr());
             }
             // 没有 agent 时整组都不存在，避免空提示或孤立分隔线占据菜单顶部。
             if !agents.is_empty() {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
-            let show = wide(&format!("显示 {}", crate::brand::NAME));
+            let show = wide(language.text(Message::TrayShow));
             AppendMenuW(menu, MF_STRING, MENU_SHOW, show.as_ptr());
             // 旧壳没有托盘「退出」：真退出是 window+detached 都空。GPUI hide
             // 之后可能只剩托盘，所以只在 GPUI 回调路径上加这一项。
             if include_quit {
-                let quit = wide(&format!("退出 {}", crate::brand::NAME));
+                let quit = wide(language.text(Message::TrayQuit));
                 AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
             }
             menu
@@ -386,7 +415,7 @@ mod win {
         // SAFETY: 菜单由本函数持有/销毁。SetForegroundWindow + WM_NULL 保留
         // TrackPopupMenu 在托盘场景中点外部收合的行为。
         unsafe {
-            let menu = build_menu(&agents, GPUI_COMMAND.get().is_some());
+            let menu = build_menu(&agents, GPUI_COMMAND.get().is_some(), super::menu_language());
             if menu.is_null() {
                 return;
             }
@@ -449,9 +478,11 @@ mod win {
             let tip = if agent_count == 0 {
                 crate::brand::NAME.to_owned()
             } else if attention_count > 0 {
-                format!("{} — {attention_count} 个 agent 等待输入", crate::brand::NAME)
+                super::menu_language()
+                    .format(Message::TrayTipWaiting, &[("count", &attention_count.to_string())])
             } else {
-                format!("{} — {agent_count} 个 agent 运行中", crate::brand::NAME)
+                super::menu_language()
+                    .format(Message::TrayTipRunning, &[("count", &agent_count.to_string())])
             };
             copy_tip(&mut data.szTip, &tip);
             // SAFETY: data 完整初始化且 hwnd 属于本线程。
@@ -527,7 +558,7 @@ mod win {
         apply_enabled(hwnd);
     }
 
-    /// 从内嵌 logo 造两个 HICON：常态 + attention（右下角橙点）。
+    /// 从内嵌 logo 造两个 HICON：常态 + attention（右上角小橙点）。
     /// 失败退化为空句柄——Shell_NotifyIconW 会用系统默认图标，托盘仍可用。
     fn build_icons() -> (
         windows_sys::Win32::UI::WindowsAndMessaging::HICON,
@@ -544,37 +575,9 @@ mod win {
         let normal = create_icon(size, base.as_raw());
 
         let mut attention_pixels = base.clone();
-        draw_attention_dot(&mut attention_pixels, size);
+        crate::app_icon::draw_attention_dot(attention_pixels.as_mut(), size);
         let attention = create_icon(size, attention_pixels.as_raw());
         (normal, attention)
-    }
-
-    /// 右下角实心橙点（约 5/8 直径比）。挑警示橙而不是主题 accent：托盘
-    /// 图标不知道主题，且橙点在亮暗任务栏上对比都够。
-    fn draw_attention_dot(pixels: &mut image::RgbaImage, size: u32) {
-        let radius = (size as f32) * 0.30;
-        let center = (size as f32) - radius - 0.5;
-        for y in 0..size {
-            for x in 0..size {
-                let dx = x as f32 - center;
-                let dy = y as f32 - center;
-                let distance = (dx * dx + dy * dy).sqrt();
-                // 1px 羽化边，免得小尺寸下是一颗锯齿方块。
-                let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    let pixel = pixels.get_pixel_mut(x, y);
-                    let blend = |src: u8, dst: u8| -> u8 {
-                        (src as f32 * coverage + dst as f32 * (1.0 - coverage)) as u8
-                    };
-                    *pixel = image::Rgba([
-                        blend(255, pixel[0]),
-                        blend(140, pixel[1]),
-                        blend(0, pixel[2]),
-                        blend(255, pixel[3]),
-                    ]);
-                }
-            }
-        }
     }
 
     /// RGBA（直 alpha）→ HICON：32bpp 预乘 BGRA DIB + 单色掩码。
@@ -686,7 +689,7 @@ mod win {
             // 两条菜单路径都覆盖空/非空；不修改进程级回调或真实托盘状态。
             for include_quit in [false, true] {
                 for entries in [&[][..], &agents[..]] {
-                    let menu = Menu(build_menu(entries, include_quit));
+                    let menu = Menu(build_menu(entries, include_quit, UiLanguage::ZhCn));
                     assert!(!menu.0.is_null());
                     let show_index = if entries.is_empty() { 0 } else { 3 };
                     // SAFETY: 句柄有效，索引受构建的菜单长度约束，字符缓冲可写。
@@ -723,6 +726,34 @@ mod win {
                     }
                 }
             }
+        }
+
+        #[test]
+        fn native_tray_menu_follows_ui_language() {
+            let agents = [TrayAgent {
+                window: winit::window::WindowId::dummy(),
+                pane: 22,
+                label: "Claude".into(),
+                needs_attention: true,
+            }];
+            let menu = Menu(build_menu(&agents, true, UiLanguage::EnUs));
+            let text = |index| {
+                let mut text = [0u16; 128];
+                // SAFETY: 句柄有效，索引受构建的菜单长度约束，字符缓冲可写。
+                let count = unsafe {
+                    GetMenuStringW(
+                        menu.0,
+                        index,
+                        text.as_mut_ptr(),
+                        text.len() as i32,
+                        MF_BYPOSITION,
+                    )
+                };
+                String::from_utf16(&text[..count as usize]).unwrap()
+            };
+            assert_eq!(text(0), "● Claude — waiting for input");
+            assert_eq!(text(2), "Show Pebrel");
+            assert_eq!(text(3), "Quit");
         }
     }
 }

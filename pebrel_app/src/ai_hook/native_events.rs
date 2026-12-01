@@ -11,7 +11,7 @@ use super::payload::{attention_message, context_string};
 use super::{AiHookKind, AiTurnOutcome, AttentionKind};
 use crate::platform::regular_file::{
     RegularProbe, is_dir_and_ancestors_no_symlink, is_dir_no_symlink, open_regular_under_root,
-    paths_equal_lexically, probe_regular_under_root,
+    paths_equal_lexically, probe_regular_under_verified_root,
 };
 
 const MAX_TRACKED_ANTIGRAVITY_CONVERSATIONS: usize = 64;
@@ -312,6 +312,9 @@ fn probe_antigravity_conversation_on_disk(
     confirmed_foreground: bool,
     deadline: Instant,
 ) -> AntigravityVerdict {
+    if Instant::now() >= deadline {
+        return AntigravityVerdict::Unverified;
+    }
     if !is_dir_and_ancestors_no_symlink(brain_root) || !is_dir_no_symlink(&conversation_dir) {
         return AntigravityVerdict::Unverified;
     }
@@ -357,7 +360,7 @@ fn subagent_registered_in_brain(
     let record_name = format!("{id}.json");
     let mut saw_indeterminate = false;
     for parent_id in known_parent_ids {
-        match probe_regular_under_root(
+        match probe_regular_under_verified_root(
             brain_root,
             &[parent_id, ".system_generated", "subagents", &record_name],
         ) {
@@ -398,7 +401,7 @@ fn subagent_registered_in_brain(
             continue;
         }
         scanned += 1;
-        match probe_regular_under_root(
+        match probe_regular_under_verified_root(
             brain_root,
             &[segment, ".system_generated", "subagents", &record_name],
         ) {
@@ -690,6 +693,8 @@ mod tests {
         )
         .unwrap();
         let saved = crate::session::AgentSession {
+            codex_profile: None,
+            permission_mode: None,
             source: event.source,
             session_id: event.session_id,
             session_file: event.session_file,
@@ -713,6 +718,8 @@ mod tests {
         for id in [None, Some(""), Some("x; calc"), Some("$(id)"), Some("two words"), Some("x\ny")]
         {
             let saved = crate::session::AgentSession {
+                codex_profile: None,
+                permission_mode: None,
                 source: "antigravity".into(),
                 session_id: id.map(str::to_owned),
                 session_file: None,

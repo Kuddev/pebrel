@@ -20,6 +20,8 @@ fn workspace() -> Session {
                     launch: None,
                     cwd: tab.cwd.clone(),
                     agent: Some(AgentSession {
+                        codex_profile: None,
+                        permission_mode: None,
                         source: "pi".into(),
                         session_id: Some(format!("fixture-{index}")),
                         session_file: Some(format!("E:/fixture/{index}/session.jsonl")),
@@ -180,20 +182,30 @@ fn an_empty_startup_during_system_shutdown_never_erases_storage() {
 }
 
 #[test]
-fn system_shutdown_does_not_bypass_administrator_isolation() {
+fn system_shutdown_preserves_administrator_snapshot_without_replacing_ordinary_storage() {
     let _reset = Reset;
+    let directory = tempfile::tempdir().unwrap();
+    let ordinary = directory.path().join("ordinary-session.json");
+    let protected = directory.path().join("administrator-session.json");
+    std::fs::write(&ordinary, b"ordinary workspace sentinel").unwrap();
     let mut state = SessionPersistence::ordinary_for_test();
     state.isolated = true;
     let expected = workspace();
     state
-        .save_with(Some(expected.clone()), SaveReason::Checkpoint, |_| panic!("shared storage"))
+        .save_with(Some(expected.clone()), SaveReason::Checkpoint, |session| {
+            crate::session::save_to(&protected, session)
+        })
         .unwrap();
     set_pending(true);
     state
-        .save_with(Some(Session::new(0, vec![])), SaveReason::WindowClose, |_| {
-            panic!("shared storage")
+        .save_with(Some(Session::new(0, vec![])), SaveReason::WindowClose, |session| {
+            crate::session::save_to(&protected, session)
         })
         .unwrap();
-    assert!(state.saved.is_none());
+    let restored = crate::session::load_from(&protected).unwrap();
+    assert_eq!(restored.tabs, expected.tabs);
+    assert!(restored.clean_exit);
+    assert_eq!(std::fs::read(&ordinary).unwrap(), b"ordinary workspace sentinel");
+    assert_eq!(state.saved.as_ref().unwrap().tabs, expected.tabs);
     assert_eq!(state.latest.as_ref().unwrap().tabs, expected.tabs);
 }
