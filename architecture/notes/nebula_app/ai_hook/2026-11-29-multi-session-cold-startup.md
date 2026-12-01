@@ -2,8 +2,8 @@
 
 ## Status
 
-Implemented on 2026-11-29. Backported to the 2.6.4 candidate on 2026-12-01;
-stable native validation is pending.
+Implemented on 2026-11-29. The 2.6.4 backport passed all five native jobs on
+2026-12-01 in [run 46543143227](https://github.com/Kuddev/pebrel/actions/runs/46543143227).
 
 ## Context
 
