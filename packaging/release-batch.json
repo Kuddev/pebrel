@@ -35,6 +35,16 @@
       "id": "macos-quick-terminal-background-recall",
       "commit": "c635d34bbadcedab99c005a5e0c936d253f7e04a",
       "verification": "On Intel and Apple Silicon Macs, published v2.6.3 received the shortcut but left Finder in front. Three recalls per Mac brought the original window forward. Its shell kept running, another press while active did not hide it, and normal exit closed the app. A separate test on the same two disk images typed eight random digits through the system keyboard after recall. On both Macs the original shell recorded its own PID and the exact digits. Baseline: https://github.com/Kuddev/pebrel/actions/runs/46357584251 . Intel: https://github.com/Kuddev/pebrel/actions/runs/46434152498/job/141901526745 . Apple Silicon: https://github.com/Kuddev/pebrel/actions/runs/46435547890/job/141906449750 . Keyboard input: https://github.com/Kuddev/pebrel/actions/runs/46463225852 ."
+    },
+    {
+      "id": "multi-session-cold-start-recovery",
+      "commit": "c5e900bd385b306cbc127d9dc18e2082828af51b",
+      "verification": "The stable source passed all five native suites. Each Windows architecture passed eight named regressions: early child absence does not cancel a pending resume; the active tab resumes first and background tabs can be focused without sending twice; concurrent or stalled hook clients, ownership after client exit, shutdown, ancestry refresh and busy pipe retry passed. Earlier paired Windows fixtures lost the queued owner before the fix and retained the same owner after the client exited with the fix. Stable: https://github.com/Kuddev/pebrel/actions/runs/46543143227 . Windows ownership comparison: https://github.com/Kuddev/pebrel/actions/runs/46471389862 ."
+    },
+    {
+      "id": "antigravity-idle-conversation-cold-restore",
+      "commit": "8c5b0d5819700bc53ff643236ad980496b4b8d8e",
+      "verification": "On the public v2.6.3 Linux x64 package, selecting an idle conversation in a synthetic Antigravity client saved both tabs but omitted its ID. A cold restart lost the conversation; adding only its known ID restored it. Stable 0b9116a1 saved and restored the ID from the unmodified snapshot. Its full five-platform native run passed, including foreground selection between two live PTY jobs on both Macs. The integrated stable product sources match that candidate byte for byte. Public baseline: https://github.com/Kuddev/pebrel/actions/runs/46547652263 . Stable cold restart: https://github.com/Kuddev/pebrel/actions/runs/46550155346 . Five-platform native: https://github.com/Kuddev/pebrel/actions/runs/46550092685 ."
     }
   ]
 }
