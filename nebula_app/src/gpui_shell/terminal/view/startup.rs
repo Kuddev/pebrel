@@ -389,6 +389,7 @@ impl TerminalView {
             ai_session: None,
             ai_session_probe_pending: false,
             ai_session_from_probe: false,
+            active_codex_profile: None,
             ai_session_probe_epoch: 0,
             last_ai_session_probe: None,
             error,

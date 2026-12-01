@@ -42,3 +42,4 @@
 - Files 抽屉的后台 ignore 标注、快照代次与增量展开见 [`side_panel`](../architecture/notes/nebula_app/display/side_panel/2026-11-30-background-ignore-annotations.md)。
 
 - Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/nebula_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
+- Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/nebula_app/session/2026-12-01-codex-profile-restore.md)。
