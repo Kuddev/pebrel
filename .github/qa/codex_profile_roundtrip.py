@@ -127,7 +127,7 @@ def observe(app, hook, name):
                 lines = stderr.read_text(encoding='utf-8',errors='replace').splitlines()
                 for index,line in enumerate(lines):
                     if 'panicked at' in line:
-                        report['appPanic'] = lines[index:index+2]
+                        report['appPanic'] = lines[index:index+6]
                         break
             if report['visibleWindow'] and (handle := screen.window(process.pid)):
                 try:
@@ -161,12 +161,12 @@ def prepare():
     hooks = [baseline.parent/'runtime/pebrel-hook.exe', fixed_dir/'runtime/pebrel-hook.exe']
     hashes = {}
     for dest in (fixed,hooks[1]):
-        src=ROOT/'target/ci'/dest.name
+        src=ROOT/'target/release'/dest.name
         shutil.copy2(src,dest)
         with src.open('rb') as a, dest.open('rb') as b:
             hashes[dest.name]=hashlib.file_digest(a,'sha256').hexdigest()
             assert hashlib.file_digest(b,'sha256').hexdigest()==hashes[dest.name]
-    (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA, 'candidateFiles':hashes, 'productArtifact':15483715010}))
+    (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA, 'candidateFiles':hashes, 'buildProfile':'release', 'buildRun':os.environ['GITHUB_RUN_ID']}))
     failures = []
     for name, app, hook in zip(('candidate','baseline'),(fixed,baseline),reversed(hooks)):
         run = sp.run([sys.executable,'scripts/conformance/windows_standard_user.py',str(Path(__file__).resolve()),'observe',str(app),str(hook),name])

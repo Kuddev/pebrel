@@ -4,11 +4,10 @@ on:
     branches: [qa/stable265-codex-profile-cx-20261201]
 permissions:
   contents: read
-  actions: read
 jobs:
   compare:
     runs-on: windows-2022
-    timeout-minutes: 55
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,21 +16,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Restore the exact desktop binaries from the previous comparison
-        uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          github-token: ${{ github.token }}
-          run-id: 46635929456
-          artifact-ids: 15483715010
-          merge-multiple: true
-          path: target/ci
-      - name: Prepare the native window driver
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: release
+          target: target/release
+          legacy-key: windows
+          save-if: 'false'
+      - name: Build with the Windows release configuration
         shell: pwsh
         run: |
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-FileHash target/ci/pebrel.exe,target/ci/pebrel-hook.exe -Algorithm SHA256
+          ./scripts/build-windows-product.ps1 -Configuration release -TargetDirectory target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install pywinauto pillow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codex-profile-1146-release-03b47c08-x64
+          path: |
+            target/release/pebrel.exe
+            target/release/pebrel-hook.exe
+          if-no-files-found: error
+          retention-days: 3
       - name: Compare original and restored argv under an ordinary Windows token
         run: python .github/qa/codex_profile_roundtrip.py prepare
       - uses: actions/upload-artifact@v4
