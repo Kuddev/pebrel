@@ -102,7 +102,8 @@ def main() -> int:
                          "--env", f"PEBREL_CONFIG_DIR={ctx.config_dir}",
                          "--env", f"NEBULA_CONFIG_DIR={ctx.config_dir}",
                          "--env", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE="],
+                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE=",
+                         "--args", "-e", "/bin/bash", "--noprofile", "--norc", "-i"],
                         cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     )
                     deadline = time.monotonic() + 45
@@ -142,6 +143,10 @@ done
                                'printf "QA_%s\\n" LOCALE_CAPTURED')
                     ctx.wait_for_line(re.compile(r'^QA_LOCALE_CAPTURED$'))
                     report['locale_values'] = dict(line.split('=', 1) for line in observation.read_text().splitlines())
+                    direct = ctx.api('pane.exec', {'window_id': ctx.window_id, 'pane_id': ctx.pane_id,
+                                                   'argv': ['/bin/sh', str(probe)]})
+                    require(direct['exit_code'] == 0, 'app child locale probe failed')
+                    report['direct_values'] = dict(line.split('=', 1) for line in direct['stdout'].splitlines())
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
                     ctx.prompt(
