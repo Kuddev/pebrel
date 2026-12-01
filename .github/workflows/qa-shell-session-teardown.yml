@@ -1,0 +1,50 @@
+name: macOS shell fixture teardown
+on:
+  push:
+    branches: [qa/shell-session-teardown-cx-20261201]
+permissions:
+  contents: read
+jobs:
+  teardown:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Compare old and fixed teardown on real local PTYs
+        run: |
+          git diff --exit-code b13804605d736f9444a9f7cf4e534e961add7eca HEAD -- scripts
+          python - <<'PY'
+          import os, platform, subprocess, unittest
+          from unittest.mock import patch
+          from scripts.tests import test_shell_integration as shell
+          from scripts.tests.test_completion_editor import CompletionEditorTests
+          path = 'scripts/tests/test_shell_integration.py'
+          base = '2aac521bddbb22f5a2f11cb40eee4fdc1e3db6d3'
+          scope = {'__file__': shell.__file__, '__name__': 'old_fixture'}
+          exec(compile(subprocess.check_output(['git', 'show', f'{base}:{path}']), path, 'exec'), scope)
+          case = 'test_close_releases_a_child_still_holding_the_pty'
+          with patch.object(shell.ShellSession, 'close', scope['ShellSession'].close):
+              result = unittest.TestResult()
+              shell.ShellIntegrationTests(case).run(result)
+          errors = [detail for _, detail in result.errors]
+          assert len(errors) == 2 and not result.failures and not result.skipped, errors
+          assert any('peer.recv(1)' in e and 'TimeoutError: timed out' in e for e in errors), errors
+          assert any('os.close(self.master)' in e and 'Bad file descriptor' in e for e in errors), errors
+          print(f'{platform.machine()}: old helper survived close; repeated close hit EBADF', flush=True)
+          suite = unittest.TestSuite()
+          for _ in range(8):
+              suite.addTest(shell.ShellIntegrationTests(case))
+              suite.addTest(CompletionEditorTests('test_ssh_bash_bootstrap_advertises_and_queries_the_native_editor'))
+          fixed = unittest.TextTestRunner(verbosity=2).run(suite)
+          assert fixed.wasSuccessful() and fixed.testsRun == 16 and not fixed.skipped
+          PY
