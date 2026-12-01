@@ -1,0 +1,52 @@
+name: Native macOS line navigation fixture
+on:
+  push:
+    branches: [qa/cxx-macos-line-navigation-20261201]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compare native fixture output draining and the original bad key
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          root = pathlib.Path.cwd()
+          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'line-navigation'
+          output.mkdir()
+          previous = output / 'before.py'
+          previous.write_bytes(subprocess.check_output(['git','show','c983688f42682210cced6a610e89acef688d0351:pebrel_app/src/gpui_shell/terminal/keymap/line_navigation_native.py']))
+          current = root / 'pebrel_app/src/gpui_shell/terminal/keymap/line_navigation_native.py'
+          cases = [('original-fixture',previous,'1b4f44'), ('bad-key-control',current,'01')]
+          cases += [(f'corrected-{index}',current,'1b4f44') for index in range(3)]
+          report = []
+          for name, source, arrow in cases:
+              run = subprocess.run([sys.executable,str(source),str(root),'01','05',arrow],capture_output=True,text=True,timeout=40)
+              (output/(name+'.log')).write_text(run.stdout+run.stderr)
+              item = {'name':name,'exit':run.returncode,'original_document_failure':"Command-left changed Vim's document: 'mark 42 tail\\n'" in run.stderr}
+              report.append(item)
+          (output/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report))
+          assert report[1]['exit'] != 0 and report[1]['original_document_failure']
+          assert all(item['exit']==0 for item in report[2:])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: line-navigation-${{ matrix.os }}
+          path: ${{ runner.temp }}/line-navigation
+          retention-days: 7
