@@ -71,7 +71,7 @@ def cargo_metadata(data: bytes, lock: bool) -> dict:
                 entry["dependencies"] = dependencies
         return document
     package = document.get("package", {})
-    if "version" in package and package["version"] != {"workspace": True}:
+    if "version" in package and not same_metadata(package["version"], {"workspace": True}):
         package["version"] = package_version(package["version"])
     workspace_package = document.get("workspace", {}).get("package", {})
     if "version" in workspace_package:
@@ -103,14 +103,26 @@ def android_metadata(data: bytes) -> str:
                   replace, data.decode("utf-8"))
 
 
+def same_metadata(before: object, after: object) -> bool:
+    # Python otherwise equates TOML false with 0 and true with 1.
+    if type(before) is not type(after):
+        return False
+    if isinstance(before, dict):
+        return before.keys() == after.keys() and all(
+            same_metadata(value, after[key]) for key, value in before.items())
+    if isinstance(before, (list, tuple)):
+        return len(before) == len(after) and all(map(same_metadata, before, after))
+    return before == after
+
+
 def version_only(path: str, before: bytes | None, after: bytes | None) -> bool:
     if before is None or after is None:
         return False
     try:
         if path == "Cargo.lock" or path.endswith("/Cargo.lock"):
-            return cargo_metadata(before, True) == cargo_metadata(after, True)
+            return same_metadata(cargo_metadata(before, True), cargo_metadata(after, True))
         if path == "Cargo.toml" or path.endswith("/Cargo.toml"):
-            return cargo_metadata(before, False) == cargo_metadata(after, False)
+            return same_metadata(cargo_metadata(before, False), cargo_metadata(after, False))
         if path == "mobile/android/app/build.gradle.kts":
             return android_metadata(before) == android_metadata(after)
     except (ValueError, KeyError, TypeError, AttributeError):

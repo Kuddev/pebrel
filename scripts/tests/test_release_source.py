@@ -88,6 +88,18 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertTrue(version_only("Cargo.toml", before, before.replace(b'2.6.4', b'2.6.5')))
         self.assertFalse(version_only("Cargo.toml", before, before.replace(b'<3', b'<4')))
 
+    def test_toml_boolean_integer_and_float_values_are_not_interchangeable(self):
+        for before, after in (
+            (b'[dependencies.dep]\npath="dep"\ndefault-features=false\n',
+             b'[dependencies.dep]\npath="dep"\ndefault-features=0\n'),
+            (b'[package]\nversion={workspace=true}\n',
+             b'[package]\nversion={workspace=1}\n'),
+            (b'[package.metadata]\nvalue=1\n', b'[package.metadata]\nvalue=1.0\n'),
+            (b'[package.metadata]\nvalue=[true]\n', b'[package.metadata]\nvalue=[1]\n'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.assertFalse(version_only("Cargo.toml", before, after))
+
     def test_lock_keeps_registry_dependency_with_same_name_distinct(self):
         before = (self.repo / "Cargo.lock").read_bytes() + (
             b'[[package]]\nname="dep"\nversion="1.0.0"\nsource="registry+fixture"\nchecksum="same"\n')
