@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes as wt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -312,20 +313,26 @@ def child(mode, directory, index):
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
     report = []
-    for mode in ("start-menu-link-resolver",):
+    # Compare a persistent shortcut+ICO identity, as used by Chromium profile
+    # icons, with scoped item notification and with its association notification.
+    for mode in ("start-menu-link-fixed-item", "start-menu-link-fixed-associations"):
         directory = output / ("mode-" + mode)
         directory.mkdir()
-        (directory / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
+        stable_icon = directory.resolve() / "current-palette.ico"
+        stable_icon.write_bytes(Path(sources["cobalt"]).read_bytes())
+        child_sources = {palette: str(stable_icon) for palette in sources}
+        (directory / "sources.json").write_text(json.dumps(child_sources) + "\n", encoding="utf-8")
         (directory / "choice.txt").write_text("cobalt", encoding="utf-8")
         processes, streams = [], []
-        result = {"mode": mode, "steps": []}
+        result = {"mode": mode, "steps": [], "fixed_icon": str(stable_icon),
+                  "registration_changes": False, "window_or_process_identity_changes": False}
         link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel QA icon control.lnk"
         if link.exists():
             raise RuntimeError("Synthetic Start menu link already exists; do not overwrite")
         arguments = subprocess.list2cmdline([str(Path(__file__).resolve()), "--child", mode, str(directory.resolve()), "0"])
         try:
             identity = "org.qa.taskbar.palette." + mode
-            write_shortcut(link, sys.executable, arguments, identity, sources["cobalt"])
+            write_shortcut(link, sys.executable, arguments, identity, str(stable_icon))
             import win32com.client
             folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
             matches = []
@@ -343,11 +350,21 @@ def observe_modes(native, sources, output):
                 streams.append(stream)
                 processes.append(subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
                     "--child", mode, str(directory.resolve()), str(index)], stdout=stream, stderr=stream))
+            initial_windows = None
             for step, palette in enumerate(("cobalt", "titanium", "cobalt")):
+                # Publish bytes before telling both windows to load the same path.
+                icon_bytes = Path(sources[palette]).read_bytes()
+                temporary_icon = stable_icon.with_suffix(".pending")
+                temporary_icon.write_bytes(icon_bytes)
+                os.replace(temporary_icon, stable_icon)
                 temporary = directory / "choice.pending"
                 temporary.write_text(palette, encoding="utf-8")
                 os.replace(temporary, directory / "choice.txt")
-                write_shortcut(link, sys.executable, arguments, identity, sources[palette])
+                from windows_taskbar_observe import notify_icon_change
+                notifications = [notify_icon_change(str(stable_icon))]
+                if mode.endswith("-associations"):
+                    notifications.append(notify_icon_change(str(link), associations=True))
+                notifications.append(notify_icon_change(str(link)))
                 if mode.endswith("-registered"):
                     import winreg
                     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + identity) as key:
@@ -365,7 +382,16 @@ def observe_modes(native, sources, output):
                     if time.monotonic() > deadline:
                         raise RuntimeError("Native mode fixture palette timed out")
                     time.sleep(0.1)
-                implicit = refresh_implicit_shortcuts(sys.executable, identity, sources[palette])
+                implicit = refresh_implicit_shortcuts(sys.executable, identity, str(stable_icon))
+                from windows_taskbar_observe import live_window_state
+                windows = live_window_state(native, [state["hwnd"] for state in states])
+                if initial_windows is None:
+                    initial_windows = windows
+                elif windows != initial_windows:
+                    raise RuntimeError("Palette notification changed window ownership, geometry or focus")
+                window_icons = [native.window_icon(state["hwnd"],
+                    directory / f"{step}-{palette}-window-{index}.png")
+                    for index, state in enumerate(states)]
                 samples = []
                 for delay in (1.5, 3.5):
                     time.sleep(delay)
@@ -384,7 +410,10 @@ def observe_modes(native, sources, output):
                         "taskbar": taskbar_buttons(native, screen, directory, prefix,
                             extra_labels=("org.qa.taskbar.palette", "python"))})
                 result["steps"].append({"palette": palette, "windows": states, "samples": samples,
-                                        "implicit_shortcuts": implicit})
+                    "live_windows": windows, "native_window_icons": window_icons,
+                    "icon_sha256": hashlib.sha256(icon_bytes).hexdigest(),
+                    "shortcut_sha256": hashlib.sha256(link.read_bytes()).hexdigest(),
+                    "notifications": notifications, "implicit_shortcuts": implicit})
             report.append(result)
         finally:
             (directory / "stop").touch()
