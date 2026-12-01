@@ -129,11 +129,41 @@ class Windows:
         self.user.EnumWindows(visit, 0)
         return max(found)[1] if found else None
 
-    def close(self, process):
+    def close(self, process, report, output):
+        from pywinauto import Desktop
         hwnd = wait_for('visible product window', lambda: self.window(process.pid))
         if not self.user.PostMessageW(hwnd, 0x0010, 0, 0):  # actual WM_CLOSE path
             raise ctypes.WinError(ctypes.get_last_error())
-        process.wait(timeout=20)
+        deadline = time.monotonic() + 20
+        observed = []
+        confirmed = False
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                return
+            time.sleep(.25)
+            if process.poll() is not None:
+                return
+            try:
+                window = Desktop(backend='uia').window(handle=hwnd)
+                buttons = window.descendants(control_type='Button')
+                observed = [button.window_text() for button in buttons]
+                force = [button for button in buttons if button.window_text() in ('Force close', '强制关闭')]
+                if force and not confirmed:
+                    image = output.with_name(output.stem + '-close-confirmation.png')
+                    window.capture_as_image().save(image)
+                    report.setdefault('close_confirmations', []).append({'label': force[0].window_text(), 'image': image.name, 'buttons': observed})
+                    force[0].invoke()
+                    confirmed = True
+            except Exception as error:
+                report['last_close_observer_error'] = f'{type(error).__name__}: {error}'
+        report['close_buttons_at_timeout'] = observed
+        try:
+            image = output.with_name(output.stem + '-close-timeout.png')
+            Desktop(backend='uia').window(handle=hwnd).capture_as_image().save(image)
+            report['close_timeout_image'] = image.name
+        except Exception as error:
+            report['close_timeout_capture_error'] = f'{type(error).__name__}: {error}'
+        raise TimeoutError('product did not finish native close/confirmation within20s')
 
 
 def role(args):
@@ -186,7 +216,7 @@ def role(args):
                 time.sleep(3)
                 report['snapshot_present'] = selected.exists()
                 report['ordinary_snapshot_present'] = (config / 'session.json').exists()
-                Windows().close(process)
+                Windows().close(process, report, args.result)
                 process = subprocess.Popen([str(app), '--gpui'], env=environment)
                 wait_for('baseline restarted visible window', lambda: Windows().window(process.pid))
                 time.sleep(4)
@@ -205,7 +235,7 @@ def role(args):
                     process.kill()
                     process.wait(timeout=10)
                 else:
-                    Windows().close(process)
+                    Windows().close(process, report, args.result)
                     assert workspace(selected)['clean_exit'] is True
                 report['passed'] = True
         elif args.phase == 'restore':
@@ -219,7 +249,7 @@ def role(args):
             assert not previous_pids.intersection(row['shell_pid'] for row in launched)
             report['restored_shells'] = launched
             report['restored_pid'] = process.pid
-            Windows().close(process)
+            Windows().close(process, report, args.result)
             assert workspace(selected)['clean_exit'] is True
             report['passed'] = True
         else:
@@ -227,6 +257,8 @@ def role(args):
     except Exception as error:
         report['error'] = f'{type(error).__name__}: {error}'
     finally:
+        report['final_shell_receipts'] = records(trace)
+        report['final_snapshot'] = workspace(selected)
         for owned in (child, process):
             if owned is not None and owned.poll() is None:
                 subprocess.run(['taskkill', '/PID', str(owned.pid), '/T', '/F'], capture_output=True, timeout=10)
@@ -263,7 +295,7 @@ def coordinator(args):
             work = root / name
             config = work / 'config'
             config.mkdir(parents=True)
-            (config / 'pebrel_settings.txt').write_text('shell=cmd\ntray=0\nkeep_session=0\nrestore_session=1\nresume_ai=0\nsilent_start=0\n', encoding='utf-8')
+            (config / 'pebrel_settings.txt').write_text('language=en-US\nshell=cmd\ntray=0\nkeep_session=0\nrestore_session=1\nresume_ai=0\nsilent_start=0\n', encoding='utf-8')
             # -e intentionally launches a separate ordinary process. Imported
             # shell profiles exercise the supported same-window tab handover.
             profiles = [
