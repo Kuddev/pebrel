@@ -37,6 +37,7 @@ macOS, Linux, and Android downloads are Preview builds.
 - Fixed the Quick Terminal shortcut on macOS leaving another app in front. The shortcut now brings the existing terminal window forward and keeps its shell running.
 - Fixed agent sessions getting stuck at a shell prompt when reopening a workspace with several tabs. The active tab resumes first, and Windows keeps track of sessions that start together.
 - Fixed losing the selected Antigravity conversation when restarting Pebrel before sending a message. Pebrel now saves the idle conversation so the same tab can resume it.
+- Fixed Windows losing the administrator workspace on restart. After a normal exit or forced termination, Pebrel restores the last saved tabs, layout and working directories separately from the ordinary workspace. Addresses [#1134](https://github.com/Kuddev/nebula/issues/1134).
 
 ### 中文
 
@@ -57,6 +58,7 @@ macOS、Linux 和 Android 下载为预览版。
 - 修复 macOS 上使用快速终端快捷键后焦点仍停在其他应用的问题。快捷键现在会将原终端窗口带到前台，原有 Shell 继续运行。
 - 修复重新打开多标签工作区时，部分智能体会话停在 Shell 提示符的问题。当前标签优先恢复；在 Windows 上，同时启动的会话也能正确识别。
 - 修复选中 Antigravity 对话后、尚未发送消息就重启 Pebrel 时丢失对话的问题。重开后，原标签可接续选中的对话。
+- 修复 Windows 管理员工作区在重启后丢失的问题。正常退出或进程被强制终止后，重新打开 Pebrel 可恢复上次保存的标签、布局和工作目录，普通工作区与管理员工作区互不覆盖。对应 [#1134](https://github.com/Kuddev/nebula/issues/1134)。
 
 ### Contributors
 
