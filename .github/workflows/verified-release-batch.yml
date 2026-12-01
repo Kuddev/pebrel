@@ -18,6 +18,7 @@ jobs:
       ready: ${{ steps.batch.outputs.ready }}
       version: ${{ steps.batch.outputs.version }}
       base: ${{ steps.batch.outputs.base }}
+      main_source: ${{ steps.batch.outputs.main_source }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,6 +28,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
           latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
           python3 scripts/release_batch.py --latest "$latest" \
             --version "${GITHUB_REF_NAME#release/auto-}" --output "$GITHUB_OUTPUT"
@@ -42,6 +44,7 @@ jobs:
       version: ${{ needs.count.outputs.version }}
       previous_tag: ${{ needs.count.outputs.base }}
       publish: true
+      main_commit: ${{ needs.count.outputs.main_source }}
     secrets: inherit
 
   next-batch:

@@ -25,6 +25,7 @@ class StartReleaseBatchTests(unittest.TestCase):
         self.git("add", "packaging/release-batch.json")
         self.git("commit", "-qm", "Released source")
         self.git("tag", "v2.6.1")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
         self.git("checkout", "-q", "--detach")
 
     def git(self, *args):
@@ -35,12 +36,14 @@ class StartReleaseBatchTests(unittest.TestCase):
             branch = start_next_batch(self.repo, previous)
             self.assertEqual(branch, f"release/auto-{following}")
             head = self.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
-            self.assertEqual(self.git("rev-parse", head + "^"), self.git("rev-parse", "v" + previous))
+            main = self.git("ls-remote", "origin", "refs/heads/main").split()[0]
+            self.assertEqual(self.git("rev-parse", head + "^"), main)
             self.assertEqual(json.loads(self.git("show", head + ":packaging/release-batch.json")),
-                             {"base": "v" + previous, "fixes": []})
+                             {"base": "v" + previous, "main": main, "fixes": []})
             self.git("commit", "-q", "--allow-empty", "-m", "The next reviewed fix")
             self.git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
             progressed = self.git("rev-parse", "HEAD")
+            self.git("push", "-q", "origin", "HEAD:refs/heads/main")
             self.git("tag", "v" + following)
             self.git("checkout", "-q", "--detach", "v" + previous)
             self.assertEqual(start_next_batch(self.repo, previous), branch)
@@ -53,7 +56,7 @@ class StartReleaseBatchTests(unittest.TestCase):
             ["git", "commit-tree", self.git("rev-parse", "HEAD^{tree}"), "-m", "Other history"],
             cwd=self.repo, text=True).strip()
         self.git("push", "-q", "origin", f"{unrelated}:{branch}")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(ValueError):
             start_next_batch(self.repo, "2.6.1")
         self.assertEqual(self.git("ls-remote", "origin", branch).split()[0], unrelated)
 
@@ -64,4 +67,17 @@ class StartReleaseBatchTests(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "Unreleased source")
         with self.assertRaisesRegex(ValueError, "published tag"):
             start_next_batch(self.repo, "2.6.1")
-        self.assertEqual(self.git("ls-remote", "--heads", "origin"), "")
+        self.assertEqual(self.git("ls-remote", "--heads", "origin", "refs/heads/release/auto-*"), "")
+
+    def test_new_batch_includes_main_changes_landed_during_publication(self):
+        published = self.git("rev-parse", "HEAD")
+        (self.repo / "small-dot.rs").write_text("fixed on main")
+        self.git("add", "small-dot.rs")
+        self.git("commit", "-qm", "New main change while release builds")
+        main = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git("checkout", "-q", "--detach", published)
+        branch = start_next_batch(self.repo, "2.6.1")
+        candidate = self.git("ls-remote", "origin", "refs/heads/" + branch).split()[0]
+        self.assertEqual(self.git("show", candidate + ":small-dot.rs"), "fixed on main")
+        self.assertEqual(self.git("rev-parse", candidate + "^"), main)
