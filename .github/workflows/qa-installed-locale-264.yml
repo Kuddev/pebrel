@@ -11,28 +11,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-26, arch: arm64, artifact: 15455804991, baseline: 0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212}
-          - {runner: macos-26-intel, arch: x64, artifact: 15457012939, baseline: d8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce}
+          - {runner: macos-26, arch: arm64, candidate: '5d80ae024557e6be6d7754876d1c5601dd2d09e581484858d96a98a1613f79f5', baseline: '0fcb393ded13e9fc146ab0ccbdb3cb4fb6dc81e538361c8e5b252f1d89e1b212'}
+          - {runner: macos-26-intel, arch: x64, candidate: '6a66d719c45d9923411997841d98fe473735d53151125b89ca5114c36475bea8', baseline: 'd8c77ac0b57e35c47ec93f1189039b71e0a2aa6a66bef37dd5b1a502272ea6ce'}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ matrix.artifact }}
-          run-id: 46583583293
-          github-token: ${{ github.token }}
-          path: candidate
       - name: Compare installed release and candidate without rebuilding
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
           BASELINE_SHA256: ${{ matrix.baseline }}
+          CANDIDATE_SHA256: ${{ matrix.candidate }}
         run: |
           set -euo pipefail
-          mkdir -p baseline receipts
+          mkdir -p candidate baseline receipts
+          candidate="candidate/Pebrel-v2.6.4-macos-$ARCH-preview.dmg"
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.6.4/${candidate#candidate/}" -o "$candidate"
+          echo "$CANDIDATE_SHA256  $candidate" | shasum -a 256 -c -
           baseline="baseline/Pebrel-v2.6.3-macos-$ARCH-preview.dmg"
           curl --fail --silent --show-error --location "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.6.3/${baseline#baseline/}" -o "$baseline"
           echo "$BASELINE_SHA256  $baseline" | shasum -a 256 -c -
@@ -45,16 +43,17 @@ jobs:
             hdiutil attach "$dmg" -mountpoint "$mount" -nobrowse -readonly
             app=$(find "$mount" -maxdepth 1 -name '*.app' -type d)
             [[ -d "$app" ]]
-            code=0
-            python3 scripts/conformance/macos_launch.py --app "$app" --output "$RUNNER_TEMP/$product.json" || code=$?
+            for mode in launchservices exec; do
+              code=0
+              python3 scripts/conformance/macos_launch.py --app "$app" --source-mode "$mode" --output "$RUNNER_TEMP/$product-$mode.json" || code=$?
+              jq --argjson code "$code" '{harness_exit:$code,architecture,launch_method,status,app_pid,requested_selectors,pre_exec,layers,app_child_locale,error:(.error // "" | split("; last observation:")[0])}' "$RUNNER_TEMP/$product-$mode.json" > "receipts/$product-$mode.json"
+            done
             hdiutil detach "$mount"
-            jq --arg product "$product" --argjson code "$code" '{product:$product,harness_exit:$code,architecture,launch_method,status,app_child_locale,rendered_text,home_cwd,utf8_locale,error:(.error // "" | split("; last observation:")[0])}' "$RUNNER_TEMP/$product.json" > "receipts/$product.json"
-            if [[ -f "$RUNNER_TEMP/$product-artifacts/installed-app.png" ]]; then
-              cp "$RUNNER_TEMP/$product-artifacts/installed-app.png" "receipts/$product-window.png"
-            fi
           done
-          jq -e '.status=="passed" and .harness_exit==0 and .rendered_text and .home_cwd and .utf8_locale and .app_child_locale.lang_c==.app_child_locale.lc_all_c' receipts/candidate.json
-          jq -e '.harness_exit==1 and .status=="failed" and (.error | startswith("ConformanceError: installed app locale override failed:"))' receipts/baseline.json
+          for mode in launchservices exec; do
+            jq -e '.layers.live_login.pid > 0 and .status=="passed" and .harness_exit==0 and .app_child_locale.lang_c=="US-ASCII"' "receipts/candidate-$mode.json" >/dev/null
+            jq -e '.layers.live_login.pid > 0 and .layers.direct_sh.charmaps.lang_c=="UTF-8" and .harness_exit==1 and (.error | startswith("ConformanceError: installed app locale override failed:"))' "receipts/baseline-$mode.json" >/dev/null
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

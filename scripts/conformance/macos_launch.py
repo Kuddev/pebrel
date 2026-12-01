@@ -88,6 +88,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-mode", choices=("launchservices", "exec"))
     args = parser.parse_args()
     report = {"status": "failed", "launch_method": "launchservices",
               "commit": os.environ.get("GITHUB_SHA", "local"),
@@ -113,12 +114,20 @@ def main() -> int:
                         "/usr/bin/xcrun", "swiftc", str(SCRIPTS / "conformance/macos_text.swift"),
                         "-module-cache-path", str(root / "swift-cache"), "-o", str(text_probe),
                     ], stdout=log, stderr=subprocess.STDOUT, timeout=90, check=True)
-                    launcher = subprocess.Popen(
-                        ["/usr/bin/open", "-n", "-W", "-a", str(installed),
+                    launch = ["/usr/bin/open", "-n", "-W", "-a", str(installed),
                          "--env", f"PEBREL_CONFIG_DIR={ctx.config_dir}",
                          "--env", f"NEBULA_CONFIG_DIR={ctx.config_dir}",
                          "--env", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE="],
+                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE="]
+                    launch_env = None
+                    if args.source_mode == 'exec':
+                        from conformance.locale_source import SAMPLE
+                        launch = ['/bin/sh', '-c', '{ ' + SAMPLE + '; } > "$1" && exec "$2"',
+                                  'exec-boundary', str(root / 'pre-exec'), str(app.executable)]
+                        launch_env = {k: os.environ[k] for k in ('HOME', 'USER', 'LOGNAME', 'TMPDIR', 'SHELL') if k in os.environ}
+                        launch_env.update(PATH='/usr/bin:/bin:/usr/sbin:/sbin', LANG='', LC_ALL='', LC_CTYPE='',
+                                          PEBREL_CONFIG_DIR=str(ctx.config_dir), NEBULA_CONFIG_DIR=str(ctx.config_dir))
+                    launcher = subprocess.Popen(launch, env=launch_env,
                         cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     )
                     deadline = time.monotonic() + 45
@@ -139,6 +148,16 @@ def main() -> int:
                         time.sleep(0.1)
                     else:
                         raise RuntimeError("installed application did not become ready in 45 seconds")
+                    if args.source_mode:
+                        from conformance.locale_source import reading, sample
+                        app_pid = snapshot['process_id']
+                        report.update(launch_method=args.source_mode, app_pid=app_pid,
+                                      requested_selectors=dict.fromkeys(('LANG', 'LC_ALL', 'LC_CTYPE'), ''))
+                        if args.source_mode == 'exec':
+                            pre = reading((root / 'pre-exec').read_text())
+                            require(pre['pid'] == launcher.pid == app_pid, 'pre-exec PID and app PID differ')
+                            report['pre_exec'] = pre
+                        report['layers'] = sample(ctx, root)
                     ctx.detect_shell()
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
