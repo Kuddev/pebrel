@@ -120,7 +120,10 @@ impl AgentSession {
     pub fn resume_command(&self) -> Option<String> {
         let agent = crate::ai_agents::AgentKind::parse(&self.source)?;
         if agent == crate::ai_agents::AgentKind::Codex {
-            let id = self.session_file.as_deref().and_then(codex_rollout_id)
+            let id = self
+                .session_file
+                .as_deref()
+                .and_then(codex_rollout_id)
                 .or(self.session_id.as_deref())?;
             return codex_profile::resume(agent.resume_command(id)?, self.codex_profile.as_deref());
         }

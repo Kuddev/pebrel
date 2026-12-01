@@ -126,9 +126,10 @@ impl TerminalView {
     pub(super) fn choose_codex_recovery_session(&mut self, cx: &mut Context<Self>) {
         // Keep the old target until the user's choice receives a native
         // acknowledgement. Directory similarity cannot recover a missing ID.
-        let profile = self.recovery.target.as_ref()
-            .and_then(|target| target.codex_profile.as_deref());
-        let Some(command) = crate::session::codex_profile::resume("codex resume".into(), profile) else {
+        let profile =
+            self.recovery.target.as_ref().and_then(|target| target.codex_profile.as_deref());
+        let Some(command) = crate::session::codex_profile::resume("codex resume".into(), profile)
+        else {
             self.recovery.failed = true;
             return;
         };
