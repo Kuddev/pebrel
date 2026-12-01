@@ -310,10 +310,9 @@ impl Session {
     }
 }
 
-/// `%APPDATA%\Nebula\session.json` (or the `.config` fallback), next to the
-/// settings and history files.
-fn session_path() -> PathBuf {
-    crate::display::nebula_data_dir().join("session.json")
+/// Automatic snapshots use the process's ordinary or protected administrator store.
+fn session_path() -> std::io::Result<PathBuf> {
+    crate::platform::session_storage::path()
 }
 
 /// Parse a session/workspace document, upgrading older versions in place.
@@ -329,12 +328,20 @@ fn parse(data: &str) -> Option<Session> {
 
 /// Load the previous session, if any and version-compatible.
 pub fn load() -> Option<Session> {
-    load_from(&session_path())
+    match session_path() {
+        Ok(path) => load_from(&path),
+        Err(error) => {
+            log::warn!("Could not open terminal session storage: {error}");
+            None
+        },
+    }
 }
 
-/// An update must not replace an unreadable workspace with an empty snapshot.
+/// Ordinary updates must not replace an unreadable workspace with an empty snapshot.
+/// Administrator updates retain their separately authenticated transaction snapshot.
 pub(crate) fn load_update_windows() -> std::io::Result<Vec<Session>> {
-    let data = match std::fs::read_to_string(session_path()) {
+    let data = match std::fs::read_to_string(crate::display::nebula_data_dir().join("session.json"))
+    {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(vec![Session::new(0, Vec::new())]);
@@ -363,7 +370,7 @@ pub fn save(session: &Session) {
 
 pub(crate) fn try_save(session: &Session) -> std::io::Result<()> {
     let json = serde_json::to_string(session).map_err(std::io::Error::other)?;
-    crate::atomic_file::write(&session_path(), json.as_bytes())
+    crate::atomic_file::write(&session_path()?, json.as_bytes())
 }
 
 /// Write a session as a named workspace file. Pretty-printed — workspace
@@ -400,8 +407,8 @@ pub fn was_crash(session: &Session) -> bool {
 /// `session.json` 盖掉，那份「一恢复就崩」的现场是唯一的诊断材料。顺带
 /// 也让 `boot_attempts` 自然归零，用户不必手工删文件才能恢复正常。
 pub fn quarantine() -> Option<PathBuf> {
-    let from = session_path();
-    let to = crate::display::nebula_data_dir().join("session.crashed.json");
+    let from = session_path().ok()?;
+    let to = from.with_file_name("session.crashed.json");
     std::fs::copy(&from, &to).ok()?;
     let _ = std::fs::remove_file(&from);
     Some(to)

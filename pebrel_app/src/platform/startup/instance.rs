@@ -14,8 +14,8 @@ pub(crate) fn explicitly_requested() -> bool {
     NEW_INSTANCE.get().copied().unwrap_or(false)
 }
 
-/// Private instances own a child-only runtime endpoint and an unsaved workspace.
-/// Elevation remains an independent reason to require the same isolation.
+/// Private instances own a child-only runtime endpoint. Explicit independent
+/// instances remain unsaved; elevation uses its separate protected workspace.
 pub(crate) fn is_private() -> bool {
     explicitly_requested() || crate::platform::elevation::requires_isolation()
 }
