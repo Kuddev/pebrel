@@ -154,6 +154,7 @@ impl TerminalView {
         }
         self.confirmation.observe_waiting(false);
         self.recovery.command_ended();
+        self.active_codex_profile = None;
         self.answers.close();
         let program_changed = self.running_program.take().is_some();
         let title_changed = self.ai_session.take().is_some() || program_changed;
@@ -427,6 +428,9 @@ impl TerminalView {
     /// 在确知提交行的边界判定交互式 SSH 登录：`ssh host make`、`-N`/`-T`/`-W` 等
     /// 没有登录 shell 的形态和复合命令都不算，保持原来的运行态与 spinner。
     pub(super) fn classify_submitted_command(&mut self) {
+        self.active_codex_profile =
+            crate::session::codex_profile::launch_profile(&self.suggest.last_committed)
+                .map(str::to_owned);
         self.interactive_login =
             crate::ssh::ssh_destination(&self.suggest.last_committed).is_some();
     }

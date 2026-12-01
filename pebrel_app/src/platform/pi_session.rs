@@ -93,6 +93,7 @@ fn resolve_in(root: &Path, saved: &AgentSession) -> Result<AgentSession, Resolve
                     return Err(ResolveError::Invalid);
                 }
                 return Ok(AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     source: "pi".into(),
                     session_id: Some(found),
@@ -134,6 +135,7 @@ fn resolve_in(root: &Path, saved: &AgentSession) -> Result<AgentSession, Resolve
     }
     let file = matches.pop().ok_or(ResolveError::Missing)?;
     Ok(AgentSession {
+        codex_profile: None,
         permission_mode: None,
         source: "pi".into(),
         session_id: Some(expected.to_owned()),
@@ -256,6 +258,7 @@ fn resolve_guest(
             return Err(ResolveError::Ambiguous);
         }
         candidate = Some(AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: "pi".into(),
             session_id: Some(expected.into()),
@@ -275,6 +278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(format!("timestamp_{ID}.jsonl"));
         let saved = AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: "pi".into(),
             session_id: Some(ID.into()),
@@ -299,6 +303,7 @@ mod tests {
         let file = dir.path().join("custom-history-name.jsonl");
         std::fs::write(&file, format!("{{\"type\":\"session\",\"id\":\"{ID}\"}}\n")).unwrap();
         let saved = AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: "pi".into(),
             session_id: Some(ID.into()),

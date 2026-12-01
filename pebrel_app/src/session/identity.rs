@@ -87,6 +87,7 @@ mod tests {
             "/sessions/rollout-date-not-a-uuid.jsonl",
         ] {
             let saved = super::super::AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: "codex".into(),
                 session_id: Some("saved-thread".into()),
@@ -115,6 +116,7 @@ mod tests {
     fn an_unrecognized_file_still_needs_a_safe_existing_id_to_resume() {
         for id in [None, Some("".into()), Some("bad; echo injected".into()), Some("x".repeat(65))] {
             let mut saved = super::super::AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: "codex".into(),
                 session_id: id.clone(),
@@ -131,6 +133,7 @@ mod tests {
     fn snapshot_resume_uses_the_rollout_thread_instead_of_the_hook_group() {
         for id in [Some("different-hook-group".into()), None] {
             let mut saved = super::super::AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: "codex".into(),
                 session_id: id,

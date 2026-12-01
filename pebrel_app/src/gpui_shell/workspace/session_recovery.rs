@@ -400,6 +400,7 @@ mod cold_start_tests {
                 args: vec![],
             };
             let agent = AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: source.into(),
                 session_id: Some(id.into()),
