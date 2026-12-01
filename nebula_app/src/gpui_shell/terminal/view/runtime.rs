@@ -87,7 +87,7 @@ impl TerminalView {
             self.classify_submitted_command();
         }
         self.mark_command_running();
-        self.probe_missing_codex_session(cx);
+        self.probe_missing_ai_session(cx);
         // 首个词就是一个交互式 shell（`cmd`、`wsl`、裸 `bash`）：133;C
         // 是真的，但这条「命令」其实是一个新提示符，133;D 永远不会来
         // ——那个 shell 接管了终端，而我们的集成不在它里面。立刻按「已被
@@ -1367,12 +1367,11 @@ fn probe_result_is_current(
     result_epoch: u64,
     has_session: bool,
     running_program: Option<&str>,
+    expected: crate::ai_agents::AgentKind,
 ) -> bool {
     current_epoch == result_epoch
         && !has_session
-        && running_program
-            .and_then(crate::ai_agents::AgentKind::parse)
-            .is_some_and(|agent| agent == crate::ai_agents::AgentKind::Codex)
+        && running_program.and_then(crate::ai_agents::AgentKind::parse) == Some(expected)
 }
 
 /// 一次写入是谁发起的。安全判定不看写了什么，看谁让写的。
@@ -1479,11 +1478,18 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_from_an_older_command_cannot_claim_a_new_codex_process() {
-        assert!(!probe_result_is_current(8, 7, false, Some("codex")));
-        assert!(!probe_result_is_current(8, 8, true, Some("codex")));
-        assert!(!probe_result_is_current(8, 8, false, Some("claude")));
-        assert!(probe_result_is_current(8, 8, false, Some("codex")));
+    fn a_probe_from_an_older_command_cannot_claim_a_new_agent_process() {
+        use crate::ai_agents::AgentKind;
+
+        assert!(!probe_result_is_current(8, 7, false, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, true, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, false, Some("claude"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, false, Some("antigravity"), AgentKind::Codex));
+        assert!(probe_result_is_current(8, 8, false, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 7, false, Some("antigravity"), AgentKind::Antigravity));
+        assert!(!probe_result_is_current(8, 8, true, Some("antigravity"), AgentKind::Antigravity));
+        assert!(!probe_result_is_current(8, 8, false, Some("codex"), AgentKind::Antigravity));
+        assert!(probe_result_is_current(8, 8, false, Some("antigravity"), AgentKind::Antigravity));
     }
 
     /// 强制层的判据：本地内容不得由程序自动送进远端 pane，用户当场选中则放行。
