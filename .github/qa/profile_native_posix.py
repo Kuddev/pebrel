@@ -58,6 +58,19 @@ def observe(app, hook, case, out):
                 return []
 
         def launches(): return [v for v in events() if v['foreground']]
+        def editor_ready():
+            def ctl(*args):
+                call=sp.run([str(app),*args],cwd=work,env=env,capture_output=True,timeout=5)
+                return json.loads(call.stdout).get('result',{}) if call.returncode == 0 else {}
+            panes=ctl('pane','list').get('panes',[])
+            if len(panes)!=1: return False
+            row=ctl('pane','read',str(panes[0]['pane_id']),'--lines','40')
+            text=row.get('text','').lower()
+            marks={'input':any(k in text for k in ('›','❯','for shortcuts','context left','context remaining')),
+                   'trust':'trust' in text and 'folder' in text,
+                   'login':'sign in' in text or 'log in' in text,'error':'error' in text}
+            result['screenSignals']=marks
+            return marks['input'] and not marks['trust'] and not marks['login']
         def agent():
             stack=[record(work/'config/session.json', {})]
             while stack:
@@ -107,10 +120,11 @@ def observe(app, hook, case, out):
             first = wait('first argv', launches)[0]
             result['initial'] = first
             assert first['argv'] == ['-p','qa-work'], first
-            live=wait('official Codex session in the isolated workspace',agent,50)
-            thread=live['session_id']; result['thread']=thread
+            wait('official Codex input in the isolated terminal',editor_ready,45)
             input_('type','qa-fixture-message')
             wait('official CLI sent the synthetic question to the loopback peer',peer.received.is_set,45)
+            live=wait('official Codex session in the isolated workspace',agent,50)
+            thread=live['session_id']; result['thread']=thread
             expected = 'qa-work' if case == 'candidate' else None
             def checkpoint():
                 current = agent()
