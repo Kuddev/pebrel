@@ -102,7 +102,7 @@ class SshAttachmentLifecycleTest {
     private suspend fun openConversation(id: String, draft: String) {
         // A foreground process on the isolated SSH peer enables the real conversation header action.
         assertTrue(repository.sessions.value.single().terminal.sendText("bash -c 'exec -a codex sleep 180'\r"))
-        await("foreground process detected on the SSH PTY") { repository.sessions.value.single().foreground?.agent == "codex" }
+        await("conversation action visible for the foreground SSH process") { device.hasObject(By.desc(label(R.string.chat_title))) }
         clickDescription(R.string.chat_title)
         await("SSH conversation loaded") { device.hasObject(By.text(label(R.string.chat_empty))) && inConversation() }
         val editor = device.wait(Until.findObject(By.clazz("android.widget.EditText").enabled(true)), 5_000)
