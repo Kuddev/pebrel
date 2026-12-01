@@ -87,7 +87,7 @@ impl TerminalView {
             self.classify_submitted_command();
         }
         self.mark_command_running();
-        self.probe_missing_codex_session(cx);
+        self.probe_missing_ai_session(cx);
         // 首个词就是一个交互式 shell（`cmd`、`wsl`、裸 `bash`）：133;C
         // 是真的，但这条「命令」其实是一个新提示符，133;D 永远不会来
         // ——那个 shell 接管了终端，而我们的集成不在它里面。立刻按「已被
@@ -130,6 +130,8 @@ impl TerminalView {
             self.port_forward_task = None;
             self.port_forwards.clear();
             self.pending_runtime_submit = None;
+            self.runtime_submit_sent_at = None;
+            self.command_child_observed = false;
             self.pending_shell_command = None;
             self.command_running = false;
             self.interactive_login = false;
@@ -152,6 +154,7 @@ impl TerminalView {
         }
         self.confirmation.observe_waiting(false);
         self.recovery.command_ended();
+        self.active_codex_profile = None;
         self.answers.close();
         let program_changed = self.running_program.take().is_some();
         let title_changed = self.ai_session.take().is_some() || program_changed;
@@ -173,6 +176,8 @@ impl TerminalView {
         self.command_running_disproved = false;
         self.interactive_login = false;
         self.command_started = None;
+        self.runtime_submit_sent_at = None;
+        self.command_child_observed = false;
         self.last_process_probe = None;
         self.prompt_process_probe = None;
         self.last_prompt_process_probe = None;
@@ -423,6 +428,9 @@ impl TerminalView {
     /// 在确知提交行的边界判定交互式 SSH 登录：`ssh host make`、`-N`/`-T`/`-W` 等
     /// 没有登录 shell 的形态和复合命令都不算，保持原来的运行态与 spinner。
     pub(super) fn classify_submitted_command(&mut self) {
+        self.active_codex_profile =
+            crate::session::codex_profile::launch_profile(&self.suggest.last_committed)
+                .map(str::to_owned);
         self.interactive_login =
             crate::ssh::ssh_destination(&self.suggest.last_committed).is_some();
     }
@@ -986,6 +994,8 @@ impl TerminalView {
         }
         self.command_running = false;
         self.command_started = None;
+        self.runtime_submit_sent_at = None;
+        self.command_child_observed = false;
         self.last_process_probe = None;
         self.prompt_process_probe = None;
         self.last_prompt_process_probe = None;
@@ -1105,6 +1115,8 @@ impl TerminalView {
             self.prompt_process_probe = None;
             self.last_prompt_process_probe = None;
             self.command_started = Some(std::time::Instant::now());
+            self.runtime_submit_sent_at = None;
+            self.command_child_observed = false;
             self.last_process_probe = None;
         }
         self.command_running = true;
@@ -1134,6 +1146,12 @@ impl TerminalView {
         if !self.suggest.suggest_env.is_this_machine() {
             return;
         }
+        if self.pending_runtime_submit.is_some()
+            || self.pending_shell_command.is_some()
+            || self.recovery.preparing()
+        {
+            return;
+        }
         if !self.command_running && !self.agent_activity.hook_seen() {
             self.command_running_disproved = false;
             return;
@@ -1149,7 +1167,9 @@ impl TerminalView {
         // 节流两道闸：命令先跑够 3 秒，且两次探测至少隔 2 秒。绝大多数命令
         // 活不到第一次探测，全机进程枚举因此不会落到 1 Hz 热路径上——
         // process_tree.rs 顶部专门告诫过不要那么做。
-        let started = *self.command_started.get_or_insert_with(std::time::Instant::now);
+        let started = self
+            .runtime_submit_sent_at
+            .unwrap_or_else(|| *self.command_started.get_or_insert_with(std::time::Instant::now));
         if started.elapsed() < std::time::Duration::from_secs(3) {
             return;
         }
@@ -1186,6 +1206,12 @@ impl TerminalView {
         evidence: Result<crate::process_tree::ActivityEvidence, String>,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_runtime_submit.is_some()
+            || self.pending_shell_command.is_some()
+            || self.recovery.preparing()
+        {
+            return;
+        }
         let Ok(evidence) = evidence else {
             // A failed or incomplete process snapshot is not an idle shell.
             return;
@@ -1202,18 +1228,32 @@ impl TerminalView {
         {
             return;
         }
+        if evidence.child_present || evidence.agent.is_some() {
+            self.command_child_observed = true;
+        }
         let known_agent =
             self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse).is_some();
-        if known_agent
-            && (evidence.primary_present == Some(false)
+        if known_agent {
+            let primary_exited = evidence.primary_present == Some(false);
+            let absence_grace = agent_process_absence_grace(
+                self.recovery.awaiting_confirmation,
+                self.command_child_observed,
+            );
+            let grace_elapsed = self
+                .runtime_submit_sent_at
+                .or(self.command_started)
+                .is_none_or(|started| started.elapsed() >= absence_grace);
+            if primary_exited
                 || (evidence.primary_present.is_none()
                     && evidence.agent.is_none()
-                    && !evidence.child_present))
-        {
-            // This establishes process exit, not the turn's success or an exit
-            // code. The normal command boundary owns cleanup and deduplication.
-            self.finish_foreground_command(None, cx);
-            return;
+                    && !evidence.child_present
+                    && grace_elapsed)
+            {
+                // This establishes process exit, not the turn's success or an exit
+                // code. The normal command boundary owns cleanup and deduplication.
+                self.finish_foreground_command(None, cx);
+                return;
+            }
         }
         if self.running_program.is_none()
             && let Some(agent) = evidence.agent
@@ -1275,7 +1315,29 @@ impl TerminalView {
             self.term_mode(),
         );
         self.pending_runtime_submit = None;
+        if self.command_running {
+            self.runtime_submit_sent_at = Some(std::time::Instant::now());
+        }
         self.write_input(submit_bytes, cx);
+    }
+}
+
+/// 尚未在进程树或 Hook 中观测到子进程时，进程缺失不能立刻等价于“已退出”：
+/// 多标签冷启动下 shell 解析/垫片拉起 CLI 常超过 3 秒；一旦观测到子进程或
+/// Hook 确立主 PID，退出仍立即生效。
+const UNOBSERVED_AGENT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+const COLD_RECOVERY_AGENT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn agent_process_absence_grace(
+    awaiting_recovery: bool,
+    child_observed: bool,
+) -> std::time::Duration {
+    if child_observed {
+        std::time::Duration::ZERO
+    } else if awaiting_recovery {
+        COLD_RECOVERY_AGENT_EXIT_GRACE
+    } else {
+        UNOBSERVED_AGENT_EXIT_GRACE
     }
 }
 
@@ -1297,12 +1359,11 @@ fn probe_result_is_current(
     result_epoch: u64,
     has_session: bool,
     running_program: Option<&str>,
+    expected: crate::ai_agents::AgentKind,
 ) -> bool {
     current_epoch == result_epoch
         && !has_session
-        && running_program
-            .and_then(crate::ai_agents::AgentKind::parse)
-            .is_some_and(|agent| agent == crate::ai_agents::AgentKind::Codex)
+        && running_program.and_then(crate::ai_agents::AgentKind::parse) == Some(expected)
 }
 
 /// 一次写入是谁发起的。安全判定不看写了什么，看谁让写的。
@@ -1409,11 +1470,18 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_from_an_older_command_cannot_claim_a_new_codex_process() {
-        assert!(!probe_result_is_current(8, 7, false, Some("codex")));
-        assert!(!probe_result_is_current(8, 8, true, Some("codex")));
-        assert!(!probe_result_is_current(8, 8, false, Some("claude")));
-        assert!(probe_result_is_current(8, 8, false, Some("codex")));
+    fn a_probe_from_an_older_command_cannot_claim_a_new_agent_process() {
+        use crate::ai_agents::AgentKind;
+
+        assert!(!probe_result_is_current(8, 7, false, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, true, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, false, Some("claude"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 8, false, Some("antigravity"), AgentKind::Codex));
+        assert!(probe_result_is_current(8, 8, false, Some("codex"), AgentKind::Codex));
+        assert!(!probe_result_is_current(8, 7, false, Some("antigravity"), AgentKind::Antigravity));
+        assert!(!probe_result_is_current(8, 8, true, Some("antigravity"), AgentKind::Antigravity));
+        assert!(!probe_result_is_current(8, 8, false, Some("codex"), AgentKind::Antigravity));
+        assert!(probe_result_is_current(8, 8, false, Some("antigravity"), AgentKind::Antigravity));
     }
 
     /// 强制层的判据：本地内容不得由程序自动送进远端 pane，用户当场选中则放行。

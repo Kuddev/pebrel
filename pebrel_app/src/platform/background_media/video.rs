@@ -2,7 +2,10 @@
 //! This private adapter is exercised by the media lab before product activation.
 #[cfg(windows)]
 #[path = "video/media_foundation.rs"]
-mod media_foundation;
+mod native;
+#[cfg(target_os = "linux")]
+#[path = "video/gstreamer.rs"]
+mod native;
 
 use anyhow::{Result, ensure};
 use gpui::{StreamImageBudgets, StreamImageLease, StreamImagePreparationLease};
@@ -60,7 +63,7 @@ impl Cursor {
         ui_thread: ThreadId,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             Self::spawn(jobs, ui_thread, cancelled, move |requests, cancelled| {
                 let mut reader = None;
@@ -70,7 +73,7 @@ impl Cursor {
                     }
                     let result = (|| {
                         if reader.is_none() {
-                            reader = Some(media_foundation::Reader::open(&path, budgets.clone())?);
+                            reader = Some(native::Reader::open(&path, budgets.clone())?);
                         }
                         reader.as_mut().unwrap().next_looping(&cancelled).map(Some)
                     })();
@@ -82,10 +85,10 @@ impl Cursor {
                         break;
                     }
                 }
-                // Reader, samples, file sharing lease and COM/MF runtime drop here.
+                // Release the codec and file descriptor on their owning worker.
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (path, budgets, jobs, ui_thread, cancelled);
             anyhow::bail!("system video decoding is not implemented on this platform")

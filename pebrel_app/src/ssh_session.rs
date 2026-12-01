@@ -48,7 +48,6 @@ use route::{ResolvedRoute, RouteTransport};
 pub(crate) fn terminal_config(
     mut config: pebrel_terminal::term::Config,
 ) -> pebrel_terminal::term::Config {
-    config.suppress_bringup_da1 = false;
     config.conpty_resize = false;
     config.kitty_keyboard = true;
     config

@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Instala los complementos base, good y libav de GStreamer para reproducir vídeos H.264 en Linux."
+  },
   "prompt_suggestions": {
     "title": "Predicción de mensajes",
     "description": "Predice el siguiente mensaje en los campos nativos vacíos de Claude Code, Pi y OpenCode. Se aplica a sesiones nuevas y usa el idioma de la aplicación.",

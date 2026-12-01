@@ -1,7 +1,7 @@
 //! One process-owned probe worker, with a single bounded request in flight.
 //! Private inherited pipes carry identities; no endpoint or user files are created.
 
-use super::{MAX_PROBE_OUTPUT, PROBE_TIMEOUT, collect_records};
+use super::{MAX_PROBE_OUTPUT, PROBE_TIMEOUT, ProbeKind, collect_records};
 use crate::platform::process::CREATE_NO_WINDOW;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -25,7 +25,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 pub(super) const ARG: &str = "--internal-codex-session-worker";
-const READY: &[u8] = b"PEBREL_SESSION_PROBE_V1\n";
+const READY: &[u8] = b"PEBREL_SESSION_PROBE_V2\n";
+const REQUEST_BYTES: usize = 13;
 const POLL: Duration = Duration::from_millis(5);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static UPDATE_PAUSES: AtomicUsize = AtomicUsize::new(0);
@@ -61,7 +62,7 @@ impl Drop for UpdatePause {
     }
 }
 
-pub(super) fn probe(pid: u32, created: u64) -> Option<super::CodexRollouts> {
+pub(super) fn probe(kind: ProbeKind, pid: u32, created: u64) -> Option<String> {
     if UPDATE_PAUSES.load(Ordering::Acquire) != 0 {
         return None;
     }
@@ -70,8 +71,7 @@ pub(super) fn probe(pid: u32, created: u64) -> Option<super::CodexRollouts> {
     if UPDATE_PAUSES.load(Ordering::Acquire) != 0 {
         return None;
     }
-    let output = query_slot(&mut slot, pid, created, deadline).ok()?;
-    super::parse_probe_context(&output)
+    query_slot(&mut slot, kind, pid, created, deadline).ok()
 }
 
 fn lock_worker(deadline: Instant) -> io::Result<MutexGuard<'static, Option<Worker>>> {
@@ -91,6 +91,7 @@ fn lock_worker(deadline: Instant) -> io::Result<MutexGuard<'static, Option<Worke
 
 fn query_slot(
     slot: &mut Option<Worker>,
+    kind: ProbeKind,
     pid: u32,
     created: u64,
     deadline: Instant,
@@ -101,7 +102,7 @@ fn query_slot(
         Some(worker) => worker,
         None => Worker::start(&arguments(), deadline)?,
     };
-    let output = worker.query(pid, created, deadline)?;
+    let output = worker.query(kind, pid, created, deadline)?;
     let output = String::from_utf8(output).map_err(|_| io::ErrorKind::InvalidData)?;
     *slot = Some(worker);
     Ok(output)
@@ -123,20 +124,21 @@ pub(super) fn run() -> i32 {
 fn serve(
     input: &mut impl io::Read,
     output: &mut impl io::Write,
-    mut collect: impl FnMut(u32, u64) -> Option<String>,
+    mut collect: impl FnMut(ProbeKind, u32, u64) -> Option<String>,
 ) -> io::Result<()> {
     output.write_all(READY)?;
     output.flush()?;
     loop {
-        let mut request = [0; 12];
+        let mut request = [0; REQUEST_BYTES];
         match input.read_exact(&mut request) {
             Ok(()) => {},
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(error) => return Err(error),
         }
-        let pid = u32::from_le_bytes(request[..4].try_into().unwrap());
-        let created = u64::from_le_bytes(request[4..].try_into().unwrap());
-        let records = collect(pid, created).unwrap_or_default();
+        let kind = ProbeKind::from_byte(request[0]).ok_or(io::ErrorKind::InvalidData)?;
+        let pid = u32::from_le_bytes(request[1..5].try_into().unwrap());
+        let created = u64::from_le_bytes(request[5..].try_into().unwrap());
+        let records = collect(kind, pid, created).unwrap_or_default();
         if records.len() > MAX_PROBE_OUTPUT {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -201,14 +203,21 @@ impl Worker {
         Err(io::ErrorKind::InvalidData.into())
     }
 
-    fn query(&mut self, pid: u32, created: u64, deadline: Instant) -> io::Result<Vec<u8>> {
+    fn query(
+        &mut self,
+        kind: ProbeKind,
+        pid: u32,
+        created: u64,
+        deadline: Instant,
+    ) -> io::Result<Vec<u8>> {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let mut request = [0; 12];
-        request[..4].copy_from_slice(&pid.to_le_bytes());
-        request[4..].copy_from_slice(&created.to_le_bytes());
-        // The protocol has one outstanding 12-byte request, below pipe capacity.
+        let mut request = [0; REQUEST_BYTES];
+        request[0] = kind as u8;
+        request[1..5].copy_from_slice(&pid.to_le_bytes());
+        request[5..].copy_from_slice(&created.to_le_bytes());
+        // The protocol has one outstanding 13-byte request, below pipe capacity.
         self.input.write_all(&request)?;
         let length = u32::from_le_bytes(self.receive(4, deadline)?.try_into().unwrap()) as usize;
         if length > MAX_PROBE_OUTPUT {

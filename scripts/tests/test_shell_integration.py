@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "pebrel_app/res/shell"
@@ -64,10 +66,28 @@ class ShellSession:
         return self.wait(marker)
 
     def close(self) -> None:
-        if self.process.poll() is None:
-            self.process.kill()
+        if self.master != -1:
+            os.close(self.master)
+            self.master = -1
+        if self.process.returncode is None:
+            # start_new_session gives the fixture its own group. Signal it before
+            # reaping the leader so its PID cannot be reused for another group.
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                # Accept a denied signal only if both the leader and group are
+                # gone. After reaping, probe only: the group ID may be reused.
+                if self.process.poll() is None:
+                    raise
+                try:
+                    os.killpg(self.process.pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise
         self.process.wait(timeout=5)
-        os.close(self.master)
 
 
 @unittest.skipUnless(os.name == "posix", "requires Unix PTYs")
@@ -76,6 +96,47 @@ class ShellIntegrationTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="nebula-shell-test-")
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
+
+    def test_close_releases_a_child_still_holding_the_pty(self) -> None:
+        import socket
+
+        # The extra connection witnesses the child's exit even after the PTY closes.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            child = "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.recv(1)"
+            env = {"PYTHON": sys.executable, "CHILD": child, "PORT": str(listener.getsockname()[1])}
+            session = ShellSession("/bin/sh", self.home, ["-c", '"$PYTHON" -c "$CHILD" "$PORT" & wait'], env)
+            self.addCleanup(session.close)
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(2)
+                session.close()
+                self.assertEqual(peer.recv(1), b"")
+
+    def test_close_accepts_a_denied_signal_only_after_the_group_is_gone(self) -> None:
+        for leader_status, probe, succeeds in (
+            (0, ProcessLookupError(), True),
+            (None, None, False),
+            (0, None, False),
+            (0, PermissionError(), False),
+        ):
+            with self.subTest(leader=leader_status, probe=probe):
+                session = ShellSession.__new__(ShellSession)
+                session.master = -1
+                session.process = mock.Mock(pid=41, returncode=None)
+                session.process.poll.return_value = leader_status
+                with mock.patch.object(os, "killpg", side_effect=[PermissionError(), probe]) as send:
+                    if succeeds:
+                        session.close()
+                    else:
+                        with self.assertRaises(PermissionError):
+                            session.close()
+                calls = [mock.call(41, signal.SIGKILL)]
+                if leader_status is not None:
+                    calls.append(mock.call(41, 0))
+                self.assertEqual(send.call_args_list, calls)
 
     def start(self, shell: str, rc: str = "", original_zdotdir: Path | None = None,
               user_files: bool = True, global_rcs: bool = False, profile: str = "",

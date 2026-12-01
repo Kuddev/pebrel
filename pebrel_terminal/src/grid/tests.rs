@@ -556,6 +556,110 @@ fn grow_reflow_multiline() {
     }
 }
 
+/// Reflow must keep the cursor on the logical line it was editing in both
+/// directions, even when the line below the cursor also becomes multi-row.
+///
+/// Anchors used to count blank lines and to treat a wrapped line below the
+/// cursor as the anchor itself, which moved the cursor one logical line down
+/// per width step — the shell's cursor queries then reported a row below the
+/// real prompt. Regression for issue #1091.
+#[test]
+fn reflow_keeps_cursor_on_its_logical_line_while_scrolled_back() {
+    let mut grid = numbered_scrollback(400);
+    grid.scroll_display(Scroll::Delta(30));
+    grid.cursor.point = Point::new(Line(3), Column(10));
+
+    let id_at_cursor = |grid: &Grid<Cell>| -> String {
+        (0..5).map(|c| grid[grid.cursor.point.line][Column(c)].c).collect()
+    };
+    let id = id_at_cursor(&grid);
+    assert_eq!(id, "L0118");
+
+    // Every intermediate width a drag would observe, down across the wrap
+    // boundary and back up again.
+    for cols in (40..80).rev().chain(41..=80) {
+        grid.resize_conpty(true, 6, cols);
+        assert_eq!(id_at_cursor(&grid), id, "cursor left its logical line at {cols} columns");
+        assert_eq!(
+            grid.cursor.point.column,
+            Column(10),
+            "cursor moved inside its logical line at {cols} columns"
+        );
+    }
+}
+
+fn numbered_scrollback(history: usize) -> Grid<Cell> {
+    let mut grid = Grid::<Cell>::new(6, 80, history);
+    for n in 0..120 {
+        let row = format!("L{n:04}{}", "x".repeat(65));
+        for (column, ch) in row.chars().enumerate() {
+            grid[Line(5)][Column(column)] = cell(ch);
+        }
+        grid.scroll_up(&(Line(0)..Line(6)), 1);
+    }
+    grid
+}
+
+#[test]
+fn scrollback_reading_position_and_wheel_input_survive_width_reflow() {
+    let mut grid = numbered_scrollback(400);
+    grid.cursor.point = Point::new(Line(3), Column(10));
+    grid.scroll_display(Scroll::Delta(30));
+
+    let history = |grid: &Grid<Cell>| -> Vec<String> {
+        (grid.topmost_line().0..=grid.bottommost_line().0)
+            .map(|line| grid[Line(line)][..].iter().map(|cell| cell.c).collect())
+            .collect()
+    };
+    let first_id =
+        |grid: &Grid<Cell>| -> String { grid.display_iter().take(5).map(|cell| cell.c).collect() };
+    let original_history = history(&grid);
+    assert_eq!(first_id(&grid), "L0085");
+    for cols in (60..80).rev() {
+        grid.resize_conpty(true, 6, cols);
+        assert_eq!(first_id(&grid), "L0085", "reader moved at {cols} columns");
+    }
+
+    grid.scroll_display(Scroll::Delta(6));
+    assert_eq!(first_id(&grid), "L0082");
+    for cols in (40..60).rev().chain(41..=80) {
+        grid.resize_conpty(true, 6, cols);
+        assert_eq!(first_id(&grid), "L0082", "wheel position moved at {cols} columns");
+    }
+    assert_eq!(history(&grid), original_history);
+    assert_eq!(grid.display_offset(), 33);
+    for expected in (0..33).step_by(3).rev() {
+        grid.scroll_display(Scroll::Delta(-3));
+        assert_eq!(grid.display_offset(), expected);
+    }
+
+    let mut capped = numbered_scrollback(32);
+    capped.scroll_display(Scroll::Top);
+    capped.resize(true, 6, 40);
+    assert_eq!(capped.display_offset(), capped.history_size());
+    capped.scroll_display(Scroll::Bottom);
+    capped.resize(true, 6, 80);
+    assert_eq!(capped.display_offset(), 0);
+}
+
+#[test]
+fn scrollback_top_keeps_a_wide_character_when_only_a_spacer_fits() {
+    for (initial, resized) in [(4, 5), (9, 5)] {
+        let mut grid = Grid::<Cell>::new(2, initial, 8);
+        grid.increase_scroll_limit(2);
+        for column in 0..initial {
+            grid[Line(-2)][Column(column)] = cell('a');
+        }
+        grid[Line(-2)][Column(initial - 1)].flags.insert(Flags::WRAPLINE);
+        grid[Line(-1)][Column(0)] = cell('界');
+        grid[Line(-1)][Column(0)].flags.insert(Flags::WIDE_CHAR);
+        grid[Line(-1)][Column(1)].flags.insert(Flags::WIDE_CHAR_SPACER);
+        grid.scroll_display(Scroll::Delta(1));
+        grid.resize(true, 2, resized);
+        assert_eq!(grid.display_iter().next().unwrap().c, '界', "{initial} to {resized}");
+    }
+}
+
 #[test]
 fn grow_reflow_disabled() {
     let mut grid = Grid::<Cell>::new(2, 2, 0);

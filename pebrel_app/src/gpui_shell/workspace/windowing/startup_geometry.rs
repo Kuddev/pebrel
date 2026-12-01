@@ -101,7 +101,7 @@ pub(super) fn load_restore(
     let restore_directory_size =
         crate::platform::CAPABILITIES.restore_directory_window_size && !has_regular_window;
     load_restore_from(id, startup, restore_directory_size, cx, || {
-        if crate::platform::startup::instance::is_private() {
+        if crate::platform::startup::instance::explicitly_requested() {
             return None;
         }
         crate::session::load().and_then(|session| session.startup_window_state())
@@ -430,7 +430,13 @@ mod tests {
                 (3, runtime_window_startup(cwd.clone(), None).unwrap()),
             ] {
                 assert!(matches!(&launch, WorkspaceStartup::NewTerminal { cwd: actual } if actual == &cwd));
-                load_restore_from(id, &launch, true, cx, || Some(saved));
+                load_restore_from(
+                    id,
+                    &launch,
+                    crate::platform::CAPABILITIES.restore_directory_window_size,
+                    cx,
+                    || Some(saved),
+                );
                 assert!(restored_size(id, cx));
                 assert!(!restored_size(id + 1, cx));
                 let options = regular_options(id, false, 230.0, cx);
