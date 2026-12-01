@@ -40,6 +40,7 @@ jobs:
             mkdir -p "$dest"
             unzip -p "$product" "lib/$abi/libpebrel_ssh.so" > "$dest/libpebrel_ssh.so"
           done
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           GIT_CEILING_DIRECTORIES="$GITHUB_WORKSPACE/mobile/android" python3 mobile/tools/build_ghostty.py
           gradle --no-daemon -p mobile/android :app:assemblePreviewAndroidTest
           mapfile -t probes < <(find mobile/android/app/build/outputs/apk/androidTest -name '*.apk')
