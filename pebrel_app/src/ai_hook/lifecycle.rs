@@ -306,6 +306,36 @@ impl AgentActivity {
             .map(super::native_events::AntigravityForegroundLease::acquire)
     }
 
+    /// Synchronize a verified presence-lock probe with an existing Antigravity hook owner.
+    ///
+    /// Returns `false` when another agent owns the lifecycle, the probed PID does not
+    /// match the recorded primary process, or a primary Antigravity turn is still active,
+    /// so mid-turn work can never be hijacked. Does not fabricate hook coverage when no
+    /// hook has fired yet.
+    pub(crate) fn sync_probed_antigravity_session(&mut self, pid: u32, session_id: &str) -> bool {
+        let Some(owner) = &self.owner else {
+            return true;
+        };
+        if owner.source != "antigravity" {
+            return false;
+        }
+        if owner.session.as_deref() == Some(session_id) {
+            return true;
+        }
+        if owner.pid.is_some_and(|primary| primary != pid)
+            || matches!(self.status(), AgentStatus::Working | AgentStatus::Blocked)
+        {
+            return false;
+        }
+        let remote = owner.remote_process.is_some();
+        if let Some(owner) = &mut self.owner {
+            owner.session = Some(session_id.to_owned());
+            owner.antigravity_lease = (!remote)
+                .then(|| super::native_events::AntigravityForegroundLease::acquire(session_id));
+        }
+        true
+    }
+
     fn record_owner(&mut self, event: &AiHookEvent) {
         if let Some(owner) = &mut self.owner {
             owner.pid = owner.pid.or(event.agent_pid);
