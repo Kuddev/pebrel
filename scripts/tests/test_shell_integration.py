@@ -13,6 +13,8 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
+from scripts.conformance import posix_process
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "pebrel_app/res/shell"
 # Hosted runners ship group/world-writable fpath directories; a native compinit would
 # stop at compaudit's prompt there too. Drop what compaudit rejects (the directory,
@@ -70,24 +72,7 @@ class ShellSession:
             os.close(self.master)
             self.master = -1
         if self.process.returncode is None:
-            # start_new_session gives the fixture its own group. Signal it before
-            # reaping the leader so its PID cannot be reused for another group.
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                # Accept a denied signal only if both the leader and group are
-                # gone. After reaping, probe only: the group ID may be reused.
-                if self.process.poll() is None:
-                    raise
-                try:
-                    os.killpg(self.process.pid, 0)
-                except ProcessLookupError:
-                    pass
-                else:
-                    raise
-        self.process.wait(timeout=5)
+            posix_process.stop_group(self.process, force=True, timeout=5)
 
 
 @unittest.skipUnless(os.name == "posix", "requires Unix PTYs")
@@ -116,27 +101,22 @@ class ShellIntegrationTests(unittest.TestCase):
                 self.assertEqual(peer.recv(1), b"")
 
     def test_close_accepts_a_denied_signal_only_after_the_group_is_gone(self) -> None:
-        for leader_status, probe, succeeds in (
-            (0, ProcessLookupError(), True),
-            (None, None, False),
-            (0, None, False),
-            (0, PermissionError(), False),
-        ):
-            with self.subTest(leader=leader_status, probe=probe):
+        for leader_status, live, succeeds in ((0, [], True), (None, [41], False), (0, [42], False)):
+            with self.subTest(leader=leader_status, live=live):
                 session = ShellSession.__new__(ShellSession)
                 session.master = -1
                 session.process = mock.Mock(pid=41, returncode=None)
-                session.process.poll.return_value = leader_status
-                with mock.patch.object(os, "killpg", side_effect=[PermissionError(), probe]) as send:
+                with mock.patch.object(os, "killpg", side_effect=PermissionError()) as send, \
+                     mock.patch.object(posix_process, "poll_exit", return_value=leader_status), \
+                     mock.patch.object(posix_process, "_live_group_members", return_value=live):
                     if succeeds:
                         session.close()
+                        session.process.wait.assert_called_once()
                     else:
                         with self.assertRaises(PermissionError):
                             session.close()
-                calls = [mock.call(41, signal.SIGKILL)]
-                if leader_status is not None:
-                    calls.append(mock.call(41, 0))
-                self.assertEqual(send.call_args_list, calls)
+                        session.process.wait.assert_not_called()
+                send.assert_called_once_with(41, signal.SIGKILL)
 
     def start(self, shell: str, rc: str = "", original_zdotdir: Path | None = None,
               user_files: bool = True, global_rcs: bool = False, profile: str = "",
