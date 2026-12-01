@@ -120,7 +120,19 @@ fn print_resume_preserves_the_restricted_claude_session_without_replaying_its_pr
         view.restore_agent(saved, cx);
         feed(view, b"\x1b]133;A\x07user@host:~$ ");
         view.flush_pending_shell_command(cx);
-        assert!(receiver.try_iter().any(|m| matches!(m, Msg::Input(bytes) if bytes.as_ref() == b"claude -p --resume qa-claude --permission-mode plan")));
+        let writes: Vec<_> = receiver
+            .try_iter()
+            .filter_map(|m| match m {
+                Msg::Input(bytes) => Some(bytes.into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes.concat(), b"claude -p --resume qa-claude --permission-mode plan ");
+        assert!(view.running_program.is_none() && view.pending_runtime_submit.is_none());
+        assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some("qa-claude"));
+        view.suggest.last_committed = "echo changed".into();
+        view.classify_submitted_command();
+        assert!(view.recovery.target.is_none());
     });
 }
 

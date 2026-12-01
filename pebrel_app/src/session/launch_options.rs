@@ -51,6 +51,10 @@ impl LaunchOptions {
                 .is_some_and(|a| matches!(a, [k,v] if k == "-p" && valid_value("codex", "-p", v)))
     }
 
+    pub(crate) fn needs_print_input(&self) -> bool {
+        self.cli == "claude" && self.args.as_ref().is_some_and(|a| a.iter().any(|s| s == "-p"))
+    }
+
     pub(crate) fn command(
         &self,
         cli: &str,

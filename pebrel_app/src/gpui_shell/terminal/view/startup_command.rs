@@ -11,6 +11,7 @@ pub(super) struct SessionRecovery {
     submitted: bool,
     failed: bool,
     choosing_session: bool,
+    staged_print: Option<String>,
 }
 
 impl SessionRecovery {
@@ -70,10 +71,27 @@ impl SessionRecovery {
     }
 
     pub(super) fn command_ended(&mut self) {
+        if self.staged_print.is_some() {
+            return;
+        }
         if !self.awaiting_confirmation {
             self.target = None;
         } else if self.submitted {
             self.failed = true;
+        }
+    }
+
+    pub(super) fn observe_staged_submission(&mut self, command: &str) {
+        let Some(prefix) = self.staged_print.take() else { return };
+        if command.trim() == prefix
+            || command
+                .trim_start()
+                .strip_prefix(&prefix)
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+        {
+            self.submitted = true;
+        } else {
+            *self = Self::default();
         }
     }
 }
@@ -470,6 +488,24 @@ impl TerminalView {
             return;
         }
         let pending = self.pending_shell_command.take().expect("checked above");
+        if self.recovery.awaiting_confirmation
+            && self.recovery.target.as_ref().is_some_and(|target| {
+                target.launch_options.as_ref().is_some_and(|o| o.needs_print_input())
+                    && target.resume_command().as_deref() == Some(pending.text.as_str())
+            })
+        {
+            // A print invocation with no new input can fail or resume a deferred tool.
+            // Leave the validated command editable; only the user submits the next request.
+            let draft = format!("{} ", pending.text);
+            if self.runtime_prompt(draft.clone(), false, cx).is_err() {
+                self.pending_shell_command = Some(pending);
+                return;
+            }
+            self.suggest.line_buf = draft;
+            self.recovery.staged_print = Some(pending.text);
+            cx.notify();
+            return;
+        }
         let kind = crate::ai_agents::AgentKind::parse_command(&pending.text);
         // Retain the native command for session/recovery identity. Only its
         // submission gets the local launcher; installation runs in that process.

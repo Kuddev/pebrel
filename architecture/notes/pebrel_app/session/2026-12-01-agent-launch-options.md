@@ -23,6 +23,11 @@ with the saved identity. Prefer the most recent same-session Claude hook mode to
 a startup mode; a missing mode is not a revocation. A bare Codex profile can still
 open the native chooser. Sandbox and approval options require the exact thread.
 
+A Claude print session needs fresh input. Stage its resume command at the restored
+prompt without sending Enter. This avoids replaying an old request or resuming a
+deferred tool without new input. Editing the line into a different command releases
+the staged session identity.
+
 ## Rejected alternatives
 
 Saving the entire command could replay a prompt or a second command. Dropping
