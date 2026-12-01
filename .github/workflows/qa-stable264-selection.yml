@@ -18,7 +18,7 @@ jobs:
           artifact-ids: '15457390706'
           run-id: 46583583293
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/formal-android
+          path: ${{ runner.temp }}/original-artifact
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -37,8 +37,11 @@ jobs:
       - name: Verify product and instrumentation provenance
         shell: bash
         run: |
-          mkdir -p selection-evidence
+          mkdir -p selection-evidence "$RUNNER_TEMP/formal-android"
           product="$RUNNER_TEMP/formal-android/Pebrel-v2.6.4-android-universal-preview.apk"
+          mapfile -d '' -t packages < <(find "$RUNNER_TEMP/original-artifact" -type f -name "${product##*/}" -print0)
+          test "${#packages[@]}" = 1
+          cp "${packages[0]}" "$product"
           echo "9f5ca80f84d5f3effd0cbca55c9927762843e0f659cf9bf8f897d44c98456b15  $product" | sha256sum -c -
           for abi in arm64-v8a x86_64; do
             dest="mobile/android/ssh/build/jniLibs/$abi"
