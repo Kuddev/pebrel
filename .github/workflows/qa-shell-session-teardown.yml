@@ -24,23 +24,42 @@ jobs:
         run: |
           git diff --exit-code b13804605d736f9444a9f7cf4e534e961add7eca HEAD -- scripts
           python - <<'PY'
-          import os, platform, subprocess, unittest
+          import errno, os, platform, socket, subprocess, sys, tempfile, unittest
+          from pathlib import Path
           from unittest.mock import patch
           from scripts.tests import test_shell_integration as shell
           from scripts.tests.test_completion_editor import CompletionEditorTests
           path = 'scripts/tests/test_shell_integration.py'
-          base = '2aac521bddbb22f5a2f11cb40eee4fdc1e3db6d3'
           scope = {'__file__': shell.__file__, '__name__': 'old_fixture'}
-          exec(compile(subprocess.check_output(['git', 'show', f'{base}:{path}']), path, 'exec'), scope)
+          old = subprocess.check_output(['git', 'show', f'b13804605d736f9444a9f7cf4e534e961add7eca^:{path}'])
+          exec(compile(old, '<baseline-shell-fixture>', 'exec'), scope)
           case = 'test_close_releases_a_child_still_holding_the_pty'
-          with patch.object(shell.ShellSession, 'close', scope['ShellSession'].close):
-              result = unittest.TestResult()
-              shell.ShellIntegrationTests(case).run(result)
-          errors = [detail for _, detail in result.errors]
-          assert len(errors) == 2 and not result.failures and not result.skipped, errors
-          assert any('peer.recv(1)' in e and 'TimeoutError: timed out' in e for e in errors), errors
-          assert any('os.close(self.master)' in e and 'Bad file descriptor' in e for e in errors), errors
-          print(f'{platform.machine()}: old helper survived close; repeated close hit EBADF', flush=True)
+          for version, fixture in [('old', scope['ShellSession']), ('fixed', shell.ShellSession)]:
+              with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
+                  listener.bind(('127.0.0.1', 0)); listener.listen(1); listener.settimeout(5)
+                  child = ('import signal,socket,sys; signal.signal(signal.SIGHUP,signal.SIG_IGN); '
+                           "s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.recv(1)")
+                  env = {'PYTHON': sys.executable, 'CHILD': child, 'PORT': str(listener.getsockname()[1])}
+                  session = fixture('/bin/sh', Path(home), ['-c', '"$PYTHON" -c "$CHILD" "$PORT" & wait'], env)
+                  fd, wait, open_at_wait = session.master, session.process.wait, []
+                  def observe_wait(*args, **kwargs):
+                      try: os.fstat(fd)
+                      except OSError as e:
+                          assert e.errno == errno.EBADF, e
+                          open_at_wait.append(False)
+                      else: open_at_wait.append(True)
+                      return wait(*args, **kwargs)
+                  peer, _ = listener.accept()
+                  with peer, patch.object(session.process, 'wait', observe_wait):
+                      session.close()
+                      peer.settimeout(1)
+                      try: child_exited = peer.recv(1) == b''
+                      except TimeoutError: child_exited = False
+                  print(platform.machine(), version, 'open_at_wait', open_at_wait, 'child_exited', child_exited, flush=True)
+                  assert open_at_wait == [version == 'old']
+                  if version == 'fixed':
+                      assert child_exited
+                      session.close()
           suite = unittest.TestSuite()
           for _ in range(8):
               suite.addTest(shell.ShellIntegrationTests(case))
