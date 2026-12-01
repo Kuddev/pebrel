@@ -35,6 +35,8 @@ macOS, Linux, and Android downloads are Preview builds.
 - Fixed the Files drawer waiting for Git ignore checks when expanding or collapsing a directory. Ignore marks now arrive in the background.
 - Fixed Android SSH reconnecting a healthy session after returning from a document picker or the background. Selected attachments and active uploads now stay with the same tab during transport recovery.
 - Fixed the Quick Terminal shortcut on macOS leaving another app in front. The shortcut now brings the existing terminal window forward and keeps its shell running.
+- Fixed agent sessions getting stuck at a shell prompt when reopening a workspace with several tabs. The active tab resumes first, and Windows keeps track of sessions that start together.
+- Fixed losing the selected Antigravity conversation when restarting Pebrel before sending a message. Pebrel now saves the idle conversation so the same tab can resume it.
 
 ### 中文
 
@@ -53,16 +55,20 @@ macOS、Linux 和 Android 下载为预览版。
 - 修复文件侧栏展开或折叠目录时同步等待 Git 忽略规则检查的问题，忽略标记改为在后台更新。
 - 修复 Android 从附件选择器或后台返回时误断开健康 SSH 连接的问题。重连期间，已选附件和正在上传的任务会保留在同一标签中。
 - 修复 macOS 上使用快速终端快捷键后焦点仍停在其他应用的问题。快捷键现在会将原终端窗口带到前台，原有 Shell 继续运行。
+- 修复重新打开多标签工作区时，部分智能体会话停在 Shell 提示符的问题。当前标签优先恢复；在 Windows 上，同时启动的会话也能正确识别。
+- 修复选中 Antigravity 对话后、尚未发送消息就重启 Pebrel 时丢失对话的问题。重开后，原标签可接续选中的对话。
 
 ### Contributors
 
 <p>
   <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
   <a href="https://github.com/not-exist"><img src="https://avatars.githubusercontent.com/u/121529946?v=4&amp;s=96" width="48" height="48" alt="not-exist" title="not-exist" /></a>
+  <a href="https://github.com/Cec1c"><img src="https://avatars.githubusercontent.com/u/170788854?v=4&amp;s=96" width="48" height="48" alt="Cec1c" title="Cec1c" /></a>
 </p>
 
 - [@Kuddev](https://github.com/Kuddev)
 - [@not-exist](https://github.com/not-exist)
+- [@Cec1c](https://github.com/Cec1c)
 
 ## 2.6.3 - 2026-11-29
 
