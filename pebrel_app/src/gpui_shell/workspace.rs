@@ -68,7 +68,7 @@ mod pane_header;
 #[path = "../platform/profile_environment_tests.rs"]
 mod profile_environment_tests;
 mod quick_jump;
-mod quick_terminal;
+pub(crate) mod quick_terminal;
 mod recipes;
 mod remote_files;
 mod remote_tab;

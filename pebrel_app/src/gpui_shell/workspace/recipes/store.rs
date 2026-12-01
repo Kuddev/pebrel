@@ -154,6 +154,7 @@ mod tests {
                 launch: None,
                 cwd: "D:/api".into(),
                 agent: Some(AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     session_file: None,
                     source: "claude".into(),
