@@ -1,36 +1,61 @@
-name: Released Linux session restore comparison
+name: Candidate Linux session restore comparison
 on:
   push:
-    branches: [qa/cx-1130-native-restore-20261201]
+    branches: [qa/cx-1130-fixed-restore-20261201]
 permissions:
   contents: read
 jobs:
-  released:
+  candidate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 90
+    env:
+      PRODUCT_SHA: e44060c8643f13928c3be61282eea5ed1a3b572d
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install and verify released Linux product
-        shell: bash
+      - name: Separate the test harness from the product checkout
+        run: cp scripts/conformance/qa_1130_{idle.c,restore.py} "$RUNNER_TEMP/"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - name: Install build and desktop dependencies
         run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 --silent --show-error https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-linux-x64-preview.deb -o "$RUNNER_TEMP/product.deb"
-          echo "102798053dbbba2d779210391c5790b802eefbdbb1563e51db6004e195d96d4a  $RUNNER_TEMP/product.deb" | sha256sum -c -
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$RUNNER_TEMP/product.deb" xvfb xauth xdotool mesa-vulkan-drivers
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libdbus-1-dev libudev-dev \
+            xvfb xauth xdotool libvulkan1 mesa-vulkan-drivers libfontconfig1-dev libfreetype6-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xinput-dev libxcb-xkb-dev libxi-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: -release-check-v2
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Build the Linux product under test
+        run: cargo --config .github/ci-profile.toml build --profile ci --locked -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
       - name: Compare bare selection, persisted identity and cold restore
         run: |
           test ! -e /usr/local/bin/agy
-          cc -std=c11 -Wall -Werror scripts/conformance/qa_1130_idle.c -o "$RUNNER_TEMP/agy"
+          cc -std=c11 -Wall -Werror "$RUNNER_TEMP/qa_1130_idle.c" -o "$RUNNER_TEMP/agy"
           sudo install -m 0755 "$RUNNER_TEMP/agy" /usr/local/bin/agy
           mkdir -p "$RUNNER_TEMP/qa-report"
-          xvfb-run -a -s '-screen 0 1280x800x24' python3 scripts/conformance/qa_1130_restore.py /usr/bin/pebrel "$RUNNER_TEMP/qa-report/result.json"
+          xvfb-run -a -s '-screen 0 1280x800x24' python3 "$RUNNER_TEMP/qa_1130_restore.py" "$PWD/target/ci/pebrel" "$RUNNER_TEMP/qa-report/result.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: released-linux-restore-observations
+          name: candidate-linux-restore-observations
           path: ${{ runner.temp }}/qa-report/result.json
           if-no-files-found: warn
           retention-days: 14

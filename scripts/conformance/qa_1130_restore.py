@@ -1,5 +1,6 @@
 """Exercise a released GUI on an empty desktop with a cooperating idle CLI fixture."""
 import json
+import hashlib
 import os
 import signal
 import subprocess as sp
@@ -112,10 +113,15 @@ def observe(exe, root, report):
 
 
 if __name__=='__main__':
-    binary,output=map(Path,sys.argv[1:]); report={'product':'v2.6.3 Linux x64 public deb','sha256':'102798053dbbba2d779210391c5790b802eefbdbb1563e51db6004e195d96d4a','client':'synthetic idle Antigravity protocol fixture'}
+    binary,output=map(Path,sys.argv[1:])
+    with binary.open('rb') as product:
+        digest = hashlib.file_digest(product, 'sha256').hexdigest()
+    report={'productSource':os.environ['PRODUCT_SHA'], 'binarySha256':digest, 'client':'synthetic idle Antigravity protocol fixture'}
     try:
         with tempfile.TemporaryDirectory(prefix='restore-1130-') as private:
             observe(binary,Path(private),report)
+            if report['baselineLossReproduced'] or not report['originalSnapshotRestoredId']:
+                raise RuntimeError('candidate did not persist and restore the selected conversation')
     except RuntimeError as error:
         report['fixtureError'] = str(error)
         raise
