@@ -1,3 +1,6 @@
+mod status_badge;
+pub(crate) use status_badge::draw_attention_dot;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
