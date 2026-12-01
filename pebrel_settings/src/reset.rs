@@ -29,6 +29,7 @@ const RESET_KEYS: &[&str] = &[
     "dim_inactive_panes",
     "multiline_paste_confirm",
     "tab_close_visible",
+    "show_tab_status",
     "static_tab_titles",
     "terminal_proxy",
     "refresh_environment",
@@ -186,6 +187,13 @@ mod tests {
         let text = default_settings_text("tab_sleep_minutes=15\ncustom=keep\n");
         let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&text));
         assert_eq!(runtime.tab_sleep, crate::TabSleep::Off);
+        assert!(text.contains("custom=keep"));
+    }
+
+    #[test]
+    fn reset_restores_tab_status_visibility() {
+        let text = default_settings_text("show_tab_status=0\ncustom=keep\n");
+        assert!(RuntimeSettings::from_raw(&RawSettings::from_text(&text)).show_tab_status);
         assert!(text.contains("custom=keep"));
     }
 
