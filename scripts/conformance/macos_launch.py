@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -22,6 +21,23 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from conformance.harness import ConformanceContext, ResolvedApp, RuntimeClient, require
+
+
+def verify_app_locale(ctx: ConformanceContext) -> dict[str, str]:
+    # Login profiles can export LC_ALL after the app starts its terminal. Test the
+    # locale the installed app actually gives its children, before profile changes.
+    result = ctx.api("pane.exec", {
+        "window_id": ctx.window_id, "pane_id": ctx.pane_id,
+        "argv": ["/bin/sh", "-c", "/usr/bin/locale charmap && LANG=C /usr/bin/locale charmap"
+                 " && LC_ALL=C /usr/bin/locale charmap"],
+    })
+    require(result["success"] and result["exit_code"] == 0, "installed app child could not read its locale")
+    values = result["stdout"].splitlines()
+    require(len(values) == 3 and all(values), f"incomplete installed app locale readings: {values!r}")
+    current, child, control = values
+    require(current.upper().replace("-", "") == "UTF8" and child == control and child != current,
+            f"installed app locale override failed: current={current!r}, LANG=C={child!r}, LC_ALL=C={control!r}")
+    return {"default": current, "lang_c": child, "lc_all_c": control}
 
 
 def verify_rendered_text(ctx: ConformanceContext, probe: Path, log: BinaryIO) -> None:
@@ -102,8 +118,7 @@ def main() -> int:
                          "--env", f"PEBREL_CONFIG_DIR={ctx.config_dir}",
                          "--env", f"NEBULA_CONFIG_DIR={ctx.config_dir}",
                          "--env", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE=",
-                         "--args", "-e", "/bin/bash", "--noprofile", "--norc", "-i"],
+                         "--env", "LANG=", "--env", "LC_ALL=", "--env", "LC_CTYPE="],
                         cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     )
                     deadline = time.monotonic() + 45
@@ -124,36 +139,10 @@ def main() -> int:
                         time.sleep(0.1)
                     else:
                         raise RuntimeError("installed application did not become ready in 45 seconds")
-                    report['shell'] = ctx.detect_shell()
-                    probe = root / 'locale-probe.sh'
-                    probe.write_text('''printf 'LANG=%s\\nLC_ALL=%s\\nLC_CTYPE=%s\\n' "${LANG-}" "${LC_ALL-}" "${LC_CTYPE-}"
-printf 'shell=%s\\n' "$0"
-for mode in current child control clean; do
-    case "$mode" in
-        current) v=$(/usr/bin/locale charmap);;
-        child) v=$(LANG=C /usr/bin/locale charmap);;
-        control) v=$(LC_ALL=C /usr/bin/locale charmap);;
-        clean) v=$(/usr/bin/env -i LANG=C /usr/bin/locale charmap);;
-    esac
-    printf '%s_rc=%s\\n%s=%s\\n' "$mode" "$?" "$mode" "$v"
-done
-''', encoding='utf-8')
-                    observation = root / 'locale-values'
-                    ctx.prompt(f'. {shlex.quote(str(probe))} > {shlex.quote(str(observation))}; '
-                               'printf "QA_%s\\n" LOCALE_CAPTURED')
-                    ctx.wait_for_line(re.compile(r'^QA_LOCALE_CAPTURED$'))
-                    report['locale_values'] = dict(line.split('=', 1) for line in observation.read_text().splitlines())
-                    direct = ctx.api('pane.exec', {'window_id': ctx.window_id, 'pane_id': ctx.pane_id,
-                                                   'argv': ['/bin/sh', str(probe)]})
-                    require(direct['exit_code'] == 0, 'app child locale probe failed')
-                    report['direct_values'] = dict(line.split('=', 1) for line in direct['stdout'].splitlines())
+                    ctx.detect_shell()
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
-                    ctx.prompt(
-                        'child=$(LANG=C /usr/bin/locale charmap) && control=$(LC_ALL=C /usr/bin/locale charmap) '
-                        '&& [ -n "$child" ] && [ "$child" = "$control" ] && printf "NEBULA_GUI_%s\\n" LOCALE_OVERRIDE_OK'
-                    )
-                    ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE_OVERRIDE_OK"))
+                    report["app_child_locale"] = verify_app_locale(ctx)
                     ctx.prompt('printf "NEBULA_GUI_CWD=%s_END\\n" "$PWD"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_CWD=" + re.escape(str(Path.home())) + r"_END"))
                     verify_rendered_text(ctx, text_probe, log)

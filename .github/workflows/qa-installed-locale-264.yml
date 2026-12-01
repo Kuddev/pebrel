@@ -48,9 +48,13 @@ jobs:
             code=0
             python3 scripts/conformance/macos_launch.py --app "$app" --output "$RUNNER_TEMP/$product.json" || code=$?
             hdiutil detach "$mount"
-            jq --arg product "$product" --argjson code "$code" '{product:$product,harness_exit:$code,architecture,launch_method,status,shell,locale_values,direct_values,missing_override_marker:(.error // "" | startswith("ConformanceError: pane 1 never produced '\''NEBULA_GUI_LOCALE_OVERRIDE_OK'\''")),other_failure:(.error // "" | split("; last observation:")[0])}' "$RUNNER_TEMP/$product.json" > "receipts/$product.json"
+            jq --arg product "$product" --argjson code "$code" '{product:$product,harness_exit:$code,architecture,launch_method,status,app_child_locale,rendered_text,home_cwd,utf8_locale,error:(.error // "" | split("; last observation:")[0])}' "$RUNNER_TEMP/$product.json" > "receipts/$product.json"
+            if [[ -f "$RUNNER_TEMP/$product-artifacts/installed-app.png" ]]; then
+              cp "$RUNNER_TEMP/$product-artifacts/installed-app.png" "receipts/$product-window.png"
+            fi
           done
-          jq -se 'length==2 and all(.[]; .locale_values.child_rc=="0" and .locale_values.control_rc=="0" and ((.harness_exit==0 and .status=="passed") or (.harness_exit==1 and .missing_override_marker)))' receipts/*.json
+          jq -e '.status=="passed" and .harness_exit==0 and .rendered_text and .home_cwd and .utf8_locale and .app_child_locale.lang_c==.app_child_locale.lc_all_c' receipts/candidate.json
+          jq -e '.harness_exit==1 and .status=="failed" and (.error | startswith("ConformanceError: installed app locale override failed:"))' receipts/baseline.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
