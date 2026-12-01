@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -122,7 +123,25 @@ def main() -> int:
                         time.sleep(0.1)
                     else:
                         raise RuntimeError("installed application did not become ready in 45 seconds")
-                    ctx.detect_shell()
+                    report['shell'] = ctx.detect_shell()
+                    probe = root / 'locale-probe.sh'
+                    probe.write_text('''printf 'LANG=%s\\nLC_ALL=%s\\nLC_CTYPE=%s\\n' "${LANG-}" "${LC_ALL-}" "${LC_CTYPE-}"
+printf 'shell=%s\\n' "$0"
+for mode in current child control clean; do
+    case "$mode" in
+        current) v=$(/usr/bin/locale charmap);;
+        child) v=$(LANG=C /usr/bin/locale charmap);;
+        control) v=$(LC_ALL=C /usr/bin/locale charmap);;
+        clean) v=$(/usr/bin/env -i LANG=C /usr/bin/locale charmap);;
+    esac
+    printf '%s_rc=%s\\n%s=%s\\n' "$mode" "$?" "$mode" "$v"
+done
+''', encoding='utf-8')
+                    observation = root / 'locale-values'
+                    ctx.prompt(f'. {shlex.quote(str(probe))} > {shlex.quote(str(observation))}; '
+                               'printf "QA_%s\\n" LOCALE_CAPTURED')
+                    ctx.wait_for_line(re.compile(r'^QA_LOCALE_CAPTURED$'))
+                    report['locale_values'] = dict(line.split('=', 1) for line in observation.read_text().splitlines())
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
                     ctx.prompt(
