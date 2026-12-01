@@ -1,0 +1,23 @@
+name: Darwin foreground job control comparison
+on:
+  push:
+    branches: [qa/cx-1130-darwin-job-control-20261201]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python3 scripts/conformance/qa_1130_darwin_jobs.py "$RUNNER_TEMP/observations.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-job-control-observations
+          path: ${{ runner.temp }}/observations.json
+          if-no-files-found: error
