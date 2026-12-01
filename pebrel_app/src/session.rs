@@ -139,6 +139,17 @@ pub(crate) fn valid_native_session_file(path: &str) -> bool {
 }
 
 impl AgentSession {
+    pub(crate) fn codex_picker_command(&self) -> Option<String> {
+        if self.source != "codex" {
+            return None;
+        }
+        let profile = match &self.launch_options {
+            Some(options) => Some(options.codex_picker_profile()?),
+            None => self.codex_profile.as_deref(),
+        };
+        codex_profile::resume("codex resume".into(), profile)
+    }
+
     /// 恢复时敲进 shell 的命令行；无法安全构造（未知来源、异形 id、codex
     /// 缺 id）时返回 `None`，只恢复布局。
     pub fn resume_command(&self) -> Option<String> {

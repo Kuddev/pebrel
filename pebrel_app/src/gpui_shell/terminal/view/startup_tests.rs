@@ -1614,6 +1614,63 @@ fn submit_codex_restore(
 }
 
 #[gpui::test]
+fn missing_codex_thread_reuses_only_a_standalone_launch_profile(cx: &mut TestAppContext) {
+    for (suffix, may_choose) in
+        [("", true), (" --sandbox read-only", false), (" -a untrusted", false)]
+    {
+        let (view, window, receiver) = open(cx);
+        view.update(window, |view, cx| {
+            let launch = format!("codex resume saved-missing -p qa-work{suffix}");
+            let target = crate::session::AgentSession {
+                source: "codex".into(),
+                session_id: Some("saved-missing".into()),
+                launch_options: crate::session::submitted_launch_options(&launch),
+                codex_profile: crate::session::codex_profile::launch_profile(&launch)
+                    .map(str::to_owned),
+                permission_mode: None,
+                session_file: None,
+            };
+            assert!(target.codex_profile.is_none() && target.launch_options.is_some());
+            let exact = target.resume_command().unwrap();
+            view.restore_agent(target, cx);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.flush_pending_shell_command(cx);
+            assert!(
+                receiver
+                    .try_iter()
+                    .any(|m| matches!(m, Msg::Input(bytes) if bytes.as_ref() == exact.as_bytes()))
+            );
+            feed(view, exact.as_bytes());
+            view.flush_pending_runtime_submit(cx);
+            view.process_event(Event::CommandStart, cx);
+            receiver.try_iter().for_each(drop);
+            feed(view, b"\r\nERROR: No saved session found with ID saved-missing.\r\n");
+            view.process_event(
+                Event::CommandDone { exit_code: Some(1), empty_prompt_zone: false },
+                cx,
+            );
+            assert_eq!(view.pending_shell_command.is_some(), may_choose);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.process_event(Event::Wakeup, cx);
+            let input: Vec<_> = receiver
+                .try_iter()
+                .filter_map(|m| match m {
+                    Msg::Input(bytes) => Some(bytes.into_owned()),
+                    _ => None,
+                })
+                .collect();
+            if may_choose {
+                assert_eq!(input.concat(), b"codex -p qa-work resume");
+            } else {
+                assert!(input.is_empty());
+                assert!(!view.can_choose_recovery_session());
+            }
+            assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some("saved-missing"));
+        });
+    }
+}
+
+#[gpui::test]
 fn missing_codex_target_opens_the_native_chooser_and_confirms_the_users_choice(
     cx: &mut TestAppContext,
 ) {

@@ -145,21 +145,9 @@ impl TerminalView {
     }
 
     pub(super) fn choose_codex_recovery_session(&mut self, cx: &mut Context<Self>) {
-        if self
-            .recovery
-            .target
-            .as_ref()
-            .and_then(|t| t.launch_options.as_ref())
-            .is_some_and(|o| !o.permits_picker())
-        {
-            self.recovery.failed = true;
-            return;
-        }
         // Keep the old target until the user's choice receives a native
         // acknowledgement. Directory similarity cannot recover a missing ID.
-        let profile =
-            self.recovery.target.as_ref().and_then(|target| target.codex_profile.as_deref());
-        let Some(command) = crate::session::codex_profile::resume("codex resume".into(), profile)
+        let Some(command) = self.recovery.target.as_ref().and_then(|t| t.codex_picker_command())
         else {
             self.recovery.failed = true;
             return;
@@ -177,7 +165,7 @@ impl TerminalView {
 
     pub(crate) fn can_choose_recovery_session(&self) -> bool {
         self.can_retry_recovery()
-            && self.recovery.target.as_ref().is_some_and(|target| target.source == "codex")
+            && self.recovery.target.as_ref().and_then(|t| t.codex_picker_command()).is_some()
     }
 
     pub(crate) fn choose_recovery_session(&mut self, cx: &mut Context<Self>) {

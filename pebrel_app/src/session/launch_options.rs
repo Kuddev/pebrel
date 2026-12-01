@@ -43,12 +43,11 @@ impl LaunchOptions {
         (self.cli == cli).then(|| self.clone())
     }
 
-    pub(crate) fn permits_picker(&self) -> bool {
-        self.cli == "codex"
-            && self
-                .args
-                .as_deref()
-                .is_some_and(|a| matches!(a, [k,v] if k == "-p" && valid_value("codex", "-p", v)))
+    pub(super) fn codex_picker_profile(&self) -> Option<&str> {
+        match self.args.as_deref()? {
+            [flag, profile] if self.cli == "codex" && flag == "-p" => Some(profile),
+            _ => None,
+        }
     }
 
     pub(crate) fn needs_print_input(&self) -> bool {
@@ -312,7 +311,7 @@ mod tests {
             opts.command("codex", "codex resume thread".into(), None).unwrap(),
             "codex -p work --sandbox read-only --ask-for-approval untrusted resume thread"
         );
-        assert!(!opts.permits_picker());
+        assert!(opts.codex_picker_profile().is_none());
         assert!(restored(start, "claude", None).is_none());
         assert_eq!(
             restored("gemini --approval-mode plan -m qa-model", "gemini", None).unwrap(),
