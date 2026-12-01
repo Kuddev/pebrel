@@ -15,6 +15,8 @@ pub(super) struct SessionPersistence {
     quitting: bool,
     isolated: bool,
     transient: bool,
+    update_checkpoint_saved: bool,
+    update_checkpoint_pending: bool,
 }
 
 impl Default for SessionPersistence {
@@ -25,6 +27,8 @@ impl Default for SessionPersistence {
             quitting: false,
             isolated: crate::platform::startup::instance::is_private(),
             transient: crate::platform::startup::instance::explicitly_requested(),
+            update_checkpoint_saved: false,
+            update_checkpoint_pending: false,
         }
     }
 }
@@ -62,6 +66,21 @@ impl SessionPersistence {
         reason: SaveReason,
         write: impl FnOnce(&Session) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
+        self.save_with_sinks(
+            current,
+            reason,
+            write,
+            crate::update_download::handoff::checkpoint_scheduled,
+        )
+    }
+
+    fn save_with_sinks(
+        &mut self,
+        current: Option<Session>,
+        reason: SaveReason,
+        write: impl FnOnce(&Session) -> std::io::Result<()>,
+        update_checkpoint: impl FnOnce(&Session) -> std::io::Result<bool>,
+    ) -> std::io::Result<()> {
         let retry_checkpoint = reason == SaveReason::Checkpoint
             && current.as_ref().is_none_or(|session| session.tabs.is_empty());
         let system_ending = crate::platform::session_end::is_pending();
@@ -80,7 +99,10 @@ impl SessionPersistence {
                     current.filter(|session| !session.tabs.is_empty()).or_else(|| {
                         self.latest
                             .as_ref()
-                            .filter(|latest| self.saved.as_ref() != Some(latest))
+                            .filter(|latest| {
+                                self.saved.as_ref() != Some(latest)
+                                    || self.update_checkpoint_pending
+                            })
                             .cloned()
                     })
                 },
@@ -94,8 +116,11 @@ impl SessionPersistence {
         if !retry_checkpoint {
             session.clean_exit = matches!(reason, SaveReason::WindowClose | SaveReason::Quit);
         }
+        if self.latest.as_ref() != Some(&session) {
+            self.update_checkpoint_saved = false;
+        }
         self.latest = Some(session.clone());
-        if self.saved.as_ref() == Some(&session) {
+        if self.saved.as_ref() == Some(&session) && !self.update_checkpoint_pending {
             self.quitting |= reason == SaveReason::Quit && !system_ending;
             return Ok(());
         }
@@ -105,17 +130,41 @@ impl SessionPersistence {
         }
         // A failed final write is cancellable: windows stay live and subsequent
         // checkpoints must still be able to save newly confirmed identities.
-        if self.isolated {
-            // Keep an explicitly armed update current, in addition to the
-            // independently selected protected automatic workspace store.
-            crate::update_download::handoff::checkpoint_scheduled(&session)?;
+        let update_result = if self.isolated && !self.update_checkpoint_saved {
+            let result = update_checkpoint(&session);
+            self.update_checkpoint_saved = matches!(&result, Ok(true));
+            self.update_checkpoint_pending = result.is_err();
+            result.map(|_| ())
+        } else {
+            Ok(())
+        };
+        // An update transaction cannot prevent a valid automatic checkpoint.
+        // Remember each successful sink so retrying the other does not rewrite it.
+        let write_result =
+            if self.saved.as_ref() == Some(&session) { Ok(()) } else { write(&session) };
+        if write_result.is_ok() {
+            self.saved = Some(session);
         }
-        write(&session)?;
-        self.saved = Some(session);
+        match (write_result, update_result) {
+            (Err(workspace), Err(update)) => {
+                return Err(std::io::Error::new(
+                    workspace.kind(),
+                    format!(
+                        "Workspace save failed: {workspace}; update checkpoint failed: {update}"
+                    ),
+                ));
+            },
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            (Ok(()), Ok(())) => {},
+        }
         self.quitting |= reason == SaveReason::Quit && !system_ending;
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "session_persistence/update_sink_tests.rs"]
+mod update_sink_tests;
 
 #[cfg(test)]
 #[path = "session_persistence/scope_native_tests.rs"]
