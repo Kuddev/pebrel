@@ -34,7 +34,10 @@ Linux `/proc`, WSL guest `/proc` and macOS `lsof`:
 - Restrict candidate processes to verified pane descendants matching
   Antigravity CLI names (`agy`, `antigravity`, `antigravity-cli`) and, on
   Linux/WSL, the pane environment, process instance and attached controlling
-  terminal.
+  terminal. On Linux, WSL and macOS, require the candidate to be in the
+  terminal's foreground process group. Two CLI jobs can both retain locks
+  after only one returns to the foreground. On macOS the kernel's terminal
+  device and foreground group are sampled again after `lsof`.
 - Accept only regular file handles whose canonical parent matches the
   canonicalized `<home>/.gemini/antigravity-cli/presence` directory and whose
   basename is `<uuid>.lock` (re-verifying `GetFileInformationByHandle` identity
