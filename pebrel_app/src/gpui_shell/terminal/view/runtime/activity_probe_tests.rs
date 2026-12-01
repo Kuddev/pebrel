@@ -30,3 +30,108 @@ fn a_hook_owner_arriving_during_a_probe_invalidates_old_process_evidence(cx: &mu
         assert!(view.running_program.is_none());
     });
 }
+
+#[gpui::test]
+fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &mut TestAppContext) {
+    use crate::gpui_shell::terminal::view::startup_tests::feed;
+    use pebrel_terminal::event::Event;
+    use pebrel_terminal::event_loop::Msg;
+    use std::time::{Duration, Instant};
+
+    let (view, window, receiver) = open(cx);
+    view.update(window, |view, cx| {
+        let empty = || crate::process_tree::ActivityEvidence {
+            agent: None,
+            primary_present: None,
+            child_present: false,
+            busy: false,
+        };
+        let submit_saved = |view: &mut TerminalView,
+                            saved: crate::session::AgentSession,
+                            cx: &mut Context<TerminalView>| {
+            view.restore_agent(saved, cx);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.flush_pending_shell_command(cx);
+            feed(view, b"agy --conversation cold-99");
+            view.flush_pending_runtime_submit(cx);
+        };
+        view.session.as_mut().unwrap().shell_pid = 4242;
+        view.suggest.suggest_env = crate::display::SuggestEnv::Local;
+        let saved = crate::session::AgentSession {
+            codex_profile: None,
+            permission_mode: None,
+            source: "antigravity".into(),
+            session_id: Some("cold-99".into()),
+            session_file: None,
+        };
+        view.restore_agent(saved.clone(), cx);
+        feed(view, b"\x1b]133;A\x07user@host:~$ ");
+        view.flush_pending_shell_command(cx);
+        assert!(receiver.try_recv().is_ok(), "command text was written without Enter");
+        assert!(view.pending_runtime_submit.is_some());
+        assert_eq!(view.running_program.as_deref(), Some("antigravity"));
+
+        // 1. Even after 4s while echo is still pending, process absence must
+        // neither schedule reconciliation nor wipe the deferred Enter barrier.
+        let started = Some(Instant::now() - Duration::from_secs(4));
+        view.command_started = started;
+        view.reconcile_shell_activity(cx);
+        assert!(!view.activity_probe_pending);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
+        assert!(view.pending_runtime_submit.is_some(), "deferred Enter must stay armed");
+        assert_eq!(view.running_program.as_deref(), Some("antigravity"));
+        assert_eq!(view.session_agent(), Some(saved.clone()));
+        assert!(!view.can_retry_recovery(), "pending submit must not mark recovery failed");
+
+        // 2. Echo arrives -> Enter is transmitted and `runtime_submit_sent_at`
+        // starts the cold-recovery grace window from the real submit instant.
+        feed(view, b"agy --conversation cold-99");
+        view.flush_pending_runtime_submit(cx);
+        assert!(view.pending_runtime_submit.is_none());
+        assert!(
+            matches!(receiver.try_recv().unwrap(), Msg::Input(bytes) if bytes.as_ref() == b"\r")
+        );
+        assert!(view.runtime_submit_sent_at.is_some());
+
+        // 3. Under 20-tab cold boot, shells can take 10-17s before spawning the CLI.
+        // An empty probe at 15s (< 30s cold-recovery grace) must not prematurely
+        // declare the recovery exited.
+        view.runtime_submit_sent_at = Some(Instant::now() - Duration::from_secs(15));
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
+        assert_eq!(view.running_program.as_deref(), Some("antigravity"));
+        assert_eq!(view.session_agent(), Some(saved.clone()));
+        assert!(view.recovery_pending());
+
+        // 4. Once a probe observes the spawned CLI process, a later absence
+        // establishes exit immediately without waiting for the 30s grace.
+        let running = crate::process_tree::ActivityEvidence {
+            agent: Some("antigravity".into()),
+            primary_present: None,
+            child_present: true,
+            busy: true,
+        };
+        view.apply_activity_evidence(started, 4242, None, Ok(running), cx);
+        assert!(view.command_child_observed);
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
+        assert!(view.running_program.is_none());
+        assert!(view.can_retry_recovery());
+        assert_eq!(view.session_agent(), Some(saved.clone()));
+
+        // 5. Negative control: an unintegrated shell that never spawns a child
+        // still finishes once the 30s cold-recovery grace elapses.
+        submit_saved(view, saved.clone(), cx);
+        let started = view.command_started;
+        view.runtime_submit_sent_at =
+            Some(Instant::now() - COLD_RECOVERY_AGENT_EXIT_GRACE - Duration::from_secs(1));
+        view.apply_activity_evidence(started, 4242, None, Ok(empty()), cx);
+        assert!(view.running_program.is_none());
+        assert!(view.can_retry_recovery());
+
+        // 6. Fast explicit shell completion (`CommandDone`) after Enter still
+        // finishes immediately inside the 30s grace window.
+        submit_saved(view, saved, cx);
+        view.process_event(Event::CommandDone { exit_code: Some(1), empty_prompt_zone: false }, cx);
+        assert!(view.running_program.is_none());
+        assert!(view.can_retry_recovery());
+    });
+}

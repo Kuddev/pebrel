@@ -5,4 +5,19 @@ mod implementation;
 #[cfg(not(all(windows, feature = "video-background")))]
 #[path = "animated/av_player.rs"]
 mod implementation;
-pub(super) use implementation::*;
+pub(super) use implementation::{
+    Animated, reload_shader, shader_available, shader_ready, underlay_ready,
+};
+#[cfg(not(feature = "video-background"))]
+pub(super) use implementation::{
+    configure, media_available, media_ready, paint, reload_media, source_failed, video_available,
+};
+
+#[cfg(feature = "video-background")]
+#[path = "animated/scene.rs"]
+mod scene;
+#[cfg(feature = "video-background")]
+pub(super) use scene::{
+    Sources, configure, media_available, media_ready, paint, reload_media, source_failed,
+    video_available,
+};

@@ -1,7 +1,8 @@
 //! 用户目录解析（005 §5 L1）。
 //!
 //! Pebrel 的应用路径适配器。共享设置 crate 负责路径优先级与启动迁移，
-//! 这里缓存应用侧解析结果，所有配置、历史、会话和字体继续使用同一目录。
+//! 这里缓存应用侧解析结果；配置、历史、普通会话和字体使用同一目录。
+//! Windows 管理员自动会话由 `session_storage` 选择独立受保护目录。
 //!
 //! ## 各平台落点
 //!
@@ -66,7 +67,7 @@ pub fn data_dir() -> &'static Path {
 }
 
 fn resolve_data_dir() -> PathBuf {
-    // `pebrel_settings.txt`, runtime discovery, sessions, history, and imported
+    // `pebrel_settings.txt`, runtime discovery, ordinary sessions, history, and imported
     // fonts must share one directory. The zero-dependency settings crate owns
     // the environment/OS resolution so consumers outside `pebrel_app` cannot
     // accidentally revive the old Linux/macOS paths.

@@ -145,7 +145,8 @@ fn scheduled_snapshot_scope() {
         0,
         vec![crate::session::TabSession::single("ordinary-only".into(), None, None)],
     );
-    crate::session::try_save(&ordinary).unwrap();
+    crate::session::save_to(&crate::display::nebula_data_dir().join("session.json"), &ordinary)
+        .unwrap();
     let update_root = super::super::state_directory("").unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let name = crate::update_check::assets::native_names(version)[0].clone();

@@ -3,6 +3,11 @@
 use super::*;
 use crate::i18n::Message;
 
+/// Background agent restores are spaced slightly apart during multi-tab cold
+/// start so twenty restored shells do not launch their CLIs and hooks in one
+/// simultaneous burst. The active tab always restores immediately.
+const AGENT_RESTORE_STAGGER: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl NebulaWorkspace {
     pub(super) fn save_clean_window_session(
         &mut self,
@@ -37,15 +42,32 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut restored = false;
-        for tab in &session.tabs {
-            restored |= self.restore_tab(tab, resume_ai, window, cx);
-        }
+        let restored = self.restore_session_tabs(session, resume_ai, window, cx) > 0;
         if restored {
             self.active = session.active_tab.min(self.tabs.len().saturating_sub(1));
             self.focus_active(window, cx);
         }
         restored
+    }
+
+    fn restore_session_tabs(
+        &mut self,
+        session: &crate::session::Session,
+        resume_ai: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let active_tab = session.active_tab.min(session.tabs.len().saturating_sub(1));
+        let mut slots = 0usize;
+        session
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| {
+                let stagger = (*index != active_tab).then_some(&mut slots);
+                self.restore_tab_with_stagger(tab, resume_ai, self.tabs.len(), stagger, window, cx)
+            })
+            .count()
     }
 
     /// 启动恢复：断路器跳闸就隔离现场并走干净路径；标签重建后提示
@@ -80,12 +102,7 @@ impl NebulaWorkspace {
         }
         let crashed = crate::session::was_crash(&session);
         crate::session::mark_boot_attempt(&mut session);
-        let mut restored = 0usize;
-        for tab in &session.tabs {
-            if self.restore_tab(tab, resume_ai, window, cx) {
-                restored += 1;
-            }
-        }
+        let restored = self.restore_session_tabs(&session, resume_ai, window, cx);
         if restored == 0 {
             return false;
         }
@@ -119,6 +136,18 @@ impl NebulaWorkspace {
         tab: &crate::session::TabSession,
         resume_ai: bool,
         at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.restore_tab_with_stagger(tab, resume_ai, at, None, window, cx)
+    }
+
+    fn restore_tab_with_stagger(
+        &mut self,
+        tab: &crate::session::TabSession,
+        resume_ai: bool,
+        at: usize,
+        mut background_agent_slots: Option<&mut usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -187,7 +216,16 @@ impl NebulaWorkspace {
                 && !command_owns_input
                 && let Some(agent) = agent
             {
-                pane.view.update(cx, |view, cx| view.restore_agent(agent.clone(), cx));
+                let delay = match background_agent_slots.as_deref_mut() {
+                    Some(slots) => {
+                        *slots = slots.saturating_add(1);
+                        AGENT_RESTORE_STAGGER.saturating_mul(*slots as u32)
+                    },
+                    None => std::time::Duration::ZERO,
+                };
+                pane.view.update(cx, |view, cx| {
+                    view.restore_agent_with_delay(agent.clone(), delay, cx);
+                });
             }
             panes.push(pane);
         }
@@ -313,5 +351,156 @@ mod cold_start_tests {
         let home = PathBuf::from("C:/Users/fixture");
         assert_eq!(cold_start_cwd(None, Some(home.clone())), Some(home));
         assert_eq!(cold_start_cwd(None, None), None);
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn multi_tab_restore_runs_active_tab_immediately_and_staggers_background_agents(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{AGENT_RESTORE_STAGGER, NebulaWorkspace, WorkspaceTab, windowing};
+        use crate::session::{AgentSession, LaunchSession, LayoutSession, Session, TabSession};
+        use gpui::AppContext as _;
+        use gpui_component::Root;
+        use pebrel_terminal::event::Event;
+        use pebrel_terminal::event_loop::Msg;
+        use pebrel_terminal::vte::ansi::Processor;
+        use std::time::Duration;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::gpui_shell::init(cx, Default::default());
+            windowing::initialize(cx, crate::runtime_api::RuntimeHub::new());
+            cx.set_reduce_motion(true);
+        });
+        let mut workspace = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let entity = cx.new(|cx| {
+                NebulaWorkspace::new(
+                    window,
+                    None,
+                    None,
+                    1,
+                    crate::runtime_api::RuntimeHub::new(),
+                    windowing::WorkspaceStartup::Empty,
+                    windowing::WindowRole::Regular,
+                    cx,
+                )
+            });
+            workspace = Some(entity.clone());
+            Root::new(entity, window, cx)
+        });
+        let mut window = window.clone();
+        let workspace = workspace.unwrap();
+
+        let make_tab = |source: &str, id: &str| {
+            let launch = LaunchSession::Shell {
+                name: "missing".into(),
+                program: "pebrel-test-missing-shell-executable".into(),
+                args: vec![],
+            };
+            let agent = AgentSession {
+                codex_profile: None,
+                permission_mode: None,
+                source: source.into(),
+                session_id: Some(id.into()),
+                session_file: None,
+            };
+            TabSession {
+                cwd: String::new(),
+                custom_name: None,
+                color: None,
+                launch: Some(launch.clone()),
+                layout: Some(LayoutSession::Pane {
+                    custom_name: None,
+                    cwd: String::new(),
+                    agent: Some(agent),
+                    launch: Some(launch),
+                }),
+                active_pane: 0,
+            }
+        };
+        let session = Session::new(
+            1,
+            vec![
+                make_tab("antigravity", "bg-first"),
+                make_tab("codex", "active-center"),
+                make_tab("claude", "bg-last"),
+            ],
+        );
+
+        let receivers = window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                assert!(workspace.restore_update_session(&session, true, window, cx));
+                assert_eq!((workspace.tabs.len(), workspace.active), (3, 1));
+
+                // Every saved agent must already be durable in snapshots before any timer elapses.
+                let snapshot = workspace.snapshot_session(cx);
+                let ids: Vec<_> = snapshot
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| match &tab.layout {
+                        Some(LayoutSession::Pane { agent: Some(agent), .. }) => {
+                            agent.session_id.as_deref()
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ids, ["bg-first", "active-center", "bg-last"]);
+
+                // Install test PTYs and feed shell prompt readiness into all 3 tabs.
+                workspace
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        let WorkspaceTab::Terminal { panes, .. } = tab else {
+                            panic!("expected terminal tab");
+                        };
+                        panes[0].view.update(cx, |view, cx| {
+                            let receiver = view.install_completion_test_session();
+                            let mut parser: Processor = Processor::new();
+                            parser.advance(
+                                &mut *view.session.as_ref().unwrap().term.lock(),
+                                b"\x1b]133;A\x07user@host:~$ ",
+                            );
+                            view.remote_files_test_event(Event::Wakeup, cx);
+                            receiver
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+
+        let submitted_text = |receiver: &std::sync::mpsc::Receiver<Msg>| {
+            let bytes: Vec<u8> = receiver
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Input(bytes) => Some(bytes.into_owned()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+
+        // Active tab (index 1) launches immediately; background tabs wait.
+        assert_eq!(submitted_text(&receivers[1]), "codex resume active-center");
+        assert!(submitted_text(&receivers[0]).is_empty());
+        assert!(submitted_text(&receivers[2]).is_empty());
+
+        // First stagger slot releases background tab 0 while tab 2 still waits.
+        window.executor().advance_clock(AGENT_RESTORE_STAGGER);
+        window.run_until_parked();
+        assert_eq!(submitted_text(&receivers[0]), "agy --conversation bg-first");
+        assert!(submitted_text(&receivers[2]).is_empty());
+
+        // Focusing background tab 2 releases its stagger immediately without duplicate replay.
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.activate_tab(2, window, cx));
+        });
+        assert_eq!(submitted_text(&receivers[2]), "claude --resume bg-last");
+        window.executor().advance_clock(AGENT_RESTORE_STAGGER + Duration::from_millis(50));
+        window.run_until_parked();
+        assert!(submitted_text(&receivers[2]).is_empty());
     }
 }
