@@ -59,7 +59,9 @@ impl TerminalView {
             crate::session::AgentSession {
                 codex_profile: if event.source == "codex" {
                     self.active_codex_profile.clone()
-                } else { None },
+                } else {
+                    None
+                },
                 permission_mode: (event.source == "claude")
                     .then_some(event.permission_mode)
                     .flatten()
