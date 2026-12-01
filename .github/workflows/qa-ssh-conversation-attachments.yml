@@ -1,0 +1,138 @@
+name: Android SSH conversation attachment acceptance
+on:
+  push:
+    branches: [qa/android-conversation-picker-cx-20261202]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply only the instrumentation case to the released product source
+        run: |
+          product=ae59ff50c71f6f302916d68c1003e129d1aa73cd
+          casepath=mobile/android/app/src/androidTest/java/io/github/kuddev/pebrel/mobile/SshAttachmentLifecycleTest.kt
+          git fetch --depth=1 origin "$product"
+          git switch --detach "$product"
+          git restore --source="$GITHUB_SHA" -- "$casepath"
+          test "$(git diff --name-only)" = "$casepath"
+          git rev-parse HEAD > product-source.txt
+          echo "$GITHUB_SHA" > qa-source.txt
+          git hash-object "$casepath" > test-blob.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Select the pinned NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: android-ssh
+          target: |
+            mobile/ssh/target/aarch64-linux-android/release
+            mobile/ssh/target/x86_64-linux-android/release
+          extra-key: ndk-27.2.12479018
+      - uses: actions/cache/restore@v4
+        with:
+          path: mobile/android/ghostty/build/upstream
+          key: android-vt-linux-${{ hashFiles('mobile/android/ghostty/UPSTREAM.json', 'mobile/tools/build_ghostty.py') }}
+      - name: Build native transport and terminal
+        env:
+          GIT_CEILING_DIRECTORIES: ${{ github.workspace }}/mobile/android
+        run: |
+          python3 mobile/tools/build_ghostty.py
+          python3 mobile/tools/build_russh.py
+      - name: Use the Maven Central mirror after runner-side rate limiting
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          path = Path('mobile/android/settings.gradle.kts')
+          text = path.read_text().replace('mavenCentral()', 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()')
+          path.write_text(text)
+          PYCODE
+      - name: Compile the optimized app and instrumentation before starting the emulator
+        run: gradle --no-daemon -p mobile/android :app:assemblePreview :app:assemblePreviewAndroidTest
+      - name: Start the isolated OpenSSH peer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          sudo useradd --create-home --shell /bin/bash pebreltest
+          echo 'pebreltest:pebrel-test-only' | sudo chpasswd
+          mkdir -p "$RUNNER_TEMP/android-ssh"
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/android-ssh/host_key"
+          sudo mkdir -p /run/sshd
+          cat > "$RUNNER_TEMP/android-ssh/sshd_config" <<EOF
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey $RUNNER_TEMP/android-ssh/host_key
+          PidFile $RUNNER_TEMP/android-ssh/sshd.pid
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication no
+          UsePAM no
+          PermitRootLogin no
+          AllowUsers pebreltest
+          Subsystem sftp internal-sftp
+          EOF
+          sudo /usr/sbin/sshd -f "$RUNNER_TEMP/android-ssh/sshd_config"
+          echo "SSH_FINGERPRINT=$(ssh-keygen -lf "$RUNNER_TEMP/android-ssh/host_key.pub" -E sha256 | awk '{print $2}')" >> "$GITHUB_ENV"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise the real picker and Activity lifecycle
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            gradle --no-daemon -p mobile/android :app:installPreview
+            adb shell appops set --uid io.github.kuddev.pebrel.mobile.preview MANAGE_EXTERNAL_STORAGE allow
+            adb shell pm grant io.github.kuddev.pebrel.mobile.preview android.permission.POST_NOTIFICATIONS
+            status=0; gradle --no-daemon -p mobile/android :app:connectedPreviewAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest#conversationShortBackgroundKeepsItsTransportAndDraft,io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest#conversationUploadsTheFirstSelectedFileOnTheSameTransport,io.github.kuddev.pebrel.mobile.SshAttachmentLifecycleTest#conversationPickerSocketLossKeepsFirstFileAndUnsentDraft -Pandroid.testInstrumentationRunnerArguments.sshFingerprint="$SSH_FINGERPRINT" || status=$?; mkdir -p native-evidence; adb pull /sdcard/Download/pebrel-attachment-lifecycle native-evidence/ || status=1; exit "$status"
+      - name: Require a passing XML case for each of the three conversation paths
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          paths = Path('mobile/android/app/build/outputs/androidTest-results').rglob('*.xml')
+          cases = [case for path in paths for case in ET.parse(path).iter('testcase')]
+          expected = {'conversationShortBackgroundKeepsItsTransportAndDraft',
+                      'conversationUploadsTheFirstSelectedFileOnTheSameTransport',
+                      'conversationPickerSocketLossKeepsFirstFileAndUnsentDraft'}
+          assert sorted(case.attrib['name'] for case in cases) == sorted(expected), [case.attrib for case in cases]
+          assert all(all(case.find(tag) is None for tag in ('failure', 'error', 'skipped')) for case in cases)
+          PY
+      - name: Stop the test-owned peer
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/android-ssh/sshd.pid"; then sudo kill "$(cat "$RUNNER_TEMP/android-ssh/sshd.pid")"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conversation-attachment-native-${{ github.sha }}
+          path: |
+            product-source.txt
+            qa-source.txt
+            test-blob.txt
+            mobile/android/app/build/outputs/androidTest-results
+            native-evidence
+          retention-days: 7
