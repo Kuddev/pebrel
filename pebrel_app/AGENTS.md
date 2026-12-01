@@ -49,3 +49,4 @@
 - 全局快捷键的注册事务、事件分派与普通窗口显隐见 [`global window toggle`](../architecture/notes/pebrel_app/gpui_shell/workspace/2026-11-30-global-window-toggle.md)。
 
 - Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/pebrel_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
+- Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/pebrel_app/session/2026-12-01-codex-profile-restore.md)。

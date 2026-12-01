@@ -58,6 +58,7 @@ fn pending_runtime_submit_and_cold_recovery_survive_early_process_absence(cx: &m
         view.session.as_mut().unwrap().shell_pid = 4242;
         view.suggest.suggest_env = crate::display::SuggestEnv::Local;
         let saved = crate::session::AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: "antigravity".into(),
             session_id: Some("cold-99".into()),
