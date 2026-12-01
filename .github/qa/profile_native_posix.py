@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess as sp
 import sys
@@ -18,13 +19,31 @@ QUESTION = 'qa-fixture-message'
 def editor_signals(text):
     lines = [line.strip().lower() for line in text.splitlines()]
     prompts = [line[1:].strip() for line in lines if line.startswith('›')]
+    counts = [m[1] for line in lines if (m := re.fullmatch(r'(\d+) hooks? (?:is|are) new or changed\.',line))]
     return {'input': bool(prompts) and any('for shortcuts' in line for line in lines),
             'typed': QUESTION in prompts,
+            'reviewCount': int(counts[0]) if len(counts)==1 and 'hooks need review' in lines else 0,
+            'reviewSelected': '1. review hooks' in prompts,
+            'trustSelected': '2. trust all and continue' in prompts,
             'shortcutHint': any('for shortcuts' in line for line in lines),
             'hookPrompt': any('hook' in line and ('trust' in line or 'approve' in line) for line in lines),
             'trust': any('trust' in line and 'folder' in line for line in lines),
             'login': any('sign in' in line or 'log in' in line for line in lines),
             'error': any('error' in line for line in lines)}
+
+
+def owned_hook_count(home, helper):
+    current=json.loads((home/'hooks.json').read_text())
+    owned=json.loads((home/'hooks.pebrel-managed.json').read_text())['groups']
+    events={'SessionStart','UserPromptSubmit','PermissionRequest','PreToolUse','PostToolUse','Stop','Interrupt','SessionEnd'}
+    assert set(owned)==events and current=={'hooks':owned}
+    assert helper.is_file() and os.access(helper,os.X_OK)
+    quoted="'"+str(helper).replace("'", "'\\''")+"'"
+    for event,groups in owned.items():
+        group={'hooks':[{'type':'command','command':quoted+' codex --hooks=full','timeout':3}]}
+        if event=='PreToolUse': group['matcher']='^request_user_input$'
+        assert groups==[group], f'unexpected hook for {event}'
+    return len(owned)
 
 
 def wait(label, probe, timeout=35):
@@ -118,7 +137,7 @@ def observe(app, hook, case, out):
             else:
                 sp.run(['xdotool','windowactivate','--sync',win],check=True,timeout=6)
                 if text: sp.run(['xdotool','type','--clearmodifiers','--delay','45','--',*text],check=True)
-                if action != 'draft': sp.run(['xdotool','key','--clearmodifiers','Return'],check=True)
+                if action != 'draft': sp.run(['xdotool','key','--clearmodifiers','Down' if action=='down' else 'Return'],check=True)
 
         try:
             process = launch('--working-directory', str(work))
@@ -134,6 +153,13 @@ def observe(app, hook, case, out):
             first = wait('first argv', launches)[0]
             result['initial'] = first
             assert first['argv'] == ['-p','qa-work'], first
+            review=wait('native hook review in a fresh fixture',lambda: (m if (m:=screen()).get('reviewSelected') else None),45)
+            installed=hook.parent/'runtime'/hook.name
+            count=owned_hook_count(cli_home,installed if installed.is_file() else hook)
+            assert review['reviewCount']==count
+            input_('down')
+            wait('known hooks selected',lambda: screen().get('trustSelected'))
+            input_('enter'); result['ownedHooksReviewed']=count
             wait('official Codex input in the isolated terminal',editor_ready,45)
             input_('draft',QUESTION)
             wait('complete unsent question visible in Codex editor',lambda: screen().get('typed'))
