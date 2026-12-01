@@ -152,10 +152,13 @@ class ReleaseSourceTests(unittest.TestCase):
                 if change == "delete":
                     (self.repo / "app.rs").unlink()
                 elif change == "mode":
-                    (self.repo / "app.rs").chmod(0o755)
+                    self.git("update-index", "--chmod=+x", "app.rs")
                 else:
                     self.write("docs/unreviewed.md", "unreviewed source boundary change")
-                self.commit(change)
+                if change == "mode":
+                    self.git("commit", "-qm", change)
+                else:
+                    self.commit(change)
                 with self.assertRaises(ReleaseSourceError):
                     validate_main_source(self.repo, self.batch)
 
