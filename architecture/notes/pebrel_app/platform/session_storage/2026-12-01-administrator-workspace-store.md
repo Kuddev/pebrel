@@ -46,6 +46,9 @@ update receives its existing transaction checkpoint in addition to the automatic
 workspace; ordinary update reads retain their ordinary-file contract. Both writes
 are attempted even if one fails. Track which sink saved the current snapshot and
 retry only the unsuccessful sink, including unchanged or empty-checkpoint retries.
+Bind update acknowledgement to a monotonic snapshot revision: returning from B to
+an already saved A still rewrites an update that accepted B. An unarmed check
+also acknowledges its current revision and keeps unchanged checkpoints free of I/O.
 Report both failures when both stores fail; a failed final save never latches quit.
 
 ## Rejected alternatives

@@ -15,8 +15,9 @@ pub(super) struct SessionPersistence {
     quitting: bool,
     isolated: bool,
     transient: bool,
-    update_checkpoint_saved: bool,
-    update_checkpoint_pending: bool,
+    latest_revision: u64,
+    /// Last snapshot revision either persisted to an armed update or checked unarmed.
+    update_checkpoint_revision: Option<u64>,
 }
 
 impl Default for SessionPersistence {
@@ -27,8 +28,8 @@ impl Default for SessionPersistence {
             quitting: false,
             isolated: crate::platform::startup::instance::is_private(),
             transient: crate::platform::startup::instance::explicitly_requested(),
-            update_checkpoint_saved: false,
-            update_checkpoint_pending: false,
+            latest_revision: 0,
+            update_checkpoint_revision: None,
         }
     }
 }
@@ -46,6 +47,10 @@ impl SessionPersistence {
             .clone()
             .ok_or_else(|| std::io::Error::other("No durable workspace snapshot"))?
             .into_update_windows()
+    }
+
+    fn update_checkpoint_is_current(&self) -> bool {
+        !self.isolated || self.update_checkpoint_revision == Some(self.latest_revision)
     }
 
     pub(super) fn cancel_quit(&mut self) {
@@ -101,7 +106,7 @@ impl SessionPersistence {
                             .as_ref()
                             .filter(|latest| {
                                 self.saved.as_ref() != Some(latest)
-                                    || self.update_checkpoint_pending
+                                    || !self.update_checkpoint_is_current()
                             })
                             .cloned()
                     })
@@ -117,10 +122,13 @@ impl SessionPersistence {
             session.clean_exit = matches!(reason, SaveReason::WindowClose | SaveReason::Quit);
         }
         if self.latest.as_ref() != Some(&session) {
-            self.update_checkpoint_saved = false;
+            self.latest_revision = self.latest_revision.wrapping_add(1);
+            if self.latest_revision == 0 {
+                self.update_checkpoint_revision = None;
+            }
         }
         self.latest = Some(session.clone());
-        if self.saved.as_ref() == Some(&session) && !self.update_checkpoint_pending {
+        if self.saved.as_ref() == Some(&session) && self.update_checkpoint_is_current() {
             self.quitting |= reason == SaveReason::Quit && !system_ending;
             return Ok(());
         }
@@ -130,10 +138,11 @@ impl SessionPersistence {
         }
         // A failed final write is cancellable: windows stay live and subsequent
         // checkpoints must still be able to save newly confirmed identities.
-        let update_result = if self.isolated && !self.update_checkpoint_saved {
+        let update_result = if !self.update_checkpoint_is_current() {
             let result = update_checkpoint(&session);
-            self.update_checkpoint_saved = matches!(&result, Ok(true));
-            self.update_checkpoint_pending = result.is_err();
+            if result.is_ok() {
+                self.update_checkpoint_revision = Some(self.latest_revision);
+            }
             result.map(|_| ())
         } else {
             Ok(())
