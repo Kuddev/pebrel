@@ -170,14 +170,15 @@ def role(args):
                 assert ' ' not in str(script), 'fixture command path must not require cmd quote reinterpretation'
                 scripts.append(script)
             process = subprocess.Popen([str(app), '--gpui', '--working-directory', str(paths[0]),
-                '-e', 'cmd.exe', '/d', '/k', str(scripts[0])], env=environment)
+                '--shell', f'profile:cmd|qa-{args.role}-0'], env=environment)
             wait_for('first real shell startup receipt', lambda: len(records(trace)) >= len(before) + 1)
             child = subprocess.Popen([str(app), '--gpui', '--working-directory', str(paths[1]),
-                '-e', 'cmd.exe', '/d', '/k', str(scripts[1])], env=environment)
+                '--shell', f'profile:cmd|qa-{args.role}-1'], env=environment)
             child.wait(timeout=20)
             launched = wait_for('two real shell startup receipts', lambda: records(trace)[len(before):] if len(records(trace)) >= len(before) + 2 else None)
             assert sorted(normalized(row['cwd']) for row in launched) == expected
             report['initial_shells'] = launched
+            report['launch_contract'] = 'imported profile --shell; second launch hands over to the existing same-token window'
             report['initial_pid'] = process.pid
             if args.phase == 'baseline':
                 # The public administrator product must actually launch both tabs
@@ -263,6 +264,16 @@ def coordinator(args):
             config = work / 'config'
             config.mkdir(parents=True)
             (config / 'pebrel_settings.txt').write_text('shell=cmd\ntray=0\nkeep_session=0\nrestore_session=1\nresume_ai=0\nsilent_start=0\n', encoding='utf-8')
+            # -e intentionally launches a separate ordinary process. Imported
+            # shell profiles exercise the supported same-window tab handover.
+            profiles = [
+                {'id': f'qa-{who}-{index}', 'name': f'QA {who} {index}',
+                 'command': os.environ['COMSPEC'], 'args': ['/d', '/k', str(work / f'{who}-{index}.cmd')],
+                 'shell_id': 'cmd'}
+                for who in ('ordinary', 'administrator') for index in range(2)
+            ]
+            write_json(config / 'terminal_profiles.json', {'version': 1, 'profiles': profiles})
+
             def start(who, phase, asynchronous=False):
                 result = args.output.resolve() / f'{name}-{who}-{phase}.json'
                 command = [sys.executable]
