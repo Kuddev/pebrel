@@ -46,6 +46,8 @@ def configure(work, home):
 
 
 def record_and_exec(trace, argv):
-    with Path(trace).open('a') as f: f.write(json.dumps({'pid':os.getpid(),'argv':argv})+'\n')
+    try: foreground=os.isatty(0) and os.tcgetpgrp(0)==os.getpgrp()
+    except OSError: foreground=False
+    with Path(trace).open('a') as f: f.write(json.dumps({'pid':os.getpid(),'argv':argv,'foreground':foreground})+'\n')
     program=os.environ['REAL_CODEX']
     os.execv(program,[program,*argv])

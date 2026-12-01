@@ -57,7 +57,7 @@ def observe(app, hook, case, out):
             except (FileNotFoundError, json.JSONDecodeError):
                 return []
 
-        def launches(): return [v for v in events() if 'argv' in v and v['argv'] != ['--version']]
+        def launches(): return [v for v in events() if v['foreground']]
         def agent():
             stack=[record(work/'config/session.json', {})]
             while stack:
@@ -143,6 +143,7 @@ def observe(app, hook, case, out):
             last=agent(); result['lastProfile']=last.get('codex_profile') if last else None
             result['localQuestionObserved']=peer.received.is_set()
             result['versionProbes']=sum(v.get('argv') == ['--version'] for v in events())
+            result['backgroundProbes']=[v for v in events() if not v['foreground']]
             peer.shutdown();peer.server_close()
             out.write_text(json.dumps(result, indent=2)+'\n')
             if process and process.poll() is None:
