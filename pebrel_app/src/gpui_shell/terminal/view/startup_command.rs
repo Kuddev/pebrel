@@ -48,6 +48,9 @@ impl SessionRecovery {
             && previous.source == target.source
             && previous.session_id == target.session_id
         {
+            if target.codex_profile.is_none() && target.source == "codex" {
+                target.codex_profile.clone_from(&previous.codex_profile);
+            }
             if target.session_file.is_none() {
                 target.session_file = previous.session_file.clone();
             }
@@ -74,6 +77,8 @@ impl SessionRecovery {
 
 pub(super) struct PendingShellCommand {
     text: String,
+    epoch: u64,
+    stagger_pending: bool,
 }
 
 fn resolved_resume_command(
@@ -121,11 +126,18 @@ impl TerminalView {
     pub(super) fn choose_codex_recovery_session(&mut self, cx: &mut Context<Self>) {
         // Keep the old target until the user's choice receives a native
         // acknowledgement. Directory similarity cannot recover a missing ID.
+        let profile =
+            self.recovery.target.as_ref().and_then(|target| target.codex_profile.as_deref());
+        let Some(command) = crate::session::codex_profile::resume("codex resume".into(), profile)
+        else {
+            self.recovery.failed = true;
+            return;
+        };
         self.recovery.choosing_session = true;
         self.recovery.submitted = false;
         self.recovery.failed = false;
         self.last_command_failed = false;
-        self.run_command("codex resume".into(), cx);
+        self.run_command(command, cx);
         cx.emit(TerminalViewEvent::Notification(crate::notify::Notification::Text {
             body: ui_language().text(crate::i18n::Message::SessionRestoreChooseCodex).to_owned(),
             program: Some("codex".into()),
@@ -150,12 +162,21 @@ impl TerminalView {
     /// Keep a queued cold resume in the next snapshot without presenting it as
     /// a live foreground agent before the shell accepts the command.
     pub(crate) fn session_agent(&self) -> Option<crate::session::AgentSession> {
+        let mut agent = self.session_agent_identity()?;
+        if agent.source == "codex" && agent.codex_profile.is_none() {
+            agent.codex_profile = self.active_codex_profile.clone();
+        }
+        Some(agent)
+    }
+
+    fn session_agent_identity(&self) -> Option<crate::session::AgentSession> {
         if let Some(target) = &self.recovery.target {
             return Some(target.clone());
         }
         let pending = self.pending_shell_command.as_ref();
         if let Some(identity) = &self.ai_session {
             return Some(crate::session::AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: identity.source.clone(),
                 session_id: Some(identity.session_id.clone()),
@@ -168,6 +189,7 @@ impl TerminalView {
                 self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse)
             })?;
         Some(crate::session::AgentSession {
+            codex_profile: None,
             permission_mode: None,
             session_file: None,
             source: kind.slug().to_owned(),
@@ -176,11 +198,50 @@ impl TerminalView {
     }
 
     pub fn run_command(&mut self, text: String, cx: &mut Context<Self>) {
+        self.queue_shell_command(text, std::time::Duration::ZERO, cx);
+    }
+
+    fn queue_shell_command(
+        &mut self,
+        text: String,
+        delay: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         if text.is_empty() || self.exited.is_some() {
             return;
         }
-        self.pending_shell_command = Some(PendingShellCommand { text });
+        self.pending_shell_command_epoch = self.pending_shell_command_epoch.wrapping_add(1);
+        let epoch = self.pending_shell_command_epoch;
+        let stagger_pending = !delay.is_zero();
+        self.pending_shell_command = Some(PendingShellCommand { text, epoch, stagger_pending });
+        if stagger_pending {
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(pending) = view.pending_shell_command.as_mut()
+                        && pending.epoch == epoch
+                        && pending.stagger_pending
+                    {
+                        pending.stagger_pending = false;
+                        view.flush_pending_shell_command(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         self.flush_pending_shell_command(cx);
+    }
+
+    /// Focusing a background tab releases any cold-restore stagger immediately.
+    pub(crate) fn release_staggered_startup_command(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_shell_command.as_mut()
+            && pending.stagger_pending
+        {
+            pending.stagger_pending = false;
+            self.flush_pending_shell_command(cx);
+        }
     }
 
     fn prediction_startup_command(&self, text: &str, cx: &Context<Self>) -> Option<String> {
@@ -214,6 +275,7 @@ impl TerminalView {
         {
             self.recovery = SessionRecovery {
                 target: Some(crate::session::AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     source,
                     session_id: Some(session_id),
@@ -229,10 +291,20 @@ impl TerminalView {
 
     pub(crate) fn restore_agent(
         &mut self,
+        agent: crate::session::AgentSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_agent_with_delay(agent, std::time::Duration::ZERO, cx);
+    }
+
+    pub(crate) fn restore_agent_with_delay(
+        &mut self,
         mut agent: crate::session::AgentSession,
+        delay: std::time::Duration,
         cx: &mut Context<Self>,
     ) {
         agent.normalize_identity();
+        self.active_codex_profile = agent.codex_profile.clone().filter(|_| agent.source == "codex");
         self.recovery = SessionRecovery {
             target: Some(agent.clone()),
             awaiting_confirmation: true,
@@ -243,7 +315,7 @@ impl TerminalView {
             && self.suggest.suggest_env.is_this_machine();
         if (agent.source != "pi" && !local_omp_file) || self.ssh_destination.is_some() {
             if let Some(command) = agent.resume_command() {
-                self.run_command(command, cx);
+                self.queue_shell_command(command, delay, cx);
             } else if agent.source == "codex"
                 && agent.session_id.as_deref().is_none_or(str::is_empty)
             {
@@ -285,7 +357,7 @@ impl TerminalView {
                         let command = resolved_resume_command(&target, view.path_quote());
                         view.recovery.target = Some(target);
                         if let Some(command) = command {
-                            view.run_command(command, cx);
+                            view.queue_shell_command(command, delay, cx);
                         } else {
                             view.recovery.failed = true;
                         }
@@ -358,7 +430,7 @@ impl TerminalView {
     }
 
     pub(super) fn flush_pending_shell_command(&mut self, cx: &mut Context<Self>) {
-        if self.pending_shell_command.is_none()
+        if self.pending_shell_command.as_ref().is_none_or(|pending| pending.stagger_pending)
             || self.pending_runtime_submit.is_some()
             || self.exited.is_some()
         {
@@ -389,6 +461,8 @@ impl TerminalView {
             return;
         }
         self.recovery.submitted = self.recovery.awaiting_confirmation;
+        self.active_codex_profile =
+            crate::session::codex_profile::launch_profile(&pending.text).map(str::to_owned);
         if let Some(kind) = kind {
             self.running_program = Some(kind.slug().to_owned());
             // Submission is not a provider acknowledgement. Keep the recovery
@@ -422,6 +496,7 @@ fn local_omp_recovery_queues_only_a_matching_session_file(cx: &mut gpui::TestApp
                 Some(crate::runtime_exec::PaneExecContext::from_pty_options(&Default::default()));
             view.restore_agent(
                 crate::session::AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     source: "omp".into(),
                     session_id: Some(id.into()),
