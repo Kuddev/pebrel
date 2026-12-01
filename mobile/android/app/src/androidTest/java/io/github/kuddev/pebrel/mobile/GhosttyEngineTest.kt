@@ -397,17 +397,52 @@ class GhosttyEngineTest {
                 android.os.SystemClock.sleep(40)
             }
         }
-        fun firstRows(): android.graphics.Bitmap {
-            val screen = instrumentation.uiAutomation.takeScreenshot()
-            return try { android.graphics.Bitmap.createBitmap(screen, location[0], location[1],
-                viewRef.get().width, (cellHeight * 2).toInt()) }
-            finally { screen.recycle() }
+        fun rowState(): org.json.JSONObject {
+            val state = org.json.JSONObject()
+            instrumentation.runOnMainSync {
+                val view = viewRef.get()
+                val origin = IntArray(2).also(view::getLocationOnScreen)
+                val frame = checkNotNull(terminal.frame)
+                state.put("uptimeMs", android.os.SystemClock.uptimeMillis())
+                    .put("viewX", origin[0]).put("viewY", origin[1])
+                    .put("width", view.width).put("height", view.height)
+                    .put("rows", org.json.JSONArray((0..1).map { frame.rows.getOrNull(it)?.text?.trimEnd() ?: "" }))
+                    .put("cursorX", frame.cursorX).put("cursorY", frame.cursorY).put("cursorVisible", frame.cursorVisible)
+                    .put("scrollOffset", frame.scrollOffset).put("scrollTotal", frame.scrollTotal)
+            }
+            return state
         }
-        fun expectRowsRestored(expected: android.graphics.Bitmap, name: String) {
-            // ActionMode 的退场动画晚于剪贴板回调，比较最终像素而非刚发出关闭请求的帧。
-            try { await { firstRows().let { pixels ->
-                pixels.sameAs(expected).also { pixels.recycle() }
-            } } } finally { firstRows().let { pixels -> saveImage(name, pixels); pixels.recycle() } }
+        fun firstRows(): Pair<android.graphics.Bitmap, org.json.JSONObject> {
+            val before = rowState()
+            val screen = instrumentation.uiAutomation.takeScreenshot()
+            return try {
+                val width = before.getInt("width")
+                val height = (cellHeight * 2).toInt()
+                val meta = org.json.JSONObject().put("before", before).put("after", rowState())
+                    .put("cropX", location[0]).put("cropY", location[1]).put("cropWidth", width)
+                    .put("cropHeight", height).put("cellHeight", cellHeight.toDouble())
+                    .put("screenWidth", screen.width).put("screenHeight", screen.height)
+                android.graphics.Bitmap.createBitmap(screen, location[0], location[1], width, height) to meta
+            } finally { screen.recycle() }
+        }
+        fun saveRows(name: String, sample: Pair<android.graphics.Bitmap, org.json.JSONObject>, taps: Int?, match: Boolean?) {
+            saveImage(name, sample.first)
+            val meta = sample.second.put("stage", name).put("tapCount", taps ?: org.json.JSONObject.NULL)
+                .put("matchesBaseline", match ?: org.json.JSONObject.NULL)
+            java.io.File(target.getExternalFilesDir(null), "e2e/$name.json").writeText(meta.toString())
+        }
+        fun expectRowsRestored(expected: android.graphics.Bitmap, name: String, taps: Int? = null) {
+            var last: Pair<android.graphics.Bitmap, org.json.JSONObject>? = null
+            var matched = false
+            try { await {
+                val sample = firstRows()
+                last?.first?.recycle()
+                last = sample
+                matched = sample.first.sameAs(expected)
+                matched
+            } } finally {
+                last?.let { try { saveRows(name, it, taps, matched) } finally { it.first.recycle() } }
+            }
         }
         fun awaitDraw() {
             val drawn = CountDownLatch(1)
@@ -436,8 +471,9 @@ class GhosttyEngineTest {
             awaitDraw()
             device.waitForIdle()
             instrumentation.runOnMainSync { viewRef.get().getLocationOnScreen(location) }
-            baseline = firstRows()
-            saveImage("selection-baseline-rows", baseline)
+            val initial = firstRows()
+            baseline = initial.first
+            saveRows("selection-baseline-rows", initial, 0, null)
             val x = location[0] + cellWidth * 2.5f
             val y = location[1] + cellHeight * .4f
             for ((count, expected) in listOf(2 to "alpha", 3 to "alpha beta")) {
@@ -451,7 +487,7 @@ class GhosttyEngineTest {
                 checkNotNull(device.findObject(androidx.test.uiautomator.By.text(copyLabel))).click()
                 await { clipboard.primaryClip?.getItemAt(0)?.coerceToText(target)?.toString() == expected }
                 assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.coerceToText(target)?.toString())
-                expectRowsRestored(baseline, "selection-after-copy-$count-rows")
+                expectRowsRestored(baseline, "selection-after-copy-$count-rows", count)
             }
             android.os.SystemClock.sleep(400)
             tap(x, y, hold = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 150)

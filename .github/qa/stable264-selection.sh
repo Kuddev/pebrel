@@ -14,8 +14,9 @@ for attempt in 1 2 3; do
     adb shell appops set --uid "$app" MANAGE_EXTERNAL_STORAGE allow
     adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
     adb logcat -c
-    adb shell am instrument -w -r -e class "$case_name" "$runner" > "$out/instrumentation.txt"
+    adb shell am instrument -w -r -e class "$case_name" "$runner" > "$out/instrumentation.txt" || result=1
     adb pull "/sdcard/Android/data/$app/files/e2e" "$out/frames" || result=1
+    if ! test -s "$out/frames/selection-baseline-rows.json"; then result=1; fi
     adb logcat -d -s FrameTracker InsetsController UiObject2 TestRunner > "$out/ui-events.txt"
     if ! grep -Eq '^OK \(1 test\)' "$out/instrumentation.txt"; then
         result=1

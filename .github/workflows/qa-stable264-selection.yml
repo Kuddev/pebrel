@@ -8,32 +8,41 @@ permissions:
 jobs:
   replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-java@v4
         with:
-          name: stable-package-android
-          run-id: 46583583293
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/formal-android
-      - uses: actions/download-artifact@v4
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
         with:
-          name: mobile-native-apks-f3f209077699c5207b77060e38a9750c775f6f39
-          run-id: 46425544815
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/selection-test
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: mobile/android/ghostty/build/upstream
+          key: android-vt-linux-${{ hashFiles('mobile/android/ghostty/UPSTREAM.json', 'mobile/tools/build_ghostty.py') }}
       - name: Verify product and instrumentation provenance
         shell: bash
         run: |
-          mkdir -p selection-evidence
+          mkdir -p selection-evidence "$RUNNER_TEMP/formal-android"
           product="$RUNNER_TEMP/formal-android/Pebrel-v2.6.4-android-universal-preview.apk"
-          echo "9f5ca80f84d5f3effd0cbca55c9927762843e0f659cf9bf8f897d44c98456b15  $product" | sha256sum -c -
-          test "$(cat "$RUNNER_TEMP/selection-test/product-source.txt")" = b8d5e3aa8dd5e1c2cb795814c762713b4e8ddbdb
-          test "$(git rev-parse HEAD:mobile)" = e74104fdf5b6f9512decf5e5493e2d9a1885f351
-          mapfile -t probes < <(find "$RUNNER_TEMP/selection-test" -name '*androidTest.apk')
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.6.4/${product##*/}" -o "$product"
+          echo "f8f5fde71ffb8db34af869ebe89f3ddd34ea0a16147df23c3de39d5b0ced441f  $product" | sha256sum -c -
+          for abi in arm64-v8a x86_64; do
+            dest="mobile/android/ssh/build/jniLibs/$abi"
+            mkdir -p "$dest"
+            unzip -p "$product" "lib/$abi/libpebrel_ssh.so" > "$dest/libpebrel_ssh.so"
+          done
+          GIT_CEILING_DIRECTORIES="$GITHUB_WORKSPACE/mobile/android" python3 mobile/tools/build_ghostty.py
+          gradle --no-daemon -p mobile/android :app:assemblePreviewAndroidTest
+          mapfile -t probes < <(find mobile/android/app/build/outputs/apk/androidTest -name '*.apk')
           test "${#probes[@]}" = 1
           sha256sum "$product" "${probes[0]}" > selection-evidence/apk-hashes.txt
           cp "${probes[0]}" "$RUNNER_TEMP/selection-test.apk"
