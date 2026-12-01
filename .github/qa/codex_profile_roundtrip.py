@@ -68,7 +68,8 @@ def observe(app, hook, name):
                    QA_HOOK=str(hook), QA_TRACE=str(trace))
         screen = Windows()
         def launch(*args):
-            return sp.Popen([str(app), '--gpui', *args], env=env, cwd=work)
+            with (work/'desktop-stderr.txt').open('ab') as err:
+                return sp.Popen([str(app), '--gpui', *args], env=env, cwd=work, stderr=err)
         def window():
             handle = wait_for('visible product window', lambda: screen.window(process.pid))
             win = Desktop(backend='uia').window(handle=handle)
@@ -119,7 +120,16 @@ def observe(app, hook, name):
             report['passed'] = True
         except Exception as error:
             report['failure'] = f'{type(error).__name__}: {error}'
-            if process and process.poll() is None and (handle := screen.window(process.pid)):
+            report['appExit'] = process.poll() if process is not None else None
+            report['visibleWindow'] = bool(process and screen.window(process.pid))
+            stderr = work/'desktop-stderr.txt'
+            if stderr.is_file():
+                lines = stderr.read_text(encoding='utf-8',errors='replace').splitlines()
+                for index,line in enumerate(lines):
+                    if 'panicked at' in line:
+                        report['appPanic'] = lines[index:index+2]
+                        break
+            if report['visibleWindow'] and (handle := screen.window(process.pid)):
                 try:
                     Desktop(backend='uia').window(handle=handle).capture_as_image().save(OUT/(name+'-failed.png'))
                 except Exception as capture:
@@ -145,11 +155,18 @@ def prepare():
         assert z.testzip() is None
         z.extractall('profile-baseline')
     baseline, = Path('profile-baseline').resolve().rglob('pebrel.exe')
-    fixed = Path('target/ci/pebrel.exe').resolve()
-    hooks = [next(baseline.parent.rglob('pebrel-hook.exe')), fixed.with_name('pebrel-hook.exe')]
-    for file in ('conpty.dll','OpenConsole.exe'):
-        shutil.copy2(ROOT/'assets/windows/conhost'/file, fixed.parent/file)
-    (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA}))
+    fixed_dir = (ROOT/'profile-candidate').resolve()
+    shutil.copytree(baseline.parent,fixed_dir)
+    fixed = fixed_dir/'pebrel.exe'
+    hooks = [baseline.parent/'runtime/pebrel-hook.exe', fixed_dir/'runtime/pebrel-hook.exe']
+    hashes = {}
+    for dest in (fixed,hooks[1]):
+        src=ROOT/'target/ci'/dest.name
+        shutil.copy2(src,dest)
+        with src.open('rb') as a, dest.open('rb') as b:
+            hashes[dest.name]=hashlib.file_digest(a,'sha256').hexdigest()
+            assert hashlib.file_digest(b,'sha256').hexdigest()==hashes[dest.name]
+    (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA, 'candidateFiles':hashes, 'productArtifact':15483715010}))
     failures = []
     for name, app, hook in zip(('candidate','baseline'),(fixed,baseline),reversed(hooks)):
         run = sp.run([sys.executable,'scripts/conformance/windows_standard_user.py',str(Path(__file__).resolve()),'observe',str(app),str(hook),name])
