@@ -143,7 +143,10 @@
   },
   "tray": {
     "show": "Show Pebrel",
-    "quit": "Quit"
+    "quit": "Quit",
+    "agent_waiting": "{agent} — waiting for input",
+    "tip_waiting": "Pebrel — agents waiting for input: {count}",
+    "tip_running": "Pebrel — agents running: {count}"
   },
   "notification": {
     "bell": "Terminal bell",
@@ -437,6 +440,15 @@
       "available_fonts": "Available fonts"
     },
     "keymap": {
+      "global_desktop_saved": "Shortcut saved. Desktop binding: {combo}.",
+      "global_unavailable": "Global shortcut unavailable: {error}. Open Key Bindings to choose another combination.",
+      "window_toggle": "Show / hide Pebrel",
+      "window_toggle_help": "Global shortcut for the last workspace. Press again to hide it; terminals keep running. Unbound by default.",
+      "global_pending": "Applying shortcut. Complete the desktop approval if requested.",
+      "global_saved": "Shortcut saved and active.",
+      "global_disabled": "Shortcut disabled. Hidden workspaces have been restored.",
+      "global_failed": "Could not apply the shortcut: {error}",
+      "global_conflict": "This shortcut is already assigned in Pebrel. Choose a different combination.",
       "conflict": "{combo} is assigned to both \"{first}\" and \"{second}\"; only the earlier \"{first}\" action will run.",
       "help": "Click a shortcut and press a new combination. Backspace clears it; Esc cancels. Use the row buttons to clear or restore defaults.",
       "clear": "Clear shortcut (pass through to terminal)",
@@ -1438,6 +1450,7 @@
     "green": "Green"
   },
   "wallpaper": {
+    "video_codec": "Install the GStreamer base, good and libav plugins to play H.264 video on Linux.",
     "load_failed": "Could not load the background image. Choose a readable PNG, JPEG, WebP, GIF or BMP image.",
     "too_large": "The background image exceeds the memory limit. Choose a smaller image.",
     "kind": "Background source",
