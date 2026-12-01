@@ -93,6 +93,96 @@ class SshAttachmentLifecycleTest {
         item.click()
     }
 
+    private fun connection(id: String): SshConnection {
+        val field = SessionRepository::class.java.getDeclaredField("sshConnections").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        return checkNotNull((field.get(repository) as Map<String, SshConnection>)[id])
+    }
+
+    private suspend fun openConversation(id: String, draft: String) {
+        // A foreground process on the isolated SSH peer enables the real conversation header action.
+        assertTrue(repository.sessions.value.single().terminal.sendText("bash -c 'exec -a codex sleep 180'\r"))
+        await("foreground process detected on the SSH PTY") { repository.sessions.value.single().foreground?.agent == "codex" }
+        clickDescription(R.string.chat_title)
+        await("SSH conversation loaded") { device.hasObject(By.text(label(R.string.chat_empty))) && inConversation() }
+        val editor = device.wait(Until.findObject(By.clazz("android.widget.EditText").enabled(true)), 5_000)
+        assertNotNull("Conversation has a writable draft", editor)
+        editor.text = draft
+        await("draft entered in the conversation") { repository.drafts.value[id] == draft }
+    }
+
+    private fun inConversation() = device.hasObject(By.desc(label(R.string.chat_immersive))) &&
+        device.hasObject(By.desc(label(R.string.chat_terminal)))
+
+    private suspend fun openConversationPicker() {
+        assertTrue("Attach from the conversation", inConversation())
+        clickDescription(R.string.composer_tools)
+        clickText(R.string.composer_attach)
+        await("conversation launched DocumentsUI") { device.currentPackageName?.contains("documentsui") == true }
+    }
+
+    private suspend fun verifyConversationUpload(id: String, name: String, draft: String) {
+        await("first selection appended to the visible conversation draft") {
+            inConversation() && repository.drafts.value[id]?.let { value ->
+                value.startsWith("$draft '/") && value.endsWith("/$name' ") &&
+                    device.hasObject(By.clazz("android.widget.EditText").text(value))
+            } == true
+        }
+        val path = repository.drafts.value.getValue(id).removePrefix("$draft '").removeSuffix("' ")
+        val files = checkNotNull(repository.sessions.value.single().files)
+        assertEquals(name, path.substringAfterLast('/'))
+        assertEquals("first picker upload\n", files.preview(path).bytes.toString(Charsets.UTF_8))
+    }
+
+    @Test fun conversationShortBackgroundKeepsItsTransportAndDraft() = runBlocking {
+        fixture { _, id, _ ->
+            val draft = "unsent before Home"
+            openConversation(id, draft)
+            val before = connection(id)
+            device.pressHome()
+            await("Home covered the conversation") { device.currentPackageName != context.packageName }
+            delay(1_000)
+            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            await("original conversation returned") { device.currentPackageName == context.packageName && inConversation() }
+            // Observe beyond the five-second resume probe deadline, then perform a real SFTP round trip.
+            delay(6_000)
+            assertTrue(repository.sessions.value.single().files!!.stat(".").directory)
+            assertSame(before, connection(id))
+            assertEquals("ready", repository.sessions.value.single().status)
+            assertTrue(device.hasObject(By.clazz("android.widget.EditText").text(draft)))
+            evidence("conversation-background-returned")
+        }
+    }
+
+    @Test fun conversationUploadsTheFirstSelectedFileOnTheSameTransport() = runBlocking {
+        fixture { _, id, name ->
+            val draft = "attach on first selection"
+            openConversation(id, draft)
+            val before = connection(id)
+            openConversationPicker()
+            selectDocument(name)
+            verifyConversationUpload(id, name, draft)
+            assertSame(before, connection(id))
+            evidence("conversation-first-selection")
+        }
+    }
+
+    @Test fun conversationPickerSocketLossKeepsFirstFileAndUnsentDraft() = runBlocking {
+        fixture { _, id, name ->
+            val draft = "keep this unsent draft"
+            openConversation(id, draft)
+            val before = connection(id)
+            openConversationPicker()
+            withContext(Dispatchers.IO) { before.close() }
+            // Select exactly once. The app owns reconnect timing; no test retry or second pick.
+            selectDocument(name)
+            verifyConversationUpload(id, name, draft)
+            assertEquals("ready", repository.sessions.value.single().status)
+            assertNotSame(before, connection(id))
+            evidence("conversation-reconnected-first-selection")
+        }
+    }
+
     private suspend fun fixture(filesPage: Boolean = false, large: Boolean = false, block: suspend (MainActivity, String, String) -> Unit) {
         context.getSharedPreferences("terminal_display", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("connection_onboarding_completed", true).putBoolean("compact_input_default_v1", true)
@@ -163,9 +253,7 @@ class SshAttachmentLifecycleTest {
             clickText(R.string.composer_attach)
             await("DocumentsUI opened") { device.currentPackageName?.contains("documentsui") == true }
             // Close the test-owned live socket, so production completion/retry callbacks run.
-            val field = SessionRepository::class.java.getDeclaredField("sshConnections").apply { isAccessible = true }
-            @Suppress("UNCHECKED_CAST")
-            val connection = (field.get(repository) as Map<String, SshConnection>)[id]!!
+            val connection = connection(id)
             withContext(Dispatchers.IO) { connection.close() }
             await("new SSH transport recovered while picker open") {
                 repository.sessions.value.single().let { it.terminal !== original && it.status == "ready" }
