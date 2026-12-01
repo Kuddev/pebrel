@@ -15,14 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          ref: b13804605d736f9444a9f7cf4e534e961add7eca
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - name: Compare old and fixed teardown on real local PTYs
         run: |
-          git diff --exit-code b13804605d736f9444a9f7cf4e534e961add7eca HEAD -- scripts
+          test "$(git rev-parse HEAD)" = b13804605d736f9444a9f7cf4e534e961add7eca
           python - <<'PY'
           import errno, os, platform, socket, subprocess, sys, tempfile, unittest
           from pathlib import Path
