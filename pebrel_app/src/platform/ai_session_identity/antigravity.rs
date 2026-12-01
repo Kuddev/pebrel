@@ -20,6 +20,12 @@ for proc in /proc/[0-9]*; do
         agy|agy.exe|antigravity|antigravity.exe|antigravity-cli) ;;
         *) continue ;;
     esac
+    # The pane environment is inherited by background jobs on the same terminal.
+    IFS= read -r stat < "$proc/stat" 2>/dev/null || continue
+    IFS=' ' read -r state ppid pgrp sid tty tpgid rest <<EOF
+${stat##*) }
+EOF
+    [ "${tty:-0}" -ne 0 ] && [ "${pgrp:-0}" -gt 0 ] && [ "$pgrp" = "$tpgid" ] || continue
     [ -r "$proc/environ" ] || continue
     environment=$(tr "\0" "\n" < "$proc/environ" 2>/dev/null || true)
     pane_id=$(printf '%s\n' "$environment" | sed -n "s/^PEBREL_PANE_ID=//p" | head -n 1)
@@ -28,12 +34,6 @@ for proc in /proc/[0-9]*; do
     fi
     process_id=$(printf '%s\n' "$environment" | sed -n "s/^PEBREL_PROCESS_ID=//p" | head -n 1)
     [ "$pane_id" = "$pane" ] && [ "$process_id" = "$instance" ] || continue
-    # A detached process can keep the pane's environment after leaving its PTY.
-    IFS= read -r stat < "$proc/stat" 2>/dev/null || continue
-    IFS=' ' read -r state ppid pgrp sid tty rest <<EOF
-${stat##*) }
-EOF
-    [ "${tty:-0}" -ne 0 ] 2>/dev/null || continue
     guest_home=$(printf '%s\n' "$environment" | sed -n "s/^HOME=//p" | head -n 1)
     [ -n "$guest_home" ] || continue
     case "$guest_home" in
@@ -157,6 +157,11 @@ pub(super) fn probe_local_proc(
         if !is_antigravity_process_name(comm.trim()) {
             continue;
         }
+        if linux_process(pid)
+            .is_none_or(|process| process.terminal != terminal || !process.in_foreground)
+        {
+            continue;
+        }
         let Ok(environment) = std::fs::read(proc_dir.join("environ")) else { continue };
         if !super::environment_has_value(&environment, b"PEBREL_PANE_ID", pane_id.as_bytes())
             && !super::environment_has_value(&environment, b"NEBULA_PANE_ID", pane_id.as_bytes())
@@ -168,9 +173,6 @@ pub(super) fn probe_local_proc(
             crate::agent_env::PROCESS_ENV.as_bytes(),
             instance.as_bytes(),
         ) {
-            continue;
-        }
-        if linux_process(pid).is_none_or(|process| process.terminal != terminal) {
             continue;
         }
         let Some(home_bytes) = super::environment_value(&environment, b"HOME") else {

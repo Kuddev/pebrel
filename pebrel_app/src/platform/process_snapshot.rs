@@ -47,6 +47,7 @@ pub(crate) struct LinuxProcess {
     pub(crate) parent: u32,
     pub(crate) name: Option<String>,
     pub(crate) terminal: LinuxTerminal,
+    pub(crate) in_foreground: bool,
 }
 
 /// Read one process's parent and terminal from the same kernel record.
@@ -64,11 +65,15 @@ fn parse_linux_process(stat: &[u8]) -> Option<LinuxProcess> {
         std::str::from_utf8(stat.get(start_of_comm + 1..end_of_comm)?).ok().map(str::to_owned);
     let mut fields =
         std::str::from_utf8(stat.get(end_of_comm + 1..)?).ok()?.split_ascii_whitespace();
-    // Fields after comm: state, parent PID, group, session, tty_nr.
+    // Fields after comm: state, parent PID, group, session, tty_nr, foreground group.
     let parent = fields.nth(1)?.parse().ok()?;
-    let session = fields.nth(1)?.parse().ok()?;
+    let group: i32 = fields.next()?.parse().ok()?;
+    let session = fields.next()?.parse().ok()?;
     let device = fields.next()?.parse().ok()?;
-    Some(LinuxProcess { parent, name, terminal: LinuxTerminal { session, device } })
+    let foreground: i32 = fields.next()?.parse().ok()?;
+    let terminal = LinuxTerminal { session, device };
+    let in_foreground = terminal.is_attached() && group > 0 && group == foreground;
+    Some(LinuxProcess { parent, name, terminal, in_foreground })
 }
 
 #[cfg(unix)]
@@ -142,10 +147,25 @@ mod tests {
         assert!(attached.name.is_none());
         assert_eq!(attached.terminal, LinuxTerminal { session: 9, device: 34818 });
         assert!(attached.terminal.is_attached());
+        assert!(attached.in_foreground);
         let detached = parse_linux_process(b"42 (codex) S 41 42 42 0 -1").unwrap();
         assert_eq!(detached.name.as_deref(), Some("codex"));
         assert!(!detached.terminal.is_attached());
+        assert!(!detached.in_foreground);
         assert!(parse_linux_process(b"42 (codex) S 41 42").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_follows_the_job_group_when_the_terminal_owner_changes() {
+        for (foreground, expected) in [(41, [true, false]), (42, [false, true]), (-1, [false; 2])] {
+            let jobs = [41, 42].map(|group| {
+                let stat = format!("91 (child) S 9 {group} 9 34818 {foreground}");
+                super::parse_linux_process(stat.as_bytes()).unwrap()
+            });
+            assert_eq!(jobs[0].terminal, jobs[1].terminal);
+            assert_eq!(jobs.map(|job| job.in_foreground), expected);
+        }
     }
 
     #[test]
