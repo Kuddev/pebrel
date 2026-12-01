@@ -11,15 +11,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ae59ff50c71f6f302916d68c1003e129d1aa73cd
           persist-credentials: false
       - name: Apply only the instrumentation case to the released product source
         run: |
           product=ae59ff50c71f6f302916d68c1003e129d1aa73cd
           casepath=mobile/android/app/src/androidTest/java/io/github/kuddev/pebrel/mobile/SshAttachmentLifecycleTest.kt
-          git fetch --depth=1 origin "$product"
-          git switch --detach "$product"
+          test "$(git rev-parse HEAD)" = "$product"
+          git diff --exit-code HEAD -- mobile
+          git fetch --depth=1 origin "$GITHUB_SHA"
           git restore --source="$GITHUB_SHA" -- "$casepath"
-          test "$(git diff --name-only)" = "$casepath"
+          test "$(git diff --name-only -- mobile)" = "$casepath"
           git rev-parse HEAD > product-source.txt
           echo "$GITHUB_SHA" > qa-source.txt
           git hash-object "$casepath" > test-blob.txt
