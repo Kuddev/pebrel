@@ -10,7 +10,7 @@ import zipfile
 
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise SystemExit("Run only in the disposable hosted native QA job")
-source = "3cd810f2927824bfe54b83b8e7ae3a47b7feaedc"
+source = "5b27da71845a4dd21ebe25c3ecd8679bf6e89412"
 subprocess.run(["git", "diff", "--exit-code", source, "HEAD", "--", "nebula_app", "nebula_hook", "nebula_settings", "Cargo.toml", "Cargo.lock"], check=True)
 if len(sys.argv) > 2:
     previous = Path(sys.argv[2])
