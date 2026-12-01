@@ -1,0 +1,67 @@
+name: Administrator workspace product round trips
+on:
+  push:
+    branches: [qa/admin-workspace-cxx-20261201]
+    paths:
+      - .github/workflows/qa-admin-workspace.yml
+      - .github/qa/admin_workspace_build.py
+      - .github/qa/admin_workspace_observe.py
+permissions:
+  contents: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: -release-check-v2
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: "false"
+      - name: Prepare pinned native console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
+      - name: Build the unchanged fixed source and obtain the public baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/qa/admin_workspace_build.py ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: admin-workspace-runtime-${{ matrix.arch }}
+          path: |
+            target/ci/pebrel.exe
+            admin-workspace-source.json
+          retention-days: 3
+      - name: Observe real ordinary and administrator process recovery
+        run: python .github/qa/admin_workspace_observe.py --app target/ci/pebrel.exe --baseline baseline/pebrel.exe --output observations
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-workspace-evidence-${{ matrix.arch }}
+          path: |
+            observations
+            admin-workspace-source.json
+          retention-days: 7
