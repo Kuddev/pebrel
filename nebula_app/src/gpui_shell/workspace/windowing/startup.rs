@@ -30,11 +30,7 @@ pub(crate) fn open_initial_window(
                 },
             }
         } else {
-            initial_startup(
-                initial_cwd,
-                initial_command,
-                crate::platform::elevation::requires_isolation() || hold,
-            )
+            initial_startup(initial_cwd, initial_command, hold)
         };
         let startup = startup.with_hold(hold, cx);
         let start_hidden = initial_window_hidden(
@@ -84,7 +80,7 @@ pub(super) fn runtime_window_startup(
 pub(super) fn initial_startup(
     cwd: Option<PathBuf>,
     command: Option<crate::config::ui_config::Program>,
-    isolated: bool,
+    fresh_window: bool,
 ) -> WorkspaceStartup {
     if let Some(command) = command {
         let program = command.program().to_owned();
@@ -94,7 +90,7 @@ pub(super) fn initial_startup(
         let launch = super::super::shell_launch::at_explicit_directory(launch, cwd.as_deref());
         return WorkspaceStartup::LaunchTerminal { cwd, launch, hold: false };
     }
-    if cwd.is_some() || isolated {
+    if cwd.is_some() || fresh_window {
         WorkspaceStartup::NewTerminal { cwd }
     } else {
         WorkspaceStartup::RestoreOrDefault
@@ -511,7 +507,7 @@ mod startup_tests {
     }
 
     #[test]
-    fn privileged_startup_never_restores_the_ordinary_session() {
+    fn explicit_startup_skips_restore_and_plain_startup_uses_its_scoped_store() {
         assert!(matches!(initial_startup(None, None, false), WorkspaceStartup::RestoreOrDefault));
         assert!(matches!(
             initial_startup(None, None, true),

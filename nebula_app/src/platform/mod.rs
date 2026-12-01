@@ -40,6 +40,8 @@ pub(crate) mod local_paths;
 pub mod notifications;
 pub(crate) mod pi_session;
 pub(crate) mod private_file;
+#[cfg(windows)]
+mod privileged_storage;
 pub(crate) mod process;
 pub(crate) mod process_output;
 pub(crate) mod process_snapshot;
@@ -51,6 +53,7 @@ pub(crate) mod regular_file;
 pub(crate) mod serial_port;
 #[cfg(feature = "gpui-shell")]
 pub(crate) mod session_end;
+pub(crate) mod session_storage;
 pub mod shell;
 pub mod shell_integration;
 #[cfg(unix)]

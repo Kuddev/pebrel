@@ -1,6 +1,22 @@
 //! Native host and drive observations used when resolving local file links.
 //! URI parsing and the decision to open a link remain in the file-link layer.
 
+/// Canonical native path with Windows extended prefixes normalized for identities.
+pub(crate) fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return Ok(std::path::PathBuf::from(format!(r"\\{unc}")));
+        }
+        if let Some(local) = text.strip_prefix(r"\\?\") {
+            return Ok(std::path::PathBuf::from(local));
+        }
+    }
+    Ok(path)
+}
+
 pub(crate) fn completion_case_sensitive() -> bool {
     !cfg!(windows)
 }

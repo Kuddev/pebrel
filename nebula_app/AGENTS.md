@@ -40,3 +40,5 @@
 - OSC 8 本地 `file:` 链接遭 UTF-8 C1（`0x9C`）截断或替换损坏时的纯内存预览修复与后台唯一匹配兜底边界见 [`file_uri`](../architecture/notes/nebula_app/file_uri/2026-11-11-c1-corrupted-osc8-file-links.md)。
 
 - Files 抽屉的后台 ignore 标注、快照代次与增量展开见 [`side_panel`](../architecture/notes/nebula_app/display/side_panel/2026-11-30-background-ignore-annotations.md)。
+
+- Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/nebula_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
