@@ -80,8 +80,20 @@ def observe(app, hook, name):
             process = launch('--working-directory', str(work))
             report['initialAppPid'] = process.pid
             win = window()
-            win.type_keys('mkdir qa-ready{ENTER}', with_spaces=True, pause=.075)
-            wait_for('interactive cmd shell', lambda: (work/'qa-ready').is_dir())
+            # The native window becomes visible before the shell accepts keys.
+            # Reprobe only our empty marker; do not type the actual launch twice.
+            for attempt in range(1,5):
+                if process.poll() is not None:
+                    raise RuntimeError(f'app exited before prompt: {process.returncode}')
+                win.type_keys('mkdir qa-ready{ENTER}', with_spaces=True, pause=.075)
+                try:
+                    wait_for('interactive cmd shell', lambda: (work/'qa-ready').is_dir(), timeout=5)
+                    break
+                except TimeoutError:
+                    if attempt == 4:
+                        raise
+                    win.set_focus()
+            report['shellReadyAttempt'] = attempt
             win.type_keys('codex -p qa-work{ENTER}', with_spaces=True, pause=.075)
             first = wait_for('initial invocation', lambda: launches())
             assert first[0]['argv'] == ['-p','qa-work'], first
@@ -107,6 +119,11 @@ def observe(app, hook, name):
             report['passed'] = True
         except Exception as error:
             report['failure'] = f'{type(error).__name__}: {error}'
+            if process and process.poll() is None and (handle := screen.window(process.pid)):
+                try:
+                    Desktop(backend='uia').window(handle=handle).capture_as_image().save(OUT/(name+'-failed.png'))
+                except Exception as capture:
+                    report['captureError'] = type(capture).__name__
             raise
         finally:
             if process is not None and process.poll() is None:
@@ -134,7 +151,7 @@ def prepare():
         shutil.copy2(ROOT/'assets/windows/conhost'/file, fixed.parent/file)
     (OUT/'sources.json').write_text(json.dumps({'product':SOURCE,'control':'v2.6.4','archiveSha256':ARCHIVE_SHA}))
     failures = []
-    for name, app, hook in zip(('baseline','candidate'),(baseline,fixed),hooks):
+    for name, app, hook in zip(('candidate','baseline'),(fixed,baseline),reversed(hooks)):
         run = sp.run([sys.executable,'scripts/conformance/windows_standard_user.py',str(Path(__file__).resolve()),'observe',str(app),str(hook),name])
         if run.returncode:
             failures.append(name)

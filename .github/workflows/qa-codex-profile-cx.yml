@@ -4,6 +4,7 @@ on:
     branches: [qa/stable265-codex-profile-cx-20261201]
 permissions:
   contents: read
+  actions: read
 jobs:
   compare:
     runs-on: windows-2022
@@ -16,24 +17,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore the exact desktop binaries from the previous comparison
+        uses: actions/download-artifact@v4
         with:
-          toolchain: '1.97.1'
-      - uses: ./.github/actions/rust-cache
-        with:
-          key: native
-          extra-key: -release-check-v2
-          target: target/ci
-          revision: dependencies-v1
-          save-if: 'false'
-      - name: Prepare the real desktop app and hook
+          github-token: ${{ github.token }}
+          run-id: 46635929456
+          artifact-ids: 15483715010
+          merge-multiple: true
+          path: target/ci
+      - name: Prepare the native window driver
         shell: pwsh
         run: |
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture x64
-          cargo build --locked --config .github/ci-profile.toml --profile ci -p nebula --features gpui-shell --bin pebrel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked --config .github/ci-profile.toml --profile ci -p nebula_hook --bin pebrel-hook
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash target/ci/pebrel.exe,target/ci/pebrel-hook.exe -Algorithm SHA256
           python -m pip install pywinauto pillow
       - name: Compare original and restored argv under an ordinary Windows token
         run: python .github/qa/codex_profile_roundtrip.py prepare
@@ -41,13 +38,7 @@ jobs:
         if: always()
         with:
           name: codex-profile-1146-windows-x64
-          path: profile-results/*.json
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: failure() && hashFiles('target/ci/pebrel-hook.exe') != ''
-        with:
-          name: codex-profile-1146-product-03b47c08-x64
           path: |
-            target/ci/pebrel.exe
-            target/ci/pebrel-hook.exe
-          retention-days: 3
+            profile-results/*.json
+            profile-results/*-failed.png
+          retention-days: 7
