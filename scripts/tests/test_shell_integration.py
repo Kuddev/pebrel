@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,10 +65,17 @@ class ShellSession:
         return self.wait(marker)
 
     def close(self) -> None:
-        if self.process.poll() is None:
-            self.process.kill()
+        if self.master != -1:
+            os.close(self.master)
+            self.master = -1
+        if self.process.returncode is None:
+            # start_new_session gives the fixture its own group. Signal it before
+            # reaping the leader so its PID cannot be reused for another group.
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         self.process.wait(timeout=5)
-        os.close(self.master)
 
 
 @unittest.skipUnless(os.name == "posix", "requires Unix PTYs")
@@ -76,6 +84,24 @@ class ShellIntegrationTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="nebula-shell-test-")
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
+
+    def test_close_releases_a_child_still_holding_the_pty(self) -> None:
+        import socket
+
+        # The extra connection witnesses the child's exit even after the PTY closes.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            child = "import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.recv(1)"
+            env = {"PYTHON": sys.executable, "CHILD": child, "PORT": str(listener.getsockname()[1])}
+            session = ShellSession("/bin/sh", self.home, ["-c", '"$PYTHON" -c "$CHILD" "$PORT" & wait'], env)
+            self.addCleanup(session.close)
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(2)
+                session.close()
+                self.assertEqual(peer.recv(1), b"")
 
     def start(self, shell: str, rc: str = "", original_zdotdir: Path | None = None,
               user_files: bool = True, global_rcs: bool = False, profile: str = "",
