@@ -188,6 +188,10 @@ fn options(cli: &str, words: &[String]) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut iter = words.iter().map(String::as_str).peekable();
     while let Some(word) = iter.next() {
+        if cli == "claude" && word == "--" && out.iter().any(|s| s == "-p") {
+            // The remaining words are the previous print request, including any flag-like text.
+            break;
+        }
         let (flag, attached) = word.split_once('=').map_or((word, None), |(k, v)| (k, Some(v)));
         if cli == "claude"
             && matches!(
@@ -290,6 +294,23 @@ mod tests {
             restored("claude --dangerously-skip-permissions", "claude", Some("default")).unwrap(),
             "claude --resume thread --permission-mode default"
         );
+    }
+
+    #[test]
+    fn claude_print_option_terminator_ends_launch_metadata() {
+        let start =
+            "claude -p --permission-mode plan --disallowedTools Edit -- '--model old-request'";
+        let opts = LaunchOptions::capture(start).unwrap();
+        assert_eq!(
+            opts.command("claude", "claude --resume thread".into(), None).as_deref(),
+            Some("claude -p --permission-mode plan --disallowedTools Edit --resume thread")
+        );
+        assert!(!format!("{opts:?}").contains("old-request"));
+        for invalid in
+            ["claude -- -p", "claude -p --permission-mode -- prompt", "claude -p -- prompt && next"]
+        {
+            assert!(restored(invalid, "claude", None).is_none(), "{invalid}");
+        }
     }
 
     #[test]
