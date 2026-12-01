@@ -143,6 +143,7 @@ impl TerminalView {
             return;
         }
         let target = crate::session::AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: "antigravity".to_owned(),
             session_id: Some(session.session_id.clone()),
@@ -189,6 +190,7 @@ impl TerminalView {
         };
         log::debug!("agent session identity from active rollout: pane={}", self.pane_id);
         let target = crate::session::AgentSession {
+            codex_profile: self.active_codex_profile.clone(),
             permission_mode: None,
             source: "codex".to_owned(),
             session_id: Some(session.session_id.clone()),

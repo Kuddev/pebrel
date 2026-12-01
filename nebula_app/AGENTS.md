@@ -44,3 +44,4 @@
 - Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/nebula_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
 
 - 应用图标的跨实例同步与 Windows Shell 刷新依据见 [`app_icon`](../architecture/notes/nebula_app/app_icon/)。
+- Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/nebula_app/session/2026-12-01-codex-profile-restore.md)。
