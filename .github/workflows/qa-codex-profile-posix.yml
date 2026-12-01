@@ -1,0 +1,107 @@
+name: macOS Bash Codex profile cold restart
+on:
+  push:
+    branches: [qa/mac-bash-profile-cx-20261201]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            asset: Pebrel-v2.6.4-macos-arm64-preview.dmg
+            digest: 5d80ae024557e6be6d7754876d1c5601dd2d09e581484858d96a98a1613f79f5
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 110
+    env:
+      SOURCE: ed621caaeb1d30964a265e2938d62ad86eac61ad
+      ASSET: ${{ matrix.asset }}
+      DIGEST: ${{ matrix.digest }}
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Confirm source and download exact control
+        shell: bash
+        run: |
+          git diff --exit-code "$SOURCE" HEAD -- . ':(exclude).github/qa' ':(exclude).github/workflows/qa-codex-profile*.yml'
+          mkdir -p "$RUNNER_TEMP/profile-observations"
+          curl -fsSL --retry 3 "https://github.com/Kuddev/pebrel/releases/download/v2.6.4/$ASSET" -o "$RUNNER_TEMP/$ASSET"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$DIGEST" "$ASSET" | shasum -a 256 -c -
+      - name: Install the pinned official CLI in the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/profile-cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.170.0
+          cli="$RUNNER_TEMP/profile-cli/node_modules/.bin/codex"
+          test "$("$cli" --version)" = 'codex-cli 0.170.0'
+          echo "REAL_CODEX=$cli" >> "$GITHUB_ENV"
+      - name: Prepare Linux window system and release runtime
+        if: runner.os == 'Linux'
+        run: |
+          sed -E 's@https://(archive|security)\.ubuntu\.com/ubuntu$@https://azure.archive.ubuntu.com/ubuntu@' scripts/install-ci-ubuntu-packages.sh > "$RUNNER_TEMP/install-jammy.sh"
+          bash "$RUNNER_TEMP/install-jammy.sh" --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libdbus-1-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers openbox wmctrl xdotool xauth xvfb zsh
+          cd "$RUNNER_TEMP"
+          chmod +x "$ASSET"
+          "./$ASSET" --appimage-extract > /dev/null
+          echo "CONTROL=$RUNNER_TEMP/squashfs-root/usr/bin" >> "$GITHUB_ENV"
+      - name: Prepare macOS bundle and native keyboard input
+        if: runner.os == 'macOS'
+        run: |
+          mkdir "$RUNNER_TEMP/profile-mount"
+          hdiutil attach "$RUNNER_TEMP/$ASSET" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/profile-mount"
+          ditto "$RUNNER_TEMP/profile-mount/Pebrel.app" "$RUNNER_TEMP/Control.app"
+          hdiutil detach "$RUNNER_TEMP/profile-mount" -quiet
+          codesign --verify --deep --strict "$RUNNER_TEMP/Control.app"
+          xcrun swiftc .github/qa/profile_native_mac.swift -o "$RUNNER_TEMP/profile-input"
+          echo "MAC_KEYS=$RUNNER_TEMP/profile-input" >> "$GITHUB_ENV"
+          echo "CONTROL=$RUNNER_TEMP/Control.app/Contents/MacOS" >> "$GITHUB_ENV"
+      - name: Capture published behavior before compiling the candidate
+        id: baseline
+        shell: bash
+        run: |
+          PATH="/bin:/usr/bin:$PATH" python3 -m unittest discover -s scripts/tests -p test_shell_integration.py -k login_bash_reports_only_shell_command_boundaries
+          bash .github/qa/profile_posix_case.sh "$CONTROL" baseline
+      - uses: dtolnay/rust-toolchain@stable
+        if: success()
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        if: success()
+        with:
+          key: release
+          target: target/release
+          legacy-key: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
+          save-if: 'false'
+      - name: Build release executables and compare restored argv
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p nebula --bin pebrel -p nebula_hook --bin pebrel-hook --features nebula/gpui-shell
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            ditto "$RUNNER_TEMP/Control.app" "$RUNNER_TEMP/Candidate.app"
+            bin="$RUNNER_TEMP/Candidate.app/Contents/MacOS"
+          else
+            bin="$GITHUB_WORKSPACE/target/release"
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            install -m 755 target/release/pebrel target/release/pebrel-hook "$bin/"
+            codesign --force --deep --sign - "$RUNNER_TEMP/Candidate.app"
+          fi
+          shasum -a 256 "$bin/pebrel" "$bin/pebrel-hook" > "$RUNNER_TEMP/profile-observations/candidate.sha256"
+          printf '%s\n' "$SOURCE" > "$RUNNER_TEMP/profile-observations/product-source.txt"
+          bash .github/qa/profile_posix_case.sh "$bin" candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codex-profile-1146-${{ matrix.runner }}
+          path: ${{ runner.temp }}/profile-observations
+          retention-days: 7
