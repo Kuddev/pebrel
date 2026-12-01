@@ -33,6 +33,7 @@ case "close":
           let button = value, CFGetTypeID(button) == AXUIElementGetTypeID(),
           AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else { exit(5) }
 case "enter": key("\n")
+case "draft": for char in args[3] { key(char) }
 case "type": for char in args[3] { key(char) }; key("\n")
 default: exit(2)
 }

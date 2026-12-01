@@ -20,6 +20,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length','0'))
         if length > 8_000_000 or not self.path.split('?')[0].endswith('/responses'):
             self.send_error(400); return
+        self.server.post_seen.set()
         request=self.rfile.read(length)
         if self.headers.get('Content-Encoding')=='zstd':
             request=subprocess.check_output(['zstd','-dqc'],input=request,timeout=10)
@@ -34,6 +35,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
 
 def configure(work, home):
     peer=http.server.ThreadingHTTPServer(('127.0.0.1',0),Peer);peer.received=threading.Event()
+    peer.post_seen=threading.Event()
     threading.Thread(target=peer.serve_forever,daemon=True).start()
     home.mkdir()
     (home.parent/'.config').mkdir(exist_ok=True)

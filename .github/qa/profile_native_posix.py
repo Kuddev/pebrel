@@ -12,6 +12,20 @@ import uuid
 from codex_profile_roundtrip import SOURCE
 from profile_codex_peer import configure, record_and_exec
 
+QUESTION = 'qa-fixture-message'
+
+
+def editor_signals(text):
+    lines = [line.strip().lower() for line in text.splitlines()]
+    prompts = [line[1:].strip() for line in lines if line.startswith('›')]
+    return {'input': bool(prompts) and any('for shortcuts' in line for line in lines),
+            'typed': QUESTION in prompts,
+            'shortcutHint': any('for shortcuts' in line for line in lines),
+            'hookPrompt': any('hook' in line and ('trust' in line or 'approve' in line) for line in lines),
+            'trust': any('trust' in line and 'folder' in line for line in lines),
+            'login': any('sign in' in line or 'log in' in line for line in lines),
+            'error': any('error' in line for line in lines)}
+
 
 def wait(label, probe, timeout=35):
     deadline = time.monotonic() + timeout
@@ -58,19 +72,19 @@ def observe(app, hook, case, out):
                 return []
 
         def launches(): return [v for v in events() if v['foreground']]
-        def editor_ready():
+        def screen():
             def ctl(*args):
                 call=sp.run([str(app),*args],cwd=work,env=env,capture_output=True,timeout=5)
                 return json.loads(call.stdout).get('result',{}) if call.returncode == 0 else {}
             panes=ctl('pane','list').get('panes',[])
-            if len(panes)!=1: return False
+            if len(panes)!=1: return {}
             row=ctl('pane','read',str(panes[0]['pane_id']),'--lines','40')
-            text=row.get('text','').lower()
-            marks={'input':any(k in text for k in ('›','❯','for shortcuts','context left','context remaining')),
-                   'trust':'trust' in text and 'folder' in text,
-                   'login':'sign in' in text or 'log in' in text,'error':'error' in text}
+            marks=editor_signals(row.get('text',''))
             result['screenSignals']=marks
-            return marks['input'] and not marks['trust'] and not marks['login']
+            return marks
+        def editor_ready():
+            marks=screen()
+            return marks.get('input') and not marks['trust'] and not marks['login']
         def agent():
             stack=[record(work/'config/session.json', {})]
             while stack:
@@ -104,7 +118,7 @@ def observe(app, hook, case, out):
             else:
                 sp.run(['xdotool','windowactivate','--sync',win],check=True,timeout=6)
                 if text: sp.run(['xdotool','type','--clearmodifiers','--delay','45','--',*text],check=True)
-                sp.run(['xdotool','key','--clearmodifiers','Return'],check=True)
+                if action != 'draft': sp.run(['xdotool','key','--clearmodifiers','Return'],check=True)
 
         try:
             process = launch('--working-directory', str(work))
@@ -121,7 +135,10 @@ def observe(app, hook, case, out):
             result['initial'] = first
             assert first['argv'] == ['-p','qa-work'], first
             wait('official Codex input in the isolated terminal',editor_ready,45)
-            input_('type','qa-fixture-message')
+            input_('draft',QUESTION)
+            wait('complete unsent question visible in Codex editor',lambda: screen().get('typed'))
+            result['draftObserved']=True
+            input_('enter')
             wait('official CLI sent the synthetic question to the loopback peer',peer.received.is_set,45)
             live=wait('official Codex session in the isolated workspace',agent,50)
             thread=live['session_id']; result['thread']=thread
@@ -151,11 +168,15 @@ def observe(app, hook, case, out):
             result['passed'] = True
         except Exception as error:
             result['failure'] = f'{type(error).__name__}: {error}'
+            if process and process.poll() is None:
+                try: screen()
+                except (OSError, sp.TimeoutExpired, ValueError): pass
             raise
         finally:
             result['snapshotPresent']=(work/'config/session.json').is_file()
             last=agent(); result['lastProfile']=last.get('codex_profile') if last else None
             result['localQuestionObserved']=peer.received.is_set()
+            result['loopbackResponsePost']=peer.post_seen.is_set()
             result['versionProbes']=sum(v.get('argv') == ['--version'] for v in events())
             result['backgroundProbes']=[v for v in events() if not v['foreground']]
             peer.shutdown();peer.server_close()
