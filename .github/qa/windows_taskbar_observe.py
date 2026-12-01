@@ -90,7 +90,7 @@ def taskbar_buttons(native, screen, output, prefix, extra_labels=()):
         box = [rect.left, rect.top, rect.right, rect.bottom]
         record = {"name": name, "rect": box, "automation_id": identity,
                   "control_type": item.element_info.control_type, "product": product}
-        if product:
+        if product and screen is not None:
             path = output / f"{prefix}-taskbar-{len(buttons)}.png"
             screen.crop(tuple(box)).save(path)
             record["image"] = path.name

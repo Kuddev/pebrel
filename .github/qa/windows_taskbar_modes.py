@@ -251,7 +251,7 @@ def child(mode, directory, index):
     icons, selected, cache = [], None, {}
     sources = json.loads((directory / "sources.json").read_text(encoding="utf-8"))
     try:
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + 240
         while not (directory / "stop").exists() and time.monotonic() < deadline:
             wanted = (directory / "choice.txt").read_text(encoding="utf-8").strip()
             if wanted != selected:
@@ -312,27 +312,69 @@ def child(mode, directory, index):
 
 def observe_modes(native, sources, output):
     from PIL import ImageGrab
+    from windows_taskbar_lifetime import (DesktopLifetime, common_order_preserved,
+                                         controlled_windows_preserved, group_order)
+    from windows_taskbar_observe import (icon_cache_entry, live_window_state,
+                                        notify_icon_change, update_cached_icon)
     report = []
-    # Compare a persistent shortcut+ICO identity, as used by Chromium profile
-    # icons, with scoped item notification and with its association notification.
-    for mode in ("start-menu-link-fixed-item", "start-menu-link-fixed-associations"):
+    modes = ("start-menu-link-fixed-item", "start-menu-link-fixed-image",
+             "start-menu-link-fixed-associations")
+    for mode in modes:
         directory = output / ("mode-" + mode)
         directory.mkdir()
         stable_icon = directory.resolve() / "current-palette.ico"
         stable_icon.write_bytes(Path(sources["cobalt"]).read_bytes())
-        child_sources = {palette: str(stable_icon) for palette in sources}
-        (directory / "sources.json").write_text(json.dumps(child_sources) + "\n", encoding="utf-8")
+        (directory / "sources.json").write_text(json.dumps(
+            {palette: str(stable_icon) for palette in sources}) + "\n", encoding="utf-8")
         (directory / "choice.txt").write_text("cobalt", encoding="utf-8")
-        processes, streams = [], []
+        processes, streams, child_directories = [], [], [directory]
         result = {"mode": mode, "steps": [], "fixed_icon": str(stable_icon),
                   "registration_changes": False, "window_or_process_identity_changes": False}
         link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel QA icon control.lnk"
         if link.exists():
             raise RuntimeError("Synthetic Start menu link already exists; do not overwrite")
         arguments = subprocess.list2cmdline([str(Path(__file__).resolve()), "--child", mode, str(directory.resolve()), "0"])
+        observer = None
+
+        def launch(child_mode, child_directory, index):
+            stream = (child_directory / (str(index) + ".log")).open("w", encoding="utf-8")
+            streams.append(stream)
+            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                "--child", child_mode, str(child_directory.resolve()), str(index)], stdout=stream, stderr=stream)
+            processes.append(process)
+            deadline = time.monotonic() + 20
+            path = child_directory / (str(index) + ".json")
+            while not path.exists():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Controlled native window did not start")
+                time.sleep(0.1)
+            return json.loads(path.read_text(encoding="utf-8"))
+
+        def wait_group(child_mode):
+            wanted = "org.qa.taskbar.palette." + child_mode
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                buttons = taskbar_buttons(native, None, directory, "waiting")
+                if any(item["automation_id"].removeprefix("Appid: ") == wanted for item in buttons):
+                    return
+                time.sleep(0.2)
+            raise RuntimeError("Controlled taskbar group did not appear: " + wanted)
+
+        def sentinel(label, index):
+            path = directory / label
+            path.mkdir()
+            child_directories.append(path)
+            (path / "sources.json").write_text(json.dumps(sources) + "\n", encoding="utf-8")
+            (path / "choice.txt").write_text("cobalt", encoding="utf-8")
+            child_mode = mode + "-" + label
+            state = launch(child_mode, path, index)
+            wait_group(child_mode)
+            return state
+
         try:
             identity = "org.qa.taskbar.palette." + mode
             write_shortcut(link, sys.executable, arguments, identity, str(stable_icon))
+            initial_link_hash = hashlib.sha256(link.read_bytes()).hexdigest()
             import win32com.client
             folder = win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder")
             matches = []
@@ -345,14 +387,23 @@ def observe_modes(native, sources, output):
                 time.sleep(1)
             result["apps_folder_matches"] = matches
             result["identity"] = identity
-            for index in (0, 1):
-                stream = (directory / (str(index) + ".log")).open("w", encoding="utf-8")
-                streams.append(stream)
-                processes.append(subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
-                    "--child", mode, str(directory.resolve()), str(index)], stdout=stream, stderr=stream))
-            initial_windows = None
-            for step, palette in enumerate(("cobalt", "titanium", "cobalt")):
-                # Publish bytes before telling both windows to load the same path.
+            before = sentinel("foreign-before", 2)
+            targets = [launch(mode, directory, index) for index in (0, 1)]
+            wait_group(mode)
+            after = sentinel("foreign-after", 3)
+            identities = [identity + "-foreign-before", identity, identity + "-foreign-after"]
+            controlled = [before["hwnd"], *(item["hwnd"] for item in targets), after["hwnd"]]
+            initial_windows = live_window_state(native, controlled)
+            initial_buttons = taskbar_buttons(native, None, directory, "initial")
+            initial_order = group_order(initial_buttons, identities)
+            result.update(initial_windows=initial_windows, initial_taskbar=initial_buttons,
+                          initial_order=initial_order, foreign_windows=[before, after])
+            observer = DesktopLifetime(native)
+            observer.start()
+            icon_hashes, foreign_hashes = {}, None
+            for step, palette in enumerate(("cobalt", "titanium", "cobalt", "titanium", "cobalt")):
+                cache_entries = ([icon_cache_entry(path) for path in (stable_icon, link)]
+                                 if mode.endswith("-image") else [])
                 icon_bytes = Path(sources[palette]).read_bytes()
                 temporary_icon = stable_icon.with_suffix(".pending")
                 temporary_icon.write_bytes(icon_bytes)
@@ -360,43 +411,57 @@ def observe_modes(native, sources, output):
                 temporary = directory / "choice.pending"
                 temporary.write_text(palette, encoding="utf-8")
                 os.replace(temporary, directory / "choice.txt")
-                from windows_taskbar_observe import notify_icon_change
+                started = observer.seconds()
                 notifications = [notify_icon_change(str(stable_icon))]
                 if mode.endswith("-associations"):
                     notifications.append(notify_icon_change(str(link), associations=True))
+                for entry in cache_entries:
+                    update_cached_icon(entry)
+                    notifications.append({"operation": "SHUpdateImageW", "cache_entry": entry})
                 notifications.append(notify_icon_change(str(link)))
-                if mode.endswith("-registered"):
-                    import winreg
-                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + identity) as key:
-                        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Pebrel QA palette")
-                        winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, sources[palette])
-                    from windows_taskbar_observe import notify_icon_change
-                    notify_icon_change(str(link), associations=True)
+                finished = observer.seconds()
                 deadline = time.monotonic() + 20
                 while True:
-                    if any(p.poll() is not None for p in processes):
-                        raise RuntimeError("Native mode fixture exited before acceptance")
-                    states = [json.loads(p.read_text()) for p in (directory / "0.json", directory / "1.json") if p.exists()]
-                    if len(states) == 2 and all(s["palette"] == palette for s in states):
+                    if any(process.poll() is not None for process in processes):
+                        raise RuntimeError("Controlled native window exited before acceptance")
+                    states = [json.loads((directory / f"{index}.json").read_text(encoding="utf-8"))
+                              for index in (0, 1)]
+                    if all(state["palette"] == palette for state in states):
                         break
                     if time.monotonic() > deadline:
                         raise RuntimeError("Native mode fixture palette timed out")
                     time.sleep(0.1)
-                implicit = refresh_implicit_shortcuts(sys.executable, identity, str(stable_icon))
-                from windows_taskbar_observe import live_window_state
-                windows = live_window_state(native, [state["hwnd"] for state in states])
-                if initial_windows is None:
-                    initial_windows = windows
-                elif windows != initial_windows:
-                    raise RuntimeError("Palette notification changed window ownership, geometry or focus")
+                windows = live_window_state(native, controlled)
                 window_icons = [native.window_icon(state["hwnd"],
                     directory / f"{step}-{palette}-window-{index}.png")
                     for index, state in enumerate(states)]
-                samples = []
+                foreign_icons = [native.window_icon(state["hwnd"],
+                    directory / f"{step}-{palette}-foreign-{index}.png")
+                    for index, state in enumerate((before, after))]
+                entry = {"palette": palette, "windows": states, "samples": [],
+                    "live_windows": windows, "native_window_icons": window_icons,
+                    "foreign_window_icons": foreign_icons,
+                    "icon_sha256": hashlib.sha256(icon_bytes).hexdigest(),
+                    "shortcut_sha256": hashlib.sha256(link.read_bytes()).hexdigest(),
+                    "notification_started_seconds": started, "notification_finished_seconds": finished,
+                    "notifications": notifications}
+                result["steps"].append(entry)
+                if windows != initial_windows:
+                    raise RuntimeError("Palette notification changed controlled HWND/PID, geometry or focus")
+                if entry["shortcut_sha256"] != initial_link_hash:
+                    raise RuntimeError("Persistent shortcut bytes unexpectedly changed")
+                hashes = [item["sha256"] for item in window_icons]
+                if len(set(hashes)) != 1 or palette in icon_hashes and icon_hashes[palette] != hashes:
+                    raise RuntimeError("Native window icon bytes disagreed across peers or round trips")
+                icon_hashes[palette] = hashes
+                current_foreign = [item["sha256"] for item in foreign_icons]
+                if foreign_hashes is not None and current_foreign != foreign_hashes:
+                    raise RuntimeError("Unrelated native window icons changed")
+                foreign_hashes = current_foreign
                 for delay in (1.5, 3.5):
                     time.sleep(delay)
                     screen = ImageGrab.grab(all_screens=True)
-                    prefix = f"{step}-{palette}-{len(samples)}"
+                    prefix = f"{step}-{palette}-{len(entry['samples'])}"
                     screen.save(directory / (prefix + "-desktop.png"))
                     resolver = {}
                     for label, parsing_name in (("shortcut", str(link)),
@@ -405,18 +470,28 @@ def observe_modes(native, sources, output):
                             resolver[label] = shell_item_icon(parsing_name, directory / (prefix + "-" + label + ".png"))
                         except Exception as error:
                             resolver[label] = {"parsing_name": parsing_name, "error": f"{type(error).__name__}: {error}"}
-                    samples.append({"seconds_after_previous": delay,
-                        "shell_resolver": resolver,
-                        "taskbar": taskbar_buttons(native, screen, directory, prefix,
-                            extra_labels=("org.qa.taskbar.palette", "python"))})
-                result["steps"].append({"palette": palette, "windows": states, "samples": samples,
-                    "live_windows": windows, "native_window_icons": window_icons,
-                    "icon_sha256": hashlib.sha256(icon_bytes).hexdigest(),
-                    "shortcut_sha256": hashlib.sha256(link.read_bytes()).hexdigest(),
-                    "notifications": notifications, "implicit_shortcuts": implicit})
+                    buttons = taskbar_buttons(native, screen, directory, prefix,
+                        extra_labels=("org.qa.taskbar.palette", "python"))
+                    sample = {"seconds_after_previous": delay, "elapsed_seconds": observer.seconds(),
+                        "shell_resolver": resolver, "taskbar": buttons,
+                        "controlled_windows": live_window_state(native, controlled),
+                        "process_exit_codes": [process.poll() for process in processes]}
+                    entry["samples"].append(sample)
+                    sample["controlled_order"] = group_order(buttons, identities)
+                    sample["common_order_preserved"] = common_order_preserved(initial_buttons, buttons)
+                    if (sample["controlled_order"] != initial_order or not sample["common_order_preserved"]
+                            or sample["controlled_windows"] != initial_windows
+                            or any(code is not None for code in sample["process_exit_codes"])):
+                        raise RuntimeError("Shell notification changed controlled windows or taskbar group order")
             report.append(result)
         finally:
-            (directory / "stop").touch()
+            if observer is not None:
+                result["desktop_lifetime"] = observer.finish()
+                changes = result["desktop_lifetime"]["changes"]
+                result["controlled_lifetime_preserved"] = bool(changes) and all(
+                    controlled_windows_preserved(initial_windows, snapshot) for snapshot in changes)
+            for path in child_directories:
+                (path / "stop").touch()
             for process in processes:
                 try:
                     process.wait(timeout=5)
@@ -425,13 +500,9 @@ def observe_modes(native, sources, output):
             for stream in streams:
                 stream.close()
             link.unlink(missing_ok=True)
-            if mode.endswith("-registered"):
-                import winreg
-                try:
-                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\AppUserModelId\\" + identity)
-                except FileNotFoundError:
-                    pass
             (directory / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        if result["desktop_lifetime"]["errors"] or not result["controlled_lifetime_preserved"]:
+            raise RuntimeError("Desktop lifetime observation failed or controlled windows changed")
     return report
 
 
