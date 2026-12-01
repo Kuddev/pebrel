@@ -1,0 +1,67 @@
+name: Verify the merged Bash fix in the existing macOS package
+on:
+  push:
+    branches: [qa/pr1149-main-profile-arm64-20261202, qa/pr1149-main-profile-intel-20261202]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  product:
+    runs-on: ${{ contains(github.ref_name, 'arm64') && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 18
+    env:
+      ARCH: ${{ contains(github.ref_name, 'arm64') && 'aarch64' || 'x86_64' }}
+      MACH: ${{ contains(github.ref_name, 'arm64') && 'arm64' || 'x86_64' }}
+      PACKAGED_SOURCE: d38e3d14b0d5e41d3ad1f0083218d1adb89a4b9a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-package-macos-${{ env.ARCH }}
+          path: ${{ runner.temp }}/package
+          run-id: 46690787361
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-evidence-macos-${{ env.ARCH }}
+          path: ${{ runner.temp }}/provenance
+          run-id: 46690787361
+          github-token: ${{ github.token }}
+      - name: Verify the package from main and mount it read-only
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/profile-observations"
+          mkdir -p "$root" "$RUNNER_TEMP/mounted"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["build"]["commit"]==sys.argv[2]' "$RUNNER_TEMP/provenance/macos-$ARCH-report.json" "$PACKAGED_SOURCE"
+          dmgs=("$RUNNER_TEMP/package"/*.dmg)
+          test "${#dmgs[@]}" = 1
+          shasum -a 256 "${dmgs[0]}" > "$root/package.sha256"
+          hdiutil attach "${dmgs[0]}" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mounted"
+          ditto "$RUNNER_TEMP/mounted/Pebrel Preview.app" "$RUNNER_TEMP/Candidate.app"
+          hdiutil detach "$RUNNER_TEMP/mounted" -quiet
+          app="$RUNNER_TEMP/Candidate.app"
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/pebrel")" = "$MACH"
+          test "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" = 286
+          printf '%s\n' "$PACKAGED_SOURCE" > "$root/product-source.txt"
+      - name: Exercise a cold restart with the packaged app and official CLI
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/profile-cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.170.0
+          export REAL_CODEX="$RUNNER_TEMP/profile-cli/node_modules/.bin/codex"
+          test "$("$REAL_CODEX" --version)" = 'codex-cli 0.170.0'
+          export MAC_KEYS="$RUNNER_TEMP/profile-input"
+          xcrun swiftc .github/qa/profile_native_mac.swift -o "$MAC_KEYS"
+          bash .github/qa/profile_posix_case.sh "$RUNNER_TEMP/Candidate.app/Contents/MacOS" candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr1149-main-product-${{ env.ARCH }}
+          path: ${{ runner.temp }}/profile-observations
+          if-no-files-found: warn
+          retention-days: 7

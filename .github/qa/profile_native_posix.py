@@ -93,7 +93,7 @@ def record(path, fallback):
 
 
 def observe(app, hook, case, out):
-    result = {'case': case, 'source': SOURCE if case == 'candidate' else 'v2.6.4',
+    result = {'case': case, 'source': os.environ.get('PACKAGED_SOURCE', SOURCE) if case == 'candidate' else 'v2.6.4',
               'platform': sys.platform, 'passed': False}
     process = None
     with desktop_home() as work:
@@ -112,6 +112,10 @@ def observe(app, hook, case, out):
                    PEBREL_CONFIG_DIR=str(work/'config'), NEBULA_CONFIG_DIR=str(work/'config'),
                    QA_TRACE=str(trace), PATH=path, PEBREL_HOOK_LOG=str(work/'hook-outcomes'))
         (work/'config/pebrel_settings.txt').write_text('language=en-US\ntray=0\nkeep_session=0\nrestore_session=1\nresume_ai=1\nsilent_start=0\nauto_check_updates=0\n')
+        if os.environ.get('PACKAGED_SOURCE'):
+            env['SHELL'] = '/bin/bash'
+            (work/'qa-shell').write_text('if [[ -n $BASH_VERSION ]] && shopt -q login_shell && '
+                'declare -F _nebula_precmd >/dev/null; then printf "%s\\n" "$BASH_VERSION" > qa-login-version; fi\n')
 
         def events():
             try:
@@ -178,6 +182,11 @@ def observe(app, hook, case, out):
                     wait('interactive shell', (work/'qa-ready').is_dir, 5); break
                 except TimeoutError:
                     if attempt == 3: raise
+            if os.environ.get('PACKAGED_SOURCE'):
+                input_('type', 'source qa-shell')
+                v = wait('native login Bash and active prompt hook',lambda: (work/'qa-login-version').is_file())
+                result['loginBashVersion'] = (work/'qa-login-version').read_text().strip()
+                assert v and result['loginBashVersion']
             input_('type','codex -p qa-work')
             first = wait('first argv', launches)[0]
             result['initial'] = first
