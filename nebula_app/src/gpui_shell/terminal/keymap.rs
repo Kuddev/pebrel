@@ -1275,7 +1275,11 @@ mod tests {
                         nebula_terminal::Term::new(config.clone(), &size, replies.clone());
                     let mut parser: Processor = Processor::new();
                     let mut output = Vec::new();
-                    let mut sent = false;
+                    // A bare Escape and the following key can share a ConPTY read and
+                    // become an Alt chord. Wait for ReadKey to report each independent key.
+                    let keys =
+                        [("PROBE-READY", "escape"), ("KEY Escape 27 0", "c"), ("KEY C 3 4", "up")];
+                    let mut next_key = 0;
                     let deadline = Instant::now() + Duration::from_secs(15);
                     while Instant::now() < deadline {
                         let mut buffer = [0; 8192];
@@ -1291,18 +1295,18 @@ mod tests {
                             .expect("write the terminal reply to ConPTY");
                         }
                         let text = String::from_utf8_lossy(&output);
-                        if !sent && text.contains("PROBE-READY") {
-                            for name in ["escape", "c", "up"] {
-                                let mut key = keystroke(name);
-                                key.modifiers.control = name == "c";
-                                write_conpty_test_input(
-                                    pty.writer(),
-                                    &encode(&key, term.mode()).unwrap(),
-                                    deadline.saturating_duration_since(Instant::now()),
-                                )
-                                .unwrap_or_else(|error| panic!("write {name} to ConPTY: {error}"));
-                            }
-                            sent = true;
+                        if let Some(&(previous_output, name)) = keys.get(next_key)
+                            && text.contains(previous_output)
+                        {
+                            let mut key = keystroke(name);
+                            key.modifiers.control = name == "c";
+                            write_conpty_test_input(
+                                pty.writer(),
+                                &encode(&key, term.mode()).unwrap(),
+                                deadline.saturating_duration_since(Instant::now()),
+                            )
+                            .unwrap_or_else(|error| panic!("write {name} to ConPTY: {error}"));
+                            next_key += 1;
                         }
                         if text.contains("PROBE-DONE") {
                             break;
