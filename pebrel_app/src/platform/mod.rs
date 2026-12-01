@@ -12,6 +12,7 @@
 #[cfg(feature = "gpui-shell")]
 pub(crate) mod acrylic;
 pub(crate) mod agent_launch;
+pub(crate) mod agent_resume;
 pub(crate) mod ai_session_identity;
 pub(crate) mod appimage;
 #[cfg(all(feature = "gpui-shell", feature = "video-background"))]

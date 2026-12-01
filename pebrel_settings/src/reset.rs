@@ -129,6 +129,9 @@ fn default_settings_text(text: &str) -> String {
         .filter(|line| {
             !line.split_once('=').is_some_and(|(key, _)| {
                 RESET_KEYS.iter().any(|known| key.trim().eq_ignore_ascii_case(known))
+                    || crate::AGENT_RESUME_SETTINGS
+                        .iter()
+                        .any(|(_, known)| key.trim().eq_ignore_ascii_case(known))
             })
         })
         .collect()
@@ -187,6 +190,15 @@ mod tests {
         let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&text));
         assert_eq!(runtime.tab_sleep, crate::TabSleep::Off);
         assert!(text.contains("custom=keep"));
+    }
+
+    #[test]
+    fn reset_removes_resume_arguments_for_every_supported_agent() {
+        let text: String = crate::AGENT_RESUME_SETTINGS
+            .iter()
+            .map(|(_, key)| format!("{key}=[\"--custom\"]\n"))
+            .collect();
+        assert_eq!(default_settings_text(&text), "");
     }
 
     #[test]
