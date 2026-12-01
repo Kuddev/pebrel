@@ -24,7 +24,7 @@ mod identity;
 #[cfg(test)]
 mod recovery_tests;
 mod window_layout;
-pub(crate) use identity::codex_rollout_id;
+pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id};
 pub use window_layout::WindowLayout;
 pub(crate) use window_layout::combine_sessions;
 
@@ -109,15 +109,18 @@ pub struct AgentSession {
 
 /// Validate both Windows and guest absolute paths without consulting the host
 /// filesystem. Actual existence and native identity are checked in the owner.
-pub(crate) fn valid_native_session_file(path: &str) -> bool {
+pub(crate) fn valid_absolute_native_path(path: &str) -> bool {
     path.len() <= 4096
-        && path.ends_with(".jsonl")
         && !path.chars().any(char::is_control)
         && (path.starts_with('/')
             || path.starts_with(r"\\")
             || (path.as_bytes().get(1) == Some(&b':')
                 && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
                 && matches!(path.as_bytes().get(2), Some(b'/' | b'\\'))))
+}
+
+pub(crate) fn valid_native_session_file(path: &str) -> bool {
+    valid_absolute_native_path(path) && path.ends_with(".jsonl")
 }
 
 impl AgentSession {

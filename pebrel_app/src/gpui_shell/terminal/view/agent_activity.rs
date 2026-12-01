@@ -199,7 +199,7 @@ impl TerminalView {
         }
         self.reconcile_shell_activity(cx);
         self.on_native_cmd_prompt(cx);
-        self.probe_missing_codex_session(cx);
+        self.probe_missing_ai_session(cx);
         let Some(session) = &self.session else { return };
         let (prompt_restored, screen) = {
             let term = session.term.lock();
