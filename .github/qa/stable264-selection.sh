@@ -17,6 +17,7 @@ for attempt in 1 2 3; do
     adb shell am instrument -w -r -e class "$case_name" "$runner" > "$out/instrumentation.txt" || result=1
     adb pull "/sdcard/Android/data/$app/files/e2e" "$out/frames" || result=1
     if ! test -s "$out/frames/selection-baseline-rows.json"; then result=1; fi
+    if ! jq -e '.draws > 0 and (.transitions|length) > 0' "$out/frames/selection-copy-predraw.json" >/dev/null; then result=1; fi
     adb logcat -d -s FrameTracker InsetsController UiObject2 TestRunner > "$out/ui-events.txt"
     if ! grep -Eq '^OK \(1 test\)' "$out/instrumentation.txt"; then
         result=1

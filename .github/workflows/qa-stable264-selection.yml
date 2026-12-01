@@ -13,6 +13,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '15457390706'
+          run-id: 46583583293
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/formal-android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,10 +37,9 @@ jobs:
       - name: Verify product and instrumentation provenance
         shell: bash
         run: |
-          mkdir -p selection-evidence "$RUNNER_TEMP/formal-android"
+          mkdir -p selection-evidence
           product="$RUNNER_TEMP/formal-android/Pebrel-v2.6.4-android-universal-preview.apk"
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v2.6.4/${product##*/}" -o "$product"
-          echo "f8f5fde71ffb8db34af869ebe89f3ddd34ea0a16147df23c3de39d5b0ced441f  $product" | sha256sum -c -
+          echo "9f5ca80f84d5f3effd0cbca55c9927762843e0f659cf9bf8f897d44c98456b15  $product" | sha256sum -c -
           for abi in arm64-v8a x86_64; do
             dest="mobile/android/ssh/build/jniLibs/$abi"
             mkdir -p "$dest"

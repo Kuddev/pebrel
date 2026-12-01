@@ -397,20 +397,42 @@ class GhosttyEngineTest {
                 android.os.SystemClock.sleep(40)
             }
         }
+        fun viewState(): org.json.JSONObject {
+            val view = viewRef.get()
+            val origin = IntArray(2).also(view::getLocationOnScreen)
+            val frame = checkNotNull(terminal.frame)
+            return org.json.JSONObject().put("viewX", origin[0]).put("viewY", origin[1])
+                .put("width", view.width).put("height", view.height)
+                .put("rows", org.json.JSONArray((0..1).map { frame.rows.getOrNull(it)?.text?.trimEnd() ?: "" }))
+                .put("cursorX", frame.cursorX).put("cursorY", frame.cursorY).put("cursorVisible", frame.cursorVisible)
+                .put("scrollOffset", frame.scrollOffset).put("scrollTotal", frame.scrollTotal)
+        }
         fun rowState(): org.json.JSONObject {
-            val state = org.json.JSONObject()
-            instrumentation.runOnMainSync {
-                val view = viewRef.get()
-                val origin = IntArray(2).also(view::getLocationOnScreen)
-                val frame = checkNotNull(terminal.frame)
-                state.put("uptimeMs", android.os.SystemClock.uptimeMillis())
-                    .put("viewX", origin[0]).put("viewY", origin[1])
-                    .put("width", view.width).put("height", view.height)
-                    .put("rows", org.json.JSONArray((0..1).map { frame.rows.getOrNull(it)?.text?.trimEnd() ?: "" }))
-                    .put("cursorX", frame.cursorX).put("cursorY", frame.cursorY).put("cursorVisible", frame.cursorVisible)
-                    .put("scrollOffset", frame.scrollOffset).put("scrollTotal", frame.scrollTotal)
-            }
+            lateinit var state: org.json.JSONObject
+            instrumentation.runOnMainSync { state = viewState().put("uptimeMs", android.os.SystemClock.uptimeMillis()) }
             return state
+        }
+        val transitions = org.json.JSONArray()
+        var draws = 0
+        var lastState = ""
+        val observer = android.view.ViewTreeObserver.OnPreDrawListener {
+            val state = viewState()
+            val key = state.toString()
+            draws++
+            if (key != lastState) {
+                lastState = key
+                transitions.put(state.put("draw", draws).put("uptimeMs", android.os.SystemClock.uptimeMillis()))
+            }
+            true
+        }
+        var observing = false
+        fun finishObservation() {
+            if (!observing) return
+            instrumentation.runOnMainSync { viewRef.get().viewTreeObserver.removeOnPreDrawListener(observer) }
+            observing = false
+            val directory = java.io.File(target.getExternalFilesDir(null), "e2e").apply { mkdirs() }
+            java.io.File(directory, "selection-copy-predraw.json").writeText(
+                org.json.JSONObject().put("draws", draws).put("transitions", transitions).toString())
         }
         fun firstRows(): Pair<android.graphics.Bitmap, org.json.JSONObject> {
             val before = rowState()
@@ -430,6 +452,24 @@ class GhosttyEngineTest {
             val meta = sample.second.put("stage", name).put("tapCount", taps ?: org.json.JSONObject.NULL)
                 .put("matchesBaseline", match ?: org.json.JSONObject.NULL)
             java.io.File(target.getExternalFilesDir(null), "e2e/$name.json").writeText(meta.toString())
+        }
+        fun renderedBaseline(): Pair<android.graphics.Bitmap, org.json.JSONObject> {
+            val markerX = (cellWidth * 11.5f).toInt()
+            val markerY = (cellHeight * 1.5f).toInt()
+            var ready: Pair<android.graphics.Bitmap, org.json.JSONObject>? = null
+            var samples = 0
+            await {
+                if (ready == null) {
+                    val sample = firstRows()
+                    val color = sample.first.getPixel(markerX, markerY)
+                    sample.second.put("sampleNumber", ++samples).put("markerX", markerX)
+                        .put("markerY", markerY).put("markerArgb", color)
+                    if (samples == 1) saveRows("selection-first-candidate-rows", sample, 0, null)
+                    if (color == 0xff112137.toInt()) ready = sample else sample.first.recycle()
+                }
+                ready != null
+            }
+            return checkNotNull(ready)
         }
         fun expectRowsRestored(expected: android.graphics.Bitmap, name: String, taps: Int? = null) {
             var last: Pair<android.graphics.Bitmap, org.json.JSONObject>? = null
@@ -464,14 +504,16 @@ class GhosttyEngineTest {
                 resized
             }
             device.waitForIdle()
-            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\r\\n'\r"))
+            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\033[48;2;17;33;55m \\033[0m\\r\\n'\r"))
             // 命令回显也含 alpha beta；必须等到真正执行后的两行，才建立像素基线。
             await { terminal.frame?.rows?.getOrNull(0)?.text?.trimEnd() == "alpha beta" &&
                 terminal.frame?.rows?.getOrNull(1)?.text?.trimEnd() == "second line" }
             awaitDraw()
             device.waitForIdle()
             instrumentation.runOnMainSync { viewRef.get().getLocationOnScreen(location) }
-            val initial = firstRows()
+            instrumentation.runOnMainSync { viewRef.get().viewTreeObserver.addOnPreDrawListener(observer) }
+            observing = true
+            val initial = renderedBaseline()
             baseline = initial.first
             saveRows("selection-baseline-rows", initial, 0, null)
             val x = location[0] + cellWidth * 2.5f
@@ -489,6 +531,7 @@ class GhosttyEngineTest {
                 assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.coerceToText(target)?.toString())
                 expectRowsRestored(baseline, "selection-after-copy-$count-rows", count)
             }
+            finishObservation()
             android.os.SystemClock.sleep(400)
             tap(x, y, hold = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 150)
             assertTrue(device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.text(copyLabel)), 3000))
@@ -540,6 +583,7 @@ class GhosttyEngineTest {
             awaitDraw()
             capture("history-scrollbar-drag-top")
         } finally {
+            finishObservation()
             baseline?.recycle()
             instrumentation.runOnMainSync {
                 repository.closeTerminal(local.id)
