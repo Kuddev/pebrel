@@ -1,7 +1,7 @@
 name: Administrator workspace same-binary round trips
 on:
   push:
-    branches: [qa/admin-workspace-cxx-20261201]
+    branches: [qa/admin-workspace-reuse-held-cxx-20261201]
     paths:
       - .github/workflows/qa-admin-workspace-reuse.yml
       - .github/qa/admin_workspace_build.py

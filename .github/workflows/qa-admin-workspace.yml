@@ -1,7 +1,7 @@
 name: Administrator workspace product round trips
 on:
   push:
-    branches: [qa/admin-workspace-build-cxx-20261201]
+    branches: [qa/admin-workspace-cxx-20261201]
     paths:
       - .github/workflows/qa-admin-workspace.yml
       - .github/qa/admin_workspace_build.py
@@ -57,7 +57,11 @@ jobs:
             admin-workspace-source.json
           retention-days: 3
       - name: Observe real ordinary and administrator process recovery
-        run: python .github/qa/admin_workspace_observe.py --app target/ci/pebrel.exe --baseline baseline/pebrel.exe --output observations
+        shell: pwsh
+        run: |
+          python -m pip install pillow pywinauto
+          python .github/qa/admin_workspace_observe.py --app target/ci/pebrel.exe --baseline baseline/pebrel.exe --output observations
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
