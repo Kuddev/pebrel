@@ -1,0 +1,36 @@
+name: Released Linux session restore comparison
+on:
+  push:
+    branches: [qa/cx-1130-native-restore-20261201]
+permissions:
+  contents: read
+jobs:
+  released:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install and verify released Linux product
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --silent --show-error https://github.com/Kuddev/pebrel/releases/download/v2.6.3/Pebrel-v2.6.3-linux-x64-preview.deb -o "$RUNNER_TEMP/product.deb"
+          echo "102798053dbbba2d779210391c5790b802eefbdbb1563e51db6004e195d96d4a  $RUNNER_TEMP/product.deb" | sha256sum -c -
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$RUNNER_TEMP/product.deb" xvfb xauth xdotool mesa-vulkan-drivers
+      - name: Compare bare selection, persisted identity and cold restore
+        run: |
+          test ! -e /usr/local/bin/agy
+          cc -std=c11 -Wall -Werror scripts/conformance/qa_1130_idle.c -o "$RUNNER_TEMP/agy"
+          sudo install -m 0755 "$RUNNER_TEMP/agy" /usr/local/bin/agy
+          mkdir -p "$RUNNER_TEMP/qa-report"
+          xvfb-run -a -s '-screen 0 1280x800x24' python3 scripts/conformance/qa_1130_restore.py /usr/bin/pebrel "$RUNNER_TEMP/qa-report/result.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: released-linux-restore-observations
+          path: ${{ runner.temp }}/qa-report/result.json
+          if-no-files-found: warn
+          retention-days: 14
