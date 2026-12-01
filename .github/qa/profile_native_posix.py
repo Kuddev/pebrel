@@ -7,8 +7,10 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import uuid
 
-from codex_profile_roundtrip import SOURCE, THREAD, sessions, synthetic
+from codex_profile_roundtrip import SOURCE
+from profile_codex_peer import configure, record_and_exec
 
 
 def wait(label, probe, timeout=35):
@@ -29,22 +31,24 @@ def record(path, fallback):
 
 def observe(app, hook, case, out):
     result = {'case': case, 'source': SOURCE if case == 'candidate' else 'v2.6.4',
-              'platform': sys.platform, 'thread': THREAD, 'passed': False}
+              'platform': sys.platform, 'passed': False}
     process = None
     with tempfile.TemporaryDirectory(prefix='pebrel-profile-') as tmp:
         work = Path(tmp).resolve()
         for name in ('bin', 'config', 'home'):
             (work/name).mkdir()
         trace = work/'synthetic.jsonl'
-        command = shlex.join([sys.executable, str(Path(__file__).resolve()), 'synthetic'])
+        command = shlex.join([sys.executable, str(Path(__file__).resolve()), 'trace-official'])
         shim = work/'bin/codex'
         shim.write_text(f'#!/bin/sh\nexec {command} "$@"\n'); shim.chmod(0o755)
         path = str(work/'bin') + ':' + os.environ['PATH']
         for rc in ('.bash_profile', '.bashrc', '.zprofile', '.zshrc'):
             (work/'home'/rc).write_text(f'export PATH={shlex.quote(str(work/"bin"))}:"$PATH"\n')
-        env = dict(os.environ, HOME=str(work/'home'), CODEX_HOME=str(work/'home/empty-codex'),
+        cli_home = work/'home/.codex'
+        peer = configure(work, cli_home)
+        env = dict(os.environ, HOME=str(work/'home'), CODEX_HOME=str(cli_home),
                    PEBREL_CONFIG_DIR=str(work/'config'), NEBULA_CONFIG_DIR=str(work/'config'),
-                   QA_HOOK=str(hook), QA_TRACE=str(trace), PATH=path)
+                   QA_TRACE=str(trace), PATH=path, PEBREL_HOOK_LOG=str(work/'hook-outcomes'))
         (work/'config/pebrel_settings.txt').write_text('language=en-US\ntray=0\nkeep_session=0\nrestore_session=1\nresume_ai=1\nsilent_start=0\nauto_check_updates=0\n')
 
         def events():
@@ -54,7 +58,17 @@ def observe(app, hook, case, out):
                 return []
 
         def launches(): return [v for v in events() if 'argv' in v]
-        def agent(): return next(sessions(record(work/'config/session.json', {})), None)
+        def agent():
+            stack=[record(work/'config/session.json', {})]
+            while stack:
+                node=stack.pop()
+                if isinstance(node, dict):
+                    if node.get('source')=='codex' and node.get('session_id'):
+                        try: uuid.UUID(node['session_id'])
+                        except ValueError: continue
+                        return node
+                    stack.extend(node.values())
+                elif isinstance(node, list): stack.extend(node)
 
         def launch(*args):
             return sp.Popen([str(app), '--gpui', *args], cwd=work, env=env,
@@ -93,10 +107,15 @@ def observe(app, hook, case, out):
             first = wait('first argv', launches)[0]
             result['initial'] = first
             assert first['argv'] == ['-p','qa-work'], first
+            live=wait('official Codex session in the isolated workspace',agent,50)
+            thread=live['session_id']; result['thread']=thread
             input_('type','qa-fixture-message')
-            wait('synthetic chat accepted',lambda: any(e.get('chatAccepted') for e in events()))
+            wait('official CLI sent the synthetic question to the loopback peer',peer.received.is_set,45)
             expected = 'qa-work' if case == 'candidate' else None
-            before = wait('exact session checkpoint',agent)
+            def checkpoint():
+                current = agent()
+                return current if current and current['session_id']==thread and current.get('codex_profile')==expected else None
+            before = wait('exact session checkpoint with launch options',checkpoint)
             result['snapshotProfile'] = before.get('codex_profile')
             assert result['snapshotProfile'] == expected, result
             input_('close')
@@ -106,7 +125,7 @@ def observe(app, hook, case, out):
             result['firstExit'] = process.returncode
             assert process.returncode == 0
             saved = agent()
-            result['savedOnClose'] = bool(saved and saved.get('codex_profile') == expected)
+            result['savedOnClose'] = bool(saved and saved['session_id'] == thread and saved.get('codex_profile') == expected)
             assert result['savedOnClose']
             process = launch()
             result['reopenedAppPid'] = process.pid
@@ -114,12 +133,16 @@ def observe(app, hook, case, out):
             second = wait('cold restart argv',lambda: launches()[1:])[0]
             result['restored'] = second
             assert process.pid != result['initialAppPid'] and second['pid'] != first['pid']
-            assert second['argv'] == (['-p',expected] if expected else []) + ['resume',THREAD], second
+            assert second['argv'] == (['-p',expected] if expected else []) + ['resume',thread], second
             result['passed'] = True
         except Exception as error:
             result['failure'] = f'{type(error).__name__}: {error}'
             raise
         finally:
+            result['snapshotPresent']=(work/'config/session.json').is_file()
+            last=agent(); result['lastProfile']=last.get('codex_profile') if last else None
+            result['localQuestionObserved']=peer.received.is_set()
+            peer.shutdown();peer.server_close()
             out.write_text(json.dumps(result, indent=2)+'\n')
             if process and process.poll() is None:
                 process.kill(); process.wait(timeout=5)
@@ -127,5 +150,5 @@ def observe(app, hook, case, out):
 
 if __name__ == '__main__':
     assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
-    if sys.argv[1] == 'synthetic': synthetic(sys.argv[2:])
+    if sys.argv[1] == 'trace-official': record_and_exec(os.environ['QA_TRACE'],sys.argv[2:])
     else: observe(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))

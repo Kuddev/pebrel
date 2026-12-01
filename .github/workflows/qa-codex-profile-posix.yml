@@ -39,6 +39,12 @@ jobs:
           curl -fsSL --retry 3 "https://github.com/Kuddev/pebrel/releases/download/v2.6.4/$ASSET" -o "$RUNNER_TEMP/$ASSET"
           cd "$RUNNER_TEMP"
           printf '%s  %s\n' "$DIGEST" "$ASSET" | shasum -a 256 -c -
+      - name: Install the pinned official CLI in the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/profile-cli" --ignore-scripts --no-audit --no-fund @openai/codex@0.170.0
+          cli="$RUNNER_TEMP/profile-cli/node_modules/.bin/codex"
+          test "$("$cli" --version)" = 'codex-cli 0.170.0'
+          echo "REAL_CODEX=$cli" >> "$GITHUB_ENV"
       - name: Prepare Linux window system and release runtime
         if: runner.os == 'Linux'
         run: |
@@ -66,18 +72,18 @@ jobs:
         run: |
           bash .github/qa/profile_posix_case.sh "$CONTROL" baseline
       - uses: dtolnay/rust-toolchain@stable
-        if: ${{ !cancelled() && (steps.baseline.outcome == 'success' || steps.baseline.outcome == 'failure') }}
+        if: success()
         with:
           toolchain: '1.97.1'
       - uses: ./.github/actions/rust-cache
-        if: ${{ !cancelled() && (steps.baseline.outcome == 'success' || steps.baseline.outcome == 'failure') }}
+        if: success()
         with:
           key: release
           target: target/release
           legacy-key: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
           save-if: 'false'
       - name: Build release executables and compare restored argv
-        if: ${{ !cancelled() && (steps.baseline.outcome == 'success' || steps.baseline.outcome == 'failure') }}
+        if: success()
         shell: bash
         run: |
           set -euo pipefail

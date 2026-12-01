@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import ApplicationServices
 
 let args = CommandLine.arguments
 guard args.count >= 3, let pid = Int32(args[1]),
@@ -22,7 +23,15 @@ func key(_ char: Character, _ flags: CGEventFlags = []) {
 }
 _ = app.activate(options: [])
 switch args[2] {
-case "close": key("w", .maskCommand)
+case "close":
+    let target = AXUIElementCreateApplication(pid)
+    var list: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(target, kAXWindowsAttribute as CFString, &list) == .success,
+          let owned = list as? [AXUIElement], let window = owned.first else { exit(4) }
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &value) == .success,
+          let button = value, CFGetTypeID(button) == AXUIElementGetTypeID(),
+          AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else { exit(5) }
 case "enter": key("\n")
 case "type": for char in args[3] { key(char) }; key("\n")
 default: exit(2)
