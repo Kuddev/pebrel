@@ -1,7 +1,7 @@
-name: Linux and macOS Codex profile cold restart
+name: macOS Codex profile capture diagnosis
 on:
   push:
-    branches: [qa/stable265-profile-posix-cx-20261201]
+    branches: [qa/profile-mac-trace-cx-20261201]
 permissions:
   contents: read
 jobs:
@@ -10,9 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
-            asset: Pebrel-v2.6.4-linux-x64-preview.AppImage
-            digest: 9aa90c8500f03915d49286b844443758dee327f67fd5abe32e501c8a468279fd
           - runner: macos-26
             asset: Pebrel-v2.6.4-macos-arm64-preview.dmg
             digest: 5d80ae024557e6be6d7754876d1c5601dd2d09e581484858d96a98a1613f79f5
@@ -66,11 +63,6 @@ jobs:
           xcrun swiftc .github/qa/profile_native_mac.swift -o "$RUNNER_TEMP/profile-input"
           echo "MAC_KEYS=$RUNNER_TEMP/profile-input" >> "$GITHUB_ENV"
           echo "CONTROL=$RUNNER_TEMP/Control.app/Contents/MacOS" >> "$GITHUB_ENV"
-      - name: Capture published behavior before compiling the candidate
-        id: baseline
-        shell: bash
-        run: |
-          bash .github/qa/profile_posix_case.sh "$CONTROL" baseline
       - uses: dtolnay/rust-toolchain@stable
         if: success()
         with:
@@ -82,11 +74,16 @@ jobs:
           target: target/release
           legacy-key: ${{ runner.os == 'Linux' && 'linux' || 'macos' }}
           save-if: 'false'
-      - name: Build release executables and compare restored argv
+      - name: Trace the missing profile in the isolated macOS build
+        env:
+          PROFILE_CAPTURE_TRACE: ${{ runner.temp }}/profile-observations/synthetic-capture.tsv
         if: success()
         shell: bash
         run: |
           set -euo pipefail
+          python .github/qa/trace_profile_capture.py
+          git diff --check
+          git diff -- nebula_app/src > "$RUNNER_TEMP/profile-observations/instrumentation.patch"
           cargo build --locked --release -p nebula --bin pebrel -p nebula_hook --bin pebrel-hook --features nebula/gpui-shell
           if [[ "$RUNNER_OS" == macOS ]]; then
             ditto "$RUNNER_TEMP/Control.app" "$RUNNER_TEMP/Candidate.app"
@@ -99,11 +96,11 @@ jobs:
             codesign --force --deep --sign - "$RUNNER_TEMP/Candidate.app"
           fi
           shasum -a 256 "$bin/pebrel" "$bin/pebrel-hook" > "$RUNNER_TEMP/profile-observations/candidate.sha256"
-          printf '%s\n' "$SOURCE" > "$RUNNER_TEMP/profile-observations/product-source.txt"
+          printf '%s\n' "$SOURCE" > "$RUNNER_TEMP/profile-observations/instrumented-base.txt"
           bash .github/qa/profile_posix_case.sh "$bin" candidate
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: codex-profile-1146-${{ matrix.runner }}
+          name: diagnostic-only-1146-${{ matrix.runner }}
           path: ${{ runner.temp }}/profile-observations
           retention-days: 7

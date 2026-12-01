@@ -95,6 +95,8 @@ def record(path, fallback):
 def observe(app, hook, case, out):
     result = {'case': case, 'source': SOURCE if case == 'candidate' else 'v2.6.4',
               'platform': sys.platform, 'passed': False}
+    if os.environ.get('PROFILE_CAPTURE_TRACE'):
+        result.update(instrumented=True, source=SOURCE+'+trace')
     process = None
     with desktop_home() as work:
         for name in ('bin', 'config', 'home'):
