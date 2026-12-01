@@ -260,7 +260,7 @@ pub(super) fn apply_child_environment(env: &mut HashMap<String, String>) {
     }
 }
 
-pub(super) fn shutdown() {
+pub(crate) fn shutdown() {
     if let Some(server) = SERVER.get() {
         let owned = server.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(owned);

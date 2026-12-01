@@ -151,6 +151,8 @@ impl TerminalView {
             self.port_forward_task = None;
             self.port_forwards.clear();
             self.pending_runtime_submit = None;
+            self.runtime_submit_sent_at = None;
+            self.command_child_observed = false;
             self.pending_shell_command = None;
             self.command_running = false;
             self.interactive_login = false;
@@ -194,6 +196,8 @@ impl TerminalView {
         self.command_running_disproved = false;
         self.interactive_login = false;
         self.command_started = None;
+        self.runtime_submit_sent_at = None;
+        self.command_child_observed = false;
         self.last_process_probe = None;
         self.prompt_process_probe = None;
         self.last_prompt_process_probe = None;
@@ -998,6 +1002,8 @@ impl TerminalView {
         }
         self.command_running = false;
         self.command_started = None;
+        self.runtime_submit_sent_at = None;
+        self.command_child_observed = false;
         self.last_process_probe = None;
         self.prompt_process_probe = None;
         self.last_prompt_process_probe = None;
@@ -1117,6 +1123,8 @@ impl TerminalView {
             self.prompt_process_probe = None;
             self.last_prompt_process_probe = None;
             self.command_started = Some(std::time::Instant::now());
+            self.runtime_submit_sent_at = None;
+            self.command_child_observed = false;
             self.last_process_probe = None;
         }
         self.command_running = true;
@@ -1146,6 +1154,12 @@ impl TerminalView {
         if !self.suggest.suggest_env.is_this_machine() {
             return;
         }
+        if self.pending_runtime_submit.is_some()
+            || self.pending_shell_command.is_some()
+            || self.recovery.preparing()
+        {
+            return;
+        }
         if !self.command_running && !self.agent_activity.hook_seen() {
             self.command_running_disproved = false;
             return;
@@ -1161,7 +1175,9 @@ impl TerminalView {
         // 节流两道闸：命令先跑够 3 秒，且两次探测至少隔 2 秒。绝大多数命令
         // 活不到第一次探测，全机进程枚举因此不会落到 1 Hz 热路径上——
         // process_tree.rs 顶部专门告诫过不要那么做。
-        let started = *self.command_started.get_or_insert_with(std::time::Instant::now);
+        let started = self
+            .runtime_submit_sent_at
+            .unwrap_or_else(|| *self.command_started.get_or_insert_with(std::time::Instant::now));
         if started.elapsed() < std::time::Duration::from_secs(3) {
             return;
         }
@@ -1198,6 +1214,12 @@ impl TerminalView {
         evidence: Result<crate::process_tree::ActivityEvidence, String>,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_runtime_submit.is_some()
+            || self.pending_shell_command.is_some()
+            || self.recovery.preparing()
+        {
+            return;
+        }
         let Ok(evidence) = evidence else {
             // A failed or incomplete process snapshot is not an idle shell.
             return;
@@ -1214,18 +1236,32 @@ impl TerminalView {
         {
             return;
         }
+        if evidence.child_present || evidence.agent.is_some() {
+            self.command_child_observed = true;
+        }
         let known_agent =
             self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse).is_some();
-        if known_agent
-            && (evidence.primary_present == Some(false)
+        if known_agent {
+            let primary_exited = evidence.primary_present == Some(false);
+            let absence_grace = agent_process_absence_grace(
+                self.recovery.awaiting_confirmation,
+                self.command_child_observed,
+            );
+            let grace_elapsed = self
+                .runtime_submit_sent_at
+                .or(self.command_started)
+                .is_none_or(|started| started.elapsed() >= absence_grace);
+            if primary_exited
                 || (evidence.primary_present.is_none()
                     && evidence.agent.is_none()
-                    && !evidence.child_present))
-        {
-            // This establishes process exit, not the turn's success or an exit
-            // code. The normal command boundary owns cleanup and deduplication.
-            self.finish_foreground_command(None, cx);
-            return;
+                    && !evidence.child_present
+                    && grace_elapsed)
+            {
+                // This establishes process exit, not the turn's success or an exit
+                // code. The normal command boundary owns cleanup and deduplication.
+                self.finish_foreground_command(None, cx);
+                return;
+            }
         }
         if self.running_program.is_none()
             && let Some(agent) = evidence.agent
@@ -1287,7 +1323,29 @@ impl TerminalView {
             self.term_mode(),
         );
         self.pending_runtime_submit = None;
+        if self.command_running {
+            self.runtime_submit_sent_at = Some(std::time::Instant::now());
+        }
         self.write_input(submit_bytes, cx);
+    }
+}
+
+/// 尚未在进程树或 Hook 中观测到子进程时，进程缺失不能立刻等价于“已退出”：
+/// 多标签冷启动下 shell 解析/垫片拉起 CLI 常超过 3 秒；一旦观测到子进程或
+/// Hook 确立主 PID，退出仍立即生效。
+const UNOBSERVED_AGENT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+const COLD_RECOVERY_AGENT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn agent_process_absence_grace(
+    awaiting_recovery: bool,
+    child_observed: bool,
+) -> std::time::Duration {
+    if child_observed {
+        std::time::Duration::ZERO
+    } else if awaiting_recovery {
+        COLD_RECOVERY_AGENT_EXIT_GRACE
+    } else {
+        UNOBSERVED_AGENT_EXIT_GRACE
     }
 }
 
