@@ -1,0 +1,69 @@
+name: Administrator workspace same-binary round trips
+on:
+  push:
+    branches: [qa/admin-workspace-cxx-20261201]
+    paths:
+      - .github/workflows/qa-admin-workspace-reuse.yml
+      - .github/qa/admin_workspace_build.py
+      - .github/qa/admin_workspace_observe.py
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46548546074
+          name: admin-workspace-runtime-${{ matrix.arch }}
+          path: original-runtime
+      - uses: actions/checkout@v4
+        with:
+          repository: Kuddev/zed
+          ref: 4f2c269fd288d29b58b641da56a0dd5608fb22df
+          path: gpui-fixture-source
+          sparse-checkout: crates/gpui_windows/src
+          persist-credentials: false
+      - name: Restore the fixed binary's pinned shader source paths
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:USERPROFILE '.cargo/git/checkouts/zed-beca3faa8907f9ec/4f2c269/crates/gpui_windows/src'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          Copy-Item gpui-fixture-source/crates/gpui_windows/src/*.hlsl $destination
+      - name: Prepare pinned native console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
+      - name: Verify and reuse the existing product and public baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/qa/admin_workspace_build.py ${{ matrix.arch }} original-runtime
+      - name: Observe concurrent actual ordinary and administrator recovery
+        run: python .github/qa/admin_workspace_observe.py --app target/ci/pebrel.exe --baseline baseline/pebrel.exe --output observations
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-workspace-evidence-${{ matrix.arch }}
+          path: |
+            observations
+            admin-workspace-source.json
+          retention-days: 7

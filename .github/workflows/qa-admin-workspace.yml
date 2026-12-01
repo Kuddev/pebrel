@@ -1,7 +1,7 @@
 name: Administrator workspace product round trips
 on:
   push:
-    branches: [qa/admin-workspace-cxx-20261201]
+    branches: [qa/admin-workspace-build-cxx-20261201]
     paths:
       - .github/workflows/qa-admin-workspace.yml
       - .github/qa/admin_workspace_build.py

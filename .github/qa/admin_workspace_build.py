@@ -12,7 +12,16 @@ if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise SystemExit("Run only in the disposable hosted native QA job")
 source = "588d41b525b24dfa5f18fd1924b7d848aa01f1c9"
 subprocess.run(["git", "diff", "--exit-code", source, "HEAD", "--", "nebula_app", "nebula_hook", "nebula_settings", "Cargo.toml", "Cargo.lock"], check=True)
-subprocess.run(["cargo", "build", "--locked", "--config", ".github/ci-profile.toml", "--profile", "ci", "-p", "nebula", "--bin", "pebrel", "--features", "gpui-shell"], check=True)
+if len(sys.argv) > 2:
+    previous = Path(sys.argv[2])
+    receipt = json.loads((previous / "admin-workspace-source.json").read_text(encoding="utf-8"))
+    binary = previous / "target/ci/pebrel.exe"
+    assert receipt["product_source"] == source
+    assert hashlib.file_digest(binary.open("rb"), "sha256").hexdigest() == receipt["product_sha256"]
+    Path("target/ci").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, "target/ci/pebrel.exe")
+else:
+    subprocess.run(["cargo", "build", "--locked", "--config", ".github/ci-profile.toml", "--profile", "ci", "-p", "nebula", "--bin", "pebrel", "--features", "gpui-shell"], check=True)
 for name in ("conpty.dll", "OpenConsole.exe"):
     shutil.copy2(Path("assets/windows/conhost") / name, Path("target/ci") / name)
 arch = sys.argv[1]
@@ -38,4 +47,5 @@ Path("admin-workspace-source.json").write_text(json.dumps({
     "baseline_asset_sha256": actual,
     "baseline_executable_sha256": hashlib.file_digest(Path("baseline/pebrel.exe").open("rb"), "sha256").hexdigest(),
     "product_instrumentation": False,
+    "reused_build_run": 46548546074 if len(sys.argv) > 2 else None,
 }, indent=2) + "\n", encoding="utf-8")

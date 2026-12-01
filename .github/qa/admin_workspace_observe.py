@@ -52,9 +52,7 @@ def normalized(path):
     return os.path.normcase(os.path.normpath(str(path)))
 
 
-def scope_path(app, config, elevated):
-    if not elevated:
-        return config / 'session.json'
+def current_user_sid():
     api = WindowsTokens()
     token = api.current_token()
     try:
@@ -71,6 +69,13 @@ def scope_path(app, config, elevated):
             api.kernel.LocalFree(ctypes.cast(text, wt.HANDLE))
     finally:
         api.kernel.CloseHandle(token)
+    return user
+
+
+def scope_path(app, config, elevated):
+    if not elevated:
+        return config / 'session.json'
+    user = current_user_sid()
     digest = hashlib.sha256(user.encode('utf-8'))
     for path in (app.resolve(), config.resolve()):
         text = str(path)
@@ -84,6 +89,14 @@ def scope_path(app, config, elevated):
     # The product resolves the native known folder; this isolated runner's path
     # is independently checked against its explicit ProgramData environment.
     return Path(os.environ['ProgramData']).resolve() / 'PebrelAdminWorkspaces' / digest.hexdigest() / 'session.json'
+
+
+def allow_fixture_user(directory):
+    # These newly created synthetic directories are shared by the two actual
+    # tokens. Never adjust the product's ProgramData workspace permissions.
+    sid = current_user_sid()
+    subprocess.run(['icacls', str(directory), '/grant', f'*{sid}:(OI)(CI)F'], check=True, capture_output=True)
+    subprocess.run(['icacls', str(directory), '/setintegritylevel', '(OI)(CI)M'], check=True, capture_output=True)
 
 
 class Windows:
@@ -238,6 +251,8 @@ def coordinator(args):
                'cases': results, 'passed': False}
     temporary = tempfile.TemporaryDirectory(prefix='pebrel-admin-qa-')
     root = Path(temporary.name).resolve()
+    allow_fixture_user(root)
+    allow_fixture_user(args.output.resolve())
     try:
         plans = [('baseline', args.baseline, ['administrator'], 'baseline')]
         plans += [('ordinary-first', args.app, ['ordinary', 'administrator'], 'prepare'),
