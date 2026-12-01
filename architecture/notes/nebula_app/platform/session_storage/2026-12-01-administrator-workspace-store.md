@@ -41,7 +41,10 @@ quarantine through the selected store. Plain startup restores that store; explic
 command/directory, hold and elevated handover launches keep their fresh-window
 semantics. Geometry is read from the same selected snapshot. An armed administrator
 update receives its existing transaction checkpoint in addition to the automatic
-workspace; ordinary update reads retain their ordinary-file contract.
+workspace; ordinary update reads retain their ordinary-file contract. Both writes
+are attempted even if one fails. Track which sink saved the current snapshot and
+retry only the unsuccessful sink, including unchanged or empty-checkpoint retries.
+Report both failures when both stores fail; a failed final save never latches quit.
 
 ## Rejected alternatives
 
