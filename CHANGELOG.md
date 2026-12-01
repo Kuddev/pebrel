@@ -4,7 +4,7 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
-## 2.6.4 - 2026-11-29
+## 2.6.4 - 2026-12-01
 
 - `Pebrel-v2.6.4-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
 - `Pebrel-v2.6.4-linux-x64-preview.deb`: `PENDING FINAL BUILD`

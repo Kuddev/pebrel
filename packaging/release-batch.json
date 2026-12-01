@@ -45,6 +45,11 @@
       "id": "antigravity-idle-conversation-cold-restore",
       "commit": "8c5b0d5819700bc53ff643236ad980496b4b8d8e",
       "verification": "On the public v2.6.3 Linux x64 package, selecting an idle conversation in a synthetic Antigravity client saved both tabs but omitted its ID. A cold restart lost the conversation; adding only its known ID restored it. Stable 0b9116a1 saved and restored the ID from the unmodified snapshot. Its full five-platform native run passed, including foreground selection between two live PTY jobs on both Macs. The integrated stable product sources match that candidate byte for byte. Public baseline: https://github.com/Kuddev/pebrel/actions/runs/46547652263 . Stable cold restart: https://github.com/Kuddev/pebrel/actions/runs/46550155346 . Five-platform native: https://github.com/Kuddev/pebrel/actions/runs/46550092685 ."
+    },
+    {
+      "id": "issue-1134",
+      "commit": "5b27da71845a4dd21ebe25c3ecd8679bf6e89412",
+      "verification": "On Windows x64 and ARM64, public v2.6.3 opened two administrator shells in distinct working directories but restored neither on relaunch. The fixed product restored both ordinary and administrator workspaces with the correct directories and new shell PIDs after either close order and after forced termination. The two stores stayed separate. After each close order and after forced termination, an ordinary process could neither read nor write the administrator snapshot on either architecture. Product regression: https://github.com/Kuddev/pebrel/actions/runs/46560945220 . Five-platform native suite: https://github.com/Kuddev/pebrel/actions/runs/46579437289 ."
     }
   ]
 }
