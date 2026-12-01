@@ -1,0 +1,45 @@
+name: Windows Codex profile cold restart
+on:
+  push:
+    branches: [qa/stable265-codex-profile-cx-20261201]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: -release-check-v2
+          target: target/ci
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Prepare the real desktop app and hook
+        shell: pwsh
+        run: |
+          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture x64
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p nebula --features gpui-shell --bin pebrel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p nebula_hook --bin pebrel-hook
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install pywinauto pillow
+      - name: Compare original and restored argv under an ordinary Windows token
+        run: python .github/qa/codex_profile_roundtrip.py prepare
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codex-profile-1146-windows-x64
+          path: profile-results/*.json
+          retention-days: 7
