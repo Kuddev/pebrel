@@ -10,6 +10,11 @@
       "id": "issue-1146-desktop-codex-profile",
       "commit": "b32cb8d06c8ecb949d61ce5f17a5c3765fcc3946",
       "verification": "Previous stable-candidate product comparisons: Windows https://github.com/Kuddev/pebrel/actions/runs/46639241656 and macOS https://github.com/Kuddev/pebrel/actions/runs/46667250901 showed v2.6.4 dropping the named profile and the candidate reopening the same thread with qa-work. Linux product comparison passed before fixture cleanup failed (https://github.com/Kuddev/pebrel/actions/runs/46652204939). All backported product and test files match ed621caa; local shell integration: 35 passed, 1 skipped. These desktop runs did not build the combined icon/profile branch."
+    },
+    {
+      "id": "codebuddy-saved-conversation-recovery",
+      "commit": "ddcaa94176dac9d701688af3a995860ac4628aed",
+      "verification": "v2.6.4 recognized CodeBuddy but returned no resume command for a saved ID. Windows x64 stable-line candidate with the installed CodeBuddy 2.150.0 hooks: two same-directory panes resumed their own conversations in both restart rounds (https://github.com/Kuddev/pebrel/actions/runs/44867131556/job/136733205555). Current integrated source passed all five native jobs, including the CodeBuddy command, saved split identity and cold restore regressions (https://github.com/Kuddev/pebrel/actions/runs/46891329914). The two related PRs #1067 and #1075 count once."
     }
   ]
 }
