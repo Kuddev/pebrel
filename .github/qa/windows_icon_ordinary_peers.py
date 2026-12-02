@@ -71,7 +71,8 @@ def observe(executable, output):
                 report["errors"].append("Taskbar pin: " + str(exc))
             for index, palette in enumerate(("cobalt", "titanium", "cobalt", "titanium", "cobalt")):
                 from windows_icon_picker_pixels import choose
-                choose(native, mains[1], palette, output)
+                before = choose(native, mains[1], palette, output,
+                                before_apply=lambda: live_window_state(native, mains))
                 expected = {"cobalt": 3, "titanium": 0}[palette]
                 tray.wait_for("both processes observed " + palette, lambda:
                               all(native.state(h)["palette"] == expected for h in trays), 15)
@@ -86,7 +87,7 @@ def observe(executable, output):
                           "com.pebrel.terminal" and b.get("image")]
                 sample = {"palette": palette, "group": groups, "buttons": buttons,
                           "tray_states": [native.state(h) for h in trays],
-                          "windows": live_window_state(native, mains),
+                          "before_apply": before, "windows": live_window_state(native, mains),
                           "window_icons": [native.window_icon(h, output / f"{prefix}-window-{i}.png")
                                            for i, h in enumerate(mains)]}
                 report["samples"].append(sample)
@@ -100,9 +101,14 @@ def observe(executable, output):
                 if len({v["sha256"] for v in sample["window_icons"]}) != 1:
                     report["errors"].append("Window icons differ at " + prefix)
                 first = report["samples"][0]
-                if sample["windows"] != first["windows"] or not tray.unchanged_group_order(first["buttons"], buttons):
+                if sample["windows"] != before or not tray.unchanged_group_order(first["buttons"], buttons):
                     report["errors"].append("Window state or group order changed at " + prefix)
     except Exception as exc:
+        if "handles" in report:
+            report["failure_tray_states"] = [native.state(h) for h in trays]
+            report["failure_windows"] = live_window_state(native, mains)
+            report["failure_saved_icon"] = [line for line in settings.read_text(encoding="utf-8").splitlines()
+                                             if line.startswith("app_icon=")]
         report["errors"].append(f"{type(exc).__name__}: {exc}")
         ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
     finally:

@@ -53,6 +53,10 @@ jobs:
           $destination = Join-Path $env:USERPROFILE '.cargo/git/checkouts/zed-beca3faa8907f9ec/4f2c269/crates/gpui_windows/src'
           New-Item -ItemType Directory -Path $destination -Force | Out-Null
           Copy-Item gpui-fixture-source/crates/gpui_windows/src/*.hlsl $destination
+      - name: Prepare the hosted ARM64 WSL runtime before observing foreground windows
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: ./.github/qa/prepare_hosted_wsl.ps1
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |

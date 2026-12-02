@@ -134,7 +134,7 @@ def launch(executable, output):
                                  str(executable), str(output), username]
                 batch = output / "observe.cmd"
                 batch.write_text(
-                    "@echo off\r\n"
+                    "@echo off\r\nset RUNNER_ENVIRONMENT=github-hosted\r\n"
                     + "echo %USERNAME% > " + str(output / "desktop-account.txt") + "\r\n"
                     + subprocess.list2cmdline(child_command)
                     + " > " + str(output / "desktop-child.txt") + " 2>&1\r\n"

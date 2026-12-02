@@ -39,7 +39,7 @@ def tile(image, color, box, minimum, maximum):
     return None
 
 
-def choose(native, hwnd, name, output):
+def choose(native, hwnd, name, output, before_apply=None):
     from windows_tray_observe import wait_for
     rect = wt.RECT()
     native.user.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -106,8 +106,11 @@ def choose(native, hwnd, name, output):
     if not screenshot:
         raise RuntimeError("Large preview did not show the requested " + name)
     screenshot.save(output / ("visible-picker-" + name + ".png"))
+    prior = before_apply() if before_apply else None
     mouse.click(coords=action)
-    wait_for("visible picker closed", lambda: not confirm_point(), 10)
+    wait_for("visible picker closed in the initiating product window",
+             lambda: native.user.GetForegroundWindow() == hwnd and not confirm_point(), 12)
     with (output / "visible-picker.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"name": name, "selected_option": spot, "confirm": action,
                                  "time": time.time()}) + "\n")
+    return prior
