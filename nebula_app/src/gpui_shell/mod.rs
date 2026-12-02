@@ -259,6 +259,7 @@ pub fn run_shell(
         let ai_events = crate::ai_hook::spawn_gpui_server();
         crate::platform::observe_reduced_motion(cx);
         init(cx, startup_window);
+        crate::app_icon::observe_settings(cx);
         if initial_cwd.is_some()
             || initial_command.is_some()
             || shell_id.is_some()
