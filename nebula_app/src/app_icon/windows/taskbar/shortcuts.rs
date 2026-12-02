@@ -190,6 +190,9 @@ pub(crate) fn prepare() {
             },
         }
     });
+    // Existing pins can still reference a previous version's palette even when
+    // the saved selection has not changed during this process's lifetime.
+    refresh_pinned(crate::app_icon::selected());
 }
 
 pub(crate) fn refresh_pinned(variant: AppIconName) {
