@@ -49,7 +49,7 @@ public static class HookIntegrityProbe {
         Check(OpenProcessToken(GetCurrentProcess(),0x000A,out token));
         try {
             original=Integrity(token);
-            Check(DuplicateTokenEx(token,0x00AC,IntPtr.Zero,2,2,out copy));
+            Check(DuplicateTokenEx(token,0x008C,IntPtr.Zero,2,2,out copy));
             Check(ConvertStringSidToSid("S-1-16-4096",out sid));
             var value=new MandatoryLabel { Label=new SidAttributes { Sid=sid,Attributes=0x20 } };
             Check(SetTokenInformation(copy,25,ref value,(uint)Marshal.SizeOf<MandatoryLabel>()+GetLengthSid(sid)));
@@ -92,9 +92,13 @@ public static class HookIntegrityProbe {
         uint original,low; IntPtr token=LowToken(out original,out low);
         IntPtr descriptor=IntPtr.Zero,attr=IntPtr.Zero;
         try {
-            string logon=WindowsIdentity.GetCurrent().Groups.Select(s=>s.Value).Single(s=>s.StartsWith("S-1-5-5-"));
+            string logon=WindowsIdentity.GetCurrent().Groups.Select(s=>s.Value).SingleOrDefault(s=>s.StartsWith("S-1-5-5-"));
+            // Service runners may lack an interactive logon SID. This diagnostic
+            // then explicitly tests user scoping; it is not a product fallback.
+            string aclScope=logon==null ? "user-only-diagnostic" : "logon-session";
+            string aclSid=logon ?? WindowsIdentity.GetCurrent().User.Value;
             uint size;
-            Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;"+logon+")S:(ML;;NW;;;LW)",1,out descriptor,out size));
+            Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;"+aclSid+")S:(ML;;NW;;;LW)",1,out descriptor,out size));
             var sa=new SecurityAttributes { Length=(uint)Marshal.SizeOf<SecurityAttributes>(),Descriptor=descriptor,Inherit=0 };
             attr=Marshal.AllocHGlobal(Marshal.SizeOf<SecurityAttributes>());Marshal.StructureToPtr(sa,attr,false);
             int oldError; bool medium=false,lowDelivered=false,extraInstance=false;
@@ -111,7 +115,7 @@ public static class HookIntegrityProbe {
                 try { extra=CreateNamedPipe(labelName,0x40000001,0x08,8,0,65536,0,attr);extraInstance=extra!=Invalid; }
                 finally { if(extra!=Invalid)CloseHandle(extra);Check(RevertToSelf()); }
             } finally { CloseHandle(candidate); }
-            return new { originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, logonLabelLowDelivered=lowDelivered, broadLogonAclAllowsLowServerInstance=extraInstance, productionChanged=false };
+            return new { aclScope=aclScope, logonSidPresent=logon!=null, originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, scopedLabelLowDelivered=lowDelivered, broadScopedAclAllowsLowServerInstance=extraInstance, productionChanged=false };
         } finally { CloseHandle(token);if(attr!=IntPtr.Zero)Marshal.FreeHGlobal(attr);if(descriptor!=IntPtr.Zero)LocalFree(descriptor); }
     }
 }
