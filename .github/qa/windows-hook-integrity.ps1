@@ -71,6 +71,33 @@ public static class HookIntegrityProbe {
             return 0;
         } finally { if(h!=Invalid) CloseHandle(h); if(impersonated) Check(RevertToSelf()); }
     }
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool SetKernelObjectSecurity(IntPtr handle,uint info,IntPtr descriptor);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool DisconnectNamedPipe(IntPtr pipe);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool ConnectNamedPipe(IntPtr pipe,ref Overlapped overlap);
+    static object PoolProbe(IntPtr token,string aclSid) {
+        string name=@"\\.\pipe\pebrel-integrity-pool-"+Guid.NewGuid();
+        IntPtr descriptor=IntPtr.Zero;uint size;
+        Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;0x00100002;;;"+aclSid+")(A;;RC;;;OW)S:(ML;;NW;;;LW)",1,out descriptor,out size));
+        IntPtr first=Invalid,second=Invalid;
+        try {
+            first=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(first!=Invalid);
+            second=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(second!=Invalid);
+            Check(SetKernelObjectSecurity(first,0x14,descriptor));Check(SetKernelObjectSecurity(second,0x14,descriptor));
+            int writeDac=OpenOnly(name,token,0x40000),writeOwner=OpenOnly(name,token,0x80000),read=OpenOnly(name,token,0x80000000);
+            if(writeDac==0 || writeOwner==0 || read==0)throw new Exception("locked pool allowed security ownership or read");
+            int lowWrite=Client(name,token,0x100002);if(lowWrite!=0)throw new Exception("locked pool write denied: "+lowWrite);ReadByte(first);
+            Check(Client(name,IntPtr.Zero,0x100002)==0);ReadByte(second);
+            Check(DisconnectNamedPipe(first));
+            var overlap=new Overlapped { Event=CreateEvent(IntPtr.Zero,true,false,null) };Check(overlap.Event!=IntPtr.Zero);
+            try {
+                if(!ConnectNamedPipe(first,ref overlap)) { int error=Marshal.GetLastWin32Error();if(error!=997)throw new Win32Exception(error); }
+                Check(Client(name,token,0x100002)==0);
+                if(WaitForSingleObject(overlap.Event,3000)!=0)throw new Exception("rearm connect timed out");
+                uint count;Check(GetOverlappedResult(first,ref overlap,out count,false));ReadByte(first);
+            } finally { CloseHandle(overlap.Event); }
+            return new { lowWriteDelivered=true,hostWriteDelivered=true,rearmedLowWriteDelivered=true,lowWriteDacError=writeDac,lowWriteOwnerError=writeOwner,lowReadError=read };
+        } finally { if(first!=Invalid)CloseHandle(first);if(second!=Invalid)CloseHandle(second);LocalFree(descriptor); }
+    }
     static int OpenOnly(string name, IntPtr token, uint access) {
         IntPtr handle=Invalid;Check(SetThreadToken(IntPtr.Zero,token));
         try { handle=CreateFile(name,access,0,IntPtr.Zero,3,0,IntPtr.Zero);return handle==Invalid ? Marshal.GetLastWin32Error() : 0; }
@@ -159,7 +186,7 @@ public static class HookIntegrityProbe {
                 try { extra=CreateNamedPipe(labelName,0x40000001,0x08,8,0,65536,0,attr);extraInstance=extra!=Invalid; }
                 finally { if(extra!=Invalid)CloseHandle(extra);Check(RevertToSelf()); }
             } finally { CloseHandle(candidate); }
-            var narrowed=NarrowProbe(token,aclSid,original);
+            var narrowed=PoolProbe(token,aclSid);
             return new { narrowed=narrowed, aclScope=aclScope, logonSidPresent=logon!=null, originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, scopedLabelLowDelivered=lowDelivered, broadScopedAclAllowsLowServerInstance=extraInstance, productionChanged=false };
         } finally { CloseHandle(token);if(attr!=IntPtr.Zero)Marshal.FreeHGlobal(attr);if(descriptor!=IntPtr.Zero)LocalFree(descriptor); }
     }
