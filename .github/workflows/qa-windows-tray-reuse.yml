@@ -19,13 +19,21 @@ jobs:
         include:
           - os: windows-2022
             arch: x64
+            context: existing-elevated
           - os: windows-11-arm
             arch: arm64
+            context: existing-elevated
+          - os: windows-2022
+            arch: x64
+            context: mixed-hosted
+          - os: windows-11-arm
+            arch: arm64
+            context: mixed-hosted
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       PYTHONUTF8: "1"
-      PEBREL_QA_SHELL_CONTEXT: existing-elevated
+      PEBREL_QA_SHELL_CONTEXT: ${{ matrix.context }}
       PEBREL_QA_ICON_DIAGNOSTIC: product-default
     steps:
       - uses: actions/checkout@v4
@@ -61,11 +69,15 @@ jobs:
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
           python -m pip install pillow pywinauto
-          python .github/qa/windows_icon_probe.py fixture/target/ci/pebrel.exe observations
+          if ($env:PEBREL_QA_SHELL_CONTEXT -eq 'mixed-hosted') {
+            python scripts/conformance/windows_standard_user.py .github/qa/windows_tray_observe.py --worker fixture/target/ci/pebrel.exe observations
+          } else {
+            python .github/qa/windows_icon_probe.py fixture/target/ci/pebrel.exe observations
+          }
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tray-same-binary-${{ matrix.arch }}
+          name: tray-same-binary-${{ matrix.arch }}-${{ matrix.context }}
           path: observations
           retention-days: 7

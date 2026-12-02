@@ -412,7 +412,8 @@ def worker(executable, output):
         report["explorer"] = {"pid": shell_pid.value, "elevated": process_elevated(shell_pid.value)}
         report["observer_elevated"] = observer_elevated
         elevated_case = os.environ.get("PEBREL_QA_SHELL_CONTEXT") == "existing-elevated"
-        if report["explorer"]["elevated"] != observer_elevated or observer_elevated != elevated_case:
+        hosted_shell = elevated_case or os.environ.get("PEBREL_QA_SHELL_CONTEXT") == "mixed-hosted"
+        if report["explorer"]["elevated"] != hosted_shell or observer_elevated != elevated_case:
             raise RuntimeError("Shell/observer privilege does not match the requested acceptance case")
         report["native_reference"] = reference_registration(native)
         if default_profile:
@@ -490,9 +491,14 @@ def worker(executable, output):
         if default_profile:
             from windows_installation_fixture import pin_product
             report["taskbar_pin"] = pin_product(native, output)
-        peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
-                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+        if elevated_case:
+            from pywinauto import Desktop
+            Desktop(backend="uia").window(handle=main).set_focus()
+            send_keys("^+e")
+        else:
+            peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
+                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
         peer_owner = app.pid if elevated_case else peer.pid
         peer_tray = tray if elevated_case else wait_for("second process tray", lambda: next(
             (h for h, cls, _ in native.windows(peer_owner) if cls == "NebulaTrayWindow"), None), 30)
