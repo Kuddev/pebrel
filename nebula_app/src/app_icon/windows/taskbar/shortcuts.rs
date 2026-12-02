@@ -296,6 +296,23 @@ fn notify_resource_change(icon: &Path, shortcuts: &[PathBuf]) {
                 None,
             );
         }
+
+        // Explorer exposes the grouped button's application separately from its
+        // filesystem shortcut. Notify that namespace item after the owned links.
+        let application =
+            HSTRING::from(format!("shell:AppsFolder\\{}", crate::brand::WINDOWS_APP_ID));
+        let mut item = std::ptr::null_mut();
+        let result = windows_sys::Win32::UI::Shell::SHParseDisplayName(
+            application.as_ptr(),
+            std::ptr::null_mut(),
+            &mut item,
+            0,
+            std::ptr::null_mut(),
+        );
+        if result >= 0 && !item.is_null() {
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_IDLIST | SHCNF_FLUSH, Some(item.cast()), None);
+            windows_sys::Win32::System::Com::CoTaskMemFree(item.cast());
+        }
     }
 }
 
