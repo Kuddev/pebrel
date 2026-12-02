@@ -1,0 +1,56 @@
+name: Windows taskbar notification replay
+on:
+  push:
+    branches: [qa/stable265-icon-sync-20261202]
+    paths:
+      - .github/qa/windows_icon_replay_build.py
+      - .github/workflows/qa-windows-icon-replay.yml
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-11-arm
+    timeout-minutes: 70
+    env:
+      PYTHONUTF8: "1"
+      PEBREL_QA_LATENCY_MODE: original-worker
+      PEBREL_QA_SHELL_CONTEXT: existing-elevated
+      PEBREL_QA_ICON_DIAGNOSTIC: product-default
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: -release-check-v2
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: "false"
+      - name: Prepare native console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture arm64
+      - name: Build current product with bounded observation hooks
+        run: python .github/qa/windows_icon_replay_build.py
+      - name: Observe the original worker at a separately recorded time
+        shell: pwsh
+        run: |
+          python -m pip install pillow pywinauto
+          python .github/qa/windows_icon_latency.py target/ci/pebrel.exe observations
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-worker
+          path: |
+            observations
+            tray-source.json
+          retention-days: 7

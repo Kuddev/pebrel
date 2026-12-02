@@ -45,6 +45,8 @@ def timed_change(native, hwnd, name, output):
             report["intervention_time"] = time.monotonic() - clock
             if mode == "apps-item":
                 notify_app()
+            elif mode == "original-worker":
+                (output / f"replay-{name}.request").write_text(str(time.time()), encoding="utf-8")
             elif mode == "file-assoc":
                 info = shell_properties(hwnd)
                 report["notifications"] = [notify_icon_change(info["effective_icon"]),
