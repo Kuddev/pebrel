@@ -35,6 +35,11 @@
       "id": "vt-origin-cursor-addressing",
       "commit": "6d2a16cc0c59e1f86e01b8c2c7b0f3e6707a8a37",
       "verification": "With origin mode on, a column-only move advanced from row four to six (https://github.com/Kuddev/pebrel/actions/runs/46896495956/job/143536041497). Production parser after: relative_cursor_movements_use_the_origin_margin_only_once and cursor_reports_follow_origin_changes_and_reset_to_page_home passed, including CPR and mode reset; five native platforms passed (https://github.com/Kuddev/pebrel/actions/runs/46908259419)."
+    },
+    {
+      "id": "windows-literal-program-argv",
+      "commit": "d4b766e583c2eb8f9cbe243000c5a0f82d065bca",
+      "verification": "Windows x64: the v2.6.4 executable split a spaced argument and lost the empty one (https://github.com/Kuddev/pebrel/actions/runs/46909676154). In the candidate the same ordinary-account child received identical argv directly and through Pebrel -e (https://github.com/Kuddev/pebrel/actions/runs/46917905215/job/143590929575). Five native jobs passed on the exact product commit, including copy/restore identity and legacy shell regressions (https://github.com/Kuddev/pebrel/actions/runs/46921967530)."
     }
   ]
 }
