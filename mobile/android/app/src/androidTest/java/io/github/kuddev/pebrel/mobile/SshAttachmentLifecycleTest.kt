@@ -11,8 +11,10 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import io.github.kuddev.pebrel.mobile.connection.HostProfile
 import io.github.kuddev.pebrel.mobile.connection.SshConnection
+import io.github.kuddev.pebrel.mobile.connection.SshSessionMode
 import io.github.kuddev.pebrel.mobile.session.SessionRepository
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -183,7 +185,109 @@ class SshAttachmentLifecycleTest {
         }
     }
 
-    private suspend fun fixture(filesPage: Boolean = false, large: Boolean = false, block: suspend (MainActivity, String, String) -> Unit) {
+    @Test fun liveAgentReceivesOnceAfterHome() = runBlocking { persistentConversation(socketLoss = false) }
+    @Test fun liveAgentReceivesOnceAfterPickerReconnect() = runBlocking { persistentConversation(socketLoss = true) }
+    @Test fun exitedAgentCannotReceiveAfterPickerReconnect() = runBlocking { persistentConversation(socketLoss = true, exit = true) }
+
+    private suspend fun persistentConversation(socketLoss: Boolean, exit: Boolean = false) {
+        val scenario = if (exit) "exit" else if (socketLoss) "reconnect" else "home"
+        val workspace = "qa-$scenario-${UUID.randomUUID()}"
+        fixture(profile = host.copy(sessionMode = SshSessionMode.TMUX, sessionName = workspace)) { _, id, name ->
+            suspend fun query(command: String): String = withContext(Dispatchers.IO) {
+                val result = connection(id).query(command)
+                check(result.getInt("status") == 0) { "Receipt peer query failed: $command" }
+                result.getString("stdout").trimEnd('\r', '\n')
+            }
+            val dir = query("umask 077; mkdir '$workspace' && cd '$workspace' && pwd -P")
+            require(dir.matches(Regex("/[A-Za-z0-9_./-]+")) && dir.endsWith("/$workspace"))
+            val files = checkNotNull(repository.sessions.value.single().files)
+            val peer = instrumentation.context.assets.open("conversation_receipt_peer.py").use { it.readBytes() }
+            files.upload("$dir/codex", peer.inputStream(), peer.size.toLong())
+            query("ln -s codex '$dir/idle.py'")
+            suspend fun receipts(): List<JSONObject> = query("cat '$dir/receipts.jsonl'").lineSequence()
+                .filter(String::isNotBlank).map(::JSONObject).toList()
+            suspend fun awaitReceipts(expected: Int): List<JSONObject> = withTimeout(15_000) {
+                var rows = receipts()
+                while (rows.size < expected) { delay(100); rows = receipts() }
+                rows
+            }
+            suspend fun draft(value: String) {
+                device.findObject(By.clazz("android.widget.EditText")).text = value
+                await("composer saved synthetic request") { repository.drafts.value[id] == value }
+            }
+            val before = connection(id)
+            val sent = "prior-$workspace"
+            val unsent = "next-$workspace"
+            val send = By.desc(label(R.string.send))
+            val ready = "ready-$workspace"
+            fun identity(row: JSONObject) = listOf(row.getString("role"), row.getInt("pid").toString(), row.getString("tty"), row.getString("pane"))
+            try {
+                assertTrue(repository.sessions.value.single().terminal.sendText("python3 '$dir/codex'; python3 '$dir/idle.py'\r"))
+                await("persistent pane exposes its foreground agent") { device.hasObject(By.desc(label(R.string.chat_title))) }
+                clickDescription(R.string.chat_title)
+                await("original agent transcript opened") { inConversation() && device.hasObject(By.textContains(ready)) }
+                val original = receipts().single()
+                assertEquals("ready", original.getString("event"))
+                assertEquals("codex", original.getString("role"))
+                assertTrue(original.getString("tty").startsWith("/dev/pts/"))
+                assertTrue(original.getString("pane").matches(Regex("%[0-9]+")))
+                draft(sent)
+                clickDescription(R.string.send)
+                val prior = awaitReceipts(2).last()
+                assertEquals(identity(original), identity(prior))
+                assertEquals(sent, prior.getString("text"))
+                await("prior request acknowledged by composer") { repository.drafts.value[id].isNullOrEmpty() }
+                draft(unsent)
+                if (!socketLoss) {
+                    device.pressHome()
+                    await("Home covered live conversation") { device.currentPackageName != context.packageName }
+                    delay(1_000)
+                    context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                    await("same conversation returned from Home") { inConversation() && device.hasObject(By.clazz("android.widget.EditText").text(unsent)) }
+                    delay(6_000)
+                    assertSame(before, connection(id))
+                }
+                openConversationPicker()
+                if (exit) {
+                    query("kill -TERM ${original.getInt("pid")}")
+                    val idle = awaitReceipts(3).last()
+                    assertEquals("idle.py", idle.getString("role"))
+                    assertEquals(original.getString("tty"), idle.getString("tty"))
+                    assertEquals(original.getString("pane"), idle.getString("pane"))
+                }
+                if (socketLoss) withContext(Dispatchers.IO) { before.close() }
+                selectDocument(name)
+                verifyConversationUpload(id, name, unsent)
+                if (socketLoss) assertNotSame(before, connection(id)) else assertSame(before, connection(id))
+                val expected = repository.drafts.value.getValue(id)
+                if (exit) {
+                    await("old conversation reports agent exited") { device.hasObject(By.text(label(R.string.chat_replaced))) }
+                    assertNotNull("Send must be present and disabled after exit", device.findObject(By.desc(label(R.string.send)).enabled(false)))
+                    device.findObject(send).click()
+                    delay(1_000)
+                    assertEquals(expected, repository.drafts.value[id])
+                    assertEquals(listOf(sent), receipts().filter { it.has("text") }.map { it.getString("text") })
+                    evidence("persistent-agent-exited")
+                } else {
+                    await("same transcript visible and Send enabled") { device.hasObject(By.textContains(ready)) &&
+                        device.hasObject(By.desc(label(R.string.send)).enabled(true)) }
+                    query("kill -0 ${original.getInt("pid")}")
+                    assertEquals(2, receipts().size)
+                    device.findObject(send).click()
+                    awaitReceipts(3)
+                    await("recovered request acknowledged by composer") { repository.drafts.value[id].isNullOrEmpty() }
+                    delay(1_000)
+                    val inputs = receipts().filter { it.getString("event") == "input" }
+                    assertEquals(listOf(sent, expected), inputs.map { it.getString("text") })
+                    assertTrue("same foreground agent PID, PTY and pane received both requests", inputs.all { identity(it) == identity(original) })
+                    evidence(if (socketLoss) "persistent-agent-reconnected" else "persistent-agent-background")
+                }
+            } finally { runCatching { query("tmux kill-session -t '=$workspace'") } }
+        }
+    }
+
+    private suspend fun fixture(filesPage: Boolean = false, large: Boolean = false, profile: HostProfile = host,
+                                block: suspend (MainActivity, String, String) -> Unit) {
         context.getSharedPreferences("terminal_display", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("connection_onboarding_completed", true).putBoolean("compact_input_default_v1", true)
             .putBoolean("direct_input", false).commit()
@@ -193,7 +297,7 @@ class SshAttachmentLifecycleTest {
         try {
             instrumentation.runOnMainSync {
                 repository.closeAll()
-                id = repository.ssh(host, "pebrel-test-only".toCharArray())
+                id = repository.ssh(profile, "pebrel-test-only".toCharArray())
             }
             await("initial SSH ready") { repository.sessions.value.singleOrNull()?.status == "ready" }
             await("SSH session is present on Home") {
