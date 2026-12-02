@@ -28,6 +28,7 @@ use crate::vte::ansi::{
 pub mod cell;
 mod clear;
 pub mod color;
+mod cursor_address;
 mod damage;
 pub mod grid_content;
 mod inline_image;
@@ -1216,22 +1217,8 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn goto(&mut self, line: i32, col: usize) {
-        self.reset_input_cluster();
-        let line = Line(line);
-        let col = Column(col);
-
         trace!("Going to: line={line}, col={col}");
-        let (y_offset, max_y) = if self.mode.contains(TermMode::ORIGIN) {
-            (self.scroll_region.start, self.scroll_region.end - 1)
-        } else {
-            (Line(0), self.bottommost_line())
-        };
-
-        self.damage_cursor();
-        self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
-        self.grid.cursor.point.column = cmp::min(col, self.last_column());
-        self.damage_cursor();
-        self.grid.cursor.input_needs_wrap = false;
+        self.set_cursor_address(Line(line), Column(col));
     }
 
     #[inline]
@@ -1243,7 +1230,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn goto_col(&mut self, col: usize) {
         trace!("Going to column: {col}");
-        self.goto(self.grid.cursor.point.line.0, col)
+        self.goto(self.cursor_address_line().0, col)
     }
 
     #[inline]
@@ -1279,7 +1266,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_up(&mut self, lines: usize) {
         trace!("Moving up: {lines}");
 
-        let line = self.grid.cursor.point.line - lines;
+        let line = self.cursor_address_line() - lines;
         let column = self.grid.cursor.point.column;
         self.goto(line.0, column.0)
     }
@@ -1288,7 +1275,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_down(&mut self, lines: usize) {
         trace!("Moving down: {lines}");
 
-        let line = self.grid.cursor.point.line + lines;
+        let line = self.cursor_address_line() + lines;
         let column = self.grid.cursor.point.column;
         self.goto(line.0, column.0)
     }
@@ -1397,8 +1384,8 @@ impl<T: EventListener> Handler for Term<T> {
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             6 => {
-                let pos = self.grid.cursor.point;
-                let text = format!("\x1b[{};{}R", pos.line + 1, pos.column + 1);
+                let row = self.cursor_address_line() + 1;
+                let text = format!("\x1b[{};{}R", row, self.grid.cursor.point.column + 1);
                 self.event_proxy.send_event(Event::PtyWrite(text));
             },
             _ => debug!("unknown device status query: {arg}"),
@@ -1409,7 +1396,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_down_and_cr(&mut self, lines: usize) {
         trace!("Moving down and cr: {lines}");
 
-        let line = self.grid.cursor.point.line + lines;
+        let line = self.cursor_address_line() + lines;
         self.goto(line.0, 0)
     }
 
@@ -1417,7 +1404,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_up_and_cr(&mut self, lines: usize) {
         trace!("Moving up and cr: {lines}");
 
-        let line = self.grid.cursor.point.line - lines;
+        let line = self.cursor_address_line() - lines;
         self.goto(line.0, 0)
     }
 
@@ -2030,7 +2017,10 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::BracketedPaste => self.mode.remove(TermMode::BRACKETED_PASTE),
             NamedPrivateMode::AlternateScroll => self.mode.remove(TermMode::ALTERNATE_SCROLL),
             NamedPrivateMode::LineWrap => self.mode.remove(TermMode::LINE_WRAP),
-            NamedPrivateMode::Origin => self.mode.remove(TermMode::ORIGIN),
+            NamedPrivateMode::Origin => {
+                self.mode.remove(TermMode::ORIGIN);
+                self.goto(0, 0);
+            },
             NamedPrivateMode::ColumnMode => self.deccolm(),
             NamedPrivateMode::BlinkingCursor => {
                 self.cursor_blinking_override = Some(false);

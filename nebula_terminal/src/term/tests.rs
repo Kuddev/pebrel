@@ -31,6 +31,46 @@ fn backward_tab_stops_at_column_one_after_the_last_stop() {
 }
 
 #[test]
+fn relative_cursor_movements_use_the_origin_margin_only_once() {
+    for (command, row, col) in [
+        ("\x1b[7G", 3, 6),
+        ("\x1b[A", 2, 3),
+        ("\x1b[B", 4, 3),
+        ("\x1b[E", 4, 0),
+        ("\x1b[F", 2, 0),
+        ("\x1b[20A", 2, 3),
+        ("\x1b[20B", 7, 3),
+        ("\x1b[1d", 2, 3),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(12, 10), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"\x1b[3;8r\x1b[?6h\x1b[2;4H");
+        for byte in command.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(col)), "{command:?}");
+    }
+}
+
+#[test]
+fn cursor_reports_follow_origin_changes_and_reset_to_page_home() {
+    let events = WriteRecorder::default();
+    let mut term = Term::new(Config::default(), &TermSize::new(12, 10), events.clone());
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    for (sequence, row, col, reply) in [
+        ("\x1b[3;8r\x1b[?6h", 2, 0, "\x1b[1;1R"),
+        ("\x1b[2;4H", 3, 3, "\x1b[2;4R"),
+        ("\x1b[?6l", 0, 0, "\x1b[1;1R"),
+        ("\x1b[10;5H\x1b[2G", 9, 1, "\x1b[10;2R"),
+    ] {
+        parser.advance(&mut term, sequence.as_bytes());
+        parser.advance(&mut term, b"\x1b[6n");
+        assert_eq!(events.take(), [reply]);
+        assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(col)));
+    }
+}
+
+#[test]
 fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
     for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
         let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
