@@ -1,0 +1,55 @@
+name: Secondary mouse native PTY comparison
+on:
+  push:
+    branches: [qa/stable265-secondary-mouse-astra-20261202]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [baseline, fixed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native X11 and GPUI dependencies
+        run: |
+          bash scripts/install-ci-ubuntu-packages.sh --no-install-recommends \
+            build-essential cmake pkg-config zsh libasound2-dev libdbus-1-dev libudev-dev \
+            xvfb xauth xdotool x11-utils libvulkan1 mesa-vulkan-drivers \
+            libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xinput-dev libxcb-xkb-dev libxi-dev
+      - name: Extract verified released executable
+        if: matrix.version == 'baseline'
+        run: |
+          curl -fLsS --retry 3 https://github.com/Kuddev/pebrel/releases/download/v2.6.4/Pebrel-v2.6.4-linux-x64-preview.tar.gz -o "$RUNNER_TEMP/app.tgz"
+          echo "33472660b92a66f2194444a0c65dc20657826161db1ab0946d7ec22b6dd9e534  $RUNNER_TEMP/app.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/base"
+          tar -xzf "$RUNNER_TEMP/app.tgz" -C "$RUNNER_TEMP/base"
+          echo "MOUSE_APP=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.version == 'fixed'
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        if: matrix.version == 'fixed'
+        with:
+          key: native
+          target: target/ci
+          extra-key: '-release-check-v2'
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Compile candidate product
+        if: matrix.version == 'fixed'
+        run: |
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p nebula --bin pebrel --features gpui-shell
+          echo "MOUSE_APP=$PWD/target/ci/pebrel" >> "$GITHUB_ENV"
+      - name: Verify actual PTY byte streams
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- python3 -m scripts.conformance.secondary_mouse_qa "$MOUSE_APP" '${{ matrix.version }}'
