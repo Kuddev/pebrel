@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed; native regression verification in progress.
+Accepted; native process propagation verified on Windows x64 and ARM64.
 
 ## Context
 
@@ -51,9 +51,27 @@ loader remains authoritative for configured defaults and path compatibility.
 ## Validation
 
 The selection regression tests cover a new local edit, an away-and-back edit and a
-same-value update during a pending observation. Native acceptance must repeat the
-same two-process settings-picker scenario and compare both registered tray and
-native window icons; the old run remains the negative control.
+same-value update during a pending observation. Both Windows architectures passed
+all 18 app-icon tests for product revision `45c29f91` in
+[run 46875713886](https://github.com/Kuddev/pebrel/actions/runs/46875713886).
+
+[Run 46879340578](https://github.com/Kuddev/pebrel/actions/runs/46879340578)
+used two distinct ordinary product processes on each architecture. Five real
+settings selections, Cobalt/Titanium/Cobalt/Titanium/Cobalt, updated both native
+window icons and the pinned taskbar group. Window identity, geometry,
+visibility, foreground and surviving taskbar-group order stayed unchanged.
+The hosted Explorer was elevated, so these ordinary processes could not register
+tray icons in that Shell context.
+
+In the separate ordinary-account
+[run 46879340729](https://github.com/Kuddev/pebrel/actions/runs/46879340729),
+x64 processes 1240 and 5036 retained two registered tray icons and matching native
+window icons through all five selections. That new account's Shell exposed no
+product taskbar group; its ARM64 Shell exited before product startup. Those
+environment failures are not counted as complete desktop passes. The installed
+shortcut run [46879340737](https://github.com/Kuddev/pebrel/actions/runs/46879340737)
+separately verified real tray images for Cobalt/Titanium/Graphite/Cobalt on both
+architectures, with successful native tray-rectangle queries throughout.
 
 ## Supersedes
 
