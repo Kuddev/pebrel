@@ -29,6 +29,7 @@ jobs:
       PYTHONUTF8: "1"
       PEBREL_QA_SHELL_CONTEXT: ${{ matrix.context }}
       PEBREL_QA_ICON_DIAGNOSTIC: product-default
+      PEBREL_QA_INITIAL_PALETTE: titanium
     steps:
       - uses: actions/checkout@v4
         with:

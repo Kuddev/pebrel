@@ -382,7 +382,8 @@ def worker(executable, output):
                             "fetch=0\nauto_check_updates=0\nai_hooks=0\n"
                             "windowing_behavior=use_new\nlanguage=en-US\napp_icon=" + name + "\n",
                             encoding="utf-8")
-    choose("cobalt")
+    initial = os.environ.get("PEBREL_QA_INITIAL_PALETTE", "cobalt")
+    choose(initial)
     file_palette_probe = os.environ.get("PEBREL_QA_PALETTE_INPUT") == "synthetic-shared-settings"
     env = os.environ.copy()
     for key in ("PEBREL_RUNTIME_ENDPOINT", "PEBREL_PROCESS_ID", "PEBREL_PANE_ID", "NEBULA_PANE_ID",
@@ -450,7 +451,9 @@ def worker(executable, output):
             return False
         report["bootstrap_registration"] = bootstrap
         wait_for("registered tray icon", initially_registered, 60)
-        for number, (name, palette) in enumerate((("cobalt", 3), ("titanium", 0), ("graphite", 20), ("cobalt", 3))):
+        for number, (name, palette) in enumerate(((initial, 0 if initial == "titanium" else 3),
+                ("cobalt", 3) if initial == "titanium" else ("titanium", 0),
+                ("graphite", 20), (initial, 0 if initial == "titanium" else 3))):
             if number:
                 if file_palette_probe:
                     choose(name)
@@ -494,7 +497,19 @@ def worker(executable, output):
         if elevated_case:
             from pywinauto import Desktop
             Desktop(backend="uia").window(handle=main).set_focus()
-            send_keys("^+e")
+            window = Desktop(backend="uia").window(handle=main)
+            bounds = window.rectangle()
+            from pywinauto import mouse
+            mouse.click(coords=((bounds.left + bounds.right) // 2, bounds.top + 10))
+            wait_for("foreground for New Window", lambda: native.user.GetForegroundWindow() == main)
+            keys = (0x11, 0x10, 0x45)
+            try:
+                for key in keys:
+                    native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 0, 0)
+                time.sleep(.1)
+            finally:
+                for key in reversed(keys):
+                    native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 2, 0)
         else:
             peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
                                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
