@@ -2164,9 +2164,10 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_scrolling_region(&mut self, top: usize, bottom: Option<usize>) {
         // Fallback to the last line as default.
-        let bottom = bottom.unwrap_or_else(|| self.screen_lines());
+        let lines = self.screen_lines();
+        let bottom = bottom.unwrap_or(lines).min(lines);
 
-        if top >= bottom {
+        if top == 0 || top >= bottom {
             debug!("Invalid scrolling region: ({top};{bottom})");
             return;
         }
@@ -2180,9 +2181,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         trace!("Setting scrolling region: ({start};{end})");
 
-        let screen_lines = Line(self.screen_lines() as i32);
-        self.scroll_region.start = cmp::min(start, screen_lines);
-        self.scroll_region.end = cmp::min(end, screen_lines);
+        self.scroll_region = start..end;
         self.goto(0, 0);
     }
 

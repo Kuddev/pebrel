@@ -31,6 +31,25 @@ fn backward_tab_stops_at_column_one_after_the_last_stop() {
 }
 
 #[test]
+fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
+    for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
+        let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"A\r\nB\r\nC\r\nD\r\nE\x1b[2;4r\x1b[4;1H");
+        for byte in invalid.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        parser.advance(&mut term, b"\nX");
+        let rows: String = (0..5).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+        assert_eq!(rows, "ACDXE", "{invalid:?}");
+        parser.advance(&mut term, b"\x1b[2;40r");
+        assert_eq!(term.scroll_region, Line(1)..Line(5));
+        parser.advance(&mut term, b"\x1b[r");
+        assert_eq!(term.scroll_region, Line(0)..Line(5));
+    }
+}
+
+#[test]
 fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
     let size = TermSize::new(5, 3);
     for alternate in [false, true] {
