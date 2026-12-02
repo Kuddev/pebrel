@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [passive, apps-item, file-assoc]
+        mode: [file-early, assoc-only, items-only]
     runs-on: windows-11-arm
     timeout-minutes: 15
     env:

@@ -41,17 +41,22 @@ def timed_change(native, hwnd, name, output):
     path = output / f"timeline-{name}.json"
     for deadline in (0, 1, 2, 4, 6, 8, 10, 15, 20, 30):
         time.sleep(max(0, deadline - (time.monotonic() - clock)))
-        if deadline == 6:
+        trigger = 0 if mode == "file-early" else 6
+        if deadline == trigger:
             report["intervention_time"] = time.monotonic() - clock
             if mode == "apps-item":
                 notify_app()
             elif mode == "original-worker":
                 (output / f"replay-{name}.request").write_text(str(time.time()), encoding="utf-8")
-            elif mode == "file-assoc":
+            elif mode == "assoc-only":
+                report["notifications"] = [notify_icon_change("", associations=True)]
+            elif mode in ("file-assoc", "file-early", "items-only"):
                 info = shell_properties(hwnd)
-                report["notifications"] = [notify_icon_change(info["effective_icon"]),
-                                           notify_icon_change("", associations=True),
-                                           notify_icon_change(info["shortcut"])]
+                notices = [notify_icon_change(info["effective_icon"])]
+                if mode != "items-only":
+                    notices.append(notify_icon_change("", associations=True))
+                notices.append(notify_icon_change(info["shortcut"]))
+                report["notifications"] = notices
         shell = Desktop(backend="uia").window(handle=native.user.FindWindowW("Shell_TrayWnd", None))
         buttons = [item for item in shell.descendants()
                    if item.element_info.automation_id.removeprefix("Appid: ") == "com.pebrel.terminal"
