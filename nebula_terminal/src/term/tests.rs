@@ -11,6 +11,26 @@ use crate::term::test::TermSize;
 use crate::vte::ansi::{self, CharsetIndex, Handler, StandardCharset};
 
 #[test]
+fn backward_tab_stops_at_column_one_after_the_last_stop() {
+    for (input, column) in [
+        ("\x1b[2;19H\x1b[Z", 16),
+        ("\x1b[2;19H\x1b[2Z", 8),
+        ("\x1b[3g\x1b[2;10H\x1b[Z", 0),
+        ("\x1b[3g\x1b[2;4H\x1bH\x1b[10G\x1b[Z", 3),
+        ("\x1b[3g\x1b[2;4H\x1bH\x1b[10G\x1b[2Z", 0),
+        ("\x1b[3g\x1b[2;1H\x1b[9Z", 0),
+    ] {
+        for split in 0..=input.len() {
+            let mut term = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &input.as_bytes()[..split]);
+            parser.advance(&mut term, &input.as_bytes()[split..]);
+            assert_eq!(term.grid().cursor.point, Point::new(Line(1), Column(column)), "{input:?}");
+        }
+    }
+}
+
+#[test]
 fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
     let size = TermSize::new(5, 3);
     for alternate in [false, true] {

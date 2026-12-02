@@ -1632,19 +1632,12 @@ impl<T: EventListener> Handler for Term<T> {
 
         let old_col = self.grid.cursor.point.column.0;
         for _ in 0..count {
-            let mut col = self.grid.cursor.point.column;
-
+            let col = self.grid.cursor.point.column;
             if col == 0 {
                 break;
             }
-
-            for i in (0..(col.0)).rev() {
-                if self.tabs[index::Column(i)] {
-                    col = index::Column(i);
-                    break;
-                }
-            }
-            self.grid.cursor.point.column = col;
+            let previous = (0..col.0).rfind(|&i| self.tabs[Column(i)]).unwrap_or(0);
+            self.grid.cursor.point.column = Column(previous);
         }
 
         let line = self.grid.cursor.point.line.0 as usize;
