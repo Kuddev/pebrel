@@ -1,0 +1,121 @@
+"""Run the product on a disposable hosted desktop with a standard user's Explorer."""
+import ctypes
+from ctypes import wintypes as wt
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import traceback
+import uuid
+
+import windows_tray_observe as tray
+from windows_standard_user import ProcessInfo, StartupInfo, WindowsTokens
+
+
+def grant_user(handle, sid, mask):
+    import win32security as security
+    flag = security.DACL_SECURITY_INFORMATION
+    original = security.GetUserObjectSecurity(handle, flag)
+    copy = security.GetUserObjectSecurity(handle, flag)
+    acl = copy.GetSecurityDescriptorDacl()
+    acl.AddAccessAllowedAce(acl.GetAclRevision(), mask, sid)
+    copy.SetSecurityDescriptorDacl(True, acl, False)
+    security.SetUserObjectSecurity(handle, flag, copy)
+    return original
+
+
+def run_on_desktop(user, password, desktop, arguments):
+    api = WindowsTokens()
+    call = api.security.CreateProcessWithLogonW
+    call.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.LPCWSTR,
+                     wt.LPWSTR, wt.DWORD, wt.LPVOID, wt.LPCWSTR,
+                     ctypes.POINTER(StartupInfo), ctypes.POINTER(ProcessInfo)]
+    call.restype = wt.BOOL
+    startup = StartupInfo()
+    startup.cb, startup.lpDesktop = ctypes.sizeof(startup), "winsta0\\" + desktop
+    info = ProcessInfo()
+    api.require(call(user, ".", password, 1, sys.executable,
+                     ctypes.create_unicode_buffer(subprocess.list2cmdline(arguments)),
+                     0, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(info)))
+    try:
+        if api.kernel.WaitForSingleObject(info.hProcess, 420000) != 0:
+            raise RuntimeError("Ordinary desktop observation timed out")
+        exit_code = wt.DWORD()
+        api.require(api.kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(exit_code)))
+        return exit_code.value
+    finally:
+        api.kernel.CloseHandle(info.hThread)
+        api.kernel.CloseHandle(info.hProcess)
+
+
+def launch(executable, output):
+    import win32net
+    import win32netcon
+    import win32security as security
+    import win32service as service
+    suffix = uuid.uuid4().hex[:8]
+    username, desktop_name = "PebrelQA" + suffix, "PebrelDesktop" + suffix
+    password = "aA9!" + secrets.token_urlsafe(32)
+    win32net.NetUserAdd(None, 1, {
+        "name": username, "password": password, "priv": win32netcon.USER_PRIV_USER,
+        "flags": win32netcon.UF_SCRIPT | win32netcon.UF_NORMAL_ACCOUNT,
+    })
+    try:
+        sid = security.LookupAccountName(None, username)[0]
+        sid_string = security.ConvertSidToStringSid(sid)
+        output.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["icacls", str(output), "/grant", "*" + sid_string + ":(OI)(CI)M"], check=True)
+        shaders = Path(os.environ["USERPROFILE"]) / ".cargo/git/checkouts/zed-beca3faa8907f9ec/4f2c269/crates/gpui_windows/src"
+        subprocess.run(["icacls", str(shaders), "/grant", "*" + sid_string + ":(OI)(CI)RX"], check=True)
+        station = service.OpenWindowStation("winsta0", False, 0x60000)
+        original = grant_user(station, sid, 0x037F)
+        try:
+            previous = service.OpenInputDesktop(0, False, 0x0100)
+            desktop = service.CreateDesktop(desktop_name, 0, 0x000F01FF, None)
+            grant_user(desktop, sid, 0x000F01FF)
+            desktop.SwitchDesktop()
+            try:
+                command = [sys.executable, str(Path(__file__).resolve()), "--child",
+                           str(executable), str(output), username]
+                return run_on_desktop(username, password, desktop_name, command)
+            finally:
+                previous.SwitchDesktop()
+        finally:
+            security.SetUserObjectSecurity(station, security.DACL_SECURITY_INFORMATION, original)
+    finally:
+        win32net.NetUserDel(None, username)
+
+
+def child(executable, output, expected_user):
+    try:
+        import getpass
+        if getpass.getuser().casefold() != expected_user.casefold() or tray.process_elevated(os.getpid()):
+            raise RuntimeError("Expected the new standard account on the test desktop")
+        os.environ["PEBREL_QA_SHELL_CONTEXT"] = "ordinary"
+        os.environ["PEBREL_QA_ICON_DIAGNOSTIC"] = "product-default"
+        native = tray.Native()
+        report = {"user": expected_user, "profile": os.environ.get("USERPROFILE"),
+                  "initial_shell": tray.shell_ready(native)}
+        (output / "ordinary-desktop.json").write_text(json.dumps(report), encoding="utf-8")
+        explorer = subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")])
+        bar = tray.wait_for("ordinary account Explorer", lambda: tray.shell_ready(native), 35)
+        pid = wt.DWORD()
+        native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
+        report.update(shell=bar, shell_pid=pid.value, shell_elevated=tray.process_elevated(pid.value),
+                      launcher_pid=explorer.pid)
+        (output / "ordinary-desktop.json").write_text(json.dumps(report), encoding="utf-8")
+        tray.finish_hosted_privacy_screen(output)
+        return tray.worker(executable, output)
+    except Exception:
+        (output / "ordinary-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--child":
+        raise SystemExit(child(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]))
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Requires a disposable GitHub-hosted Windows runner")
+    raise SystemExit(launch(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()))
