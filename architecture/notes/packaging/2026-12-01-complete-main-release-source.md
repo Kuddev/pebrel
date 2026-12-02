@@ -41,6 +41,13 @@ wildcards remain unchanged. Lock references are matched by local name and versio
 so a registry package with the same name cannot be substituted. Fix commits must
 belong to the pinned main range after the public baseline.
 
+An eligible main commit can also be a port of a shipped fix: the v2.6.4 ledger
+records `issue-1134` at `5b27da71`, while its main port is `8257f95d`. At nine
+new IDs the port incorrectly satisfied the tenth slot. Compare exact stable IDs
+against immutable tagged ledgers, following each `base` back to v2.6.0 (before
+ledgers). Missing history blocks the gate. Different IDs may share an issue or
+commit; review still establishes whether they represent independent defects.
+
 The automatic batch passes the validated pin into the build. Manual/tag builds
 resolve current main during preparation. Publication validates the same frozen
 pin again, so new merges while packages build belong to the following batch and

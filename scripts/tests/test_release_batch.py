@@ -56,6 +56,33 @@ class ReleaseBatchTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.ready()
 
+    def test_published_ids_cannot_be_recounted_with_different_main_commits(self):
+        for version, base, key in [(1, "v2.6.0", "older-fix"), (2, "v2.6.1", "issue-1134")]:
+            self.record([dict(self.fixes(1)[0], id=key)], base)
+            self.git("tag", f"v2.6.{version}")
+        self.git("commit", "--allow-empty", "-qm", "Port already published fixes to main")
+        self.commit = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit)
+
+        def ready():
+            return batch_ready(self.repo, "v2.6.2", "2.6.3")
+
+        self.record(self.fixes(9), "v2.6.2")
+        self.assertFalse(ready())
+        for key in ("issue-1134", "older-fix"):
+            with self.subTest(key=key):
+                self.record(self.fixes(9) + [dict(self.fixes(1)[0], id=key)], "v2.6.2")
+                with self.assertRaisesRegex(ValueError, key + " already published"):
+                    ready()
+        self.record(self.fixes(9) + [dict(self.fixes(1)[0], id="issue-1134-distinct-fix")], "v2.6.2")
+        self.assertTrue(ready())
+
+    def test_missing_published_manifest_fails_closed(self):
+        self.git("tag", "v2.6.1")
+        self.record(self.fixes(10), "v2.6.1")
+        with self.assertRaisesRegex(ValueError, "cannot read published batch v2.6.1"):
+            batch_ready(self.repo, "v2.6.1", "2.6.2")
+
     def test_latest_release_and_candidate_must_share_the_reviewed_baseline(self):
         self.record(self.fixes(10), base="v2.5.9")
         with self.assertRaisesRegex(ValueError, "batch base"):
