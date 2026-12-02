@@ -26,7 +26,7 @@ def grant_user(handle, sid, mask):
     return original
 
 
-def run_on_desktop(user, password, desktop, arguments):
+def run_on_desktop(user, password, desktop, arguments, output):
     api = WindowsTokens()
     call = api.security.CreateProcessWithLogonW
     call.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.LPCWSTR,
@@ -38,9 +38,20 @@ def run_on_desktop(user, password, desktop, arguments):
     info = ProcessInfo()
     api.require(call(user, ".", password, 1, sys.executable,
                      ctypes.create_unicode_buffer(subprocess.list2cmdline(arguments)),
-                     0, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(info)))
+                     0x08000000, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(info)))
     try:
-        if api.kernel.WaitForSingleObject(info.hProcess, 420000) != 0:
+        import win32gui
+        import win32service
+        active = win32service.OpenDesktop(desktop, 0, False, 0x0041)
+        for index in range(36):
+            if api.kernel.WaitForSingleObject(info.hProcess, 5000) == 0:
+                break
+            windows = [{"class": win32gui.GetClassName(hwnd), "title": win32gui.GetWindowText(hwnd)}
+                       for hwnd in active.EnumDesktopWindows()]
+            with (output / "desktop-startup.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"seconds": (index + 1) * 5, "pid": info.dwProcessId,
+                                         "windows": windows}) + "\n")
+        else:
             raise RuntimeError("Ordinary desktop observation timed out")
         exit_code = wt.DWORD()
         api.require(api.kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(exit_code)))
@@ -79,7 +90,10 @@ def launch(executable, output):
             try:
                 command = [sys.executable, str(Path(__file__).resolve()), "--child",
                            str(executable), str(output), username]
-                return run_on_desktop(username, password, desktop_name, command)
+                (output / "desktop-parent.json").write_text(
+                    json.dumps({"account": username, "desktop": desktop_name,
+                                "executable": sys.executable}), encoding="utf-8")
+                return run_on_desktop(username, password, desktop_name, command, output)
             finally:
                 previous.SwitchDesktop()
         finally:
