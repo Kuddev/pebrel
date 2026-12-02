@@ -5,6 +5,9 @@ on:
     paths:
       - .github/workflows/qa-windows-ordinary-desktop.yml
       - .github/qa/windows_ordinary_desktop.py
+      - .github/qa/windows_icon_ordinary_peers.py
+      - .github/qa/windows_icon_picker_pixels.py
+      - .github/qa/windows_test_profile_shell.ps1
 permissions:
   contents: read
   actions: read
@@ -34,7 +37,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46863411260
+          run-id: 46875713886
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
       - uses: actions/checkout@v4
@@ -53,7 +56,7 @@ jobs:
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='3bf1a8d60f4d38ea6ab053a76ecec2c5d3be3d9b' and d['product_revision']=='0b68fcd82b7cc9598a0e9ec82038e0534edf183e'"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); assert d['source_commit']=='e7ab45ffdcd0d61110bd4cccbd6ac4f4cd60bca9' and d['product_revision']=='45c29f9178ed4b146826901b4b237b106fd0cc1a'"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
