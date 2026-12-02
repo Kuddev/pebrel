@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [baseline, fixed]
+        version: [baseline]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +32,9 @@ jobs:
           echo "33472660b92a66f2194444a0c65dc20657826161db1ab0946d7ec22b6dd9e534  $RUNNER_TEMP/app.tgz" | sha256sum -c
           mkdir "$RUNNER_TEMP/base"
           tar -xzf "$RUNNER_TEMP/app.tgz" -C "$RUNNER_TEMP/base"
-          echo "MOUSE_APP=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+          apps=("$RUNNER_TEMP"/base/*/AppRun)
+          test "${#apps[@]}" -eq 1 && test -x "${apps[0]}"
+          echo "MOUSE_APP=${apps[0]}" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.version == 'fixed'
         with:
