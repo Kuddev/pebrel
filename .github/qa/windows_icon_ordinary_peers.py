@@ -21,7 +21,7 @@ def start_child(executable, project, pid_file, peer):
         raise RuntimeError("Expected the ordinary application launcher")
     args = [str(executable), "--working-directory", str(project)]
     if peer:
-        args.insert(1, "--new-instance")
+        args.insert(1, "--hold")
     app = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
     pid_file.write_text(str(app.pid), encoding="utf-8")

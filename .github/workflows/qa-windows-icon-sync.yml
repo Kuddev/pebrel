@@ -4,9 +4,6 @@ on:
     branches: [qa/stable265-icon-sync-20261202]
     paths:
       - .github/qa/windows_tray_build.py
-      - .github/qa/windows_tray_observe.py
-      - .github/qa/windows_installation_fixture.py
-      - .github/qa/windows_taskbar_observe.py
       - nebula_app/src/app_icon.rs
       - nebula_app/src/app_icon/**
       - nebula_app/src/gpui_shell/mod.rs

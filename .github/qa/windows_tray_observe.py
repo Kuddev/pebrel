@@ -517,7 +517,7 @@ def worker(executable, output):
                 for key in reversed(keys):
                     native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 2, 0)
         else:
-            peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
+            peer = subprocess.Popen([str(executable), "--hold", "--working-directory", str(project)],
                                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
         peer_owner = app.pid if elevated_case else peer.pid
