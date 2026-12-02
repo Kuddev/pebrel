@@ -48,6 +48,17 @@ def run_on_desktop(user, password, desktop, arguments, output):
                 break
             windows = [{"class": win32gui.GetClassName(hwnd), "title": win32gui.GetWindowText(hwnd)}
                        for hwnd in active.EnumDesktopWindows()]
+            for hwnd in active.EnumDesktopWindows():
+                if win32gui.GetWindowText(hwnd).endswith(" - Application Error"):
+                    details = []
+                    def record(control, _):
+                        if win32gui.GetClassName(control) == "Static":
+                            text = ctypes.create_unicode_buffer(512)
+                            ctypes.windll.user32.SendMessageW(control, 0x000D, len(text), text)
+                            details.append(text.value)
+                    win32gui.EnumChildWindows(hwnd, record, None)
+                    (output / "desktop-application-error.json").write_text(json.dumps(details), encoding="utf-8")
+                    raise RuntimeError("Ordinary desktop application initialization failed")
             with (output / "desktop-startup.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"seconds": (index + 1) * 5, "pid": info.dwProcessId,
                                          "windows": windows}) + "\n")
@@ -82,11 +93,15 @@ def launch(executable, output):
         shaders = Path(os.environ["USERPROFILE"]) / ".cargo/git/checkouts/zed-beca3faa8907f9ec/4f2c269/crates/gpui_windows/src"
         subprocess.run(["icacls", str(shaders), "/grant", "*" + sid_string + ":(OI)(CI)RX"], check=True)
         station = service.OpenWindowStation("winsta0", False, 0x60000)
-        original = grant_user(station, sid, 0x037F)
+        original = grant_user(station, sid, 0x000F037F)
         try:
             previous = service.OpenInputDesktop(0, False, 0x0100)
-            desktop = service.CreateDesktop(desktop_name, 0, 0x000F01FF, None)
-            grant_user(desktop, sid, 0x000F01FF)
+            import pywintypes
+            attributes = pywintypes.SECURITY_ATTRIBUTES()
+            descriptor = f"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid_string})S:(ML;;NW;;;ME)"
+            attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+                descriptor, security.SDDL_REVISION_1)
+            desktop = service.CreateDesktop(desktop_name, 0, 0x000F01FF, attributes)
             desktop.SwitchDesktop()
             try:
                 child_command = [sys.executable, str(Path(__file__).resolve()), "--child",
@@ -94,7 +109,7 @@ def launch(executable, output):
                 batch = output / "observe.cmd"
                 batch.write_text(
                     "@echo off\r\n"
-                    + "whoami > " + str(output / "desktop-account.txt") + "\r\n"
+                    + "echo %USERNAME% > " + str(output / "desktop-account.txt") + "\r\n"
                     + subprocess.list2cmdline(child_command)
                     + " > " + str(output / "desktop-child.txt") + " 2>&1\r\n"
                     + "exit /b %errorlevel%\r\n", encoding="utf-8")
