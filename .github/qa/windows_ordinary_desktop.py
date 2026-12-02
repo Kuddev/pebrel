@@ -36,7 +36,7 @@ def run_on_desktop(user, password, desktop, arguments, output):
     startup = StartupInfo()
     startup.cb, startup.lpDesktop = ctypes.sizeof(startup), "winsta0\\" + desktop
     info = ProcessInfo()
-    api.require(call(user, ".", password, 1, sys.executable,
+    api.require(call(user, ".", password, 1, arguments[0],
                      ctypes.create_unicode_buffer(subprocess.list2cmdline(arguments)),
                      0x08000000, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(info)))
     try:
@@ -55,6 +55,7 @@ def run_on_desktop(user, password, desktop, arguments, output):
             raise RuntimeError("Ordinary desktop observation timed out")
         exit_code = wt.DWORD()
         api.require(api.kernel.GetExitCodeProcess(info.hProcess, ctypes.byref(exit_code)))
+        (output / "desktop-exit.json").write_text(json.dumps({"code": exit_code.value}), encoding="utf-8")
         return exit_code.value
     finally:
         api.kernel.CloseHandle(info.hThread)
@@ -88,8 +89,16 @@ def launch(executable, output):
             grant_user(desktop, sid, 0x000F01FF)
             desktop.SwitchDesktop()
             try:
-                command = [sys.executable, str(Path(__file__).resolve()), "--child",
-                           str(executable), str(output), username]
+                child_command = [sys.executable, str(Path(__file__).resolve()), "--child",
+                                 str(executable), str(output), username]
+                batch = output / "observe.cmd"
+                batch.write_text(
+                    "@echo off\r\n"
+                    + "whoami > " + str(output / "desktop-account.txt") + "\r\n"
+                    + subprocess.list2cmdline(child_command)
+                    + " > " + str(output / "desktop-child.txt") + " 2>&1\r\n"
+                    + "exit /b %errorlevel%\r\n", encoding="utf-8")
+                command = [os.environ["COMSPEC"], "/d", "/c", str(batch)]
                 (output / "desktop-parent.json").write_text(
                     json.dumps({"account": username, "desktop": desktop_name,
                                 "executable": sys.executable}), encoding="utf-8")
