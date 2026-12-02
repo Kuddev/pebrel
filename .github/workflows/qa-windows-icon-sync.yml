@@ -1,0 +1,76 @@
+name: Windows tray icon synchronization observations
+on:
+  push:
+    branches: [qa/stable265-icon-sync-20261202]
+    paths:
+      - .github/qa/**
+      - nebula_app/src/app_icon.rs
+      - nebula_app/src/app_icon/**
+      - nebula_app/src/gpui_shell/mod.rs
+      - .github/workflows/qa-windows-icon-sync.yml
+permissions:
+  contents: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      PYTHONUTF8: "1"
+      PEBREL_QA_ICON_DIAGNOSTIC: product-default
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97.1"
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: -release-check-v2
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: "false"
+      - name: Prepare native console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
+      - name: Build current product with bounded observation hooks
+        run: python .github/qa/windows_tray_build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tray-runtime-${{ matrix.arch }}
+          path: |
+            target/ci/pebrel.exe
+            tray-source.json
+          retention-days: 7
+      - name: Observe the product in the current native shell context
+        shell: pwsh
+        run: |
+          python -m pip install pillow pywinauto
+          python .github/qa/windows_tray_observe.py target/ci/pebrel.exe observations
+          exit $LASTEXITCODE
+      - name: Verify native shortcut ownership and icon contracts
+        if: always()
+        run: |
+          cargo test --locked --config .github/ci-profile.toml --profile ci -p nebula --bin pebrel --features gpui-shell app_icon:: -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tray-icons-${{ matrix.arch }}
+          path: |
+            observations
+            tray-source.json
+          retention-days: 7
