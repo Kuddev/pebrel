@@ -11,6 +11,41 @@ use crate::term::test::TermSize;
 use crate::vte::ansi::{self, CharsetIndex, Handler, StandardCharset};
 
 #[test]
+fn saved_cursor_restores_the_invoked_line_drawing_charset() {
+    for (sequence, expected) in [
+        (&b"\x1b)0\x0e\x1b7\x0f\x1b8q"[..], '\u{2500}'),
+        (&b"\x1b)0\x0f\x1b7\x0e\x1b8q"[..], 'q'),
+        (&b"\x1b)0\x0e\x1b7\x0f\x1bc\x1b8q"[..], 'q'),
+    ] {
+        for split in 0..=sequence.len() {
+            let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &sequence[..split]);
+            parser.advance(&mut term, &sequence[split..]);
+            assert_eq!(term.grid()[Line(0)][Column(0)].c, expected);
+        }
+    }
+}
+
+#[test]
+fn applications_can_query_the_color_subscription_before_enabling_it() {
+    let events = WriteRecorder::default();
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 4), events.clone());
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    for (sequence, expected) in [
+        ("\x1b[?2031$p", "\x1b[?2031;2$y"),
+        ("\x1b[?2031h\x1b[?2031$p", "\x1b[?2031;1$y"),
+        ("\x1b[?2031l\x1b[?2031$p", "\x1b[?2031;2$y"),
+        ("\x1b[?3045$p", "\x1b[?3045;0$y"),
+    ] {
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(events.take(), [expected]);
+    }
+}
+
+#[test]
 fn backward_tab_stops_at_column_one_after_the_last_stop() {
     for (input, column) in [
         ("\x1b[2;19H\x1b[Z", 16),
