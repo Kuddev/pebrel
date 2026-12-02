@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Installez les greffons GStreamer base, good et libav pour lire les vidéos H.264 sous Linux."
+  },
   "prompt_suggestions": {
     "title": "Prédiction de message",
     "description": "Prédit le prochain message dans les champs natifs vides de Claude Code, Pi et OpenCode. S’applique aux nouvelles sessions, dans la langue de l’application.",

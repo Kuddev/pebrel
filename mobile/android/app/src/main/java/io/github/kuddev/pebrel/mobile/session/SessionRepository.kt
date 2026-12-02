@@ -147,8 +147,8 @@ class SessionRepository(private val context: Context,
     private fun probeSshOnResume(session: LocalSession, always: Boolean = false) {
         val connection = sshConnections[session.id] ?: return
         resumeChecks[session.id] = scope.launch(Dispatchers.Main.immediate) {
-            // The JNI query is blocking. Await it separately so the deadline can close a dead socket.
-            val probe = scope.async { connection.query("exit") }
+            // The JNI round trip is blocking. Its separate native path cannot queue behind discovery.
+            val probe = scope.async { connection.probe() }
             try { withTimeout(5000) { probe.await() } }
             catch (failure: Exception) {
                 if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure

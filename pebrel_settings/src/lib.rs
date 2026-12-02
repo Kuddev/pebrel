@@ -15,6 +15,9 @@
 
 use std::collections::HashMap;
 
+mod command_history;
+mod keybinds;
+pub use keybinds::{apply_keybinds, keybind_pairs_from_text, persist_keybinds};
 mod config_defaults;
 pub use config_defaults::{UiValueKind, install_config_defaults, ui_value_kind};
 mod agent_hooks;
@@ -42,6 +45,8 @@ pub use custom_theme::{
 mod language;
 mod ligatures;
 pub use ligatures::Ligatures;
+mod text_antialiasing;
+pub use text_antialiasing::TextAntialiasing;
 mod notifications;
 pub use notifications::NotificationDuration;
 mod prompt_suggestions;
@@ -52,6 +57,8 @@ pub use scrolling::{
     DEFAULT_SCROLL_SPEED, DEFAULT_SCROLLBACK_LINES, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED,
     SCROLL_SPEED_STEP, SCROLLBACK_VALUES, ScrollbarVisibility, normalize_scroll_speed,
 };
+mod tab_sleep;
+pub use tab_sleep::TabSleep;
 mod themes;
 pub use language::{LanguageInfo, LanguagePref};
 pub use quick_terminal::{QuickTerminalMode, QuickTerminalSize};
@@ -61,7 +68,7 @@ pub use reset::restore_default_settings;
 mod paths;
 pub use paths::{
     adopt_legacy_data_file, canonical_data_file_name, is_migration_artifact, legacy_data_file_name,
-    migrate_legacy_data, settings_dir, settings_path,
+    migrate_legacy_data, settings_dir, settings_dir_override, settings_path,
 };
 
 /// `nebula_settings.txt` 的键值视图。行格式 `key=value`；键大小写不敏感，
@@ -113,10 +120,6 @@ impl RawSettings {
             .filter(|value| !value.is_empty())
     }
 
-    pub fn command_history_persists(&self) -> bool {
-        self.bool_on("command_history_persist").unwrap_or(true)
-    }
-
     pub fn f32(&self, key: &str) -> Option<f32> {
         self.value(key)?.parse().ok()
     }
@@ -153,56 +156,6 @@ pub fn keybind_pairs() -> Vec<(String, String)> {
     std::fs::read_to_string(settings_path())
         .map(|text| keybind_pairs_from_text(&text))
         .unwrap_or_default()
-}
-
-/// [`keybind_pairs`] 的纯文本解析，单测锁定。
-pub fn keybind_pairs_from_text(text: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if !key.trim().eq_ignore_ascii_case("keybind") {
-            continue;
-        }
-        let Some((combo, action)) = value.split_once(':') else { continue };
-        let (combo, action) = (combo.trim(), action.trim());
-        if combo.is_empty() || action.is_empty() {
-            continue;
-        }
-        pairs.push((combo.to_owned(), action.to_owned()));
-    }
-    pairs
-}
-
-/// 整表替换全部 `keybind=` 行（删除旧行、按给定顺序追加到尾部），其余行
-/// 原样保留（注释、未知键、行序）。键位编辑器的提交路径——逐行增删的
-/// 语义由调用方（keymap.rs）先算好整表再落盘。
-pub fn persist_keybinds(pairs: &[(String, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let updated = apply_keybinds(&text, pairs);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
-}
-
-/// [`persist_keybinds`] 的纯文本变换，单测锁定。
-pub fn apply_keybinds(text: &str, pairs: &[(String, String)]) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.lines() {
-        let is_keybind =
-            line.split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("keybind"));
-        if !is_keybind {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    for (combo, action) in pairs {
-        out.push_str("keybind=");
-        out.push_str(combo);
-        out.push(':');
-        out.push_str(action);
-        out.push('\n');
-    }
-    out
 }
 
 /// [`persist_keys`] 的纯文本变换，单测锁定行为。
@@ -1028,6 +981,7 @@ pub struct RuntimeSettings {
     pub automatic_command_views: bool,
     /// Enabled by default; explicit theme mode follows the selected theme.
     pub ligatures: Ligatures,
+    pub text_antialiasing: TextAntialiasing,
     pub cursor_shape: Option<CursorShapeName>,
     pub cursor_blink: Option<bool>,
     pub cursor_motion: CursorMotion,
@@ -1091,6 +1045,7 @@ pub struct RuntimeSettings {
     /// Optional background package download; never grants install permission.
     pub auto_download_updates: bool,
     pub keep_session: bool,
+    pub tab_sleep: TabSleep,
     /// Start the first window hidden when a system tray is available and enabled.
     pub silent_start: bool,
     pub restore_session: bool,
@@ -1135,6 +1090,8 @@ pub struct RuntimeSettings {
     pub ssh_proxy_url: String,
     pub ssh_proxy_no_proxy: String,
     pub quick_terminal_hotkey: String,
+    /// Global recall/hide of an existing workspace; empty disables registration.
+    pub window_toggle_hotkey: String,
     pub quick_terminal_mode: QuickTerminalMode,
     /// Remembered logical size; independent of monitor DPI.
     pub quick_terminal_size: Option<QuickTerminalSize>,
@@ -1235,6 +1192,10 @@ impl RuntimeSettings {
                 .value("ligatures")
                 .and_then(Ligatures::from_settings)
                 .unwrap_or_default(),
+            text_antialiasing: raw
+                .value(TextAntialiasing::KEY)
+                .and_then(TextAntialiasing::from_settings)
+                .unwrap_or_default(),
             cursor_shape: raw.value("cursor_shape").and_then(CursorShapeName::from_settings),
             cursor_blink: raw.bool_on("cursor_blink"),
             cursor_motion: raw
@@ -1300,6 +1261,7 @@ impl RuntimeSettings {
             auto_check_updates: raw.bool_on("auto_check_updates").unwrap_or(true),
             auto_download_updates: raw.bool_on("auto_download_updates").unwrap_or(false),
             keep_session: raw.bool_on("keep_session").unwrap_or(false),
+            tab_sleep: TabSleep::from_raw(raw),
             silent_start: raw.bool_on("silent_start").unwrap_or(false),
             restore_session: raw.bool_on("restore_session").unwrap_or(true),
             resume_ai: raw.bool_on("resume_ai").unwrap_or(true),
@@ -1344,6 +1306,11 @@ impl RuntimeSettings {
                 .unwrap_or_default(),
             ssh_proxy_url: raw.value("ssh_proxy_url").unwrap_or_default().to_owned(),
             ssh_proxy_no_proxy: raw.value("ssh_proxy_no_proxy").unwrap_or_default().to_owned(),
+            window_toggle_hotkey: raw
+                .values
+                .get("window_toggle_hotkey")
+                .cloned()
+                .unwrap_or_default(),
             quick_terminal_mode: raw
                 .value("quick_terminal_mode")
                 .and_then(QuickTerminalMode::from_settings)
@@ -1412,6 +1379,7 @@ pub fn format_hex_rgb(rgb: Rgb8) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn environment_refresh_defaults_and_round_trips() {
         for text in ["", "refresh_environment=\n", "refresh_environment=invalid\n"] {
@@ -1452,16 +1420,6 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn empty_quick_terminal_hotkey_is_distinct_from_an_unset_preference() {
-        let unset = RuntimeSettings::from_raw(&RawSettings::from_text("theme=Nord\n"));
-        let cleared =
-            RuntimeSettings::from_raw(&RawSettings::from_text("quick_terminal_hotkey=\n"));
-        assert_eq!(unset.quick_terminal_hotkey, DEFAULT_QUICK_TERMINAL_HOTKEY);
-        assert_eq!(cleared.quick_terminal_hotkey, "");
-    }
-    use super::*;
 
     #[test]
     fn app_icon_defaults_and_unknown_values_use_titanium() {
@@ -1967,20 +1925,6 @@ mod tests {
             updated,
             "language=system\ntheme=SilverLight\nshell=powershell\ncursor_blink=1\n"
         );
-    }
-
-    #[test]
-    fn keybind_pairs_parse_and_rewrite() {
-        let text = "theme=Nebula\nkeybind=ctrl+x:Copy\n# comment\nkeybind=alt+f1:SplitRight\n";
-        assert_eq!(
-            keybind_pairs_from_text(text),
-            vec![
-                ("ctrl+x".to_owned(), "Copy".to_owned()),
-                ("alt+f1".to_owned(), "SplitRight".to_owned()),
-            ]
-        );
-        let rewritten = apply_keybinds(text, &[("ctrl+y".to_owned(), "Paste".to_owned())]);
-        assert_eq!(rewritten, "theme=Nebula\n# comment\nkeybind=ctrl+y:Paste\n");
     }
 
     #[test]

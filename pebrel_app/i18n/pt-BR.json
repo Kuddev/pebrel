@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Instale os plugins base, good e libav do GStreamer para reproduzir vídeos H.264 no Linux."
+  },
   "prompt_suggestions": {
     "title": "Previsão de mensagens",
     "description": "Prevê a próxima mensagem nos campos nativos vazios do Claude Code, Pi e OpenCode. Vale para novas sessões e usa o idioma do aplicativo.",
