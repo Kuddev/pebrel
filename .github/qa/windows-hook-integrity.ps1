@@ -28,6 +28,7 @@ public static class HookIntegrityProbe {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateNamedPipe(string name, uint mode, uint pipeMode, uint count, uint output, uint input, uint timeout, IntPtr attrs);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool WriteFile(IntPtr h, byte[] data, uint length, out uint written, IntPtr overlap);
+    [DllImport("kernel32.dll", SetLastError=true, EntryPoint="WriteFile")] static extern bool WriteFileAsync(IntPtr h, byte[] data, uint length, out uint written, ref Overlapped overlap);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadFile(IntPtr h, byte[] data, uint length, out uint read, ref Overlapped overlap);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateEvent(IntPtr attr, bool manual, bool initial, string name);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr h, uint timeout);
@@ -75,6 +76,21 @@ public static class HookIntegrityProbe {
         try { handle=CreateFile(name,access,0,IntPtr.Zero,3,0,IntPtr.Zero);return handle==Invalid ? Marshal.GetLastWin32Error() : 0; }
         finally { if(handle!=Invalid)CloseHandle(handle);Check(RevertToSelf()); }
     }
+    static int AsyncDataClient(string name,IntPtr token) {
+        IntPtr handle=Invalid;var overlap=new Overlapped();Check(SetThreadToken(IntPtr.Zero,token));
+        try {
+            handle=CreateFile(name,0x2,0,IntPtr.Zero,3,0x40000000,IntPtr.Zero);
+            if(handle==Invalid)return Marshal.GetLastWin32Error();
+            overlap.Event=CreateEvent(IntPtr.Zero,true,false,null);Check(overlap.Event!=IntPtr.Zero);
+            uint count;byte[] bytes=new byte[]{0x51};
+            if(!WriteFileAsync(handle,bytes,1,out count,ref overlap)) {
+                int error=Marshal.GetLastWin32Error();if(error!=997)return error;
+                if(WaitForSingleObject(overlap.Event,3000)!=0)throw new Exception("async write timed out");
+                Check(GetOverlappedResult(handle,ref overlap,out count,false));
+            }
+            if(count!=1)throw new Exception("short async write");return 0;
+        } finally { if(handle!=Invalid)CloseHandle(handle);if(overlap.Event!=IntPtr.Zero)CloseHandle(overlap.Event);Check(RevertToSelf()); }
+    }
     static object NarrowProbe(IntPtr token,string aclSid,uint original) {
         string label=original>=12288 ? "HI" : "ME";
         IntPtr descriptor=IntPtr.Zero,attrs=IntPtr.Zero;uint size;
@@ -93,7 +109,7 @@ public static class HookIntegrityProbe {
                 int writeOwner=OpenOnly(name,token,0x80000);
                 int read=OpenOnly(name,token,0x80000000);
                 if(additionalServer || writeDac==0 || writeOwner==0 || read==0)throw new Exception("narrow descriptor allowed server or security ownership");
-                int write=Client(name,token,0x100002);if(write!=0)throw new Exception("Narrow write-data client was denied: "+write);ReadByte(server);
+                int write=AsyncDataClient(name,token);if(write!=0)throw new Exception("Async narrow write-data client was denied: "+write);ReadByte(server);
                 return new { scopedDataWrite=write==0,lowServerAllowed=additionalServer,lowWriteDacError=writeDac,lowWriteOwnerError=writeOwner,lowReadError=read };
             } finally { CloseHandle(server); }
         } finally { if(attrs!=IntPtr.Zero)Marshal.FreeHGlobal(attrs);LocalFree(descriptor); }
