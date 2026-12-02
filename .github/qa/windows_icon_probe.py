@@ -95,7 +95,7 @@ if __name__ == "__main__":
             capture("after-" + label)
         properties = shell_properties(hwnd)
         result["notify"] = [
-            notify_icon_change(properties["relaunch_icon"]),
+            notify_icon_change(properties["effective_icon"]),
             notify_icon_change("", associations=True),
             notify_icon_change(str(shortcut)),
         ]
