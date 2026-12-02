@@ -341,7 +341,7 @@ mod tests {
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
         let file: IPersistFile = link.cast().unwrap();
-        let filename = shell_path(path);
+        let filename = HSTRING::from(path.as_os_str());
         unsafe { file.Load(&filename, STGM_READWRITE) }.unwrap();
         let properties: IPropertyStore = link.cast().unwrap();
         let identity = unsafe { properties.GetValue(&APP_ID) }.unwrap();
@@ -388,7 +388,10 @@ mod tests {
                 link.SetArguments(windows::core::w!("--gpui --working-directory C:\\project"))
                     .unwrap();
                 link.SetIconLocation(windows::core::w!("original.ico"), 2).unwrap();
-                link.cast::<IPersistFile>().unwrap().Save(&shell_path(path), true).unwrap();
+                link.cast::<IPersistFile>()
+                    .unwrap()
+                    .Save(&HSTRING::from(path.as_os_str()), true)
+                    .unwrap();
             }
             let before = std::fs::read(&path).unwrap();
             assert_eq!(
@@ -399,8 +402,12 @@ mod tests {
                 assert_eq!(std::fs::read(&path).unwrap(), before);
                 continue;
             }
-            unsafe { link.cast::<IPersistFile>().unwrap().Load(&shell_path(path), STGM_READWRITE) }
-                .unwrap();
+            unsafe {
+                link.cast::<IPersistFile>()
+                    .unwrap()
+                    .Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE)
+            }
+            .unwrap();
             let mut arguments = [0u16; 256];
             unsafe { link.GetArguments(&mut arguments) }.unwrap();
             let length = arguments.iter().position(|unit| *unit == 0).unwrap();
