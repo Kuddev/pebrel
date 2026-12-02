@@ -38,9 +38,31 @@ def timed_change(native, hwnd, name, output):
     clock = time.monotonic()
     mode = os.environ["PEBREL_QA_LATENCY_MODE"]
     report = {"name": name, "mode": mode, "samples": []}
+    fired = False
     path = output / f"timeline-{name}.json"
     for deadline in (0, 1, 2, 4, 6, 8, 10, 15, 20, 30):
         time.sleep(max(0, deadline - (time.monotonic() - clock)))
+        if mode in ("bytes-ready", "resolver-ready") and not fired:
+            info = shell_properties(hwnd)
+            link = info["shortcut"]
+            if mode == "bytes-ready":
+                ready = tray.shortcut_has_palette(hwnd, name)
+            else:
+                from windows_icon_probe import shell_item_icon
+                from PIL import Image
+                dest = output / f"resolved-{name}-{deadline}.png"
+                result = shell_item_icon(link, dest)
+                rgb = {"cobalt": (39, 93, 223), "titanium": (217, 223, 230),
+                       "graphite": (35, 39, 48)}[name]
+                ready = dest.exists() and sum(pixel == rgb for pixel in
+                    Image.open(dest).convert("RGB").getdata()) > 20
+                report.setdefault("resolver", []).append({"at": time.monotonic() - clock,
+                                                          "expected_rgb": rgb, "ready": ready,
+                                                          "result": result})
+            if ready:
+                report["ready_seconds"] = time.monotonic() - clock
+                report["notifications"] = [notify_icon_change(link)]
+                fired = True
         trigger = 0 if mode == "file-early" else 6
         if deadline == trigger:
             report["intervention_time"] = time.monotonic() - clock

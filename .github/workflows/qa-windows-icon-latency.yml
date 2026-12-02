@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [native-separator, mixed-separator]
+        mode: [bytes-ready, resolver-ready]
     runs-on: windows-11-arm
     timeout-minutes: 15
     env:
