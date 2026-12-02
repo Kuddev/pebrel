@@ -5,6 +5,11 @@
       "id": "windows-app-icon-synchronization",
       "commit": "45c29f9178ed4b146826901b4b237b106fd0cc1a",
       "verification": "Windows x64 and ARM64: 18 app-icon tests each (https://github.com/Kuddev/pebrel/actions/runs/46875713886); real installed-shortcut launch, taskbar/tray four-step palette round trips and pinned two-window five-step round trips (https://github.com/Kuddev/pebrel/actions/runs/46879340737); two ordinary product processes with the hosted elevated Explorer, matching native window icons and pinned taskbar five-step round trips (https://github.com/Kuddev/pebrel/actions/runs/46879340578). All 28 exact-AppID taskbar samples visually reviewed; ordinary-account x64 dual-tray registration and environment limits recorded in the shared-icon-preferences note."
+    },
+    {
+      "id": "issue-1146-desktop-codex-profile",
+      "commit": "b32cb8d06c8ecb949d61ce5f17a5c3765fcc3946",
+      "verification": "Previous stable-candidate product comparisons: Windows https://github.com/Kuddev/pebrel/actions/runs/46639241656 and macOS https://github.com/Kuddev/pebrel/actions/runs/46667250901 showed v2.6.4 dropping the named profile and the candidate reopening the same thread with qa-work. Linux product comparison passed before fixture cleanup failed (https://github.com/Kuddev/pebrel/actions/runs/46652204939). All backported product and test files match ed621caa; local shell integration: 35 passed, 1 skipped. These desktop runs did not build the combined icon/profile branch."
     }
   ]
 }
