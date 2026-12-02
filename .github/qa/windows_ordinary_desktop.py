@@ -1,5 +1,6 @@
 """Run the product on a disposable hosted desktop with a standard user's Explorer."""
 import ctypes
+from contextlib import contextmanager
 from ctypes import wintypes as wt
 import json
 import os
@@ -73,13 +74,47 @@ def run_on_desktop(user, password, desktop, arguments, output):
         api.kernel.CloseHandle(info.hProcess)
 
 
+@contextmanager
+def hosted_input_desktop(sid):
+    import time
+    import winreg
+    import win32security as security
+    import win32service as service
+    native = tray.Native()
+    original_bar = tray.wait_for("original disposable Explorer", lambda: tray.shell_ready(native))
+    pid = wt.DWORD()
+    native.user.GetWindowThreadProcessId(original_bar, ctypes.byref(pid))
+    if not tray.process_elevated(pid.value):
+        raise RuntimeError("Expected the original elevated hosted shell")
+    desktop = service.OpenDesktop("Default", 0, False, 0x000F01FF)
+    initial_acl = grant_user(desktop, sid, 0x000F01FF)
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", 0,
+                        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        try:
+            saved = winreg.QueryValueEx(key, "AutoRestartShell")
+        except FileNotFoundError:
+            saved = None
+        try:
+            winreg.SetValueEx(key, "AutoRestartShell", 0, winreg.REG_DWORD, 0)
+            subprocess.run(["taskkill", "/PID", str(pid.value), "/F"], check=True, timeout=15)
+            tray.wait_for("original shell exits", lambda: not tray.shell_ready(native), 20)
+            yield "Default"
+        finally:
+            security.SetUserObjectSecurity(desktop, security.DACL_SECURITY_INFORMATION, initial_acl)
+            if saved is None:
+                winreg.DeleteValue(key, "AutoRestartShell")
+            else:
+                winreg.SetValueEx(key, "AutoRestartShell", 0, saved[1], saved[0])
+
+
 def launch(executable, output):
     import win32net
     import win32netcon
     import win32security as security
     import win32service as service
     suffix = uuid.uuid4().hex[:8]
-    username, desktop_name = "PebrelQA" + suffix, "PebrelDesktop" + suffix
+    username = "PebrelQA" + suffix
     password = "aA9!" + secrets.token_urlsafe(32)
     win32net.NetUserAdd(None, 1, {
         "name": username, "password": password, "priv": win32netcon.USER_PRIV_USER,
@@ -95,15 +130,7 @@ def launch(executable, output):
         station = service.OpenWindowStation("winsta0", False, 0x60000)
         original = grant_user(station, sid, 0x000F037F)
         try:
-            previous = service.OpenInputDesktop(0, False, 0x0100)
-            import pywintypes
-            attributes = pywintypes.SECURITY_ATTRIBUTES()
-            descriptor = f"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid_string})S:(ML;;NW;;;ME)"
-            attributes.SECURITY_DESCRIPTOR = security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-                descriptor, security.SDDL_REVISION_1)
-            desktop = service.CreateDesktop(desktop_name, 0, 0x000F01FF, attributes)
-            desktop.SwitchDesktop()
-            try:
+            with hosted_input_desktop(sid) as desktop_name:
                 child_command = [sys.executable, str(Path(__file__).resolve()), "--child",
                                  str(executable), str(output), username]
                 batch = output / "observe.cmd"
@@ -118,8 +145,6 @@ def launch(executable, output):
                     json.dumps({"account": username, "desktop": desktop_name,
                                 "executable": sys.executable}), encoding="utf-8")
                 return run_on_desktop(username, password, desktop_name, command, output)
-            finally:
-                previous.SwitchDesktop()
         finally:
             security.SetUserObjectSecurity(station, security.DACL_SECURITY_INFORMATION, original)
     finally:
