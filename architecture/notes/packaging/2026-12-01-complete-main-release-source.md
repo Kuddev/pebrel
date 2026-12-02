@@ -41,6 +41,16 @@ wildcards remain unchanged. Lock references are matched by local name and versio
 so a registry package with the same name cannot be substituted. Fix commits must
 belong to the pinned main range after the public baseline.
 
+The Windows build embeds `pebrel_app/windows/nebula.rc` directly, not a resource
+version inferred from Cargo. Rejecting a version-only update there would keep
+the old version in the executable. The source gate compares that exact RC file
+and `scripts/installer.iss` after validating only their literal version fields:
+file/product version numbers and strings, and the installer's two defaults.
+Numeric versions consist of four unsigned 16-bit components; display strings
+use package SemVer. Icon and manifest paths, installer directives, and even
+line endings remain part of the source comparison. This comparison does not
+replace the package checks that verify which version the build actually used.
+
 An eligible main commit can also be a port of a shipped fix: the v2.6.4 ledger
 records `issue-1134` at `5b27da71`, while its main port is `8257f95d`. At nine
 new IDs the port incorrectly satisfied the tenth slot. Compare exact stable IDs

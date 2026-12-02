@@ -9,6 +9,18 @@ import unittest
 from scripts.release_source import ReleaseSourceError, validate_main_source, version_only
 
 
+RC = "pebrel_app/windows/nebula.rc"
+ISS = "scripts/installer.iss"
+WINDOWS_FIXTURES = {
+    RC: (b'IDI_ICON ICON "nebula.ico"\n1 VERSIONINFO\nFILEVERSION 2,5,0,0\n'
+         b'PRODUCTVERSION 2,5,0,0\nFILEFLAGS 0x0L\nBEGIN\n'
+         b'    VALUE "FileVersion", "2.5.0"\n    VALUE "ProductVersion", "2.5.0"\nEND\n'),
+    ISS: (b'#ifndef AppVersion\n  #define AppVersion "2.5.0"\n#endif\n'
+          b'#ifndef NumericVersion\n  #define NumericVersion "2.5.0.0"\n#endif\n'
+          b'[Setup]\nAppVersion={#AppVersion}\nMinVersion=10.0.17763\n'),
+}
+
+
 class ReleaseSourceTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -21,6 +33,8 @@ class ReleaseSourceTests(unittest.TestCase):
         self.write("Cargo.toml", '[package]\nname="fixture"\nversion="2.6.4"\n[dependencies.dep]\npath="dep"\nversion="2.6.4"\n')
         self.write("Cargo.lock", 'version=4\n[[package]]\nname="fixture"\nversion="2.6.4"\ndependencies=["dep 2.6.4"]\n[[package]]\nname="dep"\nversion="2.6.4"\n[[package]]\nname="external"\nversion="1.0.0"\nsource="registry+fixture"\nchecksum="same"\n')
         self.write("mobile/android/app/build.gradle.kts", 'versionCode = 1\nversionName = "2.6.4-preview"\n')
+        for path, data in WINDOWS_FIXTURES.items():
+            self.write(path, data.decode())
         self.commit("All reviewed main changes")
         self.main = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", self.main)
@@ -44,10 +58,46 @@ class ReleaseSourceTests(unittest.TestCase):
         for name in ("Cargo.toml", "Cargo.lock", "mobile/android/app/build.gradle.kts"):
             path = self.repo / name
             path.write_text(path.read_text().replace("2.6.4", "2.6.5").replace("versionCode = 1", "versionCode = 2"))
+        for name in WINDOWS_FIXTURES:
+            path = self.repo / name
+            path.write_bytes(path.read_bytes().replace(b'2,5,0,0', b'2,6,5,0').replace(b'2.5.0', b'2.6.5'))
         self.write("CHANGELOG.md", "2.6.5 bilingual release entry\n")
         self.write("docs/release-notes/v2.6.5.md", "Verified notes\n")
         self.commit("Prepare the release version and notes")
         self.assertEqual(validate_main_source(self.repo, require_current=True), self.main)
+
+    def test_windows_numeric_versions_require_four_words(self):
+        for path, old, sep in [(RC, b'2,5,0,0', b','), (ISS, b'2.5.0.0', b'.')]:
+            before = WINDOWS_FIXTURES[path].replace(b'\n', b'\r\n')
+            for value in (b'0.0.0.0', b'65535.65535.65535.65535'):
+                self.assertTrue(version_only(path, before, before.replace(old, value.replace(b'.', sep))))
+            for value in (b'65536.1.1.1', b'1.65536.1.1', b'1.1.65536.1', b'1.1.1.65536',
+                          b'1.2.3', b'1.2.3.4.5', b'1.2.-1.0', b'02.6.5.0', b'1.2.3.x'):
+                with self.subTest(path=path, value=value):
+                    invalid = before.replace(old, value.replace(b'.', sep))
+                    self.assertFalse(version_only(path, before, invalid))
+                    self.assertFalse(version_only(path, invalid, before))
+
+    def test_windows_allow_only_literal_version_values_at_exact_paths(self):
+        for path, data in WINDOWS_FIXTURES.items():
+            after = data.replace(b'"2.5.0"', b'"2.6.5-preview.1"')
+            self.assertTrue(version_only(path, data, after))
+            self.assertFalse(version_only('other/' + path, data, after))
+            for value in (b'"2.6"', b'"2.6.5-01"', b'"release-version"', b'"{#Other}"',
+                          b'"2.6.5" + "extra"', b'"2.6.5"\n#define Other 1'):
+                with self.subTest(path=path, value=value):
+                    self.assertFalse(version_only(path, data, data.replace(b'"2.5.0"', value)))
+            self.assertFalse(version_only(path, data, after.replace(b'\n', b'\r\n')))
+        for path, old, new in ((RC, b'nebula.ico', b'other.ico'), (RC, b'0x0L', b'0x1L'),
+                               (RC, b'ProductVersion', b'ProductName'),
+                               (ISS, b'10.0.17763', b'11.0.12345'),
+                               (ISS, b'={#AppVersion}', b'={#NumericVersion}')):
+            data = WINDOWS_FIXTURES[path]
+            self.assertFalse(version_only(path, data, data.replace(old, new).replace(b'2.5.0', b'2.6.5')))
+        for path, line in [(RC, b'FILEVERSION 2,5,0,0\n'), (ISS, b'  #define AppVersion "2.5.0"\n')]:
+            data = WINDOWS_FIXTURES[path]
+            self.assertFalse(version_only(path, data, data.replace(line, b'')))
+            self.assertFalse(version_only(path, data, data + line))
 
     def test_invalid_package_versions_are_rejected_by_source_gate(self):
         for version in ('17', '"not-semver"', '"2.6"', '"02.6.5"', '"2.6.5-01"',

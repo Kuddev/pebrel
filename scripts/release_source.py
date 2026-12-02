@@ -103,6 +103,44 @@ def android_metadata(data: bytes) -> str:
                   replace, data.decode("utf-8"))
 
 
+# Only literal declarations in these reviewed files are release metadata.
+# A separator denotes a four-WORD Windows version; None denotes a SemVer string.
+WINDOWS_VERSION_FIELDS = {
+    "pebrel_app/windows/nebula.rc": (
+        (r'FILEVERSION[ \t]+', ',', ''),
+        (r'PRODUCTVERSION[ \t]+', ',', ''),
+        (r'VALUE[ \t]+"FileVersion",[ \t]*"', None, '"'),
+        (r'VALUE[ \t]+"ProductVersion",[ \t]*"', None, '"'),
+    ),
+    "scripts/installer.iss": (
+        (r'#define[ \t]+AppVersion[ \t]+"', None, '"'),
+        (r'#define[ \t]+NumericVersion[ \t]+"', '.', '"'),
+    ),
+}
+
+
+def windows_metadata(path: str, data: bytes) -> str:
+    text = data.decode("utf-8")
+    for prefix, separator, quote in WINDOWS_VERSION_FIELDS[path]:
+        pattern = rf'(?m)^([ \t]*{prefix})([^"\s]+)({quote}[ \t]*\r?)$'
+
+        def replace(match: re.Match) -> str:
+            if separator is None:
+                package_version(match[2])
+            else:
+                parts = match[2].split(separator)
+                if len(parts) != 4 or not all(
+                        re.fullmatch(r"0|[1-9][0-9]{0,4}", part) and int(part) <= 65535
+                        for part in parts):
+                    raise ValueError("invalid Windows numeric version")
+            return match[1] + "release-version" + match[3]
+
+        text, count = re.subn(pattern, replace, text)
+        if count != 1:
+            raise ValueError("missing or ambiguous Windows version field")
+    return text
+
+
 def same_metadata(before: object, after: object) -> bool:
     # Python otherwise equates TOML false with 0 and true with 1.
     if type(before) is not type(after):
@@ -125,6 +163,8 @@ def version_only(path: str, before: bytes | None, after: bytes | None) -> bool:
             return same_metadata(cargo_metadata(before, False), cargo_metadata(after, False))
         if path == "mobile/android/app/build.gradle.kts":
             return android_metadata(before) == android_metadata(after)
+        if path in WINDOWS_VERSION_FIELDS:
+            return windows_metadata(path, before) == windows_metadata(path, after)
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
     return False
