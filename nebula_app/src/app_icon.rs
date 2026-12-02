@@ -129,7 +129,7 @@ pub fn preview(variant: AppIconName, requested: u32) -> Option<Arc<gpui::Image>>
 #[cfg(windows)]
 pub mod windows {
     pub(super) mod taskbar;
-    pub(crate) use taskbar::refresh_pinned;
+    pub(crate) use taskbar::{prepare, refresh_pinned};
 
     use std::cell::RefCell;
     use std::collections::HashMap;
