@@ -71,7 +71,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          python .github/qa/windows_tray_observe.py target/ci/pebrel.exe observations-ordinary
+          python .github/qa/windows_ordinary_desktop.py target/ci/pebrel.exe observations-ordinary
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()

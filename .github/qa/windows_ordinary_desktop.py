@@ -44,7 +44,7 @@ def run_on_desktop(user, password, desktop, arguments, output):
         import win32gui
         import win32service
         active = win32service.OpenDesktop(desktop, 0, False, 0x0041)
-        for index in range(36):
+        for index in range(84):
             if api.kernel.WaitForSingleObject(info.hProcess, 5000) == 0:
                 break
             windows = [{"class": win32gui.GetClassName(hwnd), "title": win32gui.GetWindowText(hwnd)}
@@ -76,7 +76,6 @@ def run_on_desktop(user, password, desktop, arguments, output):
 
 @contextmanager
 def hosted_input_desktop(sid):
-    import time
     import winreg
     import win32security as security
     import win32service as service
