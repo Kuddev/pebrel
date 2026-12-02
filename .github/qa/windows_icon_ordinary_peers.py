@@ -1,0 +1,116 @@
+"""Observe genuine ordinary product peers with the unmodified hosted taskbar."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from PIL import Image, ImageGrab
+
+import windows_tray_observe as tray
+from windows_icon_picker_pixels import COLORS
+from windows_installation_fixture import installed_shortcut, pin_product
+from windows_standard_user import run_python
+from windows_taskbar_observe import live_window_state, taskbar_buttons
+
+
+def start_child(executable, project, pid_file, peer):
+    if tray.process_elevated(os.getpid()):
+        raise RuntimeError("Expected the ordinary application launcher")
+    args = [str(executable), "--working-directory", str(project)]
+    if peer:
+        args.insert(1, "--new-instance")
+    app = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    pid_file.write_text(str(app.pid), encoding="utf-8")
+
+
+def observe(executable, output):
+    native = tray.Native()
+    output.mkdir(parents=True, exist_ok=True)
+    tray.finish_hosted_privacy_screen(output)
+    config = Path(os.environ["APPDATA"]) / "Pebrel"
+    if config.exists():
+        raise RuntimeError("Expected an empty disposable profile")
+    config.mkdir()
+    settings = config / "pebrel_settings.txt"
+    settings.write_text("keep_session=0\ntray=1\nrestore_session=0\nresume_ai=0\nfetch=0\n"
+                        "auto_check_updates=0\nai_hooks=0\nwindowing_behavior=use_new\n"
+                        "language=en-US\napp_icon=cobalt\n", encoding="utf-8")
+    os.environ["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
+    report = {"context": "ordinary product processes with existing elevated Explorer",
+              "pids": [], "samples": [], "errors": []}
+    try:
+        with tempfile.TemporaryDirectory(prefix="pebrel-window-observer-") as temp:
+            project = Path(temp)
+            link, args = installed_shortcut(executable, project, output)
+            report["installed"] = {"path": str(link), "args": args}
+            mains, trays = [], []
+            for i in range(2):
+                pid_file = output / f"pid-{i}.txt"
+                code = run_python([str(Path(__file__).resolve()), "--start", str(executable),
+                                   str(project), str(pid_file), str(i)])
+                if code:
+                    raise RuntimeError(f"Ordinary launcher failed: {code}")
+                pid = int(pid_file.read_text())
+                report["pids"].append(pid)
+                if tray.process_elevated(pid) or len(set(report["pids"])) != len(report["pids"]):
+                    raise RuntimeError("Expected distinct ordinary product processes")
+                mains.append(tray.wait_for("GPUI window for ordinary PID " + str(pid), lambda: next(
+                    (h for h, cls, visible in native.windows(pid) if cls == "Zed::Window" and visible), None), 45))
+                trays.append(tray.wait_for("tray window for ordinary PID " + str(pid), lambda: next(
+                    (h for h, cls, _ in native.windows(pid) if cls == "NebulaTrayWindow"), None), 45))
+            report["handles"] = {"windows": mains, "trays": trays}
+            report["pin"] = pin_product(native, output)
+            for index, palette in enumerate(("cobalt", "titanium", "cobalt", "titanium", "cobalt")):
+                tray.choose_icon_in_settings(native, mains[1], palette, output)
+                expected = {"cobalt": 3, "titanium": 0}[palette]
+                tray.wait_for("both processes observed " + palette, lambda:
+                              all(native.state(h)["palette"] == expected for h in trays), 15)
+                tray.wait_for("saved shortcut resource " + palette,
+                              lambda: tray.shortcut_has_palette(mains[1], palette), 10)
+                time.sleep(1)
+                prefix = f"peer-{index}-{palette}"
+                screen = ImageGrab.grab(all_screens=True)
+                screen.save(output / (prefix + "-desktop.png"))
+                buttons = taskbar_buttons(native, screen, output, prefix)
+                groups = [b for b in buttons if b["automation_id"].removeprefix("Appid: ") ==
+                          "com.pebrel.terminal" and b.get("image")]
+                sample = {"palette": palette, "group": groups, "buttons": buttons,
+                          "tray_states": [native.state(h) for h in trays],
+                          "windows": live_window_state(native, mains),
+                          "window_icons": [native.window_icon(h, output / f"{prefix}-window-{i}.png")
+                                           for i, h in enumerate(mains)]}
+                report["samples"].append(sample)
+                if len(groups) != 1:
+                    report["errors"].append("Missing exact taskbar group at " + prefix)
+                else:
+                    rgb = Image.open(output / groups[0]["image"]).convert("RGB")
+                    sample["matching_pixels"] = sum(pixel == COLORS[palette] for pixel in rgb.getdata())
+                    if sample["matching_pixels"] < 40:
+                        report["errors"].append("Wrong taskbar palette at " + prefix)
+                if len({v["sha256"] for v in sample["window_icons"]}) != 1:
+                    report["errors"].append("Window icons differ at " + prefix)
+                first = report["samples"][0]
+                if sample["windows"] != first["windows"] or not tray.unchanged_group_order(first["buttons"], buttons):
+                    report["errors"].append("Window state or group order changed at " + prefix)
+    except Exception as exc:
+        report["errors"].append(f"{type(exc).__name__}: {exc}")
+        ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
+    finally:
+        for pid in report["pids"]:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        (output / "peers.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps({"pids": report["pids"], "errors": report["errors"]}), flush=True)
+    return int(bool(report["errors"]))
+
+
+if __name__ == "__main__":
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("Requires an isolated hosted runner")
+    if sys.argv[1] == "--start":
+        start_child(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5] == "1")
+    else:
+        raise SystemExit(observe(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()))
