@@ -48,6 +48,21 @@ def timed_change(native, hwnd, name, output):
                 notify_app()
             elif mode == "original-worker":
                 (output / f"replay-{name}.request").write_text(str(time.time()), encoding="utf-8")
+            elif mode in ("native-separator", "mixed-separator"):
+                info = shell_properties(hwnd)
+                report["notifications"] = [notify_icon_change(info["effective_icon"]),
+                                           notify_icon_change("", associations=True)]
+                native_link = str(Path(info["shortcut"]))
+                appdata = os.environ["APPDATA"]
+                relative = str(Path(native_link).relative_to(appdata))
+                link = (appdata + "\\" + relative.replace("\\", "/")
+                        if mode == "mixed-separator" else native_link)
+                api = ctypes.WinDLL("shell32").SHChangeNotify
+                api.argtypes = [ctypes.c_long, wt.UINT, ctypes.c_void_p, ctypes.c_void_p]
+                api.restype = None
+                name_buffer = ctypes.create_unicode_buffer(link)
+                api(0x2000, 0x1005, ctypes.cast(name_buffer, ctypes.c_void_p), None)
+                report["notifications"].append({"event": 0x2000, "flags": 0x1005, "path": link})
             elif mode == "assoc-only":
                 report["notifications"] = [notify_icon_change("", associations=True)]
             elif mode in ("file-assoc", "file-early", "items-only"):
