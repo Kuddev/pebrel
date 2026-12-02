@@ -1,7 +1,7 @@
 name: Android SSH conversation attachment acceptance
 on:
   push:
-    branches: [qa/android-conversation-picker-main-cx-20261202]
+    branches: [qa/android-conversation-picker-v263-cx-20261202]
 permissions:
   contents: read
 jobs:
@@ -11,17 +11,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d38e3d14b0d5e41d3ad1f0083218d1adb89a4b9a
+          ref: f2339a6034080f2ec83733e0afd22bffca593c3c
           persist-credentials: false
-      - name: Apply only the instrumentation case to the tested main commit
+      - name: Run the same conversation tests against the v2.6.3 sources
         run: |
-          product=d38e3d14b0d5e41d3ad1f0083218d1adb89a4b9a
+          product=f2339a6034080f2ec83733e0afd22bffca593c3c
           casepath=mobile/android/app/src/androidTest/java/io/github/kuddev/pebrel/mobile/SshAttachmentLifecycleTest.kt
           test "$(git rev-parse HEAD)" = "$product"
           git diff --exit-code HEAD -- mobile
           git fetch --depth=1 origin "$GITHUB_SHA"
-          git restore --source="$GITHUB_SHA" -- "$casepath"
-          test "$(git diff --name-only -- mobile)" = "$casepath"
+          # The older optimized target predates the test APK's cross-package accessors.
+          probes=("$casepath" mobile/android/app/{preview,test}-proguard-rules.pro)
+          git restore --source="$GITHUB_SHA" --staged --worktree -- "${probes[@]}"
+          diff <(printf '%s\n' "${probes[@]}" | sort) <(git diff --name-only HEAD -- mobile | sort)
+          git diff --exit-code HEAD -- mobile/android/app/src/main mobile/ssh
           git rev-parse HEAD > product-source.txt
           echo "$GITHUB_SHA" > qa-source.txt
           git hash-object "$casepath" > test-blob.txt
