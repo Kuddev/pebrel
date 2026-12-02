@@ -46,17 +46,36 @@ def capture_registered_trays(native, trays, palette, output, prefix):
                 break
             time.sleep(.1)
     try:
-        visible = all(item["hresult"] == 0 for item in entries)
-        if not visible or entries[0]["rect"] == entries[1]["rect"]:
-            return {"rectangles": entries, "visible": False}
-        screen = ImageGrab.grab(all_screens=True).convert("RGB")
-        for index, entry in enumerate(entries):
-            crop = screen.crop(tuple(entry["rect"]))
+        deadline = time.monotonic() + 3
+        while True:
+            entries = [native.rectangle(h) for h in trays]
+            located = (all(entry["hresult"] == 0 for entry in entries)
+                       and entries[0]["rect"] != entries[1]["rect"])
+            screen = ImageGrab.grab(all_screens=True).convert("RGB")
+            crops = [screen.crop(tuple(entry["rect"])) for entry in entries] if located else []
+            counts = [sum(pixel == COLORS[palette] for pixel in crop.getdata()) for crop in crops]
+            visible = bool(counts) and min(counts) >= 4
+            if visible or time.monotonic() >= deadline:
+                break
+            time.sleep(.15)
+        if not visible:
+            screen.save(output / f"{prefix}-tray-desktop.png")
+        for index, (entry, crop, count) in enumerate(zip(entries, crops, counts)):
             filename = f"{prefix}-tray-{index}.png"
             crop.save(output / filename)
             entry["image"] = filename
-            entry["matching_pixels"] = sum(pixel == COLORS[palette] for pixel in crop.getdata())
-        return {"rectangles": entries, "visible": True}
+            entry["matching_pixels"] = count
+            point_window = native.user.WindowFromPoint
+            point_window.argtypes = [tray.wt.POINT]
+            point_window.restype = tray.wt.HWND
+            left, top, right, bottom = entry["rect"]
+            hwnd = point_window(tray.wt.POINT((left + right) // 2, (top + bottom) // 2))
+            name = tray.ctypes.create_unicode_buffer(256)
+            pid = tray.wt.DWORD()
+            native.user.GetClassNameW(hwnd, name, len(name))
+            native.user.GetWindowThreadProcessId(hwnd, tray.ctypes.byref(pid))
+            entry["point_window"] = {"hwnd": hwnd, "class": name.value, "pid": pid.value}
+        return {"rectangles": entries, "visible": visible}
     finally:
         if hidden:
             send_keys("{ESC}")
