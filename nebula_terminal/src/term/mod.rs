@@ -2031,11 +2031,6 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
         trace!("Reporting private mode {mode:?}");
-        if matches!(mode, PrivateMode::Unknown(9001)) {
-            let state = if self.mode.contains(TermMode::WIN32_INPUT_MODE) { 1 } else { 2 };
-            self.event_proxy.send_event(Event::PtyWrite(format!("\x1b[?9001;{state}$y")));
-            return;
-        }
         let state = match mode {
             PrivateMode::Named(mode) => match mode {
                 NamedPrivateMode::CursorKeys => self.mode.contains(TermMode::APP_CURSOR).into(),
@@ -2077,6 +2072,8 @@ impl<T: EventListener> Handler for Term<T> {
                 NamedPrivateMode::SyncUpdate => ModeState::Reset,
                 NamedPrivateMode::ColumnMode => ModeState::NotSupported,
             },
+            PrivateMode::Unknown(2031) => self.mode.contains(TermMode::COLOR_SCHEME_UPDATES).into(),
+            PrivateMode::Unknown(9001) => self.mode.contains(TermMode::WIN32_INPUT_MODE).into(),
             PrivateMode::Unknown(_) => ModeState::NotSupported,
         };
 
