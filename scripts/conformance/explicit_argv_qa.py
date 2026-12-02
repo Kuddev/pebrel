@@ -1,4 +1,4 @@
-"""Compare a Windows child's actual argv directly and via released Pebrel -e."""
+"""Compare a Windows child's actual argv directly and via the candidate Pebrel -e."""
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,7 @@ def main():
         settings.write_text('restore_session=0\nkeep_session=0\nfetch=0\ntray=0\n'
                             'auto_check_updates=0\nai_hooks=0\n', encoding='utf-8')
         child = [sys.executable, str(Path(__file__).resolve()), 'record', *args]
-        for label, command in [('direct', child), ('released', [sys.argv[1], '-e', *child])]:
+        for label, command in [('direct', child), ('candidate', [sys.argv[1], '-e', *child])]:
             output = root / (label + '.json')
             env = dict(os.environ, QA_ARGV_DEST=str(output), PEBREL_CONFIG_DIR=directory,
                        NEBULA_CONFIG_DIR=directory)
@@ -34,8 +34,7 @@ def main():
                     time.sleep(.1)
                 observed = json.loads(output.read_text(encoding='utf-8'))
                 print(label, json.dumps(observed), flush=True)
-                expected = args if label == 'direct' else ['plain', 'two', 'words', 'tail']
-                assert observed == expected, (label, expected, observed)
+                assert observed == args, (label, args, observed)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
