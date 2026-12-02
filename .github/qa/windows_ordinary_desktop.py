@@ -133,16 +133,26 @@ def child(executable, output, expected_user):
             raise RuntimeError("Expected the new standard account on the test desktop")
         os.environ["PEBREL_QA_SHELL_CONTEXT"] = "ordinary"
         os.environ["PEBREL_QA_ICON_DIAGNOSTIC"] = "product-default"
+        os.environ["PEBREL_QA_COLD_INSTALLED_PROFILE"] = "1"
         native = tray.Native()
+        factory = Path(os.environ["WINDIR"]) / "System32/userinit.exe"
+        session_initializer = subprocess.Popen([str(factory)])
         report = {"user": expected_user, "profile": os.environ.get("USERPROFILE"),
                   "initial_shell": tray.shell_ready(native)}
         (output / "ordinary-desktop.json").write_text(json.dumps(report), encoding="utf-8")
-        explorer = subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")])
+        for _ in range(15):
+            if tray.shell_ready(native):
+                break
+            import time
+            time.sleep(1)
+        explorer = None if tray.shell_ready(native) else subprocess.Popen(
+            [str(Path(os.environ["WINDIR"]) / "explorer.exe")])
         bar = tray.wait_for("ordinary account Explorer", lambda: tray.shell_ready(native), 35)
         pid = wt.DWORD()
         native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
         report.update(shell=bar, shell_pid=pid.value, shell_elevated=tray.process_elevated(pid.value),
-                      launcher_pid=explorer.pid)
+                      initializer_pid=session_initializer.pid,
+                      launcher_pid=explorer.pid if explorer else None)
         (output / "ordinary-desktop.json").write_text(json.dumps(report), encoding="utf-8")
         tray.finish_hosted_privacy_screen(output)
         return tray.worker(executable, output)

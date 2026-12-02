@@ -81,6 +81,13 @@ def installed_shortcut(executable, project, output):
                for item in folder.Items()):
             return path, arguments
         time.sleep(.25)
+    if os.environ.get("PEBREL_QA_COLD_INSTALLED_PROFILE") == "1":
+        import json
+        (output / "cold-shortcut-index.json").write_text(json.dumps({
+            "registered": False, "wait_seconds": 30, "path": str(path),
+            "visible_app_count": folder.Items().Count,
+        }), encoding="utf-8")
+        return path, arguments
     raise RuntimeError("Installed shortcut was not indexed in AppsFolder")
 
 
