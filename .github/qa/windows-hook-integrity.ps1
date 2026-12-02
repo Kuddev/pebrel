@@ -92,9 +92,9 @@ public static class HookIntegrityProbe {
         Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;0x00100002;;;"+aclSid+")(A;;RC;;;OW)S:(ML;;NW;;;LW)",1,out descriptor,out size));
         IntPtr first=Invalid,second=Invalid;
         try {
-            first=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(first!=Invalid);
-            second=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(second!=Invalid);
-            LockPipe(first,descriptor);LockPipe(second,descriptor);
+            first=CreateNamedPipe(name,0x400C0001,0x08,8,0,65536,0,IntPtr.Zero);Check(first!=Invalid);
+            second=CreateNamedPipe(name,0x40040001,0x08,8,0,65536,0,IntPtr.Zero);Check(second!=Invalid);
+            LockPipe(first,descriptor);
             int writeDac=OpenOnly(name,token,0x40000),writeOwner=OpenOnly(name,token,0x80000),read=OpenOnly(name,token,0x80000000);
             if(writeDac==0 || writeOwner==0 || read==0)throw new Exception("locked pool allowed security ownership or read");
             int lowWrite=Client(name,token,0x100002);if(lowWrite!=0)throw new Exception("locked pool write denied: "+lowWrite);ReadByte(first);
