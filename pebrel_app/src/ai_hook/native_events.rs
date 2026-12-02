@@ -693,6 +693,7 @@ mod tests {
         )
         .unwrap();
         let saved = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: event.source,
@@ -718,6 +719,7 @@ mod tests {
         for id in [None, Some(""), Some("x; calc"), Some("$(id)"), Some("two words"), Some("x\ny")]
         {
             let saved = crate::session::AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 source: "antigravity".into(),
