@@ -15,6 +15,16 @@
       "id": "codebuddy-saved-conversation-recovery",
       "commit": "ddcaa94176dac9d701688af3a995860ac4628aed",
       "verification": "v2.6.4 recognized CodeBuddy but returned no resume command for a saved ID. Windows x64 stable-line candidate with the installed CodeBuddy 2.150.0 hooks: two same-directory panes resumed their own conversations in both restart rounds (https://github.com/Kuddev/pebrel/actions/runs/44867131556/job/136733205555). Current integrated source passed all five native jobs, including the CodeBuddy command, saved split identity and cold restore regressions (https://github.com/Kuddev/pebrel/actions/runs/46891329914). The two related PRs #1067 and #1075 count once."
+    },
+    {
+      "id": "vt-backward-tab-without-preceding-stop",
+      "commit": "7c6f560d4d7c697fe129f6d0677da4842bfc55d6",
+      "verification": "Ubuntu before: after clearing tab stops CBT left the cursor at column 10 (https://github.com/Kuddev/pebrel/actions/runs/46894571812/job/143507835699). After: backward_tab_stops_at_column_one_after_the_last_stop passed with the production parser, six cases including multiple stops and every input split (https://github.com/Kuddev/pebrel/actions/runs/46897379141/job/143518009360)."
+    },
+    {
+      "id": "secondary-mouse-pane-ownership",
+      "commit": "da256452f4303419b0cceaa01db6c4fa27568d67",
+      "verification": "On isolated Linux X11 desktops, the released v2.6.4 and the candidate each ran two independent raw-PTY readers. Before: middle/right cross-pane releases arrived at the wrong PTY in both directions; Shift-middle followed by an unmodified release sent an orphan report (https://github.com/Kuddev/pebrel/actions/runs/46902981816/job/143537365097). After: all three buttons' press, motion and release stayed at the originating PTY; both orphan probes read zero bytes and ordinary clicks remained paired (https://github.com/Kuddev/pebrel/actions/runs/46901441860/job/143531830198). No claim about #1005's other symptoms."
     }
   ]
 }
