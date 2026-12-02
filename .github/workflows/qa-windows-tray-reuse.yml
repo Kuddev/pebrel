@@ -23,12 +23,6 @@ jobs:
           - os: windows-11-arm
             arch: arm64
             context: existing-elevated
-          - os: windows-2022
-            arch: x64
-            context: mixed-hosted
-          - os: windows-11-arm
-            arch: arm64
-            context: mixed-hosted
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

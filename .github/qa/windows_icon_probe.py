@@ -80,6 +80,7 @@ if __name__ == "__main__":
         raise SystemExit("Requires an isolated hosted desktop")
     select = tray.choose_icon_in_settings
     def probe(native, hwnd, name, output):
+        (output / "probe-window.json").write_text(json.dumps(hwnd))
         select(native, hwnd, name, output)
         if name != "titanium" or (output / "resolver.json").exists():
             return
@@ -101,6 +102,23 @@ if __name__ == "__main__":
         ]
         capture("after-notify")
         (output / "resolver.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    from windows_installation_fixture import pin_product
+    import windows_installation_fixture
+    def pin_and_observe(native, output):
+        pin = pin_product(native, output)
+        hwnd = int(json.loads((output / "probe-window.json").read_text()))
+        steps = []
+        from windows_taskbar_observe import live_window_state
+        for palette in ("titanium", "cobalt", "titanium", "cobalt"):
+            select(native, hwnd, palette, output)
+            tray.wait_for("pinned shortcut " + palette, lambda: tray.shortcut_has_palette(hwnd, palette))
+            time.sleep(2)
+            label = f"pinned-single-{len(steps)}-{palette}"
+            steps.append({"palette": palette, "window": live_window_state(native, [hwnd]),
+                          "buttons": taskbar_buttons(native, ImageGrab.grab(all_screens=True), output, label)})
+        (output / "pinned-single.json").write_text(json.dumps({"pin": pin, "steps": steps}), encoding="utf-8")
+        return pin
+    windows_installation_fixture.pin_product = pin_and_observe
     tray.choose_icon_in_settings = probe
     output = Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
