@@ -158,6 +158,12 @@ def child(executable, output, expected_user):
         os.environ["PEBREL_QA_SHELL_CONTEXT"] = "ordinary"
         os.environ["PEBREL_QA_ICON_DIAGNOSTIC"] = "product-default"
         os.environ["PEBREL_QA_COLD_INSTALLED_PROFILE"] = "1"
+        import win32api
+        if win32api.GetUserName().casefold() != expected_user.casefold():
+            raise RuntimeError("Shell activation must run under the new test account")
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(Path(__file__).with_name("windows_test_profile_shell.ps1")),
+                        str(output / "ordinary-shell-packages.json")], check=True, timeout=130)
         native = tray.Native()
         factory = Path(os.environ["WINDIR"]) / "System32/userinit.exe"
         session_initializer = subprocess.Popen([str(factory)])
