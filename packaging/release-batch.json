@@ -40,6 +40,16 @@
       "id": "windows-literal-program-argv",
       "commit": "d4b766e583c2eb8f9cbe243000c5a0f82d065bca",
       "verification": "Windows x64: the v2.6.4 executable split a spaced argument and lost the empty one (https://github.com/Kuddev/pebrel/actions/runs/46909676154). In the candidate the same ordinary-account child received identical argv directly and through Pebrel -e (https://github.com/Kuddev/pebrel/actions/runs/46917905215/job/143590929575). Five native jobs passed on the exact product commit, including copy/restore identity and legacy shell regressions (https://github.com/Kuddev/pebrel/actions/runs/46921967530)."
+    },
+    {
+      "id": "vt-restore-invoked-charset",
+      "commit": "7d9279d8b3a040a48c5ac8ba944b9502a3051b60",
+      "verification": "Linux PTY, identical bytes: after saving the cursor in the line-drawing set, switching to ASCII and restoring, the parser at 94a3af15 wrote U+0071; the fixed parser wrote U+2500. All five native jobs passed saved_cursor_restores_the_invoked_line_drawing_charset, including ASCII restore and terminal reset controls (https://github.com/Kuddev/pebrel/actions/runs/46923584012)."
+    },
+    {
+      "id": "vt-color-subscription-mode-query",
+      "commit": "948fa5013f36279cfddeed85938e373b6d2b3e1f",
+      "verification": "Linux PTY child querying mode 2031 before enabling it, after enabling it and after disabling it: 0/0/0 at 94a3af15, 2/1/2 after the fix. Unknown mode 3045 still returned 0. All five native jobs passed applications_can_query_the_color_subscription_before_enabling_it (https://github.com/Kuddev/pebrel/actions/runs/46923584012)."
     }
   ]
 }
