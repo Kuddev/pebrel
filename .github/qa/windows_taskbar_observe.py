@@ -96,7 +96,7 @@ def shell_properties(hwnd):
     location = values.get("relaunch_icon")
     import os
     if not location and os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "product-default":
-        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel.lnk"
+        link = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel/Pebrel.lnk"
         values["window_relaunch_icon"] = None
         values["icon_source"] = "owned_start_menu_shortcut"
         values["shortcut"] = str(link)

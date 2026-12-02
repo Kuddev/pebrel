@@ -370,7 +370,7 @@ def worker(executable, output):
     root = Path(tempfile.mkdtemp(prefix="pebrel-tray-icons-"))
     config, project = root / "config", root / "project"
     default_profile = os.environ.get("PEBREL_QA_ICON_DIAGNOSTIC") == "product-default"
-    owned_shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel.lnk"
+    owned_shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Pebrel/Pebrel.lnk"
     if default_profile:
         config = Path(os.environ["APPDATA"]) / "Pebrel"
         if config.exists() or owned_shortcut.exists():
@@ -411,15 +411,21 @@ def worker(executable, output):
         native.user.GetWindowThreadProcessId(shell_hwnd, ctypes.byref(shell_pid))
         report["explorer"] = {"pid": shell_pid.value, "elevated": process_elevated(shell_pid.value)}
         report["observer_elevated"] = observer_elevated
-        if report["explorer"]["elevated"] or observer_elevated:
-            raise RuntimeError("Multiple-instance acceptance requires an ordinary shell and observer")
+        elevated_case = os.environ.get("PEBREL_QA_SHELL_CONTEXT") == "existing-elevated"
+        if report["explorer"]["elevated"] != observer_elevated or observer_elevated != elevated_case:
+            raise RuntimeError("Shell/observer privilege does not match the requested acceptance case")
         report["native_reference"] = reference_registration(native)
+        if default_profile:
+            from windows_installation_fixture import installed_shortcut
+            installed_path, arguments = installed_shortcut(executable, project, output)
+            assert installed_path == owned_shortcut
+            report["installer_shortcut"] = {"path": str(installed_path), "arguments": arguments}
         app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
         report["product_elevated"] = process_elevated(app.pid)
-        if report["product_elevated"]:
-            raise RuntimeError("Product unexpectedly started elevated")
+        if report["product_elevated"] != observer_elevated:
+            raise RuntimeError("Product privilege differs from its launcher")
         tray = wait_for("product-owned tray window", lambda: next(
             (h for h, cls, _ in native.windows(app.pid) if cls == "NebulaTrayWindow"), None), 45)
         main = wait_for("visible product window", lambda: next(
@@ -432,7 +438,10 @@ def worker(executable, output):
         def initially_registered():
             state = native.state(tray)
             state["rectangle"] = native.rectangle(tray)
+            state["shell_window"] = shell_ready(native)
             bootstrap.append(state)
+            if not state["shell_window"]:
+                raise RuntimeError("Hosted Explorer exited before tray registration")
             if state["registered"]:
                 return True
             native.message(tray, 0x8003)  # Reapply the existing enabled setting.
@@ -478,20 +487,26 @@ def worker(executable, output):
         if len(set(hashes[:3])) != 3 or hashes[0] != hashes[3]:
             raise RuntimeError("Native window icons did not follow three palettes and round-trip")
         report["native_palette_roundtrip"] = True
+        if default_profile:
+            from windows_installation_fixture import pin_product
+            report["taskbar_pin"] = pin_product(native, output)
         peer = subprocess.Popen([str(executable), "--new-instance", "--working-directory", str(project)],
                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
-        peer_tray = wait_for("second process tray", lambda: next(
-            (h for h, cls, _ in native.windows(peer.pid) if cls == "NebulaTrayWindow"), None), 30)
+        peer_owner = app.pid if elevated_case else peer.pid
+        peer_tray = tray if elevated_case else wait_for("second process tray", lambda: next(
+            (h for h, cls, _ in native.windows(peer_owner) if cls == "NebulaTrayWindow"), None), 30)
         peer_window = wait_for("second process window", lambda: next(
-            (h for h, cls, visible in native.windows(peer.pid) if visible and cls != "NebulaTrayWindow"), None), 30)
+            (h for h, cls, visible in native.windows(peer_owner)
+             if visible and cls != "NebulaTrayWindow" and h != main), None), 30)
         if file_palette_probe:
             choose("titanium")
         else:
             choose_icon_in_settings(native, peer_window, "titanium", output)
         wait_for("peer titanium palette", lambda: native.state(peer_tray)["palette"] == 0)
         time.sleep(2)
-        report["multiple_instances"] = {"primary_pid": app.pid, "peer_pid": peer.pid,
+        report["resident_windows"] = {"primary_pid": app.pid, "peer_pid": peer_owner,
+            "case": "administrator single owner" if elevated_case else "ordinary multiple instances",
             "primary": native.state(tray), "peer": native.state(peer_tray),
             "primary_shell_properties": shell_properties(main),
             "peer_shell_properties": shell_properties(peer_window),
@@ -500,7 +515,7 @@ def worker(executable, output):
         show_notification_area(native)
         ImageGrab.grab(all_screens=True).save(output / "multiple-instances-desktop.png")
         if native.state(tray)["palette"] != native.state(peer_tray)["palette"]:
-            report["multiple_instances"]["mismatch_reproduced"] = True
+            report["resident_windows"]["mismatch_reproduced"] = True
             raise RuntimeError("Two live instances sharing settings retain different selected tray palettes")
         if default_profile:
             from windows_taskbar_observe import live_window_state
@@ -539,7 +554,7 @@ def worker(executable, output):
                                                  refresh_taskbar_registration)
             report["before_shell_refresh"] = live_window_state(native, [main, peer_window])
             report["shell_invalidation_diagnostics"] = []
-            location = report["multiple_instances"]["primary_shell_properties"]["relaunch_icon"]
+            location = report["resident_windows"]["primary_shell_properties"]["relaunch_icon"]
             for diagnostic, associations in (("selected-icon", False), ("associations", True)):
                 entry = notify_icon_change(location, associations=associations)
                 time.sleep(1)
@@ -577,6 +592,7 @@ def worker(executable, output):
             report["group_state_diagnostic"] = group_state_diagnostic(native, [main, peer_window], output)
     except Exception as error:
         report["errors"].append(f"{type(error).__name__}: {error}")
+        report["failure_shell_window"] = shell_ready(native)
         report["saved_fixture_settings"] = settings.read_text(encoding="utf-8")
         ImageGrab.grab(all_screens=True).save(output / "failure-desktop.png")
     finally:
@@ -653,4 +669,6 @@ if __name__ == "__main__":
     output = Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     finish_hosted_privacy_screen(output)
+    if os.environ.get("PEBREL_QA_SHELL_CONTEXT") == "existing-elevated":
+        raise SystemExit(worker(Path(sys.argv[1]).resolve(), output))
     raise SystemExit(run_in_ordinary_shell(sys.argv[1], output))
