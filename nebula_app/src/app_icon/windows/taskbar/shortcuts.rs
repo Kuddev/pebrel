@@ -67,7 +67,8 @@ fn isolated_configuration() -> bool {
 }
 
 fn start_menu_link(app_data: &Path) -> PathBuf {
-    app_data.join("Microsoft/Windows/Start Menu/Programs").join("Pebrel.lnk")
+    // Match the installer's DefaultGroupName and {group}\\Pebrel entry.
+    app_data.join("Microsoft/Windows/Start Menu/Programs/Pebrel/Pebrel.lnk")
 }
 
 fn ensure_start_menu_link(
@@ -202,7 +203,6 @@ pub(crate) fn refresh_pinned(variant: AppIconName) {
     }
     let Some(app_data) = std::env::var_os("APPDATA") else { return };
     let app_data = PathBuf::from(app_data);
-    let directory = app_data.join("Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar");
     std::thread::spawn(move || {
         static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _writer = WRITER.lock().unwrap_or_else(|error| error.into_inner());
@@ -214,16 +214,21 @@ pub(crate) fn refresh_pinned(variant: AppIconName) {
         if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
             return;
         }
-        if let Err(error) = refresh_owned_links(&app_data, &directory, variant) {
+        if let Err(error) = refresh_owned_links(&app_data, variant) {
             log::warn!("Could not refresh taskbar palette: {error}");
         }
         unsafe { CoUninitialize() };
     });
 }
 
+fn shell_links(directory: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(directory).into_iter().flatten().flatten().map(|entry| entry.path()).filter(
+        |path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk")),
+    )
+}
+
 fn refresh_owned_links(
     app_data: &Path,
-    pinned_directory: &Path,
     variant: AppIconName,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
@@ -242,16 +247,17 @@ fn refresh_owned_links(
     if registered() {
         links.push(start_menu_link(app_data));
     }
-    links.extend(
-        std::fs::read_dir(pinned_directory)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
-            }),
-    );
+    let quick_launch = app_data.join("Microsoft/Internet Explorer/Quick Launch");
+    links.extend(shell_links(&quick_launch.join("User Pinned/TaskBar")));
+    // Windows can store a pin made from a running window in an implicit group.
+    // Inspect only that directory level, with the same exact-target ownership rule.
+    for group in
+        std::fs::read_dir(quick_launch.join("ImplicitAppShortcuts")).into_iter().flatten().flatten()
+    {
+        if group.file_type().is_ok_and(|kind| kind.is_dir()) {
+            links.extend(shell_links(&group.path()));
+        }
+    }
     for path in links {
         match update_link(&path, &executable, resource.path()) {
             Ok(Some(updated)) => {
