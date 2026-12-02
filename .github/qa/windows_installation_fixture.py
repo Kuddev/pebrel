@@ -126,3 +126,21 @@ def pin_product(native, output):
         time.sleep(.1)
     ImageGrab.grab(all_screens=True).save(output / "pin-taskbar-failure.png")
     raise RuntimeError("Native taskbar pin action was not available")
+
+
+def launch_installed_shortcut(path):
+    import win32api
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+    result = shell.ShellExecuteEx(
+        fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | 0x100, lpVerb="open",
+        lpFile=str(path), nShow=1)
+    handle = result["hProcess"]
+    class Launched:
+        pid = win32process.GetProcessId(handle)
+        def poll(self):
+            if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT:
+                return None
+            return win32process.GetExitCodeProcess(handle)
+    return Launched()

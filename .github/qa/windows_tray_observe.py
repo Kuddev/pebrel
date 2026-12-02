@@ -422,8 +422,14 @@ def worker(executable, output):
             installed_path, arguments = installed_shortcut(executable, project, output)
             assert installed_path == owned_shortcut
             report["installer_shortcut"] = {"path": str(installed_path), "arguments": arguments}
-        app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.environ.get("PEBREL_QA_LAUNCH") == "installed-shortcut":
+            from windows_installation_fixture import launch_installed_shortcut
+            os.environ["PEBREL_QA_TRAY_EVENTS"] = env["PEBREL_QA_TRAY_EVENTS"]
+            app = launch_installed_shortcut(owned_shortcut)
+            report["launch_source"] = {"api": "ShellExecuteExW", "file": str(owned_shortcut)}
+        else:
+            app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
         report["product_elevated"] = process_elevated(app.pid)
         if report["product_elevated"] != observer_elevated:
