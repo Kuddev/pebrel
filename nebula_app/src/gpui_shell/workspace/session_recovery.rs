@@ -196,7 +196,8 @@ impl NebulaWorkspace {
             };
             let mut pane = self.new_pane(grid, launch, None, window, cx);
             pane.custom_name = custom_name.as_deref().and_then(rename::normalized_name);
-            if !matches!(launch_session, LaunchSession::Default) {
+            let command_owns_input = matches!(launch_session, LaunchSession::Command { .. });
+            if !command_owns_input && !matches!(launch_session, LaunchSession::Default) {
                 pane.view.update(cx, |view, _| view.session_launch = launch_session);
             }
             // Display and persist the restored location while the guest shell
@@ -206,7 +207,10 @@ impl NebulaWorkspace {
                     view.seed_restored_cwd(cwd.clone(), cx);
                 });
             }
-            if resume_ai && let Some(agent) = agent {
+            if resume_ai
+                && !command_owns_input
+                && let Some(agent) = agent
+            {
                 let delay = match background_agent_slots.as_deref_mut() {
                     Some(slots) => {
                         *slots = slots.saturating_add(1);

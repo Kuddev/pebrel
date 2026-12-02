@@ -45,3 +45,4 @@
 
 - 应用图标的跨实例同步与 Windows Shell 刷新依据见 [`app_icon`](../architecture/notes/nebula_app/app_icon/)。
 - Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/nebula_app/session/2026-12-01-codex-profile-restore.md)。
+- 显式 `-e` 参数与旧 Shell 片段的持久化边界见[程序启动身份](../architecture/notes/nebula_app/session/2026-12-02-command-argv.md)。

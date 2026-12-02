@@ -98,7 +98,7 @@ impl TerminalView {
             cell_height: (line_h.as_f32() * scale).round().max(1.0) as u16,
         };
         let mut initial_cwd = match &launch {
-            TerminalLaunch::Local { cwd, .. } => {
+            TerminalLaunch::Local { cwd, .. } | TerminalLaunch::Command { cwd, .. } => {
                 cwd.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
             },
             TerminalLaunch::Ssh { destination, cwd, .. } => {
@@ -120,7 +120,16 @@ impl TerminalView {
             session_launch,
             spawned,
         ) = match launch {
-            TerminalLaunch::Local { cwd, shell: launch_shell, shell_name } => {
+            local @ (TerminalLaunch::Local { .. } | TerminalLaunch::Command { .. }) => {
+                let (cwd, launch_shell, shell_name, literal) = match local {
+                    TerminalLaunch::Command { cwd, name, shell } => {
+                        (cwd, Some(shell), Some(name), true)
+                    },
+                    TerminalLaunch::Local { cwd, shell, shell_name } => {
+                        (cwd, shell, shell_name, false)
+                    },
+                    _ => unreachable!(),
+                };
                 // 显式 launch（会话恢复/创建时冻结）优先；只有旧会话没有
                 // 身份时才回退当前设置。这正是共享 v4 的 Default 语义。
                 let effective = launch_shell.or_else(|| {
@@ -129,13 +138,20 @@ impl TerminalView {
                         .and_then(crate::shell_detect::resolve_id)
                         .map(|detected| detected.shell())
                 });
-                startup_intro = scrollback.is_none() && accepts_startup_intro(effective.as_ref());
+                startup_intro =
+                    !literal && scrollback.is_none() && accepts_startup_intro(effective.as_ref());
                 let snapshot_shell = crate::platform::shell::snapshot_shell(effective.clone());
                 // The WSL distribution is resolved once, at spawn, and pinned into
                 // the spawn while `session_launch` stays as configured.
-                let wsl_distro = snapshot_shell.as_ref().and_then(|shell| {
-                    crate::shell_detect::wsl_spawn_distro(shell.program(), shell.args())
-                });
+                let wsl_distro = snapshot_shell
+                    .as_ref()
+                    .filter(|shell| {
+                        !literal
+                            || crate::platform::launch_directory::is_wsl_program(shell.program())
+                    })
+                    .and_then(|shell| {
+                        crate::shell_detect::wsl_spawn_distro(shell.program(), shell.args())
+                    });
                 let spawn_shell = crate::shell_detect::spawn_shell(
                     effective,
                     snapshot_shell.as_ref(),
@@ -147,18 +163,37 @@ impl TerminalView {
                 let suggest_env = spawn_shell
                     .as_ref()
                     .map(|shell| {
-                        crate::completion_context::launch_environment(shell.program(), shell.args())
+                        if literal {
+                            crate::completion_context::literal_launch_environment(
+                                shell.program(),
+                                shell.args(),
+                            )
+                        } else {
+                            crate::completion_context::launch_environment(
+                                shell.program(),
+                                shell.args(),
+                            )
+                        }
                     })
                     .unwrap_or_default();
-                let session_launch = snapshot_shell.as_ref().map_or(
-                    crate::session::LaunchSession::Default,
-                    |shell| crate::session::LaunchSession::Shell {
-                        name: shell_name.clone().unwrap_or_else(|| shell.program().to_owned()),
+                let options = session::local_options(spawn_shell, pane_id, cwd, literal);
+                let session_launch = if literal {
+                    let shell = options.shell.as_ref().expect("explicit program");
+                    crate::session::LaunchSession::Command {
+                        name: shell_name.clone().expect("explicit command name"),
                         program: shell.program().to_owned(),
                         args: shell.args().to_vec(),
-                    },
-                );
-                let options = session::local_options(spawn_shell, pane_id, cwd);
+                    }
+                } else {
+                    snapshot_shell.as_ref().map_or(
+                        crate::session::LaunchSession::Default,
+                        |shell| crate::session::LaunchSession::Shell {
+                            name: shell_name.clone().unwrap_or_else(|| shell.program().to_owned()),
+                            program: shell.program().to_owned(),
+                            args: shell.args().to_vec(),
+                        },
+                    )
+                };
                 if let Some(cwd) = &options.working_directory {
                     initial_cwd = cwd.to_string_lossy().into_owned();
                 }
@@ -167,7 +202,11 @@ impl TerminalView {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let exec_context = crate::runtime_exec::PaneExecContext::from_pty_options(&options);
+                let exec_context = if literal {
+                    crate::runtime_exec::PaneExecContext::from_literal_pty_options(&options)
+                } else {
+                    crate::runtime_exec::PaneExecContext::from_pty_options(&options)
+                };
                 let spawned =
                     session::spawn_with_scrollback(initial, term_config, options, scrollback);
                 if spawned.is_ok()
