@@ -80,16 +80,16 @@ def choose(native, hwnd, name, output, before_apply=None):
                 break
         if not action:
             raise RuntimeError("Visible settings icon control did not open the picker")
-    # On the 96-DPI hosted desktop the picker is 860 by 620 logical pixels.
+    # Anchor the main picker to the visible confirmation action on the hosted desktop.
     # Its confirmed lower-right action locates the filter row and option grid.
-    dx, dy = action[0] - 856, action[1] - 630
-    mouse.click(coords=(dx + (247 if name == "cobalt" else 184), dy + 169))
-    box = (dx + 104, dy + 220, dx + 720, dy + 325)
+    dx, dy = action[0] - 810, action[1] - 647
+    mouse.click(coords=(dx + (294 if name == "cobalt" else 231), dy + 153))
+    box = (dx + 155, dy + 200, dx + 664, dy + 285)
     def requested_tile():
         return tile(grab(), COLORS[name], box, (24, 24), (48, 48))
     def selected():
         image = grab()
-        point = tile(image, COLORS[name], (dx + 754, dy + 234, dx + 904, dy + 390),
+        point = tile(image, COLORS[name], (dx + 695, dy + 204, dx + 869, dy + 376),
                      (70, 70), (110, 110))
         return image if point else None
     screenshot = None

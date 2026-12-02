@@ -91,7 +91,7 @@ def observe(executable, output):
     config.mkdir()
     settings = config / "pebrel_settings.txt"
     settings.write_text("keep_session=0\ntray=1\nrestore_session=0\nresume_ai=0\nfetch=0\n"
-                        "auto_check_updates=0\nai_hooks=0\nwindowing_behavior=use_new\n"
+                        "auto_check_updates=0\nai_hooks=0\nwindowing_behavior=use_new\nquick_terminal_hotkey=\n"
                         "language=en-US\napp_icon=cobalt\n", encoding="utf-8")
     os.environ["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     shell_pid = tray.wt.DWORD()

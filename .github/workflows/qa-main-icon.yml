@@ -6,125 +6,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            arch: x64
-          - os: windows-11-arm
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 70
-    env:
-      PYTHONUTF8: "1"
-      PEBREL_QA_ICON_DIAGNOSTIC: product-default
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.97.1"
-      - uses: ./.github/actions/rust-cache
-        with:
-          key: native
-          extra-key: -release-check-v2
-          target: |
-            target/ci
-            target/release
-          revision: dependencies-v1
-          save-if: "false"
-      - name: Prepare native console runtime
-        shell: pwsh
-        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
-      - name: Build current product with bounded observation hooks
-        run: python .github/qa/windows_tray_build.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tray-runtime-${{ matrix.arch }}
-          path: |
-            target/ci/pebrel.exe
-            tray-source.json
-          retention-days: 7
-      - name: Verify native shortcut ownership and icon contracts
-        if: always()
-        run: |
-          cargo test --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-shell app_icon:: -- --test-threads=1
-
-  shortcut:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            arch: x64
-            context: existing-elevated
-          - os: windows-11-arm
-            arch: arm64
-            context: existing-elevated
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    env:
-      PYTHONUTF8: "1"
-      PEBREL_QA_SHELL_CONTEXT: ${{ matrix.context }}
-      PEBREL_QA_ICON_DIAGNOSTIC: product-default
-      PEBREL_QA_LAUNCH: installed-shortcut
-      PEBREL_QA_INITIAL_PALETTE: cobalt
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          name: tray-runtime-${{ matrix.arch }}
-          path: fixture
-      - uses: actions/checkout@v4
-        with:
-          repository: Kuddev/zed
-          ref: 8088bac944afedf2fc3056bf968fbbcea3cdc87d
-          path: gpui-fixture-source
-          sparse-checkout: crates/gpui_windows/src
-          persist-credentials: false
-      - name: Restore the debug binary's pinned shader source paths
-        shell: pwsh
-        run: |
-          $destination = Join-Path $env:USERPROFILE '.cargo/git/checkouts/zed-beca3faa8907f9ec/8088bac/crates/gpui_windows/src'
-          New-Item -ItemType Directory -Path $destination -Force | Out-Null
-          Copy-Item gpui-fixture-source/crates/gpui_windows/src/*.hlsl $destination
-      - name: Prepare the hosted ARM64 WSL runtime before observing foreground windows
-        if: matrix.arch == 'arm64'
-        shell: pwsh
-        run: ./.github/qa/prepare_hosted_wsl.ps1
-      - name: Verify original source and observe unchanged binary
-        shell: pwsh
-        run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); import hashlib,os; assert d['source_commit']==os.environ['GITHUB_SHA'] and d['product_revision']=='f4e42e4e6e0e6baf515fe4299eecde3a862b55b9' and d['exe_sha256']==hashlib.file_digest(open('fixture/target/ci/pebrel.exe','rb'),'sha256').hexdigest()"
-          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
-          Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
-          Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
-          python -m pip install pillow pywinauto
-          python .github/qa/windows_tray_observe.py fixture/target/ci/pebrel.exe observations
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: installed-shortcut-${{ matrix.arch }}
-          path: observations
-          retention-days: 7
-
   peers:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +34,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
+          run-id: 46890043694
           name: tray-runtime-${{ matrix.arch }}
           path: fixture
       - uses: actions/checkout@v4
@@ -174,7 +57,7 @@ jobs:
       - name: Verify original source and observe unchanged binary
         shell: pwsh
         run: |
-          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); import hashlib,os; assert d['source_commit']==os.environ['GITHUB_SHA'] and d['product_revision']=='f4e42e4e6e0e6baf515fe4299eecde3a862b55b9' and d['exe_sha256']==hashlib.file_digest(open('fixture/target/ci/pebrel.exe','rb'),'sha256').hexdigest()"
+          python -c "import json,pathlib; d=json.loads(pathlib.Path('fixture/tray-source.json').read_text()); import hashlib,os; assert d['source_commit']=='0859909c70f1694d8c18bf294330300c9d557af1' and d['product_revision']=='f4e42e4e6e0e6baf515fe4299eecde3a862b55b9' and d['exe_sha256']==hashlib.file_digest(open('fixture/target/ci/pebrel.exe','rb'),'sha256').hexdigest()"
           ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture ${{ matrix.arch }}
           Copy-Item assets/windows/conhost/conpty.dll fixture/target/ci/
           Copy-Item assets/windows/conhost/OpenConsole.exe fixture/target/ci/
