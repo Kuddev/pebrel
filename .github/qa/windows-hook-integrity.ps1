@@ -93,7 +93,7 @@ public static class HookIntegrityProbe {
                 int writeOwner=OpenOnly(name,token,0x80000);
                 int read=OpenOnly(name,token,0x80000000);
                 if(additionalServer || writeDac==0 || writeOwner==0 || read==0)throw new Exception("narrow descriptor allowed server or security ownership");
-                int write=Client(name,token,0x100002);Check(write==0);ReadByte(server);
+                int write=Client(name,token,0x100002);if(write!=0)throw new Exception("Narrow write-data client was denied: "+write);ReadByte(server);
                 return new { scopedDataWrite=write==0,lowServerAllowed=additionalServer,lowWriteDacError=writeDac,lowWriteOwnerError=writeOwner,lowReadError=read };
             } finally { CloseHandle(server); }
         } finally { if(attrs!=IntPtr.Zero)Marshal.FreeHGlobal(attrs);LocalFree(descriptor); }
