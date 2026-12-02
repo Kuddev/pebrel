@@ -16,6 +16,7 @@ fn expected_resume(kind: AgentKind, id: &str) -> Option<String> {
         Antigravity => format!("agy --conversation {id}"),
         Grok => format!("grok --resume {id}"),
         CodeBuddy => format!("codebuddy --resume {id} --port 0"),
+        Dsh => format!("dsh --profile tui --resume {id}"),
         OhMyPi => format!("omp --resume {id}"),
         Kimi => format!("kimi --session {id}"),
         Aider | Goose | Droid | Auggie | Hermes | Vibe | Qwen | Cline | Devin | Kiro | Kilo
@@ -29,6 +30,8 @@ fn leaf(kind: AgentKind, id: &str) -> LayoutSession {
         custom_name: None,
         launch: None,
         agent: Some(AgentSession {
+            codex_profile: None,
+            permission_mode: None,
             source: kind.slug().into(),
             session_id: Some(id.into()),
             session_file: None,
