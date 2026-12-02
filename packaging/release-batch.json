@@ -25,6 +25,16 @@
       "id": "secondary-mouse-pane-ownership",
       "commit": "da256452f4303419b0cceaa01db6c4fa27568d67",
       "verification": "On isolated Linux X11 desktops, the released v2.6.4 and the candidate each ran two independent raw-PTY readers. Before: middle/right cross-pane releases arrived at the wrong PTY in both directions; Shift-middle followed by an unmodified release sent an orphan report (https://github.com/Kuddev/pebrel/actions/runs/46902981816/job/143537365097). After: all three buttons' press, motion and release stayed at the originating PTY; both orphan probes read zero bytes and ordinary clicks remained paired (https://github.com/Kuddev/pebrel/actions/runs/46901441860/job/143531830198). No claim about #1005's other symptoms."
+    },
+    {
+      "id": "vt-invalid-scroll-region",
+      "commit": "50e669b0d15f1fc2b2aff1da4ad9fb95b9ce0664",
+      "verification": "With origin mode off, invalid margins disabled scrolling in a valid region: AXCDE instead of ACDXE (https://github.com/Kuddev/pebrel/actions/runs/46896495956/job/143536041497). Production parser after: out_of_page_margins_do_not_disable_scrolling_in_the_existing_region passed, including valid clipped margins and reset; five native platforms passed (https://github.com/Kuddev/pebrel/actions/runs/46908259419)."
+    },
+    {
+      "id": "vt-origin-cursor-addressing",
+      "commit": "6d2a16cc0c59e1f86e01b8c2c7b0f3e6707a8a37",
+      "verification": "With origin mode on, a column-only move advanced from row four to six (https://github.com/Kuddev/pebrel/actions/runs/46896495956/job/143536041497). Production parser after: relative_cursor_movements_use_the_origin_margin_only_once and cursor_reports_follow_origin_changes_and_reset_to_page_home passed, including CPR and mode reset; five native platforms passed (https://github.com/Kuddev/pebrel/actions/runs/46908259419)."
     }
   ]
 }
