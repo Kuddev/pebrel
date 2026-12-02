@@ -62,7 +62,7 @@ Path("tray-source.json").write_text(json.dumps({
     "tray_source_sha256": hashlib.sha256(source.encode()).hexdigest(),
     "probe": "native call results, registration/selection readout and synthetic attention fixture",
     "product_logic_changed_by_probe": False,
-    "product_revision": "ea36704d459c12f77131254f4e653d69f493b181",
+    "product_revision": "82f49b94465ea2cc9681a3efdffa0fd9c0f12fe7",
 }, indent=2) + "\n", encoding="utf-8")
 subprocess.run(["cargo", "build", "--locked", "--config", ".github/ci-profile.toml",
                 "--profile", "ci", "-p", "nebula", "--bin", "pebrel",

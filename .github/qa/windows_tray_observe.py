@@ -20,7 +20,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "conformance"))
-from windows_standard_user import WindowsTokens, run_python
+from windows_standard_user import WindowsTokens
 
 
 def shortcut_has_palette(hwnd, palette):
@@ -411,13 +411,15 @@ def worker(executable, output):
         native.user.GetWindowThreadProcessId(shell_hwnd, ctypes.byref(shell_pid))
         report["explorer"] = {"pid": shell_pid.value, "elevated": process_elevated(shell_pid.value)}
         report["observer_elevated"] = observer_elevated
-        if report["explorer"]["elevated"] != observer_elevated:
-            raise RuntimeError("Product observer and shell integrity differ")
+        if report["explorer"]["elevated"] or observer_elevated:
+            raise RuntimeError("Multiple-instance acceptance requires an ordinary shell and observer")
         report["native_reference"] = reference_registration(native)
         app = subprocess.Popen([str(executable), "--working-directory", str(project)], env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         report["product_pid"] = app.pid
         report["product_elevated"] = process_elevated(app.pid)
+        if report["product_elevated"]:
+            raise RuntimeError("Product unexpectedly started elevated")
         tray = wait_for("product-owned tray window", lambda: next(
             (h for h, cls, _ in native.windows(app.pid) if cls == "NebulaTrayWindow"), None), 45)
         main = wait_for("visible product window", lambda: next(
@@ -596,6 +598,53 @@ def worker(executable, output):
     return int(bool(report["errors"]))
 
 
+def run_in_ordinary_shell(executable, output):
+    import winreg
+    native = Native()
+    bar = wait_for("existing runner Explorer", lambda: shell_ready(native), 30)
+    pid = wt.DWORD()
+    native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
+    api = WindowsTokens()
+    token = api.current_token(0x008B)
+    restricted = None
+    key = None
+    previous = None
+    try:
+        elevated_shell = process_elevated(pid.value)
+        print("Hosted Explorer pid=" + str(pid.value) + ", elevated=" + str(elevated_shell), flush=True)
+        if elevated_shell:
+            if not api.elevated(token):
+                raise RuntimeError("Cannot replace an elevated hosted shell from an ordinary parent")
+            # Only this disposable hosted desktop is restarted, before any product
+            # window exists. Prevent Winlogon racing us with another elevated shell.
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", 0,
+                winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE)
+            try:
+                previous = winreg.QueryValueEx(key, "AutoRestartShell")
+            except FileNotFoundError:
+                pass
+            winreg.SetValueEx(key, "AutoRestartShell", 0, winreg.REG_DWORD, 0)
+            subprocess.run(["taskkill.exe", "/PID", str(pid.value), "/F"], check=True, timeout=15)
+            wait_for("old hosted Explorer exits", lambda: not shell_ready(native), 15)
+        if api.elevated(token):
+            restricted = api.restrict(token)
+        return api.run(restricted or token,
+            [sys.executable, __file__, "--worker", executable, str(output)])
+    finally:
+        if key is not None:
+            try:
+                if previous is None:
+                    winreg.DeleteValue(key, "AutoRestartShell")
+                else:
+                    winreg.SetValueEx(key, "AutoRestartShell", 0, previous[1], previous[0])
+            finally:
+                winreg.CloseKey(key)
+        if restricted:
+            api.kernel.CloseHandle(restricted)
+        api.kernel.CloseHandle(token)
+
+
 if __name__ == "__main__":
     if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Requires an isolated GitHub-hosted Windows runner")
@@ -604,24 +653,4 @@ if __name__ == "__main__":
     output = Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     finish_hosted_privacy_screen(output)
-    native = Native()
-    bar = wait_for("existing runner Explorer", lambda: shell_ready(native), 30)
-    pid = wt.DWORD()
-    native.user.GetWindowThreadProcessId(bar, ctypes.byref(pid))
-    api = WindowsTokens()
-    open_process = api.kernel.OpenProcess
-    open_process.restype, open_process.argtypes = wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]
-    process = open_process(0x1000, False, pid.value)
-    if not process:
-        raise ctypes.WinError(ctypes.get_last_error())
-    token = wt.HANDLE()
-    try:
-        api.require(api.security.OpenProcessToken(process, 0x000B, ctypes.byref(token)))
-        print("Using existing Explorer context, pid=" + str(pid.value)
-              + ", elevated=" + str(api.elevated(token)), flush=True)
-        code = api.run(token, [sys.executable, __file__, "--worker", sys.argv[1], sys.argv[2]])
-    finally:
-        if token:
-            api.kernel.CloseHandle(token)
-        api.kernel.CloseHandle(process)
-    raise SystemExit(code)
+    raise SystemExit(run_in_ordinary_shell(sys.argv[1], output))
