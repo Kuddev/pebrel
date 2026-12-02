@@ -15,8 +15,8 @@ use windows::core::Interface;
 
 mod resource;
 
-// Shell notifications compare the textual shortcut path. A path accepted by
-// IPersistFile can still miss Explorer's item when it contains forward slashes.
+// Explorer can ignore a notification path containing forward slashes even when
+// IPersistFile opens the same shortcut successfully.
 fn shell_path(path: &Path) -> HSTRING {
     let native: PathBuf = path.components().collect();
     HSTRING::from(native.as_os_str())
@@ -48,6 +48,7 @@ fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Re
     let mut index = -1;
     unsafe { link.GetIconLocation(&mut location, &mut index)? };
     let length = location.iter().position(|unit| *unit == 0).unwrap_or(location.len());
+    let icon = shell_path(icon);
     if index == 0
         && String::from_utf16_lossy(&location[..length])
             .eq_ignore_ascii_case(&icon.to_string_lossy())
@@ -55,7 +56,7 @@ fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Re
         return Ok(Some(false));
     }
     unsafe {
-        link.SetIconLocation(&shell_path(icon), 0)?;
+        link.SetIconLocation(&icon, 0)?;
         file.Save(&filename, true)?;
         SHChangeNotify(
             SHCNE_UPDATEITEM,
@@ -336,7 +337,7 @@ mod tests {
         std::fs::write(&other, []).unwrap();
         let path = directory.path().join("Programs/Pebrel.lnk");
         let first = directory.path().join("first.ico");
-        let second = directory.path().join("second.ico");
+        let second = directory.path().join("app-icons/current.ico");
         assert_eq!(ensure_start_menu_link(&path, &executable, &first).unwrap(), Some(true));
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
