@@ -59,9 +59,17 @@ pub(crate) fn prepare_wsl(options: &mut Options, configured: Option<&str>) {
             .and_then(|path| path.into_os_string().into_string().ok())
             .or_else(|| Some("~".to_owned()))
     };
+    #[cfg(windows)]
+    let literal = options.escape_args;
+    #[cfg(not(windows))]
+    let literal = false;
+    let with_directory = if literal {
+        crate::shell_detect::wsl_literal_args_in_directory
+    } else {
+        crate::shell_detect::wsl_args_in_directory
+    };
     if let Some(directory) = directory
-        && let Some(args) =
-            crate::shell_detect::wsl_args_in_directory(shell.program(), shell.args(), &directory)
+        && let Some(args) = with_directory(shell.program(), shell.args(), &directory)
     {
         options.shell = Some(Shell::new(shell.program().to_owned(), args));
     }

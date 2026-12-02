@@ -997,50 +997,11 @@ impl NebulaWorkspace {
         crate::shell_detect::shell_short_tag(&crate::platform::shell::default_shell_id()).into()
     }
 
-    /// 把一份冻结的会话 launch 还原为一次 GPUI PTY 启动。逐 pane 选择
-    /// 与旧快照回退由 session_recovery 统一负责。
-    fn terminal_launch_from_session(
-        launch: &crate::session::LaunchSession,
-        cwd: Option<std::path::PathBuf>,
-    ) -> crate::gpui_shell::terminal::view::TerminalLaunch {
-        use crate::gpui_shell::terminal::view::TerminalLaunch;
-        use crate::session::LaunchSession;
-
-        match launch {
-            LaunchSession::Default => TerminalLaunch::Local { cwd, shell: None, shell_name: None },
-            LaunchSession::Shell { name, program, args } => TerminalLaunch::Local {
-                cwd,
-                shell: Some(nebula_terminal::tty::Shell::new(program.clone(), args.clone())),
-                shell_name: Some(name.clone()),
-            },
-            LaunchSession::Profile { name, command, args, cwd: profile_cwd, shell_id } => {
-                let profile = crate::config::ui_config::Profile {
-                    name: name.clone(),
-                    command: command.clone(),
-                    args: args.clone(),
-                    cwd: shell_launch::profile_directory(command, profile_cwd.as_deref()),
-                    shell_id: shell_id.clone(),
-                    terminal_profile_id: None,
-                };
-                TerminalLaunch::Local {
-                    cwd: profile.cwd.clone().or(cwd),
-                    shell: Some(shell_launch::profile_shell(&profile)),
-                    shell_name: profile.shell_id.clone().or_else(|| Some(profile.name.clone())),
-                }
-            },
-            LaunchSession::Ssh { host } => {
-                TerminalLaunch::Ssh { destination: host.clone(), cwd: None, resume_target: None }
-            },
-            LaunchSession::Serial { destination } => {
-                TerminalLaunch::Serial { destination: destination.clone() }
-            },
-        }
-    }
-
     fn launch_shell_tag(launch: &crate::session::LaunchSession) -> Option<SharedString> {
         match launch {
             crate::session::LaunchSession::Default => Some(Self::default_shell_tag()),
-            crate::session::LaunchSession::Shell { name, .. } => {
+            crate::session::LaunchSession::Shell { name, .. }
+            | crate::session::LaunchSession::Command { name, .. } => {
                 Some(crate::shell_detect::shell_short_tag(name).into())
             },
             crate::session::LaunchSession::Ssh { .. } => Some("ssh".into()),

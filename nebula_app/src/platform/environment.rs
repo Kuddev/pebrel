@@ -2,11 +2,25 @@
 
 /// Refresh local pane environments before adding identity and other pane overrides.
 pub(crate) fn prepare_local_pty(options: &mut nebula_terminal::tty::Options) {
+    prepare(options, false);
+}
+
+pub(crate) fn prepare_literal_command(options: &mut nebula_terminal::tty::Options) {
+    prepare(options, true);
+}
+
+fn prepare(options: &mut nebula_terminal::tty::Options, literal: bool) {
     #[cfg(windows)]
     {
         // 同一次启动共用设置快照，避免重复读盘或两次读取间设置变化。
         let settings = nebula_settings::RuntimeSettings::load();
+        if literal {
+            options.escape_args = true;
+        }
         super::launch_directory::prepare_wsl(options, settings.startup_directory.as_deref());
+        if !literal {
+            super::shell::prepare_startup_directory(options);
+        }
         prepare_windows_local_pty(options, settings.refresh_environment);
         // Both Windows shells use this adapter after environment refresh. New
         // panes get the selected protocol; existing processes remain unchanged.
@@ -17,12 +31,11 @@ pub(crate) fn prepare_local_pty(options: &mut nebula_terminal::tty::Options) {
         }
     }
     #[cfg(not(windows))]
-    let _ = options;
+    let _ = (options, literal);
 }
 
 #[cfg(windows)]
 fn prepare_windows_local_pty(options: &mut nebula_terminal::tty::Options, refresh: bool) {
-    super::shell::prepare_startup_directory(options);
     if refresh && let Err(error) = nebula_terminal::tty::refresh_environment(options) {
         log::warn!("Could not refresh the Windows environment for a new pane: {error}");
     }

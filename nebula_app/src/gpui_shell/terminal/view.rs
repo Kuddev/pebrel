@@ -252,6 +252,11 @@ pub enum TerminalViewEvent {
 /// `TerminalView::new` 里读取“此刻的默认 Shell”，否则恢复混合的 PowerShell /
 /// WSL 工作区时，每个 Tab 都会被重新解释成同一个当前默认值。
 pub enum TerminalLaunch {
+    Command {
+        cwd: Option<std::path::PathBuf>,
+        name: String,
+        shell: nebula_terminal::tty::Shell,
+    },
     Local {
         cwd: Option<std::path::PathBuf>,
         shell: Option<nebula_terminal::tty::Shell>,
@@ -444,6 +449,7 @@ pub struct TerminalView {
     /// a result from a previous foreground command.
     pub(super) ai_session_probe_pending: bool,
     pub(super) ai_session_from_probe: bool,
+    active_codex_profile: Option<String>,
     pub(super) ai_session_probe_epoch: u64,
     pub(super) last_ai_session_probe: Option<std::time::Instant>,
     error: Option<String>,

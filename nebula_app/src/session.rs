@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::display::color::Rgb;
 
+pub(crate) mod codex_profile;
 mod identity;
+#[cfg(test)]
+mod recovery_tests;
 mod window_layout;
 pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id};
 pub use window_layout::WindowLayout;
@@ -43,6 +46,13 @@ pub enum LaunchSession {
     Default,
     /// A detected shell from the new-tab dropdown (e.g. a WSL distro).
     Shell {
+        name: String,
+        program: String,
+        args: Vec<String>,
+    },
+    /// Explicit program with literal argv, including on Windows. Shell launches
+    /// retain their existing platform bootstrap/command-line-fragment contract.
+    Command {
         name: String,
         program: String,
         args: Vec<String>,
@@ -79,9 +89,11 @@ pub enum SplitAxis {
 /// 身份来自 hook 直报或当前 Codex 会话元数据，缺 id 的
 /// claude 退化成 `--continue`（按 cwd 找最近对话，恰好匹配恢复语义）。
 ///
-/// 只存「安全启动描述」——来源名 + id，不存正文、不存启动参数原文。
+/// 只保存恢复所需的身份和明确识别的启动选项，不存正文或启动参数原文。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_profile: Option<String>,
     /// CLI identity as the hook reports it (`claude` / `codex`).
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,17 +124,23 @@ pub(crate) fn valid_native_session_file(path: &str) -> bool {
 
 impl AgentSession {
     /// 恢复时敲进 shell 的命令行；无法安全构造（未知来源、异形 id、codex
-    /// 缺 id）时返回 `None`，宁可只恢复布局也不上屏可疑字节。命令形状与
-    /// `ai_sessions::AiSession::resume_command`（手动恢复面板）保持一致。
+    /// 缺 id）时返回 `None`，只恢复布局。
     pub fn resume_command(&self) -> Option<String> {
         let agent = crate::ai_agents::AgentKind::parse(&self.source)?;
-        if agent == crate::ai_agents::AgentKind::Codex
-            && let Some(id) = self.session_file.as_deref().and_then(codex_rollout_id)
-        {
-            return agent.resume_command(id);
+        if agent == crate::ai_agents::AgentKind::Codex {
+            let id = self
+                .session_file
+                .as_deref()
+                .and_then(codex_rollout_id)
+                .or(self.session_id.as_deref())?;
+            return codex_profile::resume(agent.resume_command(id)?, self.codex_profile.as_deref());
         }
         let command = match self.session_id.as_deref() {
             Some(id) if agent == crate::ai_agents::AgentKind::Pi && id.starts_with("pid-") => None,
+            // Concurrent interactive restores otherwise contend for CodeBuddy's saved web port.
+            Some(id) if agent == crate::ai_agents::AgentKind::CodeBuddy => {
+                agent.resume_command(id).map(|command| format!("{command} --port 0"))
+            },
             Some(id) => agent.resume_command(id),
             // claude 无 id（hook 未装、OSC 认出的启动）：`--continue` 恢复
             // 当前目录最近一次对话——pane 的 cwd 已经先被恢复，语义正好。
@@ -510,6 +528,7 @@ mod tests {
                 launch: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     session_file: None,
                     source: "claude".into(),
@@ -563,6 +582,7 @@ mod tests {
             launch: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 session_file: None,
                 source: "codex".into(),
@@ -578,6 +598,7 @@ mod tests {
     #[test]
     fn agent_resume_commands_are_exact_and_injection_safe() {
         let agent = |source: &str, id: Option<&str>| AgentSession {
+            codex_profile: None,
             permission_mode: None,
             session_file: None,
             source: source.into(),
@@ -670,6 +691,7 @@ mod tests {
                     launch: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
+                        codex_profile: None,
                         permission_mode: None,
                         session_file: None,
                         source: "codex".into(),

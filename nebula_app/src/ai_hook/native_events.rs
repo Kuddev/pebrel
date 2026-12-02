@@ -671,6 +671,7 @@ mod tests {
         )
         .unwrap();
         let saved = crate::session::AgentSession {
+            codex_profile: None,
             permission_mode: None,
             source: event.source,
             session_id: event.session_id,
@@ -695,6 +696,7 @@ mod tests {
         for id in [None, Some(""), Some("x; calc"), Some("$(id)"), Some("two words"), Some("x\ny")]
         {
             let saved = crate::session::AgentSession {
+                codex_profile: None,
                 permission_mode: None,
                 source: "antigravity".into(),
                 session_id: id.map(str::to_owned),

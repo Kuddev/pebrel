@@ -12,6 +12,10 @@ impl WindowContext {
         let launch = tab.launch.as_ref().unwrap_or(&session::LaunchSession::Default);
         match launch {
             session::LaunchSession::Serial { .. } => return false,
+            session::LaunchSession::Command { .. } => {
+                log::warn!("Explicit command restoration requires the GPUI runtime");
+                return false;
+            },
             session::LaunchSession::Default => {
                 self.append_default_tab(tab);
             },
@@ -136,12 +140,14 @@ impl WindowContext {
             let program = state.running_program.as_deref()?;
             match &state.ai_session {
                 Some(identity) if identity.source == program => Some(session::AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     session_file: None,
                     source: identity.source.clone(),
                     session_id: Some(identity.session_id.clone()),
                 }),
                 _ if matches!(program, "claude" | "codex") => Some(session::AgentSession {
+                    codex_profile: None,
                     permission_mode: None,
                     session_file: None,
                     source: program.to_owned(),

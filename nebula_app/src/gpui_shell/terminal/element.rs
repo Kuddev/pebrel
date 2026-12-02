@@ -72,11 +72,11 @@ impl TerminalElement {
         let view = self.view.downgrade();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture
-                && event.button == MouseButton::Left
                 && view
                     .update(cx, |view, cx| {
                         view.finish_application_mouse(Some(event))
-                            || view.finish_completion_popup_scrollbar(event.position, cx)
+                            || (event.button == MouseButton::Left
+                                && view.finish_completion_popup_scrollbar(event.position, cx))
                     })
                     .unwrap_or(false)
             {

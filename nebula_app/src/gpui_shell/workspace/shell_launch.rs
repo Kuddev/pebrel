@@ -15,6 +15,53 @@
 use gpui::App;
 use std::path::Path;
 
+impl super::NebulaWorkspace {
+    /// 把一份冻结的会话 launch 还原为一次 GPUI PTY 启动。逐 pane 选择
+    /// 与旧快照回退由 session_recovery 统一负责。
+    pub(super) fn terminal_launch_from_session(
+        launch: &crate::session::LaunchSession,
+        cwd: Option<std::path::PathBuf>,
+    ) -> crate::gpui_shell::terminal::view::TerminalLaunch {
+        use crate::gpui_shell::terminal::view::TerminalLaunch;
+        use crate::session::LaunchSession;
+
+        match launch {
+            LaunchSession::Default => TerminalLaunch::Local { cwd, shell: None, shell_name: None },
+            LaunchSession::Command { name, program, args } => TerminalLaunch::Command {
+                cwd,
+                name: name.clone(),
+                shell: nebula_terminal::tty::Shell::new(program.clone(), args.clone()),
+            },
+            LaunchSession::Shell { name, program, args } => TerminalLaunch::Local {
+                cwd,
+                shell: Some(nebula_terminal::tty::Shell::new(program.clone(), args.clone())),
+                shell_name: Some(name.clone()),
+            },
+            LaunchSession::Profile { name, command, args, cwd: profile_cwd, shell_id } => {
+                let profile = crate::config::ui_config::Profile {
+                    name: name.clone(),
+                    command: command.clone(),
+                    args: args.clone(),
+                    cwd: profile_directory(command, profile_cwd.as_deref()),
+                    shell_id: shell_id.clone(),
+                    terminal_profile_id: None,
+                };
+                TerminalLaunch::Local {
+                    cwd: profile.cwd.clone().or(cwd),
+                    shell: Some(profile_shell(&profile)),
+                    shell_name: profile.shell_id.clone().or_else(|| Some(profile.name.clone())),
+                }
+            },
+            LaunchSession::Ssh { host } => {
+                TerminalLaunch::Ssh { destination: host.clone(), cwd: None, resume_target: None }
+            },
+            LaunchSession::Serial { destination } => {
+                TerminalLaunch::Serial { destination: destination.clone() }
+            },
+        }
+    }
+}
+
 /// Resolve one explicit request, applying its directory only to the launch snapshot.
 pub(super) fn resolve_shell_at(
     shell_id: &str,
@@ -28,6 +75,16 @@ pub(super) fn at_explicit_directory(
     cwd: Option<&Path>,
 ) -> crate::session::LaunchSession {
     let Some(cwd) = cwd else { return launch };
+    if let crate::session::LaunchSession::Command { program, args, .. } = &mut launch {
+        if crate::platform::launch_directory::is_wsl_program(program)
+            && let Some(directory) = crate::platform::launch_directory::wsl_argument(cwd)
+            && let Some(updated) =
+                crate::shell_detect::wsl_literal_args_in_directory(program, args, &directory)
+        {
+            *args = updated;
+        }
+        return launch;
+    }
     let (program, args) = match &mut launch {
         crate::session::LaunchSession::Profile { command, args, cwd: saved_cwd, .. } => {
             *saved_cwd = Some(cwd.to_string_lossy().into_owned());
@@ -120,6 +177,7 @@ pub(crate) fn startup_shell(shell_id: Option<String>) -> Option<nebula_terminal:
         .unwrap_or(crate::session::LaunchSession::Default);
     let shell = match super::NebulaWorkspace::terminal_launch_from_session(&launch, None) {
         TerminalLaunch::Local { shell, .. } => shell,
+        TerminalLaunch::Command { shell, .. } => Some(shell),
         TerminalLaunch::Ssh { .. } | TerminalLaunch::Serial { .. } => return None,
     };
     crate::platform::shell::snapshot_shell(shell)
