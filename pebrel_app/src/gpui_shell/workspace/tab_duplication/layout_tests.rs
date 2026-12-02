@@ -151,6 +151,7 @@ fn duplicate_rebuilds_nested_mixed_layout_with_fresh_sessions(cx: &mut TestAppCo
                             view.cwd = cwd.clone();
                             view.restore_agent(
                                 AgentSession {
+                                    launch_options: None,
                                     codex_profile: None,
                                     permission_mode: None,
                                     source: "codex".into(),

@@ -31,6 +31,7 @@ fn leaf(kind: AgentKind, id: &str) -> LayoutSession {
         custom_name: None,
         launch: None,
         agent: Some(AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: kind.slug().into(),
