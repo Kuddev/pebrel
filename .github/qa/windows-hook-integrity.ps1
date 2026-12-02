@@ -34,7 +34,9 @@ public static class HookIntegrityProbe {
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr h, uint timeout);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetOverlappedResult(IntPtr h, ref Overlapped overlap, out uint read, bool wait);
     static readonly IntPtr Invalid = new IntPtr(-1);
-    static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    static void Check(bool ok,[System.Runtime.CompilerServices.CallerLineNumber] int line=0) {
+        if(!ok){int error=Marshal.GetLastWin32Error();throw new Win32Exception(error,"Native probe line "+line+": "+new Win32Exception(error).Message);}
+    }
     static uint Integrity(IntPtr token) {
         uint needed; GetTokenInformation(token,25,IntPtr.Zero,0,out needed);
         IntPtr buffer=Marshal.AllocHGlobal((int)needed);
