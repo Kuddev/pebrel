@@ -89,6 +89,50 @@ fn claude_permission_mode_survives_hooks_snapshot_and_resume(cx: &mut TestAppCon
         }
         let old: crate::session::AgentSession = serde_json::from_str(r#"{"source":"claude","session_id":"old"}"#).unwrap();
         assert_eq!(old.resume_command().as_deref(), Some("claude --resume old"));
+        let no_id: crate::session::AgentSession = serde_json::from_str(r#"{"source":"claude","permission_mode":"bypassPermissions"}"#).unwrap();
+        assert!(no_id.resume_command().is_none());
+    });
+}
+
+#[gpui::test]
+fn print_resume_preserves_the_restricted_claude_session_without_replaying_its_prompt(
+    cx: &mut TestAppContext,
+) {
+    let (view, window, _) = open(cx);
+    let snapshot = view.update(window, |view, cx| {
+        view.suggest.line_buf = "claude -p 'previous test question' --permission-mode acceptEdits".into();
+        view.commit_line(cx);
+        let wire = format!("pebrel-hook/1 source=claude pane={}\n{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"qa-claude\",\"permission_mode\":\"plan\"}}", view.pane_id);
+        let event = crate::ai_hook::parse_remote_envelope(wire.as_bytes(), Some(view.pane_id)).unwrap();
+        assert!(view.handle_ai_hook(&event, cx));
+        let json = serde_json::to_string(&view.session_agent().unwrap()).unwrap();
+        assert!(!json.contains("previous test question"));
+        view.finish_foreground_command(Some(0), cx);
+        assert!(view.active_launch_options.is_none());
+        json
+    });
+    let (next, window, receiver) = open(cx);
+    next.update(window, |view, cx| {
+        let saved: crate::session::AgentSession = serde_json::from_str(&snapshot).unwrap();
+        let mut unknown = saved.clone();
+        unknown.session_id = None;
+        assert!(unknown.resume_command().is_none());
+        view.restore_agent(saved, cx);
+        feed(view, b"\x1b]133;A\x07user@host:~$ ");
+        view.flush_pending_shell_command(cx);
+        let writes: Vec<_> = receiver
+            .try_iter()
+            .filter_map(|m| match m {
+                Msg::Input(bytes) => Some(bytes.into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes.concat(), b"claude -p --resume qa-claude --permission-mode plan ");
+        assert!(view.running_program.is_none() && view.pending_runtime_submit.is_none());
+        assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some("qa-claude"));
+        view.suggest.last_committed = "echo changed".into();
+        view.classify_submitted_command();
+        assert!(view.recovery.target.is_none());
     });
 }
 
@@ -1137,6 +1181,7 @@ fn failed_cold_resume_keeps_target_for_retry(cx: &mut TestAppContext) {
     window.update(|_, cx| {
         view.update(cx, |view, cx| {
             let saved = crate::session::AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 source: "codex".into(),
@@ -1286,6 +1331,7 @@ fn shutdown_waits_for_missing_native_identity_but_keeps_a_known_target(cx: &mut 
 fn different_native_session_cannot_confirm_or_erase_a_pending_resume() {
     use super::startup_command::SessionRecovery;
     let saved = crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         source: "pi".into(),
@@ -1296,6 +1342,7 @@ fn different_native_session_cannot_confirm_or_erase_a_pending_resume() {
     recovery.target = Some(saved.clone());
     recovery.awaiting_confirmation = true;
     assert!(!recovery.confirm(crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         session_id: Some("unrelated".into()),
@@ -1313,6 +1360,7 @@ fn native_acknowledgements_keep_known_files_when_a_bridge_omits_the_path() {
     use super::startup_command::SessionRecovery;
     for source in ["claude", "codex", "pi", "omp", "gemini", "opencode", "kimi"] {
         let saved = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: source.into(),
@@ -1345,6 +1393,7 @@ fn cold_resume_normalizes_codex_identity_before_waiting_for_native_confirmation(
         let path = format!(r"C:\Users\user\.codex\sessions\rollout-date-{thread}.jsonl");
         view.restore_agent(
             crate::session::AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 source: "codex".into(),
@@ -1394,6 +1443,7 @@ fn cold_resume_of_supported_clis_waits_for_the_shell_and_preserves_each_target(
         let (view, window, receiver) = open(cx);
         view.update(window, |view, cx| {
             let saved = crate::session::AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 source: source.into(),
@@ -1422,6 +1472,7 @@ fn cold_resume_of_supported_clis_waits_for_the_shell_and_preserves_each_target(
 fn file_only_recovery_requires_the_provider_to_confirm_that_file() {
     use super::startup_command::SessionRecovery;
     let saved = crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         source: "pi".into(),
@@ -1432,6 +1483,7 @@ fn file_only_recovery_requires_the_provider_to_confirm_that_file() {
     recovery.target = Some(saved.clone());
     recovery.awaiting_confirmation = true;
     assert!(!recovery.confirm(crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         source: "pi".into(),
@@ -1441,6 +1493,7 @@ fn file_only_recovery_requires_the_provider_to_confirm_that_file() {
     assert!(recovery.awaiting_confirmation);
     assert_eq!(recovery.target, Some(saved.clone()));
     assert!(recovery.confirm(crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         session_id: Some("selected-native-id".into()),
@@ -1457,6 +1510,7 @@ fn cold_resume_preserves_codex_id_with_a_legacy_native_file(cx: &mut TestAppCont
             Some(view.pane_id),
         ).unwrap();
         let reported = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: event.source,
@@ -1517,6 +1571,7 @@ fn codex_snapshot_without_an_id_queues_the_native_picker_at_the_shell_prompt(
     let (view, window, receiver) = open(cx);
     view.update(window, |view, cx| {
         let saved = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "codex".into(),
@@ -1541,6 +1596,7 @@ fn submit_codex_restore(
     cx: &mut Context<TerminalView>,
 ) -> crate::session::AgentSession {
     let saved = crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         source: "codex".into(),
@@ -1555,6 +1611,63 @@ fn submit_codex_restore(
     view.process_event(Event::CommandStart, cx);
     receiver.try_iter().for_each(drop);
     saved
+}
+
+#[gpui::test]
+fn missing_codex_thread_reuses_only_a_standalone_launch_profile(cx: &mut TestAppContext) {
+    for (suffix, may_choose) in
+        [("", true), (" --sandbox read-only", false), (" -a untrusted", false)]
+    {
+        let (view, window, receiver) = open(cx);
+        view.update(window, |view, cx| {
+            let launch = format!("codex resume saved-missing -p qa-work{suffix}");
+            let target = crate::session::AgentSession {
+                source: "codex".into(),
+                session_id: Some("saved-missing".into()),
+                launch_options: crate::session::submitted_launch_options(&launch),
+                codex_profile: crate::session::codex_profile::launch_profile(&launch)
+                    .map(str::to_owned),
+                permission_mode: None,
+                session_file: None,
+            };
+            assert!(target.codex_profile.is_none() && target.launch_options.is_some());
+            let exact = target.resume_command().unwrap();
+            view.restore_agent(target, cx);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.flush_pending_shell_command(cx);
+            assert!(
+                receiver
+                    .try_iter()
+                    .any(|m| matches!(m, Msg::Input(bytes) if bytes.as_ref() == exact.as_bytes()))
+            );
+            feed(view, exact.as_bytes());
+            view.flush_pending_runtime_submit(cx);
+            view.process_event(Event::CommandStart, cx);
+            receiver.try_iter().for_each(drop);
+            feed(view, b"\r\nERROR: No saved session found with ID saved-missing.\r\n");
+            view.process_event(
+                Event::CommandDone { exit_code: Some(1), empty_prompt_zone: false },
+                cx,
+            );
+            assert_eq!(view.pending_shell_command.is_some(), may_choose);
+            feed(view, b"\x1b]133;A\x07user@host:~$ ");
+            view.process_event(Event::Wakeup, cx);
+            let input: Vec<_> = receiver
+                .try_iter()
+                .filter_map(|m| match m {
+                    Msg::Input(bytes) => Some(bytes.into_owned()),
+                    _ => None,
+                })
+                .collect();
+            if may_choose {
+                assert_eq!(input.concat(), b"codex -p qa-work resume");
+            } else {
+                assert!(input.is_empty());
+                assert!(!view.can_choose_recovery_session());
+            }
+            assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some("saved-missing"));
+        });
+    }
 }
 
 #[gpui::test]
@@ -1576,6 +1689,7 @@ fn missing_codex_target_opens_the_native_chooser_and_confirms_the_users_choice(
         }));
         assert!(view.recovery_pending(), "opening a chooser is not a recovered conversation");
         let selected = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "codex".into(),
@@ -1583,6 +1697,7 @@ fn missing_codex_target_opens_the_native_chooser_and_confirms_the_users_choice(
             session_file: Some("/sessions/rollout-date-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl".into()),
         };
         assert!(!view.recovery.accepts(&crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "claude".into(),
@@ -1679,7 +1794,7 @@ fn lifecycle_only_hook_cannot_replace_a_verified_rollout_id(cx: &mut TestAppCont
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {
         let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
-        let target = crate::session::AgentSession { codex_profile: None, permission_mode: None, source: "codex".into(), session_id: Some(id.into()),
+        let target = crate::session::AgentSession { launch_options: None, codex_profile: None, permission_mode: None, source: "codex".into(), session_id: Some(id.into()),
             session_file: Some(format!("C:/sessions/rollout-date-{id}.jsonl")) };
         assert!(view.recovery.confirm(target.clone()));
         view.ai_session = Some(crate::display::AiSessionIdentity { source: "codex".into(), session_id: id.into() });

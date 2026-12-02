@@ -129,6 +129,7 @@ mod tests {
             (
                 "D:/work".to_owned(),
                 Some(AgentSession {
+                    launch_options: None,
                     codex_profile: None,
                     permission_mode: None,
                     session_file: None,
