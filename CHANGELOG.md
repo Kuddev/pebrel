@@ -4,19 +4,19 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
-## 2.6.5 - Unreleased
+## 2.6.5 - 2026-12-03
 
-- `Pebrel-v2.6.5-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-linux-x64-preview.deb`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-windows-x64.zip`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-windows-x64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-windows-arm64.zip`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-android-universal-preview.apk`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.5-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.5-linux-x64-preview.AppImage`: `a6ed7f4df5f207d3a7522901b9ddd021f005663904c5d83dacedb599eb87e6b8`
+- `Pebrel-v2.6.5-linux-x64-preview.deb`: `c11ffc043085c1b136d24f05b32ce3924faff1f2d33c789e995a650a57c860f7`
+- `Pebrel-v2.6.5-linux-x64-preview.tar.gz`: `8619ab33146d2374da83e7ab68b9c6f4c406ae87ec403d35fb50d67d1262af7d`
+- `Pebrel-v2.6.5-macos-arm64-preview.dmg`: `138e2bda3614ed62c2ce12ccdbe83abf1b9124488a0107b50018af7f5a6a6188`
+- `Pebrel-v2.6.5-macos-x64-preview.dmg`: `30d0be27b481242fc64681d46733ae4f0a0284f5521b509e30e2bcc6f829dba2`
+- `Pebrel-v2.6.5-windows-x64.zip`: `7de143f445bf29ac43133857c0b8bc196fb8e3c5b863ee810f19371109b07f51`
+- `Pebrel-v2.6.5-windows-x64-setup.exe`: `d2302edc653d5151acf51cc530af1a1fab20a88750e3268aab26dc0a43374435`
+- `Pebrel-v2.6.5-windows-arm64.zip`: `e78e6744dddccea2f5d1bdc568a5a7853b41ac3ef11efde511f8a3fdb1c1ba3f`
+- `Pebrel-v2.6.5-windows-arm64-setup.exe`: `fac01834a9cf25532a900ffb95eb899b374524b1f33dd208bf5f02d0de6cb4ca`
+- `Pebrel-v2.6.5-android-universal-preview.apk`: `8836fc62fcdabbf90c5928719cb60a1a15ce99d17f4c8ff9c5e922fb5416cbe0`
+- `Pebrel-v2.6.5-relay-manual.tar.gz`: `e8c556c631eaf48bce21ee31fbba6a61249b62fbdb903df79802dbe2e28f5039`
 
 ### English
 
