@@ -31,6 +31,38 @@ fn backward_tab_stops_at_column_one_after_the_last_stop() {
 }
 
 #[test]
+fn relative_cursor_movements_use_the_origin_margin_only_once() {
+    for (command, row, col) in [
+        ("\x1b[7G", 3, 6),
+        ("\x1b[A", 2, 3),
+        ("\x1b[B", 4, 3),
+        ("\x1b[E", 4, 0),
+        ("\x1b[F", 2, 0),
+        ("\x1b[20A", 2, 3),
+        ("\x1b[20B", 7, 3),
+        ("\x1b[1d", 2, 3),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(12, 10), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"\x1b[3;8r\x1b[?6h\x1b[2;4H");
+        for byte in command.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(col)), "{command:?}");
+    }
+}
+
+#[test]
+fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
+    let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    parser.advance(&mut term, b"A\r\nB\r\nC\r\nD\r\nE\x1b[2;4r\x1b[4;1H");
+    parser.advance(&mut term, b"\x1b[30;40r\nX");
+    let rows: String = (0..5).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+    assert_eq!(rows, "ACDXE");
+}
+
+#[test]
 fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
     let size = TermSize::new(5, 3);
     for alternate in [false, true] {
