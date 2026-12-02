@@ -83,14 +83,15 @@ fn set_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows
 }
 
 fn apply(hwnd: HWND, icon: &Path, executable: &Path) -> windows::core::Result<()> {
-    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd)? };
-    // With an owned shortcut, Explorer follows its icon update notifications.
-    // Window relaunch properties instead keep a cached group icon on Windows 11.
-    if !shortcuts::registered() {
-        set_string(&store, &RELAUNCH_COMMAND, &format!("\"{}\" --gpui", executable.display()))?;
-        set_string(&store, &RELAUNCH_NAME, crate::brand::NAME)?;
-        set_string(&store, &RELAUNCH_ICON, &format!("{},0", icon.display()))?;
+    // Inherit the process identity registered with the Start menu shortcut.
+    // A window-level identity gives Explorer another source for the group icon.
+    if shortcuts::registered() {
+        return Ok(());
     }
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd)? };
+    set_string(&store, &RELAUNCH_COMMAND, &format!("\"{}\" --gpui", executable.display()))?;
+    set_string(&store, &RELAUNCH_NAME, crate::brand::NAME)?;
+    set_string(&store, &RELAUNCH_ICON, &format!("{},0", icon.display()))?;
     set_string(&store, &APP_ID, crate::brand::WINDOWS_APP_ID)?;
     unsafe { store.Commit() }
 }
