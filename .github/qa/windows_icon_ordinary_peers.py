@@ -27,6 +27,41 @@ def start_child(executable, project, pid_file, peer):
     pid_file.write_text(str(app.pid), encoding="utf-8")
 
 
+def capture_registered_trays(native, trays, palette, output, prefix):
+    from pywinauto import mouse
+    from pywinauto.keyboard import send_keys
+    entries = [native.rectangle(h) for h in trays]
+    if not all(item["hresult"] >= 0 for item in entries):
+        return {"rectangles": entries, "visible": False}
+    hidden = next((item for item in entries if item["hresult"] == 1), None)
+    if hidden:
+        # With S_FALSE Explorer returns the overflow button's rectangle. Open
+        # it as a user would, then require the two distinct S_OK icon rectangles.
+        left, top, right, bottom = hidden["rect"]
+        mouse.click(coords=((left + right) // 2, (top + bottom) // 2))
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            entries = [native.rectangle(h) for h in trays]
+            if all(item["hresult"] == 0 for item in entries):
+                break
+            time.sleep(.1)
+    try:
+        visible = all(item["hresult"] == 0 for item in entries)
+        if not visible or entries[0]["rect"] == entries[1]["rect"]:
+            return {"rectangles": entries, "visible": False}
+        screen = ImageGrab.grab(all_screens=True).convert("RGB")
+        for index, entry in enumerate(entries):
+            crop = screen.crop(tuple(entry["rect"]))
+            filename = f"{prefix}-tray-{index}.png"
+            crop.save(output / filename)
+            entry["image"] = filename
+            entry["matching_pixels"] = sum(pixel == COLORS[palette] for pixel in crop.getdata())
+        return {"rectangles": entries, "visible": True}
+    finally:
+        if hidden:
+            send_keys("{ESC}")
+
+
 def observe(executable, output):
     native = tray.Native()
     output.mkdir(parents=True, exist_ok=True)
@@ -41,7 +76,12 @@ def observe(executable, output):
                         "language=en-US\napp_icon=cobalt\n", encoding="utf-8")
     os.environ["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
     shell_pid = tray.wt.DWORD()
-    native.user.GetWindowThreadProcessId(tray.shell_ready(native), tray.ctypes.byref(shell_pid))
+    def active_shell():
+        bar = tray.shell_ready(native)
+        return bar and native.user.GetWindowThreadProcessId(bar, tray.ctypes.byref(shell_pid))
+    if not active_shell():
+        subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe")])
+    tray.wait_for("live Explorer PID before ordinary product launch", active_shell, 45)
     report = {"shell_pid": shell_pid.value, "shell_elevated": tray.process_elevated(shell_pid.value),
               "pids": [], "samples": [], "errors": []}
     try:
@@ -103,6 +143,10 @@ def observe(executable, output):
                 first = report["samples"][0]
                 if sample["windows"] != before or not tray.unchanged_group_order(first["buttons"], buttons):
                     report["errors"].append("Window state or group order changed at " + prefix)
+                sample["visible_trays"] = capture_registered_trays(native, trays, palette, output, prefix)
+                if not report["shell_elevated"] and (not sample["visible_trays"]["visible"] or any(
+                        entry.get("matching_pixels", 0) < 4 for entry in sample["visible_trays"]["rectangles"])):
+                    report["errors"].append("Ordinary Shell tray pixels missing at " + prefix)
     except Exception as exc:
         if "handles" in report:
             report["failure_tray_states"] = [native.state(h) for h in trays]
