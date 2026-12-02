@@ -1,5 +1,12 @@
+mod selection;
+mod status_badge;
+#[cfg(feature = "gpui-shell")]
+mod synchronization;
+pub(crate) use status_badge::draw_attention_dot;
+#[cfg(feature = "gpui-shell")]
+pub(crate) use synchronization::observe_settings;
+
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::{ImageEncoder as _, RgbaImage};
@@ -10,17 +17,19 @@ const ATLAS_WIDTH: u32 = 512;
 const COVERAGE_PNG: &[u8] = include_bytes!("../../extra/logo/nebula-coverage.png");
 const CACHE_LIMIT: usize = 128;
 
-fn selection() -> &'static AtomicU8 {
-    static SELECTION: OnceLock<AtomicU8> = OnceLock::new();
-    SELECTION.get_or_init(|| AtomicU8::new(nebula_settings::RuntimeSettings::load().app_icon as u8))
+fn selection() -> &'static selection::Selection {
+    static SELECTION: OnceLock<selection::Selection> = OnceLock::new();
+    SELECTION.get_or_init(|| {
+        selection::Selection::new(nebula_settings::RuntimeSettings::load().app_icon as u8)
+    })
 }
 
 pub fn selected() -> AppIconName {
-    AppIconName::ALL[selection().load(Ordering::Relaxed) as usize]
+    AppIconName::ALL[selection().value() as usize]
 }
 
 pub fn set_selected(variant: AppIconName) -> bool {
-    selection().swap(variant as u8, Ordering::Relaxed) != variant as u8
+    selection().set(variant as u8)
 }
 
 pub fn frame_size(requested: u32) -> u32 {
@@ -120,7 +129,7 @@ pub fn preview(variant: AppIconName, requested: u32) -> Option<Arc<gpui::Image>>
 #[cfg(windows)]
 pub mod windows {
     pub(super) mod taskbar;
-    pub(crate) use taskbar::refresh_pinned;
+    pub(crate) use taskbar::{prepare, refresh_pinned};
 
     use std::cell::RefCell;
     use std::collections::HashMap;
