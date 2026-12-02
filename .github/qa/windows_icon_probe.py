@@ -101,6 +101,30 @@ if __name__ == "__main__":
             notify_icon_change(str(shortcut)),
         ]
         capture("after-notify")
+        shell = ctypes.WinDLL("shell32")
+        ole = ctypes.WinDLL("ole32")
+        parse = shell.SHParseDisplayName
+        parse.argtypes = [wt.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                          wt.DWORD, ctypes.POINTER(wt.DWORD)]
+        parse.restype = ctypes.c_long
+        ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        notify = shell.SHChangeNotify
+        notify.argtypes = [ctypes.c_long, wt.UINT, ctypes.c_void_p, ctypes.c_void_p]
+        notify.restype = None
+        for label, path, event in (
+            ("apps-item", "shell:AppsFolder\\com.pebrel.terminal", 0x2000),
+            ("apps-directory", "shell:AppsFolder", 0x1000),
+            ("programs-directory", str(shortcut.parent), 0x1000),
+            ("executable-item", str(Path(sys.argv[1]).resolve()), 0x2000),
+        ):
+            pidl = ctypes.c_void_p()
+            result[label] = parse(path, None, ctypes.byref(pidl), 0, None)
+            if result[label] >= 0:
+                try:
+                    notify(event, 0x1000, pidl, None)
+                finally:
+                    ole.CoTaskMemFree(pidl)
+            capture("after-" + label)
         (output / "resolver.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     from windows_installation_fixture import pin_product
     import windows_installation_fixture
