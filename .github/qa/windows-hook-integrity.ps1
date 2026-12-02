@@ -76,6 +76,16 @@ public static class HookIntegrityProbe {
     [DllImport("advapi32.dll",SetLastError=true)] static extern bool SetKernelObjectSecurity(IntPtr handle,uint info,IntPtr descriptor);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool DisconnectNamedPipe(IntPtr pipe);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool ConnectNamedPipe(IntPtr pipe,ref Overlapped overlap);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetSecurityDescriptorDacl(IntPtr sd,out bool present,out IntPtr acl,out bool defaulted);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetSecurityDescriptorSacl(IntPtr sd,out bool present,out IntPtr acl,out bool defaulted);
+    [DllImport("advapi32.dll")] static extern uint SetSecurityInfo(IntPtr handle,int type,uint info,IntPtr owner,IntPtr group,IntPtr dacl,IntPtr sacl);
+    static void LockPipe(IntPtr handle,IntPtr descriptor) {
+        bool present,defaulted;IntPtr dacl,sacl;
+        Check(GetSecurityDescriptorDacl(descriptor,out present,out dacl,out defaulted));Check(present);
+        Check(GetSecurityDescriptorSacl(descriptor,out present,out sacl,out defaulted));Check(present);
+        uint error=SetSecurityInfo(handle,6,0x80000014,IntPtr.Zero,IntPtr.Zero,dacl,sacl);
+        if(error!=0)throw new Win32Exception((int)error,"SetSecurityInfo for locked pool returned "+error);
+    }
     static object PoolProbe(IntPtr token,string aclSid) {
         string name=@"\\.\pipe\pebrel-integrity-pool-"+Guid.NewGuid();
         IntPtr descriptor=IntPtr.Zero;uint size;
@@ -84,7 +94,7 @@ public static class HookIntegrityProbe {
         try {
             first=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(first!=Invalid);
             second=CreateNamedPipe(name,0x400C0001,0x08,2,0,65536,0,IntPtr.Zero);Check(second!=Invalid);
-            Check(SetKernelObjectSecurity(first,0x14,descriptor));Check(SetKernelObjectSecurity(second,0x14,descriptor));
+            LockPipe(first,descriptor);LockPipe(second,descriptor);
             int writeDac=OpenOnly(name,token,0x40000),writeOwner=OpenOnly(name,token,0x80000),read=OpenOnly(name,token,0x80000000);
             if(writeDac==0 || writeOwner==0 || read==0)throw new Exception("locked pool allowed security ownership or read");
             int lowWrite=Client(name,token,0x100002);if(lowWrite!=0)throw new Exception("locked pool write denied: "+lowWrite);ReadByte(first);
