@@ -59,16 +59,44 @@ public static class HookIntegrityProbe {
         } catch { if(copy!=IntPtr.Zero) CloseHandle(copy); throw; }
         finally { if(sid!=IntPtr.Zero) LocalFree(sid); CloseHandle(token); }
     }
-    static int Client(string name, IntPtr token) {
+    static int Client(string name, IntPtr token, uint access=0x40000000) {
         IntPtr h=Invalid; bool impersonated=false;
         try {
             if (token!=IntPtr.Zero) { Check(SetThreadToken(IntPtr.Zero,token)); impersonated=true; }
-            h=CreateFile(name,0x40000000,0,IntPtr.Zero,3,0,IntPtr.Zero);
+            h=CreateFile(name,access,0,IntPtr.Zero,3,0,IntPtr.Zero);
             if(h==Invalid) return Marshal.GetLastWin32Error();
             uint n; Check(WriteFile(h,new byte[]{0x51},1,out n,IntPtr.Zero));
             if(n!=1) throw new Exception("short write");
             return 0;
         } finally { if(h!=Invalid) CloseHandle(h); if(impersonated) Check(RevertToSelf()); }
+    }
+    static int OpenOnly(string name, IntPtr token, uint access) {
+        IntPtr handle=Invalid;Check(SetThreadToken(IntPtr.Zero,token));
+        try { handle=CreateFile(name,access,0,IntPtr.Zero,3,0,IntPtr.Zero);return handle==Invalid ? Marshal.GetLastWin32Error() : 0; }
+        finally { if(handle!=Invalid)CloseHandle(handle);Check(RevertToSelf()); }
+    }
+    static object NarrowProbe(IntPtr token,string aclSid,uint original) {
+        string label=original>=12288 ? "HI" : "ME";
+        IntPtr descriptor=IntPtr.Zero,attrs=IntPtr.Zero;uint size;
+        Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GRGW;;;"+aclSid+")(A;;RC;;;OW)S:(ML;;NRNX;;;"+label+")",1,out descriptor,out size));
+        try {
+            var sa=new SecurityAttributes { Length=(uint)Marshal.SizeOf<SecurityAttributes>(),Descriptor=descriptor,Inherit=0 };
+            attrs=Marshal.AllocHGlobal(Marshal.SizeOf<SecurityAttributes>());Marshal.StructureToPtr(sa,attrs,false);
+            string name=@"\\.\pipe\pebrel-integrity-narrow-"+Guid.NewGuid();
+            IntPtr server=Pipe(name,attrs);
+            try {
+                bool additionalServer;IntPtr extra=Invalid;
+                Check(SetThreadToken(IntPtr.Zero,token));
+                try { extra=CreateNamedPipe(name,0x40000001,0x08,8,0,65536,0,attrs);additionalServer=extra!=Invalid; }
+                finally { if(extra!=Invalid)CloseHandle(extra);Check(RevertToSelf()); }
+                int writeDac=OpenOnly(name,token,0x40000);
+                int writeOwner=OpenOnly(name,token,0x80000);
+                int read=OpenOnly(name,token,0x80000000);
+                if(additionalServer || writeDac==0 || writeOwner==0 || read==0)throw new Exception("narrow descriptor allowed server or security ownership");
+                int write=Client(name,token,0x100002);Check(write==0);ReadByte(server);
+                return new { scopedDataWrite=write==0,lowServerAllowed=additionalServer,lowWriteDacError=writeDac,lowWriteOwnerError=writeOwner,lowReadError=read };
+            } finally { CloseHandle(server); }
+        } finally { if(attrs!=IntPtr.Zero)Marshal.FreeHGlobal(attrs);LocalFree(descriptor); }
     }
     static void ReadByte(IntPtr pipe) {
         var overlap=new Overlapped { Event=CreateEvent(IntPtr.Zero,true,false,null) };
@@ -115,7 +143,8 @@ public static class HookIntegrityProbe {
                 try { extra=CreateNamedPipe(labelName,0x40000001,0x08,8,0,65536,0,attr);extraInstance=extra!=Invalid; }
                 finally { if(extra!=Invalid)CloseHandle(extra);Check(RevertToSelf()); }
             } finally { CloseHandle(candidate); }
-            return new { aclScope=aclScope, logonSidPresent=logon!=null, originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, scopedLabelLowDelivered=lowDelivered, broadScopedAclAllowsLowServerInstance=extraInstance, productionChanged=false };
+            var narrowed=NarrowProbe(token,aclSid,original);
+            return new { narrowed=narrowed, aclScope=aclScope, logonSidPresent=logon!=null, originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, scopedLabelLowDelivered=lowDelivered, broadScopedAclAllowsLowServerInstance=extraInstance, productionChanged=false };
         } finally { CloseHandle(token);if(attr!=IntPtr.Zero)Marshal.FreeHGlobal(attr);if(descriptor!=IntPtr.Zero)LocalFree(descriptor); }
     }
 }
