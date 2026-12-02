@@ -1,0 +1,28 @@
+name: Published Windows literal argv evidence
+on:
+  push:
+    branches: [qa/stable265-literal-argv-astra-20261202]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify the published binary and read its child argv
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP baseline.zip
+          curl.exe -fLsS --retry 3 -o $zip https://github.com/Kuddev/pebrel/releases/download/v2.6.4/Pebrel-v2.6.4-windows-x64.zip
+          if ($LASTEXITCODE -or (Get-FileHash $zip).Hash -ne 'fcde65a463ca3916705a30648e736fdac621e0ba3e29ef5eec8a6447f047d97e') { throw 'Archive verification failed' }
+          $dest = Join-Path $env:RUNNER_TEMP published
+          Expand-Archive $zip $dest
+          $app = @(Get-ChildItem $dest -Recurse -File -Filter pebrel.exe)
+          if ($app.Count -ne 1) { throw 'Expected one product executable' }
+          python scripts/conformance/windows_standard_user.py scripts/conformance/explicit_argv_qa.py $app[0].FullName
