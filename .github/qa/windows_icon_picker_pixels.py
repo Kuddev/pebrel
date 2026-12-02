@@ -71,8 +71,15 @@ def choose(native, hwnd, name, output):
             for key in (0xBC, 0x11):
                 native.user.keybd_event(key, native.user.MapVirtualKeyW(key, 0), 2, 0)
             spot = wait_for("visible Settings app-icon tile", trigger, 12)
-        mouse.click(coords=spot)
-        action = wait_for("visible Use this icon button", confirm_point, 10)
+        button_center = (spot[0] + 80, spot[1])
+        for _ in range(2):
+            mouse.click(coords=button_center)
+            time.sleep(.6)
+            action = confirm_point()
+            if action:
+                break
+        if not action:
+            raise RuntimeError("Visible settings icon control did not open the picker")
     # On the 96-DPI hosted desktop the picker is 860 by 620 logical pixels.
     # Its confirmed lower-right action locates the filter row and option grid.
     dx, dy = action[0] - 856, action[1] - 630
@@ -80,14 +87,24 @@ def choose(native, hwnd, name, output):
     box = (dx + 104, dy + 220, dx + 720, dy + 325)
     def requested_tile():
         return tile(grab(), COLORS[name], box, (24, 24), (48, 48))
-    spot = wait_for("visible " + name + " option", requested_tile, 12)
-    mouse.click(coords=spot)
     def selected():
         image = grab()
         point = tile(image, COLORS[name], (dx + 754, dy + 234, dx + 904, dy + 390),
                      (70, 70), (110, 110))
         return image if point else None
-    screenshot = wait_for("large selected " + name + " preview", selected, 8)
+    screenshot = None
+    for _ in range(3):
+        # Re-resolve the tile after the filter has laid out its smaller grid.
+        # The same palette can occupy a different column in the All view.
+        time.sleep(.4)
+        spot = wait_for("visible " + name + " option", requested_tile, 8)
+        mouse.click(coords=spot)
+        time.sleep(.5)
+        screenshot = selected()
+        if screenshot:
+            break
+    if not screenshot:
+        raise RuntimeError("Large preview did not show the requested " + name)
     screenshot.save(output / ("visible-picker-" + name + ".png"))
     mouse.click(coords=action)
     wait_for("visible picker closed", lambda: not confirm_point(), 10)

@@ -185,9 +185,8 @@ def child(executable, output, expected_user):
                       launcher_pid=explorer.pid if explorer else None)
         (output / "ordinary-desktop.json").write_text(json.dumps(report), encoding="utf-8")
         tray.finish_hosted_privacy_screen(output)
-        from windows_icon_picker_pixels import choose
-        tray.choose_icon_in_settings = choose
-        return tray.worker(executable, output)
+        from windows_icon_ordinary_peers import observe
+        return observe(executable, output)
     except Exception:
         (output / "ordinary-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         return 1

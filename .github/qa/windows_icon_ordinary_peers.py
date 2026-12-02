@@ -40,10 +40,12 @@ def observe(executable, output):
                         "auto_check_updates=0\nai_hooks=0\nwindowing_behavior=use_new\n"
                         "language=en-US\napp_icon=cobalt\n", encoding="utf-8")
     os.environ["PEBREL_QA_TRAY_EVENTS"] = str(output / "tray-calls.txt")
-    report = {"context": "ordinary product processes with existing elevated Explorer",
+    shell_pid = tray.wt.DWORD()
+    native.user.GetWindowThreadProcessId(tray.shell_ready(native), tray.ctypes.byref(shell_pid))
+    report = {"shell_pid": shell_pid.value, "shell_elevated": tray.process_elevated(shell_pid.value),
               "pids": [], "samples": [], "errors": []}
     try:
-        with tempfile.TemporaryDirectory(prefix="pebrel-window-observer-") as temp:
+        with tempfile.TemporaryDirectory(prefix="pebrel-window-observer-", ignore_cleanup_errors=True) as temp:
             project = Path(temp)
             link, args = installed_shortcut(executable, project, output)
             report["installed"] = {"path": str(link), "args": args}
@@ -63,9 +65,13 @@ def observe(executable, output):
                 trays.append(tray.wait_for("tray window for ordinary PID " + str(pid), lambda: next(
                     (h for h, cls, _ in native.windows(pid) if cls == "NebulaTrayWindow"), None), 45))
             report["handles"] = {"windows": mains, "trays": trays}
-            report["pin"] = pin_product(native, output)
+            try:
+                report["pin"] = pin_product(native, output)
+            except RuntimeError as exc:
+                report["errors"].append("Taskbar pin: " + str(exc))
             for index, palette in enumerate(("cobalt", "titanium", "cobalt", "titanium", "cobalt")):
-                tray.choose_icon_in_settings(native, mains[1], palette, output)
+                from windows_icon_picker_pixels import choose
+                choose(native, mains[1], palette, output)
                 expected = {"cobalt": 3, "titanium": 0}[palette]
                 tray.wait_for("both processes observed " + palette, lambda:
                               all(native.state(h)["palette"] == expected for h in trays), 15)
