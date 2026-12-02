@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed; product verification on Windows x64 and ARM64 is pending.
+Accepted; product taskbar images verified on Windows x64 and ARM64.
 
 ## Context
 
@@ -23,6 +23,14 @@ The 2.6.4 build retains this behavior; the preference observer alone cannot fix 
   Their HWNDs, PIDs, geometry, foreground and taskbar order stayed unchanged.
   ARM64 stopped on an unrelated foreground-window change before reaching this
   mode; that run does not supply its five-step acceptance evidence.
+- The product still failed after adopting the stable resource. Its shortcut path
+  contained mixed `/` and `\` separators. In the controlled same-binary
+  [run 46873359292](https://github.com/Kuddev/pebrel/actions/runs/46873359292),
+  both groups sent identical ICO and association notifications at the same time.
+  Changing only the final shortcut notification to native backslashes made the
+  real ARM64 taskbar follow Titanium/Graphite/Cobalt; mixed separators retained
+  Cobalt even after 30 seconds. This establishes the observed parameter defect,
+  without assuming Explorer's internal cache-key implementation.
 - [SHChangeNotify](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify)
   documents `SHCNE_ASSOCCHANGED` as invalidating the Shell icon and thumbnail cache.
   `SHCNF_IDLIST` and null item pointers are required for this event.
@@ -49,6 +57,14 @@ notification for each owned link. An unchanged peer does not repeat the broadcas
 File work and notifications happen in the existing worker, or before the first
 window during registration, outside rendering callbacks.
 
+Normalize filesystem paths at the Shell boundary by collecting Windows path
+components and converting the resulting `OsStr` directly to UTF-16. This includes
+shortcut loading, saving, icon locations and change notifications. Compare icon
+locations using the same spelling used to save them, preserving unchanged-write
+suppression. Do not use filesystem canonicalization for notification spelling:
+it can introduce a verbatim `\\?\` prefix. Shell identifiers and launch arguments
+are not filesystem paths and retain their original representation.
+
 ## Rejected alternatives
 
 - Removing/readding the entire taskbar group refreshed its image but moved the
@@ -58,6 +74,10 @@ window during registration, outside rendering callbacks.
 - Changing the shortcut's icon filename alone failed the product ARM64 round trip.
 - Fixed-path file notifications and targeted `SHUpdateImageW` calls retained the
   old taskbar color in the controlled experiments.
+- Adding an exact AppsFolder PIDL notification still retained Cobalt in product
+  run 46869300680 and was removed. Earlier external notification screenshots had
+  already turned Titanium before that PIDL operation; it did not explain the
+  successful frame.
 
 ## Consequences
 
@@ -70,11 +90,23 @@ fallback. Existing user launch arguments remain the relaunch authority.
 
 ## Validation
 
-Production regressions cover fixed-path round trips, unchanged-byte suppression,
-writer exclusion, filesystem failure, shortcut argument preservation and foreign
-shortcut rejection. The settings-selection tests cover stale background reads.
-The new resource and Windows tests still require execution. Rust formatting and
-architecture checks are separate from native product and image acceptance.
+Product revision `45c29f91` passed all 18 app-icon tests on each architecture in
+[run 46875713886](https://github.com/Kuddev/pebrel/actions/runs/46875713886).
+They cover fixed-path round trips, unchanged-byte suppression, writer exclusion,
+filesystem failure, shortcut arguments, foreign targets, native UTF-16 paths
+(including Chinese and UNC paths), repeated shortcut updates and stale reads.
+
+[Run 46879340737](https://github.com/Kuddev/pebrel/actions/runs/46879340737)
+launched that binary through `ShellExecuteExW` on the installed `.lnk`. Both
+architectures displayed Cobalt/Titanium/Graphite/Cobalt in the actual taskbar and
+tray, then passed five Cobalt/Titanium steps with two windows and a real taskbar
+pin. [Run 46879340578](https://github.com/Kuddev/pebrel/actions/runs/46879340578)
+repeated five pinned steps with two independent ordinary processes per platform.
+Each of the 28 taskbar samples, identified by the exact product AppUserModelID,
+contained 172 pixels of its requested palette. Window identity, geometry,
+visibility, foreground and surviving taskbar-group order remained stable.
+The ordinary-process run used the hosted elevated Explorer; separate ordinary
+Shell limitations are recorded in the shared-preference note.
 
 ## Supersedes
 
