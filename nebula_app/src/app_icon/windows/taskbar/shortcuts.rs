@@ -15,6 +15,13 @@ use windows::core::Interface;
 
 mod resource;
 
+// Shell notifications compare the textual shortcut path. A path accepted by
+// IPersistFile can still miss Explorer's item when it contains forward slashes.
+fn shell_path(path: &Path) -> HSTRING {
+    let native: PathBuf = path.components().collect();
+    HSTRING::from(native.as_os_str())
+}
+
 fn same_executable(target: &Path, executable: &Path) -> bool {
     match (std::fs::canonicalize(target), std::fs::canonicalize(executable)) {
         (Ok(target), Ok(executable)) => {
@@ -28,7 +35,7 @@ fn same_executable(target: &Path, executable: &Path) -> bool {
 fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Result<Option<bool>> {
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
     let file: IPersistFile = link.cast()?;
-    let filename = HSTRING::from(path.as_os_str());
+    let filename = shell_path(path);
     unsafe { file.Load(&filename, STGM_READWRITE)? };
     let mut target = vec![0u16; 32768];
     unsafe { link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)? };
@@ -48,7 +55,7 @@ fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Re
         return Ok(Some(false));
     }
     unsafe {
-        link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
+        link.SetIconLocation(&shell_path(icon), 0)?;
         file.Save(&filename, true)?;
         SHChangeNotify(
             SHCNE_UPDATEITEM,
@@ -83,7 +90,7 @@ fn ensure_start_menu_link(
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
         let file: IPersistFile = link.cast()?;
-        let filename = HSTRING::from(path.as_os_str());
+        let filename = shell_path(path);
         unsafe { file.Load(&filename, STGM_READWRITE)? };
         let properties: IPropertyStore = link.cast()?;
         let identity = unsafe { properties.GetValue(&APP_ID)? };
@@ -114,16 +121,16 @@ fn ensure_start_menu_link(
     let temporary = tempfile::Builder::new().suffix(".lnk").tempfile_in(parent)?.into_temp_path();
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
     unsafe {
-        link.SetPath(&HSTRING::from(executable.as_os_str()))?;
+        link.SetPath(&shell_path(executable))?;
         link.SetArguments(windows::core::w!("--gpui"))?;
         link.SetDescription(&HSTRING::from(crate::brand::NAME))?;
-        link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
+        link.SetIconLocation(&shell_path(icon), 0)?;
     }
     let properties: IPropertyStore = link.cast()?;
     set_string(&properties, &APP_ID, crate::brand::WINDOWS_APP_ID)?;
     unsafe {
         properties.Commit()?;
-        link.cast::<IPersistFile>()?.Save(&HSTRING::from(temporary.as_os_str()), true)?;
+        link.cast::<IPersistFile>()?.Save(&shell_path(&temporary), true)?;
     }
     // A concurrently created or user-owned link must never be overwritten.
     if let Err(error) = temporary.persist_noclobber(path) {
@@ -132,7 +139,7 @@ fn ensure_start_menu_link(
         }
         return Err(error.error.into());
     }
-    let filename = HSTRING::from(path.as_os_str());
+    let filename = shell_path(path);
     unsafe {
         SHChangeNotify(
             SHCNE_CREATE,
@@ -275,7 +282,7 @@ fn refresh_owned_links(
 }
 
 fn notify_resource_change(icon: &Path, shortcuts: &[PathBuf]) {
-    let path = HSTRING::from(icon.as_os_str());
+    let path = shell_path(icon);
     // Updating only the .lnk or WM_SETICON leaves Explorer's grouped image
     // cached. Keep one icon path, then invalidate Shell's icon/thumbnail cache.
     // This runs only after a changed resource/link, outside the GPUI event loop.
@@ -288,7 +295,7 @@ fn notify_resource_change(icon: &Path, shortcuts: &[PathBuf]) {
         );
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None);
         for shortcut in shortcuts {
-            let path = HSTRING::from(shortcut.as_os_str());
+            let path = shell_path(shortcut);
             SHChangeNotify(
                 SHCNE_UPDATEITEM,
                 SHCNF_PATHW | SHCNF_FLUSH,
@@ -302,6 +309,22 @@ fn notify_resource_change(icon: &Path, shortcuts: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_item_names_use_windows_separators_without_a_verbatim_prefix() {
+        for (input, expected) in [
+            (
+                r"C:\Users\示例\Microsoft/Windows/Start Menu/Pebrel.lnk",
+                r"C:\Users\示例\Microsoft\Windows\Start Menu\Pebrel.lnk",
+            ),
+            (
+                r"\\server\share\Quick Launch/User Pinned/TaskBar/Pebrel.lnk",
+                r"\\server\share\Quick Launch\User Pinned\TaskBar\Pebrel.lnk",
+            ),
+        ] {
+            assert_eq!(shell_path(Path::new(input)).to_string_lossy(), expected);
+        }
+    }
 
     #[test]
     fn startup_link_registers_identity_and_preserves_foreign_or_custom_launches() {
@@ -318,7 +341,7 @@ mod tests {
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
         let file: IPersistFile = link.cast().unwrap();
-        let filename = HSTRING::from(path.as_os_str());
+        let filename = shell_path(path);
         unsafe { file.Load(&filename, STGM_READWRITE) }.unwrap();
         let properties: IPropertyStore = link.cast().unwrap();
         let identity = unsafe { properties.GetValue(&APP_ID) }.unwrap();
@@ -365,10 +388,7 @@ mod tests {
                 link.SetArguments(windows::core::w!("--gpui --working-directory C:\\project"))
                     .unwrap();
                 link.SetIconLocation(windows::core::w!("original.ico"), 2).unwrap();
-                link.cast::<IPersistFile>()
-                    .unwrap()
-                    .Save(&HSTRING::from(path.as_os_str()), true)
-                    .unwrap();
+                link.cast::<IPersistFile>().unwrap().Save(&shell_path(path), true).unwrap();
             }
             let before = std::fs::read(&path).unwrap();
             assert_eq!(
@@ -379,12 +399,8 @@ mod tests {
                 assert_eq!(std::fs::read(&path).unwrap(), before);
                 continue;
             }
-            unsafe {
-                link.cast::<IPersistFile>()
-                    .unwrap()
-                    .Load(&HSTRING::from(path.as_os_str()), STGM_READWRITE)
-            }
-            .unwrap();
+            unsafe { link.cast::<IPersistFile>().unwrap().Load(&shell_path(path), STGM_READWRITE) }
+                .unwrap();
             let mut arguments = [0u16; 256];
             unsafe { link.GetArguments(&mut arguments) }.unwrap();
             let length = arguments.iter().position(|unit| *unit == 0).unwrap();
