@@ -1,0 +1,121 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+
+public static class HookIntegrityProbe {
+    [StructLayout(LayoutKind.Sequential)] struct SidAttributes { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)] struct MandatoryLabel { public SidAttributes Label; }
+    [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes { public uint Length; public IntPtr Descriptor; public int Inherit; }
+    [StructLayout(LayoutKind.Sequential)] struct Overlapped { public UIntPtr Internal, InternalHigh; public uint Offset, OffsetHigh; public IntPtr Event; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr attrs, int level, int type, out IntPtr copy);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref MandatoryLabel value, uint length);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr value, uint length, out uint used);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetThreadToken(IntPtr thread, IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool RevertToSelf();
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ConvertStringSidToSid(string sid, out IntPtr result);
+    [DllImport("advapi32.dll")] static extern uint GetLengthSid(IntPtr sid);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr value, out uint size);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateNamedPipe(string name, uint mode, uint pipeMode, uint count, uint output, uint input, uint timeout, IntPtr attrs);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr attrs, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool WriteFile(IntPtr h, byte[] data, uint length, out uint written, IntPtr overlap);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadFile(IntPtr h, byte[] data, uint length, out uint read, ref Overlapped overlap);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateEvent(IntPtr attr, bool manual, bool initial, string name);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr h, uint timeout);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetOverlappedResult(IntPtr h, ref Overlapped overlap, out uint read, bool wait);
+    static readonly IntPtr Invalid = new IntPtr(-1);
+    static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    static uint Integrity(IntPtr token) {
+        uint needed; GetTokenInformation(token,25,IntPtr.Zero,0,out needed);
+        IntPtr buffer=Marshal.AllocHGlobal((int)needed);
+        try {
+            Check(GetTokenInformation(token,25,buffer,needed,out needed));
+            var label=Marshal.PtrToStructure<MandatoryLabel>(buffer);
+            byte count=Marshal.ReadByte(GetSidSubAuthorityCount(label.Label.Sid));
+            return (uint)Marshal.ReadInt32(GetSidSubAuthority(label.Label.Sid,(uint)(count-1)));
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    static IntPtr LowToken(out uint original, out uint low) {
+        IntPtr token, copy=IntPtr.Zero, sid=IntPtr.Zero;
+        Check(OpenProcessToken(GetCurrentProcess(),0x000A,out token));
+        try {
+            original=Integrity(token);
+            Check(DuplicateTokenEx(token,0x00AC,IntPtr.Zero,2,2,out copy));
+            Check(ConvertStringSidToSid("S-1-16-4096",out sid));
+            var value=new MandatoryLabel { Label=new SidAttributes { Sid=sid,Attributes=0x20 } };
+            Check(SetTokenInformation(copy,25,ref value,(uint)Marshal.SizeOf<MandatoryLabel>()+GetLengthSid(sid)));
+            low=Integrity(copy);
+            if (low!=4096 || original<8192) throw new Exception("Unexpected test token integrity");
+            return copy;
+        } catch { if(copy!=IntPtr.Zero) CloseHandle(copy); throw; }
+        finally { if(sid!=IntPtr.Zero) LocalFree(sid); CloseHandle(token); }
+    }
+    static int Client(string name, IntPtr token) {
+        IntPtr h=Invalid; bool impersonated=false;
+        try {
+            if (token!=IntPtr.Zero) { Check(SetThreadToken(IntPtr.Zero,token)); impersonated=true; }
+            h=CreateFile(name,0x40000000,0,IntPtr.Zero,3,0,IntPtr.Zero);
+            if(h==Invalid) return Marshal.GetLastWin32Error();
+            uint n; Check(WriteFile(h,new byte[]{0x51},1,out n,IntPtr.Zero));
+            if(n!=1) throw new Exception("short write");
+            return 0;
+        } finally { if(h!=Invalid) CloseHandle(h); if(impersonated) Check(RevertToSelf()); }
+    }
+    static void ReadByte(IntPtr pipe) {
+        var overlap=new Overlapped { Event=CreateEvent(IntPtr.Zero,true,false,null) };
+        Check(overlap.Event!=IntPtr.Zero);
+        try {
+            byte[] bytes=new byte[1]; uint count;
+            if(!ReadFile(pipe,bytes,1,out count,ref overlap)) {
+                int error=Marshal.GetLastWin32Error();
+                if(error!=997) throw new Win32Exception(error);
+                if(WaitForSingleObject(overlap.Event,3000)!=0) throw new Exception("read timed out");
+                Check(GetOverlappedResult(pipe,ref overlap,out count,false));
+            }
+            if(count!=1 || bytes[0]!=0x51) throw new Exception("unexpected bytes");
+        } finally { CloseHandle(overlap.Event); }
+    }
+    static IntPtr Pipe(string name, IntPtr attrs) {
+        IntPtr handle=CreateNamedPipe(name,0x40000001,0x08,8,0,65536,0,attrs);
+        Check(handle!=Invalid); return handle;
+    }
+    public static object Run() {
+        uint original,low; IntPtr token=LowToken(out original,out low);
+        IntPtr descriptor=IntPtr.Zero,attr=IntPtr.Zero;
+        try {
+            string logon=WindowsIdentity.GetCurrent().Groups.Select(s=>s.Value).Single(s=>s.StartsWith("S-1-5-5-"));
+            uint size;
+            Check(ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;"+logon+")S:(ML;;NW;;;LW)",1,out descriptor,out size));
+            var sa=new SecurityAttributes { Length=(uint)Marshal.SizeOf<SecurityAttributes>(),Descriptor=descriptor,Inherit=0 };
+            attr=Marshal.AllocHGlobal(Marshal.SizeOf<SecurityAttributes>());Marshal.StructureToPtr(sa,attr,false);
+            int oldError; bool medium=false,lowDelivered=false,extraInstance=false;
+            string oldName=@"\\.\pipe\pebrel-integrity-old-"+Guid.NewGuid();
+            IntPtr old=Pipe(oldName,IntPtr.Zero);
+            try { oldError=Client(oldName,token); if(oldError!=5) throw new Exception("Expected default pipe access denied, got "+oldError); Check(Client(oldName,IntPtr.Zero)==0);ReadByte(old);medium=true; }
+            finally { CloseHandle(old); }
+            string labelName=@"\\.\pipe\pebrel-integrity-label-"+Guid.NewGuid();
+            IntPtr candidate=Pipe(labelName,attr);
+            try {
+                Check(Client(labelName,token)==0);ReadByte(candidate);lowDelivered=true;
+                IntPtr extra=Invalid;
+                Check(SetThreadToken(IntPtr.Zero,token));
+                try { extra=CreateNamedPipe(labelName,0x40000001,0x08,8,0,65536,0,attr);extraInstance=extra!=Invalid; }
+                finally { if(extra!=Invalid)CloseHandle(extra);Check(RevertToSelf()); }
+            } finally { CloseHandle(candidate); }
+            return new { originalIntegrity=original, testIntegrity=low, defaultLowError=oldError, defaultMediumDelivered=medium, logonLabelLowDelivered=lowDelivered, broadLogonAclAllowsLowServerInstance=extraInstance, productionChanged=false };
+        } finally { CloseHandle(token);if(attr!=IntPtr.Zero)Marshal.FreeHGlobal(attr);if(descriptor!=IntPtr.Zero)LocalFree(descriptor); }
+    }
+}
+'@
+$report = [HookIntegrityProbe]::Run()
+$report | ConvertTo-Json | Set-Content -Encoding utf8 integrity-result.json
+$report | ConvertTo-Json

@@ -1,0 +1,27 @@
+name: Investigate Windows hook integrity
+on:
+  push:
+    branches: [qa/windows-hook-integrity-cxx-20261202]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise default and logon-scoped pipes with a copied Low token
+        shell: pwsh
+        run: ./.github/qa/windows-hook-integrity.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-hook-integrity-${{ matrix.os }}
+          path: integrity-result.json
+          if-no-files-found: warn
