@@ -1021,6 +1021,30 @@ fn ai_tab_name_shows_reported_task_and_restores_directory_on_exit(cx: &mut TestA
 }
 
 #[gpui::test]
+fn antigravity_task_fallback_respects_native_titles_and_static_tabs(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        view.cwd = "/home/test/project".into();
+        let body = serde_json::json!({
+            "conversationId":"agy-title-fixture", "lastUserInput":"修复\n 中文标题"
+        });
+        let wire = format!("nebula-hook/1 source=antigravity pane=42 event=tool-complete\n{body}");
+        let event = crate::ai_hook::parse_remote_envelope(wire.as_bytes(), Some(42)).unwrap();
+        assert!(view.handle_ai_hook(&event, cx));
+        cx.global_mut::<Settings>().static_tab_titles = false;
+        assert_eq!(view.tab_label(cx), "修复 中文标题");
+        cx.global_mut::<Settings>().static_tab_titles = true;
+        assert_eq!(view.tab_label(cx), "project");
+        assert!(view.tab_tooltip("project").contains("修复 中文标题"));
+        cx.global_mut::<Settings>().static_tab_titles = false;
+        view.process_event(Event::Title("Provider summary".into()), cx);
+        assert_eq!(view.tab_label(cx), "Provider summary");
+        view.finish_foreground_command(Some(0), cx);
+        assert_eq!(view.tab_label(cx), "project");
+    });
+}
+
+#[gpui::test]
 fn static_tab_titles_keep_the_directory_while_hover_names_the_ai_task(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {
