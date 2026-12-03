@@ -36,8 +36,10 @@ fn background_refresh_keeps_root_transparent_without_native_wallpaper(cx: &mut T
 }
 
 #[gpui::test]
-#[cfg(windows)]
 fn subpixel_requires_opaque_content_and_rechecks_live_opacity(cx: &mut TestAppContext) {
+    if !crate::platform::window_material::supports_opaque_subpixel_surface() {
+        return;
+    }
     cx.update(|cx| {
         gpui_component::init(cx);
         test_install_visual_effects(cx, 1.0, BlurModeName::Aero);

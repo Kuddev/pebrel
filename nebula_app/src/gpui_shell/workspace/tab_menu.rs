@@ -506,8 +506,12 @@ mod cwd_copy_tests {
             )
         });
         view.update(window, |view, _| {
-            let path =
-                if cfg!(windows) { "D:\\project with spaces" } else { "/project with spaces" };
+            let path = if crate::platform::Platform::current() == crate::platform::Platform::Windows
+            {
+                "D:\\project with spaces"
+            } else {
+                "/project with spaces"
+            };
             view.cwd = path.into();
             assert_eq!(file_manager_directory(view), Some(std::path::PathBuf::from(path)));
             view.ssh_destination = Some("example-host".into());
