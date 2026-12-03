@@ -82,7 +82,9 @@ fn settings_navigation_scrolls_without_squeezing_rows_or_moving_fixed_controls(
     let scrollbar = window.debug_bounds("settings-nav-scrollbar").unwrap();
     assert_eq!(first.right(), scrollbar.left());
     assert_eq!(scrollbar.right(), px(SETTINGS_NAV_WIDTH));
-    assert_eq!(child.size.width, first.size.width - px(20.0));
+    assert_eq!(child.left() - first.left(), px(28.0));
+    assert_eq!(child.left() - (first.left() + px(18.0 + 1.0)), px(9.0));
+    assert_eq!(child.size.width, first.size.width - px(28.0));
     assert!(back.bottom() <= viewport.top());
     assert!(viewport.bottom() <= restore.top());
     assert!(restore.bottom() <= px(560.0));
@@ -113,6 +115,50 @@ fn settings_navigation_scrolls_without_squeezing_rows_or_moving_fixed_controls(
     let result = window.debug_bounds("settings-nav-3").unwrap();
     assert!(result.top() >= viewport.top() && result.bottom() <= viewport.bottom());
     assert_eq!(pane.read_with(&window, |pane, _| pane.nav_scroll.offset().y), px(0.0));
+}
+
+#[gpui::test]
+fn settings_scrollbars_drag_in_the_wide_track_and_release_outside(cx: &mut TestAppContext) {
+    let _fixture_guard = lock_theme_studio();
+    let (pane, mut window) = open_settings(cx);
+    window.simulate_resize(size(px(1000.0), px(400.0)));
+    draw(&mut window);
+    for (region, selector) in [
+        (scrollbar::Region::Navigation, "settings-nav-scrollbar"),
+        (scrollbar::Region::Content, "settings-content-scrollbar"),
+    ] {
+        let track = window.debug_bounds(selector).unwrap();
+        assert_eq!(track.size.width, px(16.0), "thin drawing keeps the full pointer target");
+        let (initial, maximum) = pane.read_with(&window, |pane, _| {
+            let handle = match region {
+                scrollbar::Region::Navigation => &pane.nav_scroll,
+                scrollbar::Region::Content => &pane.content_scroll,
+            };
+            (handle.offset(), handle.max_offset())
+        });
+        assert!(maximum.y > px(0.0), "fixture must overflow");
+        let start = gpui::point(track.left() + px(1.0), track.top() + px(5.0));
+        window.simulate_mouse_move(start, None, Modifiers::default());
+        draw(&mut window);
+        window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_some()));
+        let outside = gpui::point(track.left() - px(60.0), track.bottom() + px(30.0));
+        window.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
+        draw(&mut window);
+        pane.read_with(&window, |pane, _| {
+            let handle = match region {
+                scrollbar::Region::Navigation => &pane.nav_scroll,
+                scrollbar::Region::Content => &pane.content_scroll,
+            };
+            assert!(handle.offset().y < initial.y);
+            assert!(handle.offset().y >= -handle.max_offset().y);
+            assert_eq!(handle.offset().x, initial.x);
+        });
+        window.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_none()));
+    }
 }
 
 #[gpui::test]

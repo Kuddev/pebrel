@@ -8,7 +8,7 @@
 use super::*;
 
 /// 子项缩进：竖向引导线对齐大类图标的中心。
-const CHILD_INDENT: f32 = 20.0;
+const CHILD_INDENT: f32 = 28.0;
 const CHILD_GUIDE_X: f32 = 18.0;
 const NAV_PAD_X: f32 = 8.0;
 const NAV_SCROLLBAR_WIDTH: f32 = 16.0;
@@ -184,19 +184,7 @@ impl SettingsPane {
                 .flex_1()
                 .min_h_0()
                 .child(sections)
-                .child(
-                    div()
-                        .debug_selector(|| "settings-nav-scrollbar".into())
-                        .absolute()
-                        .top_0()
-                        .right(px(-NAV_PAD_X))
-                        .bottom_0()
-                        .w(px(NAV_SCROLLBAR_WIDTH))
-                        .child(
-                            gpui_component::scroll::Scrollbar::vertical(&self.nav_scroll)
-                                .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
-                        ),
-                ),
+                .child(self.render_settings_scrollbar(scrollbar::Region::Navigation, -NAV_PAD_X, cx)),
         )
             .child(
                 Button::new("settings-restore-defaults")

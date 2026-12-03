@@ -51,6 +51,7 @@ mod design;
 mod font_picker;
 mod providers;
 mod reset;
+mod scrollbar;
 mod scrolling;
 mod search_header;
 mod segmented;
@@ -125,6 +126,8 @@ pub struct SettingsPane {
     /// 导航子项筛选；只在属于当前大类时生效，见 `visible_nav_child`。
     active_nav_child: Option<NavChild>,
     nav_scroll: gpui::ScrollHandle,
+    content_scroll: gpui::ScrollHandle,
+    settings_scroll_drag: Option<(scrollbar::Region, f32)>,
     agents: agents::AgentSettingsState,
     mobile: mobile::MobileState,
     plugins: plugins::PluginsState,
@@ -1625,6 +1628,7 @@ impl Render for SettingsPane {
 
         div()
             .size_full()
+            .relative()
             .font(crate::gpui_shell::typography::ui_font(cx))
             .track_focus(&self.focus_handle)
             .when(peeking, |root| {
@@ -1691,13 +1695,25 @@ impl Render for SettingsPane {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .relative()
                     .debug_selector(|| "settings-content".into())
                     .bg(content_bg)
                     .opacity(if peeking { 0.16 } else { 1.0 })
                     .child(
-                        v_flex()
+                        div()
+                            .id("settings-content-scroll")
                             .flex_1()
                             .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.content_scroll)
+                            .child(v_flex()
+                            .flex_none()
+                            .w_full()
+                            .min_h_full()
                             .when(!form_page, |content| {
                                 content.px_5().pt(px(20.0)).pb(px(22.0))
                             })
@@ -1705,9 +1721,7 @@ impl Render for SettingsPane {
                                 content.pt(px(28.0)).pb(px(30.0))
                             })
                             .when(mobile_page || self.active_section == 3, |content| content.p_0())
-                            .overflow_y_scrollbar()
-                            // Scrollable wraps the content in a block; the full-width flex
-                            // column keeps cards aligned when the window is resized.
+                            // 内容列保持自然高度，滚动视口只负责裁剪，避免 flex 压缩掉溢出高度。
                             .child(
                                 div()
                                     .debug_selector(|| "settings-content-area".into())
@@ -1730,9 +1744,20 @@ impl Render for SettingsPane {
                                             .when(application_page, |content| content.max_w(px(960.0)))
                                             .child(content),
                                     ),
-                            ),
-                    ),
+                            )),
+                    )
+                    .child(self.render_settings_scrollbar(scrollbar::Region::Content, 0.0, cx)),
             )
+            .when(self.settings_scroll_drag.is_some(), |root| {
+                root.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                        this.settings_scroll_drag = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(self.settings_scrollbar_drag_overlay(cx))
+            })
             .when_some(backup_drawer, |root, drawer| root.child(drawer))
             .when_some(provider_drawer, |root, drawer| root.child(drawer))
             .when_some(ssh_editor_modal, |root, modal| root.child(modal))
