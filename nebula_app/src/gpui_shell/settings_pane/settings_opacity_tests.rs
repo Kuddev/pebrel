@@ -221,7 +221,7 @@ fn native_settings_opacity_preview() {
                     let pane = cx.new(|cx| {
                         let mut pane = SettingsPane::new(window, cx);
                         pane.active_section = 1;
-                        pane.appearance_section = Some(AppearanceSection::Interface);
+                        pane.active_nav_child = Some(NavChild::Interface);
                         pane
                     });
                     let view = cx.new(|_| Preview(pane, expect_shader));
