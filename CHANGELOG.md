@@ -4,6 +4,66 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.6 - 2026-12-03
+
+- `Pebrel-v2.6.6-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-linux-x64-preview.deb`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-windows-x64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-windows-x64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-windows-arm64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-android-universal-preview.apk`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Fixed
+
+- Fixed Windows taskbar icons keeping the old palette after an automatic update restarted Pebrel with its normal configuration directory.
+- Fixed the lower parts of letters such as `g`, `p`, `q`, and `y` being clipped while renaming a terminal. Addresses [#1032](https://github.com/Kuddev/pebrel/issues/1032).
+- Fixed Git clone progress rows overlapping at large terminal font sizes; long phase names and details now stay within their row. Addresses [#1150](https://github.com/Kuddev/pebrel/issues/1150).
+- Fixed settings backgrounds remaining visible at 0% window opacity when the new, optional “Settings follows window opacity” switch is enabled. The switch is off by default, and text and controls stay visible. Addresses [#1077](https://github.com/Kuddev/pebrel/issues/1077).
+- Fixed the light settings page showing the desktop through the divider between navigation and content.
+
+#### Improved
+
+- Improved app-icon preview clarity at fractional display scales.
+- Improved settings scrollbars with a 4 px thumb that appears over the edge or while dragging, while retaining a wider pointer target.
+- Improved spacing between settings navigation children and their vertical guide.
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 修复
+
+- 修复自动更新使用正常配置目录重启 Pebrel 后，Windows 任务栏图标仍保持旧配色的问题。
+- 修复重命名终端时，`g`、`p`、`q`、`y` 等字母下缘被裁切的问题。对应 [#1032](https://github.com/Kuddev/pebrel/issues/1032)。
+- 修复大字号下 Git clone 进度行重叠的问题；较长的阶段名称和详情保持在各自一行内。对应 [#1150](https://github.com/Kuddev/pebrel/issues/1150)。
+- 新增可选的“设置页跟随窗口背景不透明度”开关，修复开启后窗口不透明度为 0% 时设置背景仍残留的问题。开关默认关闭，文字与控件保持可见。对应 [#1077](https://github.com/Kuddev/pebrel/issues/1077)。
+- 修复浅色设置页导航与正文之间的分隔线露出桌面的问题。
+
+#### 改进
+
+- 改进非整数显示缩放下的应用图标预览清晰度。
+- 设置页改用 4 px 细滚动条，仅在指针进入边缘或拖动时显示，并保留较宽的鼠标命中区域。
+- 增大设置导航子项与左侧竖向引导线之间的间距。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
+  <a href="https://github.com/Aschenbath"><img src="https://avatars.githubusercontent.com/u/184111764?v=4&amp;s=96" width="48" height="48" alt="Aschenbath" title="Aschenbath" /></a>
+</p>
+
+- [@Kuddev](https://github.com/Kuddev)
+- [@Aschenbath](https://github.com/Aschenbath)
+
 ## 2.6.5 - Unreleased
 
 - `Pebrel-v2.6.5-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
