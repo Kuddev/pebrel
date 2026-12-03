@@ -110,3 +110,118 @@ fn failed_delegation_input_releases_the_worker() {
     hub.complete_delegations_for_turn(&codex_turn_done("prior task"));
     assert!(hub.take_ready_delegation_callbacks().is_empty());
 }
+
+#[test]
+fn orchestrated_first_task_returns_to_its_original_agent_once() {
+    for failure in ["none", "origin_replaced", "write_failed"] {
+        let hub = RuntimeHub::new();
+        let mut initial = delegation_snapshot(
+            RuntimeTaskState::Running,
+            RuntimeTaskState::Idle,
+            Some("claude-session-1"),
+        );
+        initial.windows[0].tabs[1].panes[0].agent = None;
+        initial.windows[0].tabs[1].panes[0].running_program = None;
+        hub.publish(initial);
+        let worker_hub = hub.clone();
+        let sink = EventSink::Callback(Arc::new(move |callback| {
+            let RuntimeCallback::Control(dispatch) = callback else { return };
+            match &dispatch.command {
+                RuntimeCommand::AgentStart { pane_id: Some(pane_id), name, kind, .. } => {
+                    let agent = worker_hub
+                        .register_agent(
+                            name.clone(),
+                            *kind,
+                            7,
+                            *pane_id,
+                            Some(TEST_CODEX_SESSION.into()),
+                            None,
+                        )
+                        .unwrap();
+                    let origin = if failure == "origin_replaced" {
+                        "another-claude"
+                    } else {
+                        "claude-session-1"
+                    };
+                    worker_hub.publish(delegation_snapshot(
+                        RuntimeTaskState::Running,
+                        RuntimeTaskState::Idle,
+                        Some(origin),
+                    ));
+                    dispatch.respond(Ok(
+                        json!({"action": {"agent": agent, "window_id": 7, "pane_id": pane_id}}),
+                    ));
+                },
+                RuntimeCommand::DelegationPrompt { agent, generation, task_id, text } => {
+                    assert_eq!(text, "first delegated task");
+                    let target = worker_hub.active_agent(agent, *generation).unwrap();
+                    let actual = detected_agent("codex", Some(TEST_CODEX_SESSION));
+                    let result = worker_hub.submit_delegation(
+                        task_id,
+                        &target,
+                        Some(&actual),
+                        RuntimeTaskState::Idle,
+                        || {
+                            if failure == "write_failed" {
+                                Err(ApiError::new("input_in_progress", "fixture busy"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    );
+                    dispatch.respond(result.map(|_| json!({"action": {"submitted": true}})));
+                },
+                RuntimeCommand::ReadPane { .. } => {
+                    dispatch.respond(Ok(json!({"action": {"text": "", "returned_lines": 0}})));
+                },
+                command => panic!("unexpected unowned submission: {command:?}"),
+            }
+        }));
+        let receipt = super::super::orchestrate::execute_for_test(
+            &json!({
+                "steps": [{
+                    "id": "worker", "op": "agent_launch",
+                    "target": {"window_id": 7, "pane_id": 4},
+                    "name": "worker", "kind": "codex", "initial_prompt": "first delegated task",
+                    "origin_pane_id": 3
+                }]
+            }),
+            &sink,
+            &hub,
+        )
+        .unwrap();
+        if failure != "none" {
+            assert_eq!(receipt["ok"], false);
+            assert_eq!(
+                receipt["steps"][0]["error"]["code"],
+                if failure == "origin_replaced" {
+                    "origin_identity_changed"
+                } else {
+                    "input_in_progress"
+                }
+            );
+            assert!(hub.lock().pending_delegations.is_empty());
+            continue;
+        }
+        assert_eq!(receipt["ok"], true);
+        let delegation = &receipt["steps"][0]["action"]["delegation"];
+        assert_eq!(delegation["origin"]["session_id"], "claude-session-1");
+        assert_eq!(delegation["status"], "submitted");
+        hub.complete_delegations_for_turn(&codex_turn_done("first task answer"));
+        assert!(
+            hub.take_ready_delegation_callbacks().is_empty(),
+            "wait for the original caller to settle"
+        );
+        hub.publish(delegation_snapshot(
+            RuntimeTaskState::Finished,
+            RuntimeTaskState::Finished,
+            Some("claude-session-1"),
+        ));
+        let callbacks = hub.take_ready_delegation_callbacks();
+        assert_eq!(callbacks.len(), 1);
+        assert_eq!(callbacks[0].task_id, delegation["task_id"].as_str().unwrap());
+        assert!(callbacks[0].prompt.contains("first task answer"));
+        hub.complete_delegations_for_turn(&codex_turn_done("repeated completion"));
+        assert!(hub.take_ready_delegation_callbacks().is_empty());
+    }
+}

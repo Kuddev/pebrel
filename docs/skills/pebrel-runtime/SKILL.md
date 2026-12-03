@@ -108,6 +108,12 @@ The step surface is intentionally closed and typed:
 - `run`: required `target` and one command line; `wait` defaults true.
 - `agent_launch`: required `target`, unique `name`, verified `kind: claude|codex|opencode|cursor|pi|omp|kimi`, and one-line `initial_prompt`. Pebrel internally waits for the correct Agent generation to become ready before sending the prompt.
 
+When a newly launched Agent should report its first task back to you, include
+`origin_pane_id` on that `agent_launch` step, using your verified `PEBREL_PANE_ID`.
+The receipt includes `delegation.task_id`; completion returns through the same
+identity-bound callback as `agent delegate`. Do not send the initial prompt again.
+If the invoking pane is an ordinary shell, omit this field.
+
 References must be structured and point backward:
 
 ```json
