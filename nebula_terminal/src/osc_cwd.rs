@@ -731,12 +731,15 @@ fn valid_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
 /// Decode an OSC 7 body (`file://HOST/PATH`) into a native path.
 fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(rest).ok()?.trim();
-    let after = s.strip_prefix("file://").unwrap_or(s);
+    let after = s.strip_prefix("file://")?;
 
     // `after` is `HOST/PATH`; the path starts at the first '/'. An empty host
     // (`file:///C:/…`) leaves the slash at index 0.
     let slash = after.find('/')?;
-    let decoded = percent_decode(&after[slash..]);
+    let decoded = percent_decode(&after[slash..])?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
 
     // Windows drive paths arrive as "/C:/Users/…"; strip the leading slash.
     let cleaned = if is_windows_drive_path(&decoded) { decoded[1..].to_string() } else { decoded };
@@ -747,11 +750,11 @@ fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
 /// True for "/C:/…" style paths that need their leading slash removed.
 fn is_windows_drive_path(p: &str) -> bool {
     let b = p.as_bytes();
-    b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':'
+    b.len() >= 4 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2..4] == *b":/"
 }
 
 /// Minimal percent-decoding (`%20` → space, etc.); leaves malformed escapes as-is.
-fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -766,7 +769,7 @@ fn percent_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 fn hex_val(c: u8) -> Option<u8> {
@@ -827,6 +830,34 @@ mod tests {
     #[test]
     fn osc7_percent_encoded_space() {
         assert_eq!(one(b"\x1b]7;file:///C:/My%20Docs\x07").as_deref(), Some("C:/My Docs"));
+    }
+
+    #[test]
+    fn osc7_rejects_invalid_path_encodings_without_changing_directory_identity() {
+        for uri in [
+            "file:///tmp/%FF",
+            "file:///tmp/%E4%B8",
+            "file:///tmp/%00suffix",
+            "file:///tmp/%0Acommand",
+            "https://example.test/tmp/work",
+        ] {
+            let wire = format!("\x1b]7;{uri}\x07");
+            assert!(one(wire.as_bytes()).is_none(), "{uri}");
+        }
+        for (uri, expected) in [
+            ("file:///tmp/%E4%B8%AD%E6%96%87", "/tmp/中文"),
+            ("file:///tmp/%EF%BF%BD", "/tmp/�"),
+            ("file:///C:/work", "C:/work"),
+            ("file:///C:literal", "/C:literal"),
+        ] {
+            let wire = format!("\x1b]7;{uri}\x07");
+            for split in 0..=wire.len() {
+                let mut parser = CwdSniffer::default();
+                let mut found = parser.feed(&wire.as_bytes()[..split]);
+                found.extend(parser.feed(&wire.as_bytes()[split..]));
+                assert_eq!(one_of(found).as_deref(), Some(expected), "{uri}, split={split}");
+            }
+        }
     }
 
     #[test]
