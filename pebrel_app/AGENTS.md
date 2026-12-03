@@ -46,6 +46,7 @@
 - 本机命令输出归档的代次、容量与发布顺序见 [最近输出的持久化边界](../architecture/notes/pebrel_app/recent_output/2026-09-21-bounded-local-output.md)。
 - 登录项的启动意图、首窗静默与显式独立实例的运行时和会话归属见 [`启动边界`](../architecture/notes/pebrel_app/platform/startup/)。
 
+- 多实例图标偏好同步与异步旧值拒绝见 [`app_icon`](../architecture/notes/pebrel_app/app_icon/)。
 - 全局快捷键的注册事务、事件分派与普通窗口显隐见 [`global window toggle`](../architecture/notes/pebrel_app/gpui_shell/workspace/2026-11-30-global-window-toggle.md)。
 
 - Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/pebrel_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
