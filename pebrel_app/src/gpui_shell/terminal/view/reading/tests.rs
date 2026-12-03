@@ -244,6 +244,44 @@ fn disabling_automatic_command_views_reveals_vt_output_and_keeps_manual_views(
 }
 
 #[gpui::test]
+fn native_git_progress_keeps_large_font_phases_on_separate_rows(cx: &mut TestAppContext) {
+    use pebrel_terminal::inline_content::Packet;
+    let (view, mut cx, _, proxy) = open(cx);
+    cx.update(|_, cx| cx.global_mut::<Settings>().font_size_px = 22.0);
+    view.update(&mut cx, |view, cx| view.apply_settings(cx));
+    let source = "remote: Enumerating objects: 120, done.\nremote: Counting objects: 100% (120/120), done.\nremote: Compressing objects: 100% (80/80), done.\nReceiving objects: 100% (120/120), 1.20 MiB | 2.00 MiB/s, done.\nResolving deltas: 100% (60/60), done.\n";
+    let wire = format!(
+        "{}\r\n{}{}",
+        Packet::Begin {
+            wire_id: 96,
+            rows: 2,
+            mime: "text/x-git-progress".into(),
+            title: "git clone".into()
+        }
+        .encode(),
+        Packet::AppendStderr { wire_id: 96, text: source.into() }.encode(),
+        Packet::End { wire_id: 96, code: 0 }.encode(),
+    );
+    feed(&view, &mut cx, &proxy, wire.as_bytes());
+    for width in [900.0, 520.0] {
+        cx.simulate_resize(gpui::size(px(width), px(600.0)));
+        for _ in 0..5 {
+            draw(&mut cx);
+        }
+        let line_height = view.read_with(&cx, |view, _| view.line_height);
+        let first = cx.debug_bounds("native-git-phase-0").expect("first Git phase");
+        let second = cx.debug_bounds("native-git-phase-1").expect("second Git phase");
+        let label = cx.debug_bounds("native-git-phase-name-0").unwrap();
+        assert!(first.size.height >= line_height);
+        assert!(second.top() >= first.bottom());
+        assert!(
+            label.top() >= first.top() && label.bottom() <= first.bottom(),
+            "phase name must remain on one row at {width}px"
+        );
+    }
+}
+
+#[gpui::test]
 fn native_result_compact_hover_tools_and_copy_feedback(cx: &mut TestAppContext) {
     use pebrel_terminal::inline_content::Packet;
     let (view, mut cx, receiver, proxy) = open(cx);
