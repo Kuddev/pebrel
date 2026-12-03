@@ -1,10 +1,4 @@
 {
-  "base": "v2.6.5",
-  "fixes": [
-    {
-      "id": "windows-updater-taskbar-profile",
-      "commit": "b3b0baab7a5259f16f60f8a746f944c1aa0dd163",
-      "verification": "Windows 150% desktop palette and shortcut verification; main counterpart b305acc53f665ca8c89169b0beb598c97ba8b71a passed five native platforms: https://github.com/Kuddev/pebrel/actions/runs/47013229928"
-    }
-  ]
+  "base": "v2.6.6",
+  "fixes": []
 }
