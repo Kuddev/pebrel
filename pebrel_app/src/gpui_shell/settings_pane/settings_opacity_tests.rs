@@ -175,7 +175,7 @@ fn native_settings_opacity_preview() {
                 .size_full()
                 .relative()
                 .bg(crate::gpui_shell::theme::settings_panel_bg(cx))
-                .child(crate::gpui_shell::wallpaper::window_layer(None, cx))
+                .child(crate::gpui_shell::wallpaper::window_layer(true, None, cx))
                 .child(div().absolute().inset_0().child(self.0.clone()))
         }
     }
@@ -226,14 +226,14 @@ fn native_settings_opacity_preview() {
         crate::gpui_shell::wallpaper::refresh(cx);
         cx.spawn(async move |cx| {
             for _ in 0..100 {
-                if cx.update(|cx| crate::gpui_shell::wallpaper::wallpaper_available_for_preview(cx))
+                if cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
                 {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
             assert!(
-                cx.update(|cx| crate::gpui_shell::wallpaper::wallpaper_available_for_preview(cx))
+                cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
             );
             cx.update_window(handle.into(), |_, window, cx| {
                 let _ = window.draw(cx);
