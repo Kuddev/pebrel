@@ -674,6 +674,18 @@ mod tests {
         }
         let foreign = parse("done", r#"{"sessionId":"x","session_id":"y"}"#).unwrap();
         assert_eq!(foreign.session_id, None);
+        let question = parse(
+            "tool-complete",
+            r#"{"conversationId":"conv-1","lastUserInput":"  修复\n  中文标题\t 显示  "}"#,
+        )
+        .unwrap();
+        assert_eq!(question.task_title.as_deref(), Some("修复 中文标题 显示"));
+        assert!(
+            parse("tool-complete", r#"{"conversationId":"conv-1","lastUserInput":17}"#)
+                .unwrap()
+                .task_title
+                .is_none()
+        );
         for (body, outcome) in [
             (r#"{"terminationReason":"NO_TOOL_CALL","fullyIdle":true}"#, AiTurnOutcome::Succeeded),
             (r#"{"terminationReason":"model_stop","fullyIdle":true}"#, AiTurnOutcome::Succeeded),
