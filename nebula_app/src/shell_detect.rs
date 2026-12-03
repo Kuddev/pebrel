@@ -1649,7 +1649,7 @@ mod tests {
         );
         let prompt_command = additions.get("PROMPT_COMMAND").expect("WSL prompt integration");
         assert!(prompt_command.contains("]133;D;%s"));
-        assert!(prompt_command.contains("]7;file://%s%s"));
+        assert!(prompt_command.contains("]1337;CurrentDir=%s"));
         assert!(prompt_command.contains("]133;A"));
         assert!(!prompt_command.contains('\r'));
         assert!(!additions.contains_key("ZDOTDIR"), "zsh takeover is opt-in per spawn");
@@ -1748,7 +1748,7 @@ test "$token" = "$__pebrel_shell_token" || exit 96
             assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
             let stdout = String::from_utf8(output.stdout).unwrap();
             for marker in
-                ["\x1b]133;D;7\x07", "\x1b]133;D;23\x07", "\x1b]7;file://", "\x1b]133;A\x07"]
+                ["\x1b]133;D;7\x07", "\x1b]133;D;23\x07", "\x1b]1337;CurrentDir=", "\x1b]133;A\x07"]
             {
                 assert_eq!(
                     stdout.matches(marker).count(),
