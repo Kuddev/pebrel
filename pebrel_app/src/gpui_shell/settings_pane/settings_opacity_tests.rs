@@ -226,15 +226,12 @@ fn native_settings_opacity_preview() {
         crate::gpui_shell::wallpaper::refresh(cx);
         cx.spawn(async move |cx| {
             for _ in 0..100 {
-                if cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
-                {
+                if cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx)) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
-            assert!(
-                cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
-            );
+            assert!(cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx)));
             cx.update_window(handle.into(), |_, window, cx| {
                 let _ = window.draw(cx);
             })
