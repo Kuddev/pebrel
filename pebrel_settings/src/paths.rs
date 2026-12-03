@@ -48,9 +48,14 @@ fn default_dir(name: &str) -> PathBuf {
     root.unwrap_or_else(std::env::temp_dir).join(name)
 }
 
+/// The installed profile, independent of update handoff or sandbox overrides.
+pub fn default_settings_dir() -> PathBuf {
+    default_dir("Pebrel")
+}
+
 /// Pebrel's data directory. The legacy override remains an input alias.
 pub fn settings_dir() -> PathBuf {
-    settings_dir_override().unwrap_or_else(|| default_dir("Pebrel"))
+    settings_dir_override().unwrap_or_else(default_settings_dir)
 }
 
 pub fn settings_path() -> PathBuf {
