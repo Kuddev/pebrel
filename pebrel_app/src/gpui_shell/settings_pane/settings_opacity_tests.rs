@@ -168,15 +168,16 @@ fn native_settings_opacity_preview() {
     use gpui::{Bounds, WindowBounds, WindowOptions, point};
     use std::{path::PathBuf, time::Duration};
 
-    struct Preview(Entity<SettingsPane>);
+    struct Preview(Entity<SettingsPane>, bool);
     impl Render for Preview {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
                 .relative()
                 .bg(crate::gpui_shell::theme::settings_panel_bg(cx))
-                .child(crate::gpui_shell::wallpaper::window_layer(true, None, cx))
-                .child(div().absolute().inset_0().child(self.0.clone()))
+                .child(crate::gpui_shell::wallpaper::window_layer(!self.1, None, cx))
+                .when(self.1, |view| view.child(crate::gpui_shell::wallpaper::card_layer(None, cx)))
+                .when(!self.1, |view| view.child(div().absolute().inset_0().child(self.0.clone())))
         }
     }
 
@@ -194,6 +195,9 @@ fn native_settings_opacity_preview() {
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         let runtime = RuntimeSettings::load();
+        crate::gpui_shell::typography::init(cx, runtime.text_antialiasing);
+        let expect_shader = runtime.background_effects.preset() != "off";
+        let expect_wallpaper = runtime.background_image.is_some();
         cx.set_global(crate::gpui_shell::config::Settings::load_with_runtime(
             runtime.theme,
             runtime,
@@ -208,6 +212,8 @@ fn native_settings_opacity_preview() {
                     ))),
                     focus: false,
                     show: true,
+                    window_background: crate::gpui_shell::wallpaper::initial_background_appearance(
+                    ),
                     ..Default::default()
                 },
                 |window, cx| {
@@ -218,7 +224,7 @@ fn native_settings_opacity_preview() {
                         pane.appearance_section = Some(AppearanceSection::Interface);
                         pane
                     });
-                    let view = cx.new(|_| Preview(pane));
+                    let view = cx.new(|_| Preview(pane, expect_shader));
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )
@@ -226,12 +232,34 @@ fn native_settings_opacity_preview() {
         crate::gpui_shell::wallpaper::refresh(cx);
         cx.spawn(async move |cx| {
             for _ in 0..100 {
-                if cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx)) {
+                if !expect_wallpaper
+                    || cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
+                {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
-            assert!(cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx)));
+            assert!(
+                !expect_wallpaper
+                    || cx.update(|cx| crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx))
+            );
+            if expect_shader {
+                for _ in 0..160 {
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        window.refresh();
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    if cx.update(|cx| crate::gpui_shell::wallpaper::shader_ready_for_test(cx)) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                }
+                assert!(
+                    cx.update(|cx| crate::gpui_shell::wallpaper::shader_ready_for_test(cx)),
+                    "an image background must reach the native shader presentation path"
+                );
+            }
             cx.update_window(handle.into(), |_, window, cx| {
                 let _ = window.draw(cx);
             })

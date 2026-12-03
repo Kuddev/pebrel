@@ -82,6 +82,10 @@ gpui_platform = { git = "https://github.com/Kuddev/zed", rev = "8088bac944afedf2
 
 # TODO: Drop this pin and return to the crates.io release once the fix ships there.
 [patch.crates-io]
+# 0.5.15 的非交错多扫描 JPEG 解码会产生绿色条纹（#993）；固定上游已合并修复。
+# zune-core 同源固定，保证 image 与 JPEG decoder 使用同一个公开类型。
+zune-jpeg = { git = "https://github.com/etemesi254/zune-image", rev = "0346b875169ed528e206441c97899d99002e17ca", version = "=0.5.15" }
+zune-core = { git = "https://github.com/etemesi254/zune-image", rev = "0346b875169ed528e206441c97899d99002e17ca", version = "=0.5.1" }
 x11-clipboard = { git = "https://github.com/quininer/x11-clipboard.git", rev = "19ab2163cf0bd0db607e827a5214571990307866" }
 # Keep the 0.30.13 API/rwh_06 surface while backporting winit upstream
 # 488c036a's Windows 11 mixed-DPI positioning fix. The upstream revision has
