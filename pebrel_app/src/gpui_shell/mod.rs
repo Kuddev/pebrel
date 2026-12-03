@@ -313,6 +313,8 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // custom theme, terminal palette and chrome therefore start from the same
     // immutable value and cannot diverge during bootstrap.
     let runtime = pebrel_settings::RuntimeSettings::load();
+    #[cfg(target_os = "macos")]
+    crate::app_icon::macos::apply(runtime.app_icon);
     let theme = theme::resolve_theme_name(
         runtime.theme,
         runtime.follow_system_theme,
@@ -478,6 +480,8 @@ pub(crate) fn apply_app_icon(variant: pebrel_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
+    #[cfg(target_os = "macos")]
+    crate::app_icon::macos::apply(variant);
     #[cfg(windows)]
     cx.defer(move |cx| {
         for handle in cx.windows() {

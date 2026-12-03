@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod selection;
 mod status_badge;
 #[cfg(feature = "gpui-shell")]
