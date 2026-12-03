@@ -299,6 +299,8 @@ pub struct AiHookEvent {
     /// Human text when the event carries one (claude's notification message,
     /// codex's last assistant message).
     pub message: Option<String>,
+    /// Bounded provider task text, used only when no native task title is available.
+    pub(crate) task_title: Option<String>,
     /// Native resumable conversation identity. Codex uses its transcript's
     /// thread UUID or legacy notify's `thread-id`, not a hook session/group ID.
     pub session_id: Option<String>,

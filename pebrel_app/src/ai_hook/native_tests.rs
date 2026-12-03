@@ -236,7 +236,7 @@ fn claude_transcript_is_retained_without_changing_its_native_session_id() {
 #[test]
 fn codex_user_questions_are_structured_attention_and_prose_in_tools_is_not() {
     let groups = installation::codex_groups("helper", None, CodexHookMode::Full);
-    assert_eq!(groups["PreToolUse"][0]["matcher"], "^request_user_input$");
+    assert_eq!(groups["PreToolUse"][0]["matcher"], "^request_user_input(_async)?$");
     assert!(
         installation::codex_groups("helper", None, CodexHookMode::Turns)
             .get("PreToolUse")
@@ -265,6 +265,42 @@ fn codex_user_questions_are_structured_attention_and_prose_in_tools_is_not() {
     ] {
         let wire = format!("nebula-hook/1 source=codex codex_hooks={mode}\n{body}");
         assert!(parse_remote_envelope(wire.as_bytes(), Some(1)).is_none());
+    }
+}
+
+#[test]
+fn codex_async_questions_survive_tool_return_and_turn_completion_until_user_submission() {
+    for (options, expected) in [
+        (None, AttentionKind::Input),
+        (Some(json!(["Current project", "All projects"])), AttentionKind::Selection),
+    ] {
+        let mut question = json!({"title":"Which scope should be used?"});
+        if let Some(options) = options {
+            question["options"] = options;
+        }
+        let event = native(
+            "full",
+            None,
+            json!({
+                "hook_event_name":"PreToolUse", "session_id":"main", "turn_id":"turn",
+                "tool_name":"request_user_input_async", "tool_input":{"questions":[question]}
+            }),
+        );
+        assert_eq!(event.message.as_deref(), Some("Which scope should be used?"));
+        assert_eq!(event.attention.as_ref().unwrap().kind, expected);
+        let mut activity = AgentActivity::default();
+        activity.apply_hook(&codex("UserPromptSubmit", "main", Some("turn")));
+        assert!(activity.apply_hook(&event));
+        for name in ["PostToolUse", "Stop"] {
+            assert!(activity.apply_hook(&codex(name, "main", Some("turn"))));
+            assert_eq!(activity.status(), AgentStatus::Blocked);
+            assert_eq!(activity.attention_kind(), Some(expected));
+        }
+        activity.observe_native_title(Some("codex"), "[.] Working", std::time::Instant::now());
+        assert_eq!(activity.status(), AgentStatus::Blocked);
+        activity.apply_hook(&codex("UserPromptSubmit", "main", Some("answer")));
+        assert_eq!(activity.status(), AgentStatus::Working);
+        assert_eq!(activity.attention_kind(), None);
     }
 }
 
