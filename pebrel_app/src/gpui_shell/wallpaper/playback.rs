@@ -1,12 +1,13 @@
 //! App-owned video clock, one decoder source and independently retired window textures.
-use super::video;
 use crate::gpui_shell::wallpaper::budgets::GlobalBudgets;
-pub(super) use crate::gpui_shell::wallpaper::budgets::gpu_budget;
+use crate::gpui_shell::wallpaper::budgets::gpu_budget;
+use crate::platform::{background_media as video, effect_activity::EffectActivity};
 use gpui::{
-    App, AppContext, Context, StreamImageBudget, StreamImageBudgets, StreamImageCompletion,
-    StreamImageHandle, Subscription, Task, Window, WindowId,
+    App, AppContext, Context, RenderImage, StreamImageBudget, StreamImageBudgets,
+    StreamImageCompletion, StreamImageHandle, StreamImageLease, Subscription, Task, Window,
+    WindowId,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use image::{Frame, RgbaImage};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -18,13 +19,38 @@ use std::{
 };
 
 pub(super) struct Front {
-    pub frame: video::Frame,
+    pub image: Arc<RenderImage>,
+    pub sequence: u64,
+    delay: Duration,
+    _pixels: StreamImageLease,
 }
+
+impl Front {
+    fn new(frame: video::Frame) -> anyhow::Result<Arc<Self>> {
+        let pixels = RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+            .ok_or_else(|| anyhow::anyhow!("invalid decoded wallpaper dimensions"))?;
+        Ok(Arc::new(Self {
+            image: Arc::new(RenderImage::new([Frame::new(pixels)])),
+            sequence: frame.sequence,
+            delay: frame.delay,
+            _pixels: frame.lease,
+        }))
+    }
+}
+
 struct Placement {
-    native: isize,
-    owner: StreamImageHandle,
+    activity: EffectActivity,
+    stream: Option<StreamImageHandle>,
+    atlas_bytes: Option<StreamImageLease>,
+    painted: Option<u64>,
     blocked: bool,
-    subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Placement {
+    fn active(&self) -> bool {
+        self.activity.focused() && !self.activity.hidden()
+    }
 }
 
 pub(super) struct Playback {
@@ -50,20 +76,7 @@ pub(super) struct Playback {
     jobs: StreamImageBudgets,
     gpu: StreamImageBudgets,
     ui_thread: std::thread::ThreadId,
-    closed: Subscription,
-}
-
-pub(super) fn allowed(native: isize) -> bool {
-    use windows::Win32::{
-        Foundation::HWND,
-        UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible},
-    };
-    let hwnd = HWND(native as *mut _);
-    unsafe {
-        IsWindowVisible(hwnd).as_bool()
-            && !IsIconic(hwnd).as_bool()
-            && GetForegroundWindow() == hwnd
-    }
+    _closed: Subscription,
 }
 
 impl Playback {
@@ -78,11 +91,11 @@ impl Playback {
                 this.placements.remove(&id);
                 this.reconcile(cx);
                 if this.placements.is_empty() {
-                    this.cancel();
+                    this.cancel(cx);
                 }
             });
         });
-        cx.on_release(|this, _| this.cancel()).detach();
+        cx.on_release(|this, cx| this.cancel(cx)).detach();
         let gpu_global = gpu_budget(cx);
         let cpu_global = cx.global::<GlobalBudgets>().cpu.clone();
         let decoder_global = cx.global::<GlobalBudgets>().decoder.clone();
@@ -115,7 +128,7 @@ impl Playback {
             ),
             gpu: StreamImageBudgets::new(StreamImageBudget::new(16 * 1024 * 1024), gpu_global),
             ui_thread: std::thread::current().id(),
-            closed,
+            _closed: closed,
         }
     }
 
@@ -135,33 +148,53 @@ impl Playback {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Arc<Front>, StreamImageHandle)> {
+    ) -> Option<(Arc<Front>, Option<StreamImageHandle>)> {
         if self.failed && self.front.is_none() {
             return None;
         }
-        let id = Window::window_handle(window).window_id();
-        if !self.placements.contains_key(&id) {
-            let RawWindowHandle::Win32(handle) =
-                HasWindowHandle::window_handle(window).ok()?.as_raw()
-            else {
-                return None;
+        let id = window.window_handle().window_id();
+        let activity = EffectActivity::capture(window);
+        if let Some(placement) = self.placements.get_mut(&id) {
+            placement.activity = activity;
+        } else {
+            let observe = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(placement) =
+                    this.placements.get_mut(&window.window_handle().window_id())
+                {
+                    placement.activity = EffectActivity::capture(window);
+                }
+                this.reconcile(cx);
             };
-            let native = handle.hwnd.get();
-            let owner = window.create_stream_image(self.gpu.clone(), cx);
-            let activation = cx.observe_window_activation(window, |this, _, cx| this.reconcile(cx));
-            let bounds = cx.observe_window_bounds(window, |this, _, cx| this.reconcile(cx));
+            let activation = cx.observe_window_activation(window, observe);
+            let bounds = cx.observe_window_bounds(window, observe);
             self.placements.insert(
                 id,
                 Placement {
-                    native,
-                    owner,
+                    activity,
+                    stream: video::STREAM_TEXTURES
+                        .then(|| window.create_stream_image(self.gpu.clone(), cx)),
+                    atlas_bytes: None,
+                    painted: None,
                     blocked: false,
-                    subscriptions: vec![activation, bounds],
+                    _subscriptions: vec![activation, bounds],
                 },
             );
         }
         self.reconcile(cx);
-        self.front.as_ref().map(|front| (front.clone(), self.placements[&id].owner.clone()))
+        let front = self.front.clone()?;
+        let placement = self.placements.get_mut(&id)?;
+        if placement.stream.is_none() && placement.atlas_bytes.is_none() {
+            let bytes = front.image.as_bytes(0)?.len() as u64;
+            match self.gpu.reserve(bytes) {
+                Ok(lease) => placement.atlas_bytes = Some(lease),
+                Err(error) => {
+                    log::warn!("wallpaper image atlas budget: {error:#}");
+                    self.fail(cx);
+                    return None;
+                },
+            }
+        }
+        Some((front, placement.stream.clone()))
     }
 
     fn permitted(&self, cx: &App) -> bool {
@@ -170,10 +203,15 @@ impl Playback {
             && !self.failed
             && !self.frozen
             && !cx.reduce_motion()
-            && self.placements.values().any(|p| allowed(p.native))
+            && self.placements.values().any(Placement::active)
     }
     fn capacity(&self) -> bool {
-        self.placements.values().any(|p| allowed(p.native) && !p.blocked)
+        self.placements.values().any(|p| {
+            p.active()
+                && !p.blocked
+                && (p.stream.is_some()
+                    || self.front.as_ref().is_none_or(|front| p.painted == Some(front.sequence)))
+        })
     }
     fn elapsed(&self) -> Duration {
         self.media_time + self.active_since.map_or(Duration::ZERO, |s| s.elapsed())
@@ -288,11 +326,7 @@ impl Playback {
                         _ => anyhow::bail!("animated background kind is unavailable"),
                     });
                 }
-                cursor
-                    .as_mut()
-                    .unwrap()
-                    .next_frame()
-                    .map(|frame| frame.map(|frame| Arc::new(Front { frame })))
+                cursor.as_mut().unwrap().next_frame()?.map(Front::new).transpose()
             })();
             (cursor, result)
         });
@@ -322,7 +356,14 @@ impl Playback {
                         this.failed = true;
                         this.timer.take();
                         this.cursor.take();
-                        super::show_media_error(this.kind, cx);
+                        if error.is::<video::MissingVideoCodec>() {
+                            crate::gpui_shell::wallpaper::show_wallpaper_warning(
+                                crate::i18n::Message::WallpaperVideoCodec,
+                                cx,
+                            );
+                        } else {
+                            super::show_media_error(this.kind, cx);
+                        }
                     },
                 }
             });
@@ -332,26 +373,35 @@ impl Playback {
     fn publish(&mut self, front: Arc<Front>, cx: &mut Context<Self>) {
         let first = self.front.is_none();
         self.next_at = if first {
-            self.elapsed() + front.frame.delay
+            self.elapsed() + front.delay
         } else {
-            (self.next_at + front.frame.delay).max(self.elapsed())
+            (self.next_at + front.delay).max(self.elapsed())
         };
-        self.front = Some(front);
+        if let Some(previous) = self.front.replace(front)
+            && !video::STREAM_TEXTURES
+        {
+            // Later publications run from the clock, between window updates.
+            cx.drop_image(previous.image.clone(), None);
+        }
         self.refresh_placements(cx);
         if self.permitted(cx) && self.capacity() {
             self.prepare(cx);
         }
     }
 
-    pub fn mark_presentable(&mut self, cx: &mut Context<Self>) {
+    pub fn mark_presentable(&mut self, id: WindowId, sequence: u64, cx: &mut Context<Self>) {
+        if let Some(placement) = self.placements.get_mut(&id) {
+            placement.painted = Some(sequence);
+        }
         if !self.presentable {
             self.presentable = true;
             if !self.frozen && cx.has_global::<super::VisualEffects>() {
-                cx.global_mut::<super::VisualEffects>().animated.retired_video.take();
+                cx.global_mut::<super::VisualEffects>().scene_media.previous.take();
             }
             cx.defer(super::refresh_surface_opacity);
             self.refresh_placements(cx);
         }
+        self.reconcile(cx);
     }
 
     pub fn wait_for_gpu(
@@ -379,7 +429,7 @@ impl Playback {
                 if let Err(error) = result {
                     log::warn!("video background completion failed: {error:#}");
                     this.failed = true;
-                    this.cancel();
+                    this.cancel(cx);
                     super::show_media_error(this.kind, cx);
                 } else {
                     this.reconcile(cx);
@@ -400,12 +450,12 @@ impl Playback {
     pub fn fail(&mut self, cx: &mut Context<Self>) {
         if !self.failed {
             self.failed = true;
-            self.cancel();
+            self.cancel(cx);
             super::show_media_error(self.kind, cx);
             cx.defer(super::refresh_surface_opacity);
         }
     }
-    fn cancel(&mut self) {
+    fn cancel(&mut self, cx: &mut App) {
         self.cancellation.store(true, Ordering::Release);
         self.generation = self.generation.wrapping_add(1);
         self.active_since = None;
@@ -413,13 +463,23 @@ impl Playback {
         self.next_at = Duration::ZERO;
         self.timer.take();
         self.pending.take();
-        self.front.take();
+        let front = self.front.take();
+        let placements = std::mem::take(&mut self.placements);
+        if !video::STREAM_TEXTURES
+            && let Some(front) = front
+        {
+            // Release after a settings callback has returned its active window to App.
+            cx.defer(move |cx| {
+                cx.drop_image(front.image.clone(), None);
+                drop(placements);
+                cx.refresh_windows();
+            });
+        }
         self.presentable = false;
         self.ended = false;
         if let Some(mut cursor) = self.cursor.take() {
             cursor.close();
         }
-        self.placements.clear();
     }
     fn refresh_placements(&self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.placements.keys().copied().collect();
@@ -430,5 +490,82 @@ impl Playback {
                 let _ = window.update(cx, |_, window, _| window.refresh());
             }
         });
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test-support", not(windows)))]
+#[gpui::test]
+fn replacing_or_closing_an_atlas_frame_retires_every_window(cx: &mut gpui::TestAppContext) {
+    use gpui::{IntoElement, ParentElement, Render, Styled, div, img, px};
+
+    struct Picture(Option<Arc<RenderImage>>);
+    impl Render for Picture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().children(self.0.clone().map(|image| img(image).size(px(16.0))))
+        }
+    }
+
+    let local = StreamImageBudget::new(8);
+    let budgets = StreamImageBudgets::new(local.clone(), StreamImageBudget::new(8));
+    let frame = |sequence| {
+        Front::new(video::Frame {
+            width: 1,
+            height: 1,
+            pixels: vec![1, 2, 3, 255],
+            delay: Duration::from_secs(1),
+            pts_100ns: 0,
+            sequence,
+            loops: 0,
+            lease: budgets.reserve(4).unwrap(),
+        })
+        .unwrap()
+    };
+    let first = frame(1);
+    let original = first.image.clone();
+    let actor =
+        cx.new(|cx| Playback::new(PathBuf::new(), pebrel_settings::BackgroundMediaKind::Gif, cx));
+    actor.update(cx, |actor, cx| actor.publish(first, cx));
+    let windows = [(); 2].map(|()| {
+        let handle = cx.add_window(|_, _| Picture(Some(original.clone())));
+        (gpui::AnyWindowHandle::from(handle), handle.root(cx).unwrap())
+    });
+    for (handle, _) in &windows {
+        handle
+            .update(cx, |_, window, cx| {
+                let _ = window.draw(cx);
+                assert!(window.has_image_atlas_entry(&original));
+            })
+            .unwrap();
+    }
+
+    let second = frame(2);
+    let replacement = second.image.clone();
+    assert_eq!(local.used(), 8);
+    actor.update(cx, |actor, cx| actor.publish(second, cx));
+    assert_eq!(local.used(), 4);
+    for (handle, picture) in &windows {
+        handle
+            .update(cx, |_, window, cx| {
+                assert!(!window.has_image_atlas_entry(&original));
+                picture.update(cx, |picture, cx| {
+                    picture.0 = Some(replacement.clone());
+                    cx.notify();
+                });
+                let _ = window.draw(cx);
+                assert!(window.has_image_atlas_entry(&replacement));
+                picture.update(cx, |picture, cx| {
+                    picture.0 = None;
+                    cx.notify();
+                });
+            })
+            .unwrap();
+    }
+    // GPUI runs entity release callbacks at the end of an app update.
+    cx.update(|_| drop(actor));
+    assert_eq!(local.used(), 0);
+    for (handle, _) in windows {
+        handle
+            .update(cx, |_, window, _| assert!(!window.has_image_atlas_entry(&replacement)))
+            .unwrap();
     }
 }

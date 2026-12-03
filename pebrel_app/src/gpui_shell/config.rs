@@ -83,6 +83,7 @@ pub struct Settings {
     /// Use the working directory or SSH destination as the automatic tab title.
     pub static_tab_titles: bool,
     pub tab_reveal: pebrel_settings::TabRevealName,
+    pub tab_sleep: pebrel_settings::TabSleep,
     /// 命令补全设置（settings.txt 的 `ghost`/`completion_style`），
     /// 类型直接用旧壳 display 的语义枚举：接受键判定与样式分支两壳同源。
     pub ghost: bool,
@@ -308,6 +309,7 @@ impl Settings {
             tab_close_visible: runtime.tab_close_visible,
             static_tab_titles: runtime.static_tab_titles,
             tab_reveal: runtime.tab_reveal,
+            tab_sleep: runtime.tab_sleep,
             ghost: runtime.ghost,
             prompt_suggestions_enabled: runtime.prompt_suggestions.enabled,
             completion_style: runtime.completion_style,
@@ -347,19 +349,15 @@ impl Settings {
             config.default_cursor_style.shape = shape;
         }
         config.default_cursor_style.blinking = effective_cursor_blink(self.cursor_blink);
-        // 与旧壳 `UiConfig::term_options` 对齐的关键位（ui_config.rs）——
-        // 裸默认在 ConPTY 下会出两类肉眼可见的错：
-        // - 起桥 DA1 由 conpty 预应答过，Term 必须吞掉自己的重复应答，
-        //   否则它作为击键进入 shell（首行提示符上的 `[?6c` 回显，光标
-        //   随之后移）。
-        // - resize 后 ConPTY 静默重锚主屏并按绝对坐标重绘，网格必须用
-        //   同一行语义，否则光标漂移。
+        // ConPTY silently re-anchors the primary screen on resize, then
+        // repaints using absolute cursor positions.
         #[cfg(windows)]
         {
-            config.suppress_bringup_da1 = pebrel_terminal::tty::windows::conpty_sideload_enabled();
             config.conpty_resize = true;
         }
-        config.kitty_keyboard = true;
+        // The local PTY must carry the negotiated keyboard protocol. Direct
+        // SSH enables its byte-preserving capability separately.
+        config.kitty_keyboard = crate::platform::CAPABILITIES.local_kitty_keyboard;
         config
     }
 }

@@ -120,9 +120,7 @@ fn render(
     state: &Snapshot,
     previous: Option<Native>,
 ) -> Result<Native, Box<dyn std::error::Error>> {
-    let language =
-        crate::i18n::LanguagePreference::from(pebrel_settings::RuntimeSettings::load().language)
-            .resolved();
+    let language = crate::tray::menu_language();
     let menu = Menu::new();
     let show = MenuItem::new(language.text(crate::i18n::Message::TrayShow), true, None);
     let quit = MenuItem::new(language.text(crate::i18n::Message::TrayQuit), true, None);
@@ -151,11 +149,7 @@ fn render(
     let mut rgba =
         crate::app_icon::rgba(crate::app_icon::selected(), size).ok_or("Tray icon unavailable")?;
     if attention {
-        for y in 23..31 {
-            for x in 23..31 {
-                rgba.put_pixel(x, y, image::Rgba([255, 160, 32, 255]));
-            }
-        }
+        crate::app_icon::draw_attention_dot(rgba.as_mut(), size);
     }
     let icon = Icon::from_rgba(rgba.into_raw(), size, size)?;
     let icon = if let Some(previous) = previous {

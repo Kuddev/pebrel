@@ -113,6 +113,7 @@ impl NativeVideo {
                 placement.clip.window().is_some_and(|window| {
                     window.occlusionState().contains(NSWindowOcclusionState::Visible)
                         && !window.isMiniaturized()
+                        && window.isKeyWindow()
                 })
             });
         for placement in self.placements.values() {

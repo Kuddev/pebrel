@@ -55,6 +55,11 @@ impl NebulaWorkspace {
                 meta.has_bell = false;
             }
             self.reveal_active_tab();
+            if let Some(WorkspaceTab::Terminal { panes, .. }) = self.tabs.get(ix) {
+                for pane in panes {
+                    pane.view.update(cx, |view, cx| view.release_staggered_startup_command(cx));
+                }
+            }
             self.focus_active(window, cx);
             self.sync_side_panel_to_active(true, cx);
             cx.notify();

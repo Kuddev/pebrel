@@ -11,6 +11,7 @@ pub(super) struct SessionRecovery {
     submitted: bool,
     failed: bool,
     choosing_session: bool,
+    staged_print: Option<String>,
 }
 
 impl SessionRecovery {
@@ -47,9 +48,20 @@ impl SessionRecovery {
         if let Some(previous) = &self.target
             && previous.source == target.source
             && previous.session_id == target.session_id
-            && target.session_file.is_none()
         {
-            target.session_file = previous.session_file.clone();
+            if target.codex_profile.is_none() && target.source == "codex" {
+                target.codex_profile.clone_from(&previous.codex_profile);
+            }
+            if target.launch_options.is_none() {
+                target.launch_options.clone_from(&previous.launch_options);
+            }
+            if target.session_file.is_none() {
+                target.session_file = previous.session_file.clone();
+            }
+            // 部分 Hook 不带权限字段；缺字段不代表用户切回默认模式。
+            if target.permission_mode.is_none() {
+                target.permission_mode = previous.permission_mode.clone();
+            }
         }
         self.target = Some(target);
         self.awaiting_confirmation = false;
@@ -59,16 +71,35 @@ impl SessionRecovery {
     }
 
     pub(super) fn command_ended(&mut self) {
+        if self.staged_print.is_some() {
+            return;
+        }
         if !self.awaiting_confirmation {
             self.target = None;
         } else if self.submitted {
             self.failed = true;
         }
     }
+
+    pub(super) fn observe_staged_submission(&mut self, command: &str) {
+        let Some(prefix) = self.staged_print.take() else { return };
+        if command.trim() == prefix
+            || command
+                .trim_start()
+                .strip_prefix(&prefix)
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+        {
+            self.submitted = true;
+        } else {
+            *self = Self::default();
+        }
+    }
 }
 
 pub(super) struct PendingShellCommand {
     text: String,
+    epoch: u64,
+    stagger_pending: bool,
 }
 
 fn resolved_resume_command(
@@ -116,11 +147,16 @@ impl TerminalView {
     pub(super) fn choose_codex_recovery_session(&mut self, cx: &mut Context<Self>) {
         // Keep the old target until the user's choice receives a native
         // acknowledgement. Directory similarity cannot recover a missing ID.
+        let Some(command) = self.recovery.target.as_ref().and_then(|t| t.codex_picker_command())
+        else {
+            self.recovery.failed = true;
+            return;
+        };
         self.recovery.choosing_session = true;
         self.recovery.submitted = false;
         self.recovery.failed = false;
         self.last_command_failed = false;
-        self.run_command("codex resume".into(), cx);
+        self.run_command(command, cx);
         cx.emit(TerminalViewEvent::Notification(crate::notify::Notification::Text {
             body: ui_language().text(crate::i18n::Message::SessionRestoreChooseCodex).to_owned(),
             program: Some("codex".into()),
@@ -129,7 +165,7 @@ impl TerminalView {
 
     pub(crate) fn can_choose_recovery_session(&self) -> bool {
         self.can_retry_recovery()
-            && self.recovery.target.as_ref().is_some_and(|target| target.source == "codex")
+            && self.recovery.target.as_ref().and_then(|t| t.codex_picker_command()).is_some()
     }
 
     pub(crate) fn choose_recovery_session(&mut self, cx: &mut Context<Self>) {
@@ -145,12 +181,27 @@ impl TerminalView {
     /// Keep a queued cold resume in the next snapshot without presenting it as
     /// a live foreground agent before the shell accepts the command.
     pub(crate) fn session_agent(&self) -> Option<crate::session::AgentSession> {
+        let mut agent = self.session_agent_identity()?;
+        if agent.launch_options.is_none() {
+            agent.launch_options =
+                self.active_launch_options.as_ref().and_then(|o| o.for_cli(&agent.source));
+        }
+        if agent.source == "codex" && agent.codex_profile.is_none() {
+            agent.codex_profile = self.active_codex_profile.clone();
+        }
+        Some(agent)
+    }
+
+    fn session_agent_identity(&self) -> Option<crate::session::AgentSession> {
         if let Some(target) = &self.recovery.target {
             return Some(target.clone());
         }
         let pending = self.pending_shell_command.as_ref();
         if let Some(identity) = &self.ai_session {
             return Some(crate::session::AgentSession {
+                launch_options: None,
+                codex_profile: None,
+                permission_mode: None,
                 source: identity.source.clone(),
                 session_id: Some(identity.session_id.clone()),
                 session_file: None,
@@ -162,6 +213,9 @@ impl TerminalView {
                 self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse)
             })?;
         Some(crate::session::AgentSession {
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
             session_file: None,
             source: kind.slug().to_owned(),
             session_id: None,
@@ -169,11 +223,50 @@ impl TerminalView {
     }
 
     pub fn run_command(&mut self, text: String, cx: &mut Context<Self>) {
+        self.queue_shell_command(text, std::time::Duration::ZERO, cx);
+    }
+
+    fn queue_shell_command(
+        &mut self,
+        text: String,
+        delay: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         if text.is_empty() || self.exited.is_some() {
             return;
         }
-        self.pending_shell_command = Some(PendingShellCommand { text });
+        self.pending_shell_command_epoch = self.pending_shell_command_epoch.wrapping_add(1);
+        let epoch = self.pending_shell_command_epoch;
+        let stagger_pending = !delay.is_zero();
+        self.pending_shell_command = Some(PendingShellCommand { text, epoch, stagger_pending });
+        if stagger_pending {
+            let timer = cx.background_executor().timer(delay);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(pending) = view.pending_shell_command.as_mut()
+                        && pending.epoch == epoch
+                        && pending.stagger_pending
+                    {
+                        pending.stagger_pending = false;
+                        view.flush_pending_shell_command(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         self.flush_pending_shell_command(cx);
+    }
+
+    /// Focusing a background tab releases any cold-restore stagger immediately.
+    pub(crate) fn release_staggered_startup_command(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_shell_command.as_mut()
+            && pending.stagger_pending
+        {
+            pending.stagger_pending = false;
+            self.flush_pending_shell_command(cx);
+        }
     }
 
     fn prediction_startup_command(&self, text: &str, cx: &Context<Self>) -> Option<String> {
@@ -207,6 +300,9 @@ impl TerminalView {
         {
             self.recovery = SessionRecovery {
                 target: Some(crate::session::AgentSession {
+                    launch_options: None,
+                    codex_profile: None,
+                    permission_mode: None,
                     source,
                     session_id: Some(session_id),
                     session_file: None,
@@ -221,10 +317,21 @@ impl TerminalView {
 
     pub(crate) fn restore_agent(
         &mut self,
+        agent: crate::session::AgentSession,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_agent_with_delay(agent, std::time::Duration::ZERO, cx);
+    }
+
+    pub(crate) fn restore_agent_with_delay(
+        &mut self,
         mut agent: crate::session::AgentSession,
+        delay: std::time::Duration,
         cx: &mut Context<Self>,
     ) {
         agent.normalize_identity();
+        self.active_launch_options.clone_from(&agent.launch_options);
+        self.active_codex_profile = agent.codex_profile.clone().filter(|_| agent.source == "codex");
         self.recovery = SessionRecovery {
             target: Some(agent.clone()),
             awaiting_confirmation: true,
@@ -235,7 +342,7 @@ impl TerminalView {
             && self.suggest.suggest_env.is_this_machine();
         if (agent.source != "pi" && !local_omp_file) || self.ssh_destination.is_some() {
             if let Some(command) = agent.resume_command() {
-                self.run_command(command, cx);
+                self.queue_shell_command(command, delay, cx);
             } else if agent.source == "codex"
                 && agent.session_id.as_deref().is_none_or(str::is_empty)
             {
@@ -277,7 +384,7 @@ impl TerminalView {
                         let command = resolved_resume_command(&target, view.path_quote());
                         view.recovery.target = Some(target);
                         if let Some(command) = command {
-                            view.run_command(command, cx);
+                            view.queue_shell_command(command, delay, cx);
                         } else {
                             view.recovery.failed = true;
                         }
@@ -350,7 +457,7 @@ impl TerminalView {
     }
 
     pub(super) fn flush_pending_shell_command(&mut self, cx: &mut Context<Self>) {
-        if self.pending_shell_command.is_none()
+        if self.pending_shell_command.as_ref().is_none_or(|pending| pending.stagger_pending)
             || self.pending_runtime_submit.is_some()
             || self.exited.is_some()
         {
@@ -369,6 +476,24 @@ impl TerminalView {
             return;
         }
         let pending = self.pending_shell_command.take().expect("checked above");
+        if self.recovery.awaiting_confirmation
+            && self.recovery.target.as_ref().is_some_and(|target| {
+                target.launch_options.as_ref().is_some_and(|o| o.needs_print_input())
+                    && target.resume_command().as_deref() == Some(pending.text.as_str())
+            })
+        {
+            // A print invocation with no new input can fail or resume a deferred tool.
+            // Leave the validated command editable; only the user submits the next request.
+            let draft = format!("{} ", pending.text);
+            if self.runtime_prompt(draft.clone(), false, cx).is_err() {
+                self.pending_shell_command = Some(pending);
+                return;
+            }
+            self.suggest.line_buf = draft;
+            self.recovery.staged_print = Some(pending.text);
+            cx.notify();
+            return;
+        }
         let kind = crate::ai_agents::AgentKind::parse_command(&pending.text);
         // Retain the native command for session/recovery identity. Only its
         // submission gets the local launcher; installation runs in that process.
@@ -381,6 +506,9 @@ impl TerminalView {
             return;
         }
         self.recovery.submitted = self.recovery.awaiting_confirmation;
+        self.active_launch_options = crate::session::submitted_launch_options(&pending.text);
+        self.active_codex_profile =
+            crate::session::codex_profile::launch_profile(&pending.text).map(str::to_owned);
         if let Some(kind) = kind {
             self.running_program = Some(kind.slug().to_owned());
             // Submission is not a provider acknowledgement. Keep the recovery
@@ -414,6 +542,9 @@ fn local_omp_recovery_queues_only_a_matching_session_file(cx: &mut gpui::TestApp
                 Some(crate::runtime_exec::PaneExecContext::from_pty_options(&Default::default()));
             view.restore_agent(
                 crate::session::AgentSession {
+                    launch_options: None,
+                    codex_profile: None,
+                    permission_mode: None,
                     source: "omp".into(),
                     session_id: Some(id.into()),
                     session_file: Some(file.to_str().unwrap().into()),

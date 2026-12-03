@@ -10,9 +10,6 @@ pub(super) const PORTABLE_UPDATE_MESSAGE: &str =
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
-#[cfg(windows)]
-mod privileged;
-
 /// Privileged downloads and commit/restore records never come from ordinary settings.
 pub(crate) fn state_directory(relative: &Path) -> io::Result<PathBuf> {
     if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
@@ -20,25 +17,15 @@ pub(crate) fn state_directory(relative: &Path) -> io::Result<PathBuf> {
     }
     #[cfg(windows)]
     if crate::platform::elevation::is_elevated()? {
-        return privileged::directory(relative);
+        return super::privileged_storage::directory(
+            super::privileged_storage::Namespace::Updates,
+            relative,
+        );
     }
     Ok(pebrel_settings::settings_dir().join("updates").join(relative))
 }
 
-pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
-    let path = std::fs::canonicalize(path)?;
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-            return Ok(PathBuf::from(format!(r"\\{unc}")));
-        }
-        if let Some(local) = text.strip_prefix(r"\\?\") {
-            return Ok(PathBuf::from(local));
-        }
-    }
-    Ok(path)
-}
+pub(crate) use super::local_paths::canonical;
 
 /// Native creation identity prevents a recycled PID from authorizing a handoff.
 pub(crate) fn current_process_created() -> io::Result<u64> {

@@ -49,7 +49,16 @@ impl QuickTerminalSize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RawSettings, RuntimeSettings};
+    use crate::{DEFAULT_QUICK_TERMINAL_HOTKEY, RawSettings, RuntimeSettings};
+
+    #[test]
+    fn empty_quick_terminal_hotkey_is_distinct_from_an_unset_preference() {
+        let unset = RuntimeSettings::from_raw(&RawSettings::from_text("theme=Nord\n"));
+        let cleared =
+            RuntimeSettings::from_raw(&RawSettings::from_text("quick_terminal_hotkey=\n"));
+        assert_eq!(unset.quick_terminal_hotkey, DEFAULT_QUICK_TERMINAL_HOTKEY);
+        assert_eq!(cleared.quick_terminal_hotkey, "");
+    }
 
     #[test]
     fn preferences_round_trip_and_invalid_dimensions_fall_back() {
@@ -72,5 +81,29 @@ mod tests {
             QuickTerminalSize::new(1800.0, 900.0).unwrap().fit(1280.0, 720.0),
             QuickTerminalSize { width: 1280.0, height: 720.0 }
         );
+    }
+}
+
+#[cfg(test)]
+mod window_toggle_tests {
+    use crate::{RawSettings, RuntimeSettings, apply_updates};
+    #[test]
+    fn window_toggle_is_opt_in_and_can_be_changed_and_disabled() {
+        assert!(
+            RuntimeSettings::from_raw(&RawSettings::from_text("")).window_toggle_hotkey.is_empty()
+        );
+        let saved =
+            apply_updates("unrelated=value\n", &[("window_toggle_hotkey", "ctrl+alt+p".into())]);
+        assert_eq!(
+            RuntimeSettings::from_raw(&RawSettings::from_text(&saved)).window_toggle_hotkey,
+            "ctrl+alt+p"
+        );
+        let disabled = apply_updates(&saved, &[("window_toggle_hotkey", String::new())]);
+        assert!(
+            RuntimeSettings::from_raw(&RawSettings::from_text(&disabled))
+                .window_toggle_hotkey
+                .is_empty()
+        );
+        assert!(disabled.contains("unrelated=value"));
     }
 }

@@ -50,7 +50,7 @@ features = ["wayland", "x11"]
 [target.'cfg(target_os = "linux")'.dependencies.ashpd]
 version = "=0.13.13"
 default-features = false
-features = ["global_shortcuts"]
+features = ["global_shortcuts", "settings"]
 
 [dependencies.gpui-component]
 version = "=0.5.2"
@@ -170,6 +170,10 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 naga = { version = "=29.0.4", optional = true, features = ["wgsl-in", "glsl-in", "wgsl-out", "hlsl-out"] }
 gif = { version = "=0.14.2", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies.libloading]
+version = "0.8.9"
+optional = true
+
 [build-dependencies]
 pebrel-settings = { path = "../pebrel_settings", version = "2.5.0" }
 gl_generator = { version = "0.14.0", optional = true }
@@ -215,6 +219,7 @@ objc2-foundation = { version = "0.3.1", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "std",
+    "NSAccessibility",
     "NSColorSpace",
     "NSButton",
     "NSControl",
@@ -222,6 +227,7 @@ objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "NSToolbar",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 # 视频背景：系统 AVPlayer 解码到 GPUI 视图下方的原生图层，仅随 video-background 启用。
 objc2-av-foundation = { version = "0.3.2", optional = true, default-features = false, features = [
@@ -363,6 +369,7 @@ gpui-shell = [
 # 真实 GPUI hitbox / 鼠标路由测试显式启用；不能放进 dev-dependencies，
 # 否则不带 gpui-shell 的默认 `cargo test -p pebrel` 也会编译整棵 GPUI。
 video-background = [
+    "dep:libloading",
     "gpui-shell",
     "dep:anyhow",
     "dep:raw-window-handle",

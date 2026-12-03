@@ -4,6 +4,9 @@
 //! `NebulaWorkspace`。所有外部启动和 runtime 命令先在这里选择窗口，再把
 //! 变更投递到对应 workspace，避免多个 receiver 竞争消费同一事件流。
 
+mod window_toggle;
+pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_window};
+
 mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
 mod startup;
@@ -48,7 +51,7 @@ pub(crate) fn toggle_quick_terminal_window(cx: &mut App) {
     toggle_quick_terminal_window_with_token(cx, None);
 }
 
-pub(super) fn report_quick_terminal_failure(error: &str, cx: &mut App) -> bool {
+pub(super) fn report_global_shortcut_failure(error: &str, cx: &mut App) -> bool {
     let handle = entries_by_mru(cx).into_iter().find_map(|entry| {
         entry
             .workspace
@@ -65,7 +68,7 @@ pub(super) fn report_quick_terminal_failure(error: &str, cx: &mut App) -> bool {
                 cx,
                 crate::display::ToastKind::Warning,
                 language.format(
-                    crate::i18n::Message::SettingsQuickTerminalUnavailable,
+                    crate::i18n::Message::SettingsKeymapGlobalUnavailable,
                     &[("error", error)],
                 ),
             );
@@ -117,7 +120,7 @@ pub(crate) enum WorkspaceStartup {
     RestoreOrDefault,
     RestoreUpdate(crate::session::Session),
     NewTerminal { cwd: Option<PathBuf> },
-    LaunchTerminal { cwd: Option<PathBuf>, launch: crate::session::LaunchSession },
+    LaunchTerminal { cwd: Option<PathBuf>, launch: crate::session::LaunchSession, hold: bool },
     Empty,
 }
 
@@ -489,7 +492,7 @@ fn open_runtime_tab_window(
         command.as_ref(),
         cx,
     )?;
-    open_runtime_startup(cx, WorkspaceStartup::LaunchTerminal { cwd, launch })
+    open_runtime_startup(cx, WorkspaceStartup::LaunchTerminal { cwd, launch, hold: false })
 }
 
 fn open_runtime_startup(cx: &mut App, startup: WorkspaceStartup) -> Result<(u64, u64), ApiError> {
@@ -1255,6 +1258,8 @@ pub(crate) fn focus_notification(pane_id: Option<u64>, cx: &mut App) {
 }
 
 fn focus_entry(entry: &WindowEntry, pane_id: Option<u64>, cx: &mut App) {
+    // Explicit recall must also foreground the application on macOS.
+    cx.activate(true);
     let workspace = entry.workspace.clone();
     let _ = entry.handle.update(cx, move |_, window, cx| {
         let _ = workspace.update(cx, |workspace, cx| {
