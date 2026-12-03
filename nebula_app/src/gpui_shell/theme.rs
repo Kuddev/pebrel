@@ -502,7 +502,24 @@ pub(super) fn settings_card(element: gpui::Div, cx: &App) -> gpui::Div {
         border: gpui::white().opacity(0.10),
         sheen: GlassSurface::selection(ink(skin.accent)).sheen,
     };
-    element.rounded(px(12.0)).border_1().border_color(glass.border).bg(glass.background(0.009))
+    let opacity = settings_surface_opacity(cx);
+    element
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(glass.border.opacity(opacity))
+        .bg(glass.background(0.009).opacity(opacity))
+}
+
+fn settings_surface_opacity(cx: &App) -> f32 {
+    if cx
+        .try_global::<crate::gpui_shell::config::Settings>()
+        .is_some_and(|settings| settings.settings_follow_opacity)
+    {
+        // 壁纸合成会把卡片底色降为零；这里跟随用户的窗口滑块，避免有壁纸时始终全透明。
+        crate::gpui_shell::wallpaper::window_opacity(cx).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 pub(super) fn settings_surface_colors(cx: &App) -> (Hsla, Hsla) {
@@ -510,8 +527,12 @@ pub(super) fn settings_surface_colors(cx: &App) -> (Hsla, Hsla) {
     let has_wallpaper = crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx);
     let (mut sidebar, mut content) =
         settings_surfaces(solid(skin.panel), skin.is_light, has_wallpaper);
-    if !has_wallpaper {
-        content.a = settings_content_bg(cx).a;
+    let opacity = settings_surface_opacity(cx);
+    if has_wallpaper {
+        sidebar.a *= opacity;
+        content.a *= opacity;
+    } else {
+        content.a = opacity;
         sidebar.a = content.a;
     }
     (sidebar, content)
@@ -549,6 +570,7 @@ pub(super) fn settings_wallpaper_header_fade(cx: &App) -> gpui::Background {
         tint.l *= 0.40;
         tint.a = 0.50;
     }
+    tint.a *= settings_surface_opacity(cx);
     gpui::linear_gradient(
         180.0,
         gpui::linear_color_stop(tint, 0.0),
@@ -622,7 +644,7 @@ pub fn settings_hairline(cx: &App) -> Hsla {
     // 浅色底上黑线比深色底上白线更"重"（同 alpha 视觉对比更高），所以浅色
     // 取更低的 alpha。
     let alpha = if sk.is_light { 20 } else { 18 };
-    wash(Rgba::new(sk.ink.r, sk.ink.g, sk.ink.b, alpha))
+    wash(Rgba::new(sk.ink.r, sk.ink.g, sk.ink.b, alpha)).opacity(settings_surface_opacity(cx))
 }
 
 /// Component focus is an input-modality signal. Pointer clicks already show a
@@ -672,7 +694,9 @@ fn raised_fill_for_skin(sk: Skin) -> Hsla {
 
 /// 设置卡片借用当前主题的中性色阶，独立于选中与焦点色。
 pub(super) fn settings_card_fill(cx: &App) -> Hsla {
-    settings_card_fill_for_theme(&resolved_theme(cx))
+    let mut fill = settings_card_fill_for_theme(&resolved_theme(cx));
+    fill.a *= settings_surface_opacity(cx);
+    fill
 }
 
 fn settings_card_fill_for_theme(theme: &ResolvedTheme) -> Hsla {
@@ -723,7 +747,11 @@ pub fn raised_shadow(cx: &App) -> Vec<gpui::BoxShadow> {
 
 /// 设置分组卡。比选中行多一层柔和的远投影。
 pub(super) fn settings_card_shadow(cx: &App) -> Vec<gpui::BoxShadow> {
-    ring_and_drop(cx, 0.08, 4.0, 12.0)
+    let mut shadows = ring_and_drop(cx, 0.08, 4.0, 12.0);
+    for shadow in &mut shadows {
+        shadow.color.a *= settings_surface_opacity(cx);
+    }
+    shadows
 }
 
 /// 浮层（弹窗、菜单）：环线 + 近处投影 + 远处大投影，比分组卡再高一级。
@@ -786,9 +814,9 @@ pub(super) fn tab_text_colors(cx: &App) -> (Hsla, Hsla, Hsla) {
 /// 设置正文的下沉层：浅色微微压暗，让白卡浮起；深色保持板色，卡片自己提亮。
 pub(super) fn settings_canvas_tint(cx: &App) -> Hsla {
     if resolved_skin(cx).is_light {
-        hsla(220.0 / 360.0, 0.3, 0.2, 0.022)
+        hsla(220.0 / 360.0, 0.3, 0.2, 0.022 * settings_surface_opacity(cx))
     } else {
-        hsla(0.0, 0.0, 0.0, 0.0)
+        gpui::transparent_black()
     }
 }
 
