@@ -982,7 +982,7 @@ pub fn wsl_unc_cwd(located: &WslCwd) -> Option<std::path::PathBuf> {
     path.is_dir().then_some(path)
 }
 
-/// 让 WSL 来宾在每个提示符前上报命令完成、cwd 与新提示符边界所需的环境变量；
+/// 让 WSL 来宾上报命令开始、完成、cwd 与新提示符边界所需的环境变量；
 /// 非 WSL 启动返回空。
 ///
 /// # 为什么只能走环境变量
@@ -994,7 +994,7 @@ pub fn wsl_unc_cwd(located: &WslCwd) -> Option<std::path::PathBuf> {
 /// 变量原样送进来宾。
 ///
 /// OSC 133;D/A 与终端 shell 状态机同序：`D` 是命令完成的权威边沿，`A`
-/// 标记接下来绘制的提示符；OSC 7 只负责 cwd，绝不再兼任 Agent 生命周期信号。
+/// 标记接下来绘制的提示符；OSC 1337 CurrentDir 只负责 cwd，不承担 Agent 生命周期。
 /// Debian/Ubuntu 的默认 `.bashrc` 只设 OSC 0 窗口标题，不发这些标记（实测
 /// `PROMPT_COMMAND` 为空）。
 ///
@@ -1012,15 +1012,18 @@ pub fn wsl_cwd_report_env(
     if !is_wsl_launcher(program) {
         return Vec::new();
     }
-    // 用 `$PWD` 而不是 `$(pwd)`，整个 PROMPT_COMMAND 只有变量赋值与一个
-    // builtin printf；身份只在首个提示符编码一次。初始提示符多发的 D 无害，
+    // 用 `$PWD` 而不是 `$(pwd)`；身份与命令开始钩子只在首个提示符安装一次。
+    // 初始提示符多发的 D 无害，
     // Runtime submit barrier 会拒绝把它错配给尚未真正提交的新命令。
     // 首个提示符撤掉只给 zsh 的接管（验证后来宾又 `chsh` 的兜底），规则同
     // [`strip_wsl_zsh_takeover`]。
     const REPORT: &str = r#"__nebula_status=$?; if [ -z "${__pebrel_shell_token:-}" ]; then __pebrel_shell_token=$(printf '%s' "wsl|${WSL_DISTRO_NAME:-}|bash:${HOSTNAME:-wsl}:${BASHPID:-$$}:$RANDOM" | base64 | tr -d '\r\n');
 if [ -n "${NEBULA_ZSH_INTEGRATION:-}" ]; then [ "${ZDOTDIR-}" = "$NEBULA_ZSH_INTEGRATION" ] && unset ZDOTDIR; unset NEBULA_ZSH_INTEGRATION; __nebula_keep=; for __nebula_entry in ${WSLENV//:/ }; do case ${__nebula_entry%%/*} in ZDOTDIR|NEBULA_ZSH_INTEGRATION) ;; *) __nebula_keep=${__nebula_keep:+$__nebula_keep:}$__nebula_entry ;; esac; done; WSLENV=$__nebula_keep; unset __nebula_keep __nebula_entry; fi
+if (( BASH_VERSINFO[0] > 4 || BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4 )); then
+    PS0=$'\033]133;C\007'"${PS0-}"
+fi
 __PEBREL_CONNECTION_HOOK__
-fi; printf '\033]1337;SetUserVar=pebrel_shell=%s\007' "$__pebrel_shell_token"; if typeset -f __pebrel_editor_ready_report >/dev/null; then __pebrel_editor_ready_report; fi; printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' "$__nebula_status" "${HOSTNAME:-wsl}" "$PWD""#;
+fi; printf '\033]1337;SetUserVar=pebrel_shell=%s\007' "$__pebrel_shell_token"; if typeset -f __pebrel_editor_ready_report >/dev/null; then __pebrel_editor_ready_report; fi; printf '\033]133;D;%s\007\033]1337;CurrentDir=%s\007\033]133;A\007' "$__nebula_status" "$PWD""#;
     // 宿主侧可能已经有 WSLENV（别的工具设的），必须追加而不是覆盖。
     let mut wslenv = effective_wslenv(current_wslenv);
     let report =
