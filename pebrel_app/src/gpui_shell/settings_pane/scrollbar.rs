@@ -77,7 +77,8 @@ impl SettingsPane {
             .bottom_0()
             .right(px(right))
             .w(px(16.0))
-            .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+            // 悬停只改变绘制，不广播设置状态变化，避免触发无关表单观察者。
+            .on_hover(|_, window, _| window.refresh())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
