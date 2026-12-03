@@ -22,10 +22,10 @@ fn shell_path(path: &Path) -> HSTRING {
     HSTRING::from(native.as_os_str())
 }
 
-fn same_executable(target: &Path, executable: &Path) -> bool {
-    match (std::fs::canonicalize(target), std::fs::canonicalize(executable)) {
-        (Ok(target), Ok(executable)) => {
-            target.to_string_lossy().eq_ignore_ascii_case(&executable.to_string_lossy())
+fn same_existing_path(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => {
+            left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy())
         },
         _ => false,
     }
@@ -41,7 +41,7 @@ fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Re
     unsafe { link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)? };
     let length = target.iter().position(|unit| *unit == 0).unwrap_or(target.len());
     let target = PathBuf::from(String::from_utf16_lossy(&target[..length]));
-    if !same_executable(&target, executable) {
+    if !same_existing_path(&target, executable) {
         return Ok(None);
     }
     let mut location = vec![0u16; 32768];
@@ -69,9 +69,13 @@ fn update_link(path: &Path, executable: &Path, icon: &Path) -> windows::core::Re
 }
 
 fn isolated_configuration() -> bool {
-    ["PEBREL_CONFIG_DIR", "NEBULA_CONFIG_DIR"]
-        .into_iter()
-        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+    // 更新器也会显式传入正式配置目录；只有不同的目录才需要保护已安装的快捷方式。
+    nebula_settings::settings_dir_override()
+        .is_some_and(|path| separate_profile(&path, &nebula_settings::default_settings_dir()))
+}
+
+fn separate_profile(configured: &Path, installed: &Path) -> bool {
+    configured != installed && !same_existing_path(configured, installed)
 }
 
 fn start_menu_link(app_data: &Path) -> PathBuf {
@@ -310,6 +314,19 @@ fn notify_resource_change(icon: &Path, shortcuts: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_handoff_uses_the_installed_profile_but_custom_profiles_remain_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = root.path().join("Pebrel");
+        let custom = root.path().join("preview");
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::create_dir(&custom).unwrap();
+        assert!(!separate_profile(&installed, &installed));
+        assert!(!separate_profile(&std::fs::canonicalize(&installed).unwrap(), &installed));
+        assert!(separate_profile(&custom, &installed));
+        assert!(separate_profile(&root.path().join("new-profile"), &installed));
+    }
 
     #[test]
     fn shell_item_names_use_windows_separators_without_a_verbatim_prefix() {
