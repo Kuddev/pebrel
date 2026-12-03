@@ -4,19 +4,79 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.7 - Unreleased
+
+- `Pebrel-v2.6.7-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-linux-x64-preview.deb`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-windows-x64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-windows-x64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-windows-arm64.zip`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-android-universal-preview.apk`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.7-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+### Fixed
+
+- Fixed closed tabs reappearing after restart when an update recovery ticket was waiting for an AI session to become ready. The latest saved layout now owns the next startup while pending conversations remain recoverable.
+- Fixed Codex asynchronous questions missing attention notifications and being cleared by the tool's immediate return. Codex startup update prompts are also recognized as requiring input.
+- Fixed Antigravity tabs missing a task title when the CLI does not send an OSC title. The latest user prompt supplies a bounded fallback while native titles, static tab titles, and manual names retain their priority. Addresses [#1101](https://github.com/Kuddev/pebrel/issues/1101).
+- Fixed Neon Vortex, Aurora Ribbons, and Liquid Silk failing to start over image backgrounds. Addresses [#1143](https://github.com/Kuddev/pebrel/issues/1143).
+- Fixed green horizontal bands when decoding non-interleaved multi-scan JPEG backgrounds. Addresses [#993](https://github.com/Kuddev/pebrel/issues/993).
+- Fixed the subpixel text preference remaining grayscale in fully opaque Windows windows without wallpaper or transparent tab surfaces. Addresses [#985](https://github.com/Kuddev/pebrel/issues/985).
+
+### Improved
+
+- Improved the tab context menu by replacing Copy working directory with Open folder, using the system default file manager and background directory access. Local and pinned WSL paths are supported. Addresses [#931](https://github.com/Kuddev/pebrel/issues/931).
+
+## 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+### 修复
+
+- 修复更新恢复票据等待 AI 会话就绪时，已关闭的 tab 在重启后再次出现的问题；后续启动采用最新保存的布局，待确认对话仍保留恢复目标。
+- 修复 Codex 异步提问漏发待回复通知，以及工具立即返回后错误清除待回复状态的问题；同时识别 Codex 启动更新选择页为需要输入。
+- 修复 Antigravity 未发送 OSC 标题时，标签缺少任务标题的问题；使用有长度限制的最近用户提问作为回退，并保留原生标题、静态标题和手动命名的优先级。对应 [#1101](https://github.com/Kuddev/pebrel/issues/1101)。
+- 修复图片背景下 Neon Vortex、Aurora Ribbons、Liquid Silk 动态效果未启动的问题。对应 [#1143](https://github.com/Kuddev/pebrel/issues/1143)。
+- 修复非交错多扫描 JPEG 背景解码成绿色横条的问题。对应 [#993](https://github.com/Kuddev/pebrel/issues/993)。
+- 修复无壁纸、无透明 tab 区域的完全不透明 Windows 窗口中，子像素文字设置仍使用灰度抗锯齿的问题。对应 [#985](https://github.com/Kuddev/pebrel/issues/985)。
+
+### 改进
+
+- 将 tab 右键菜单的“复制工作目录”改为“打开文件夹”，使用系统默认文件管理器，目录访问在后台进行，支持本地路径和已确定发行版的 WSL 路径。对应 [#931](https://github.com/Kuddev/pebrel/issues/931)。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/Kuddev"><img src="https://avatars.githubusercontent.com/u/292709043?v=4&amp;s=96" width="48" height="48" alt="Kuddev" title="Kuddev" /></a>
+</p>
+
+- [@Kuddev](https://github.com/Kuddev)
+
+### SHA256
+
+<!-- STABLE_SHA256 -->
+
 ## 2.6.6 - 2026-12-03
 
-- `Pebrel-v2.6.6-linux-x64-preview.AppImage`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-linux-x64-preview.deb`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-linux-x64-preview.tar.gz`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-macos-arm64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-macos-x64-preview.dmg`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-windows-x64.zip`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-windows-x64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-windows-arm64.zip`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-windows-arm64-setup.exe`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-android-universal-preview.apk`: `PENDING FINAL BUILD`
-- `Pebrel-v2.6.6-relay-manual.tar.gz`: `PENDING FINAL BUILD`
+- `Pebrel-v2.6.6-linux-x64-preview.AppImage`: `c74c48fcf89865ee200d9a57c421f840efc5945879cf1523efb8df3c650c3758`
+- `Pebrel-v2.6.6-linux-x64-preview.deb`: `c23e351cb0123efad6f6446ae52d82ca2569c4e028387b07ec5729249e887d01`
+- `Pebrel-v2.6.6-linux-x64-preview.tar.gz`: `c3e4327a1e403b292941d1177f81971b08e95d63a8bc87e947f10fac81c2f61e`
+- `Pebrel-v2.6.6-macos-arm64-preview.dmg`: `51552ff84808e134994d2b02c076e84e903b7e64b9034f670ff607418aff9636`
+- `Pebrel-v2.6.6-macos-x64-preview.dmg`: `446d5dde2da1ddaf85e36995ca4a666d32dde96ce892de0744ae862cba84fc06`
+- `Pebrel-v2.6.6-windows-x64.zip`: `e567d7cc6da8f3111a94f2d42cde3752b181c0244dfa444d6150129737022a5d`
+- `Pebrel-v2.6.6-windows-x64-setup.exe`: `5865b0b65f14a7200fbc049e0a6d2b041f79eaf46fc76c2d49ffc811c92c94cf`
+- `Pebrel-v2.6.6-windows-arm64.zip`: `67fb26e4f70c62c550fa15973ce422eb7b0fadb61956bd16eef650f4e5b02046`
+- `Pebrel-v2.6.6-windows-arm64-setup.exe`: `5e062d8394ba75074c8a758c6a8e0b6cc68d00b2e763354c0737cfeb33db107a`
+- `Pebrel-v2.6.6-android-universal-preview.apk`: `eb3d9db8c2252af7dc4ce1bf88148a0da78e4748045e09c981b56524cf90d046`
+- `Pebrel-v2.6.6-relay-manual.tar.gz`: `74af25f68eeb853db0b54873c8da93a67058e48049b5501d6d331b88a3be75a6`
 
 ### English
 

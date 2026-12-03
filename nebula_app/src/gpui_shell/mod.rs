@@ -299,8 +299,7 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // 图标字库独立注册，系统正文无需为提示符和界面图标加载完整 Maple。
     register_bundled_fonts(cx);
     typography::init(cx, runtime.text_antialiasing);
-    #[cfg(target_os = "macos")]
-    crate::app_icon::macos::apply(runtime.app_icon);
+    crate::platform::app_icon::apply(runtime.app_icon);
 
     // 组件库必须只初始化一次，否则全局 action、菜单和主题状态会重复注册。
     gpui_component::init(cx);
@@ -479,8 +478,7 @@ pub(crate) fn apply_app_icon(variant: nebula_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
-    #[cfg(target_os = "macos")]
-    crate::app_icon::macos::apply(variant);
+    crate::platform::app_icon::apply(variant);
     #[cfg(windows)]
     cx.defer(move |cx| {
         for handle in cx.windows() {

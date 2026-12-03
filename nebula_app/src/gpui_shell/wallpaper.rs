@@ -415,7 +415,7 @@ pub(super) fn set_image_opacity_live(opacity: f32, cx: &mut App) {
 pub fn initial_background_appearance() -> WindowBackgroundAppearance {
     let runtime = nebula_settings::RuntimeSettings::load();
     let (opacity, blur) = effective_material(&runtime);
-    if cfg!(windows)
+    if crate::platform::window_material::supports_opaque_subpixel_surface()
         && runtime.text_antialiasing != nebula_settings::TextAntialiasing::Grayscale
         && opacity >= 1.0
         && runtime.tab_bar_material.opacity.unwrap_or(opacity) >= 1.0
@@ -528,7 +528,7 @@ fn apply_window_effects(cx: &mut App) {
 fn opaque_text_surface(cx: &App) -> bool {
     // ClearType 的 RGB coverage 只能落在完整不透明的窗口；壁纸下衬和独立透明
     // Tab 仍保留原有合成，不能仅凭主滑块为 100% 就取消透明通道。
-    cfg!(windows)
+    crate::platform::window_material::supports_opaque_subpixel_surface()
         && cx.text_rendering_mode() != gpui::TextRenderingMode::Grayscale
         && cx.try_global::<VisualEffects>().is_some_and(|effects| effects.wallpaper.is_none())
         && !native_underlay_active(cx)

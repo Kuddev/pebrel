@@ -1,4 +1,30 @@
 {
   "base": "v2.6.6",
-  "fixes": []
+  "fixes": [
+    {
+      "id": "codex-async-question-attention",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Async question hook regression: synchronous and asynchronous questions, tool return and Stop retain attention until submission."
+    },
+    {
+      "id": "issue-1101",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Antigravity payload, title fallback, static/native priority and three presence-switch regressions passed."
+    },
+    {
+      "id": "update-closed-tab-replay",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Closed-tab pending-agent regression, update retry and restore-ticket replay tests passed."
+    },
+    {
+      "id": "issue-1143",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Image-mode Window/Card shader path verified with all three built-ins on the native Windows GPU."
+    },
+    {
+      "id": "issue-993",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Upstream multiscan JPEG failure reproduced; fixed pixels agree with libjpeg and wallpaper/preview regression passed."
+    }
+  ]
 }

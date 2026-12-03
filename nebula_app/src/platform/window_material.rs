@@ -71,6 +71,10 @@ pub(crate) fn background_appearance(blur: BlurModeName) -> WindowBackgroundAppea
     }
 }
 
+pub(crate) fn supports_opaque_subpixel_surface() -> bool {
+    cfg!(windows)
+}
+
 #[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
