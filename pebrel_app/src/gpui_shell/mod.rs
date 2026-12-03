@@ -313,8 +313,7 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // immutable value and cannot diverge during bootstrap.
     let runtime = pebrel_settings::RuntimeSettings::load();
     typography::init(cx, runtime.text_antialiasing);
-    #[cfg(target_os = "macos")]
-    crate::app_icon::macos::apply(runtime.app_icon);
+    crate::platform::app_icon::apply(runtime.app_icon);
     let theme = theme::resolve_theme_name(
         runtime.theme,
         runtime.follow_system_theme,
@@ -480,8 +479,7 @@ pub(crate) fn apply_app_icon(variant: pebrel_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
-    #[cfg(target_os = "macos")]
-    crate::app_icon::macos::apply(variant);
+    crate::platform::app_icon::apply(variant);
     #[cfg(windows)]
     cx.defer(move |cx| {
         for handle in cx.windows() {
