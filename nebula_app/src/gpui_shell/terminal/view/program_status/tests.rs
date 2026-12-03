@@ -11,6 +11,110 @@ struct Wire {
 }
 
 #[gpui::test]
+fn osc1337_guest_directory_and_notifications_reach_the_owning_pane(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    let notices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let received = notices.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let TerminalViewEvent::Notification(notification) = event {
+                received.borrow_mut().push(notification.clone());
+            }
+        })
+    });
+    view.update(window, |view, cx| {
+        let mut wire = Wire::install(view);
+        view.suggest.suggest_env = crate::display::SuggestEnv::Wsl { distro: "Debian".into() };
+        wire.feed(view, cx, b"\x1b]1337;CurrentDir=/home/user/project%20one\x07");
+        assert_eq!(view.cwd, "/home/user/project%20one");
+        assert_eq!(view.suggest.cwd, view.cwd);
+        view.suggest.last_committed = "cargo build".into();
+        wire.feed(view, cx, b"\x1b]133;C\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        wire.feed(view, cx, b"\x1b]1337;Notification=title=V1NM;message=RG9uZQ==\x1b\\");
+        assert_eq!(
+            view.runtime_task_state(),
+            RuntimeTaskState::Running,
+            "notification prose is not task state"
+        );
+        wire.feed(view, cx, b"\x1b]133;D;1\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Idle);
+        assert!(view.last_command_failed);
+        wire.feed(view, cx, b"\x1b]133;D;1\x07");
+    });
+    let notices = notices.borrow();
+    assert_eq!(notices.len(), 2, "duplicate shell completion must not notify again");
+    assert!(
+        matches!(&notices[0], crate::notify::Notification::Text { body, .. } if body == "WSL\nDone")
+    );
+    assert!(matches!(&notices[1], crate::notify::Notification::CommandFailed { exit_code: 1, .. }));
+}
+
+#[gpui::test]
+fn guest_hook_stream_preserves_attention_completion_and_token_ownership(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let (view, window, _) = open(cx);
+    let notices = std::rc::Rc::new(std::cell::Cell::new(0));
+    let received = notices.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if matches!(
+                event,
+                TerminalViewEvent::Notification(_) | TerminalViewEvent::AiAttention(_)
+            ) {
+                received.set(received.get() + 1);
+            }
+        })
+    });
+    view.update(window, |view, cx| {
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        let mut wire = Wire::install(view);
+        wire.stream.set_remote_hook_token(TOKEN.into());
+        view.suggest.suggest_env = crate::display::SuggestEnv::Wsl { distro: "Debian".into() };
+        let frame = |token: &str, event: &str, sequence: u64| {
+            let body = serde_json::json!({
+                "hook_event_name": event,
+                "session_id": "guest-wire-lifecycle",
+                "bridge_sequence": sequence,
+                "tool_name": "Bash",
+                "last_assistant_message": "completed"
+            });
+            // 信封内的 pane 声明不能越过实际接收它的 PTY。
+            let envelope = format!("nebula-hook/1 source=claude pane=999 process=412:9\n{body}");
+            let encoded = base64::engine::general_purpose::STANDARD.encode(envelope);
+            format!("\x1b]777;nebula-hook;{token};{encoded}\x07")
+        };
+        wire.feed(
+            view,
+            cx,
+            frame("ffffffffffffffffffffffffffffffff", "UserPromptSubmit", 1).as_bytes(),
+        );
+        assert!(view.runtime_agent().is_none());
+        for (event, sequence, expected) in [
+            ("UserPromptSubmit", 1, RuntimeTaskState::Running),
+            ("PermissionRequest", 2, RuntimeTaskState::Attention),
+            ("PostToolUse", 3, RuntimeTaskState::Running),
+            ("Stop", 4, RuntimeTaskState::Finished),
+        ] {
+            let bytes = frame(TOKEN, event, sequence);
+            for chunk in bytes.as_bytes().chunks(7) {
+                wire.feed(view, cx, chunk);
+            }
+            assert_eq!(view.runtime_task_state(), expected, "{event}");
+            assert_eq!(
+                view.runtime_agent().unwrap().session_id.as_deref(),
+                Some("guest-wire-lifecycle")
+            );
+        }
+        wire.feed(view, cx, frame(TOKEN, "Stop", 4).as_bytes());
+        wire.feed(view, cx, frame(TOKEN, "SessionEnd", 5).as_bytes());
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Idle);
+        assert!(view.runtime_agent().is_none());
+    });
+    assert_eq!(notices.get(), 2, "one attention and one completion from the accepted guest");
+}
+
+#[gpui::test]
 fn osc7501_identity_never_borrows_another_clients_session(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {

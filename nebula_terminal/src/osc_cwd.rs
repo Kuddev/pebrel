@@ -47,7 +47,7 @@ const MAX_APC_PAYLOAD: usize = 1024 * 1024;
 pub enum OscEvent {
     /// Pebrel 有界 MIME 内容扩展，呈现类型由前端解释。
     InlineContent(crate::inline_content::Packet),
-    /// OSC 7 / 9;9 — the shell reported its working directory (native path).
+    /// OSC 7 / 9;9 / 1337 CurrentDir — the shell working directory (native path).
     Cwd(String),
     /// OSC 133;A — the shell is about to draw a prompt (semantic zone start).
     PromptMark,
@@ -68,7 +68,7 @@ pub enum OscEvent {
         name: String,
         value: String,
     },
-    /// OSC 9 — free-text program notification.
+    /// OSC 9 or OSC 1337 Notification — program notification text.
     Notify(String),
     /// OSC 9;4 — ConEmu 任务进度。`state` 是原始状态码，`value` 是 0..=100 的
     /// 百分比（只有 state 1 和 4 带值）。
@@ -409,8 +409,11 @@ impl CwdSniffer {
             return;
         }
         // Inline images are the one legitimately huge OSC we buffer.
-        let cap = if self.payload.starts_with(b"1337;") {
+        let cap = if self.payload.starts_with(b"1337;File=") {
             MAX_IMAGE_PAYLOAD
+        } else if self.payload.starts_with(b"1337;") {
+            // 元数据保留 Base64 编码余量，但不借用图片的多兆字节预算。
+            16 * 1024
         } else if self.payload.starts_with(b"777;pebrel-view;") {
             crate::inline_content::MAX_FRAME_BYTES
         } else if self.payload.starts_with(b"777;nebula-hook;") {
@@ -432,6 +435,9 @@ impl CwdSniffer {
 
     /// Parse a completed payload into an event.
     fn parse(&self, terminator_len: usize) -> Option<OscEvent> {
+        if !self.interested {
+            return None;
+        }
         if self.payload.starts_with(b"777;pebrel-view;") {
             return self
                 .interested
@@ -456,6 +462,17 @@ impl CwdSniffer {
         if let Some(rest) = self.payload.strip_prefix(b"1337;") {
             if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
                 return parse_user_var(var);
+            }
+            if let Some(path) = rest.strip_prefix(b"CurrentDir=") {
+                let path = std::str::from_utf8(path).ok()?;
+                // CurrentDir 是原始路径，不能像 OSC 7 URI 一样解码 %xx。
+                return (!path.is_empty()
+                    && path.len() <= MAX_PAYLOAD
+                    && !path.chars().any(char::is_control))
+                .then(|| OscEvent::Cwd(path.to_owned()));
+            }
+            if let Some(fields) = rest.strip_prefix(b"Notification=") {
+                return parse_osc1337_notification(fields).map(OscEvent::Notify);
             }
             return parse_osc1337_image(rest);
         }
@@ -539,6 +556,37 @@ fn parse_user_var(rest: &[u8]) -> Option<OscEvent> {
     }
     let value = String::from_utf8(decoded).ok()?;
     Some(OscEvent::UserVar { name: name.to_owned(), value })
+}
+
+fn parse_osc1337_notification(fields: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+
+    let mut parts = [None, None, None];
+    let mut size = 0;
+    for field in fields.split(|byte| *byte == b';') {
+        let separator = field.iter().position(|byte| *byte == b'=')?;
+        let index = match &field[..separator] {
+            b"title" => 0,
+            b"subtitle" => 1,
+            b"message" => 2,
+            // 远端发来的附件路径不属于本机文件系统；通知只投递文本。
+            _ => continue,
+        };
+        let decoded =
+            base64::engine::general_purpose::STANDARD.decode(&field[separator + 1..]).ok()?;
+        size += decoded.len();
+        if size > 8 * 1024 || parts[index].is_some() {
+            return None;
+        }
+        parts[index] = Some(String::from_utf8(decoded).ok()?);
+    }
+    let text = parts
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then_some(text)
 }
 
 fn parse_remote_hook(rest: &[u8]) -> Option<OscEvent> {
@@ -880,6 +928,69 @@ mod tests {
         // Bad base64 and hostile names are dropped, not passed through.
         assert!(events(b"\x1b]1337;SetUserVar=x=!!!\x07").is_empty());
         assert!(events(b"\x1b]1337;SetUserVar=bad name=QUJD\x07").is_empty());
+    }
+
+    #[test]
+    fn osc1337_directory_and_notifications_survive_every_split() {
+        use base64::Engine as _;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        for end in ["\x07", "\x1b\\"] {
+            for path in ["/", "/home/user/项目 100%20", "C:\\work\\项目"] {
+                let wire = format!("\x1b]1337;CurrentDir={path}{end}");
+                for split in 0..=wire.len() {
+                    let mut sniffer = CwdSniffer::default();
+                    let mut reports = sniffer.feed(&wire.as_bytes()[..split]);
+                    reports.extend(sniffer.feed(&wire.as_bytes()[split..]));
+                    assert_eq!(
+                        reports.into_iter().map(|(_, e)| e).collect::<Vec<_>>(),
+                        [OscEvent::Cwd(path.into())]
+                    );
+                }
+            }
+            let wire = format!(
+                "\x1b]1337;Notification=message={};title={};subtitle={}{}",
+                b64("完成🙂"),
+                b64("构建"),
+                b64("Debian"),
+                end
+            );
+            for split in 0..=wire.len() {
+                let mut sniffer = CwdSniffer::default();
+                let mut reports = sniffer.feed(&wire.as_bytes()[..split]);
+                reports.extend(sniffer.feed(&wire.as_bytes()[split..]));
+                assert_eq!(
+                    reports.into_iter().map(|(_, e)| e).collect::<Vec<_>>(),
+                    [OscEvent::Notify("构建\nDebian\n完成🙂".into())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn osc1337_metadata_rejects_incomplete_invalid_and_oversized_reports() {
+        use base64::Engine as _;
+        for wire in [
+            "\x1b]1337;CurrentDir=\x07",
+            "\x1b]1337;CurrentDir=/tmp\nother\x07",
+            "\x1b]1337;Notification=message=!!!\x07",
+            "\x1b]1337;Notification=message=/w==\x07",
+            "\x1b]1337;Notification=title=\x07",
+            "\x1b]1337;Notification=image=L2V0Yy9wYXNzd2Q=\x07",
+            "\x1b]1337;Notification=title=b25l;title=dHdv\x07",
+            "\x1b]1337;Notification=message=b25l\x18",
+        ] {
+            assert!(events(wire.as_bytes()).is_empty(), "{wire:?}");
+        }
+        let large = base64::engine::general_purpose::STANDARD.encode("x".repeat(8193));
+        assert!(
+            events(format!("\x1b]1337;Notification=message={large}\x07").as_bytes()).is_empty()
+        );
+        let mut sniffer = CwdSniffer::default();
+        assert!(sniffer.feed(b"\x1b]1337;Notification=message=").is_empty());
+        assert!(sniffer.feed(&vec![b'A'; 20 * 1024]).is_empty());
+        assert!(sniffer.payload.len() <= 16 * 1024);
+        assert!(sniffer.feed(b"\x07").is_empty());
+        assert_eq!(one_of(sniffer.feed(b"\x1b]1337;CurrentDir=/next\x07")), Some("/next".into()));
     }
 
     #[test]
