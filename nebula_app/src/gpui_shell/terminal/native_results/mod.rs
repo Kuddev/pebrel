@@ -408,7 +408,7 @@ impl NativeResult {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .h(px(29.0))
+                .h(self.row_height.max(px(29.0)))
                 .flex_shrink_0()
                 .min_w_0()
                 .rounded(px(5.0))
@@ -429,7 +429,7 @@ impl NativeResult {
                         .w(relative(0.28))
                         .min_w(px(100.0))
                         .flex_shrink_0()
-                        .text_ellipsis()
+                        .truncate()
                         .text_color(if complete {
                             cx.theme().muted_foreground
                         } else {
@@ -476,7 +476,7 @@ impl NativeResult {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(12.0))
-                        .text_ellipsis()
+                        .truncate()
                         .text_color(cx.theme().muted_foreground)
                         .child(detail.to_owned()),
                 );
@@ -487,7 +487,7 @@ impl NativeResult {
                 div()
                     .h(self.row_height)
                     .flex_shrink_0()
-                    .text_ellipsis()
+                    .truncate()
                     .text_color(if line.starts_with("fatal:") || line.starts_with("error:") {
                         cx.theme().danger
                     } else {
