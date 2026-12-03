@@ -72,7 +72,7 @@ pub(crate) fn codex_groups(
         if event == "PreToolUse" {
             // User questions are a separate structured tool, not permission
             // requests. Ordinary tools must never become attention events.
-            group["matcher"] = json!("^request_user_input$");
+            group["matcher"] = json!("^request_user_input(_async)?$");
         }
         groups.insert(event.to_owned(), json!([group]));
     }
