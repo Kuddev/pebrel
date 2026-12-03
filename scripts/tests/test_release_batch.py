@@ -21,6 +21,7 @@ class ReleaseBatchTests(unittest.TestCase):
         self.git("tag", "v2.6.0")
         self.git("commit", "-q", "--allow-empty", "-m", "Reviewed backport")
         self.commit = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit)
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
@@ -30,7 +31,9 @@ class ReleaseBatchTests(unittest.TestCase):
                 for n in range(count)]
 
     def record(self, fixes, base="v2.6.0"):
-        self.manifest.write_text(json.dumps({"base": base, "fixes": fixes}), encoding="utf-8")
+        self.manifest.write_text(json.dumps({"base": base, "main": self.commit, "fixes": fixes}), encoding="utf-8")
+        self.git("add", "packaging/release-batch.json")
+        self.git("commit", "-q", "--allow-empty", "-m", "Update reviewed batch evidence")
 
     def ready(self):
         return batch_ready(self.repo, "v2.6.0", "2.6.1")
@@ -60,5 +63,23 @@ class ReleaseBatchTests(unittest.TestCase):
         self.record(self.fixes(10))
         self.git("checkout", "--orphan", "unrelated")
         self.git("commit", "-q", "--allow-empty", "-m", "Other baseline")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(ValueError, "omits the pinned main"):
+            self.ready()
+
+    def test_tenth_fix_cannot_release_a_stale_main_cutoff(self):
+        self.record(self.fixes(10))
+        self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "HEAD"))
+        with self.assertRaisesRegex(ValueError, "pin current main"):
+            self.ready()
+
+    def test_old_stable_branch_with_a_later_main_dot_fix_is_rejected(self):
+        stable = self.git("rev-parse", "HEAD")
+        (self.repo / "dot.rs").write_text("small upper-right dot")
+        self.git("add", "dot.rs")
+        self.git("commit", "-qm", "Fix the tray notification dot on main")
+        self.commit = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit)
+        self.git("checkout", "-q", "--detach", stable)
+        self.record(self.fixes(10))
+        with self.assertRaisesRegex(ValueError, "omits the pinned main"):
             self.ready()

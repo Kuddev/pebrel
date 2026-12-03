@@ -7,8 +7,10 @@ import subprocess
 
 if __package__:
     from .stable_release import validate_version
+    from .release_source import validate_main_source
 else:
     from stable_release import validate_version
+    from release_source import validate_main_source
 
 
 def batch_ready(repo: Path, latest: str, version: str) -> bool:
@@ -26,9 +28,9 @@ def batch_ready(repo: Path, latest: str, version: str) -> bool:
     batch = json.loads(manifest.read_text(encoding="utf-8"))
     if batch["base"] != latest:
         raise ValueError("batch base differs from the latest stable release")
-    subprocess.run(["git", "merge-base", "--is-ancestor", latest, "HEAD"], cwd=repo, check=True)
+    main = validate_main_source(repo, batch)
     commits = set(subprocess.check_output(
-        ["git", "rev-list", f"{latest}..HEAD"], cwd=repo, text=True).splitlines())
+        ["git", "rev-list", f"{latest}..{main}"], cwd=repo, text=True).splitlines())
     fixes = batch["fixes"]
     if not isinstance(fixes, list):
         raise ValueError("fixes must be a list")
@@ -41,7 +43,10 @@ def batch_ready(repo: Path, latest: str, version: str) -> bool:
             raise ValueError(f"{key} needs a commit in this batch and its verification result")
         ids.add(key)
     print(f"{len(ids)} verified fixes since {latest}")
-    return len(ids) >= 10
+    if len(ids) >= 10:
+        validate_main_source(repo, batch, require_current=True)
+        return True
+    return False
 
 
 if __name__ == "__main__":
@@ -51,5 +56,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     ready = batch_ready(Path.cwd(), args.latest, args.version)
+    main = ""
+    if ready:
+        main = json.loads(Path("packaging/release-batch.json").read_text(encoding="utf-8"))["main"]
     with args.output.open("a", encoding="utf-8") as output:
-        output.write(f"ready={str(ready).lower()}\nversion={args.version}\nbase={args.latest}\n")
+        output.write(f"ready={str(ready).lower()}\nversion={args.version}\nbase={args.latest}\nmain_source={main}\n")
