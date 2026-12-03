@@ -18,6 +18,7 @@ pub(crate) mod macos;
 struct ActiveRestore {
     directory: PathBuf,
     expected_windows: usize,
+    upgraded: bool,
 }
 
 static ACTIVE_RESTORE: std::sync::Mutex<Option<ActiveRestore>> = std::sync::Mutex::new(None);
@@ -284,9 +285,25 @@ pub(crate) fn restore_ticket_from(path: &Path) -> Option<Vec<Session>> {
         (count + 1).to_string().as_bytes(),
     )
     .ok()?;
-    *active =
-        Some(ActiveRestore { directory: directory.to_owned(), expected_windows: windows.len() });
+    let plan: Plan = read_json(&path)?;
+    let result: serde_json::Value = read_json(&directory.join("result.json"))?;
+    let upgraded = result["success"] == true
+        && plan.version == env!("CARGO_PKG_VERSION")
+        && crate::update_check::is_newer(&plan.version, &plan.original_version);
+    *active = Some(ActiveRestore {
+        directory: directory.to_owned(),
+        expected_windows: windows.len(),
+        upgraded,
+    });
     Some(windows)
+}
+
+pub(crate) fn restored_upgrade() -> bool {
+    ACTIVE_RESTORE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .is_some_and(|ticket| ticket.upgraded)
 }
 
 pub(crate) fn acknowledge_restore(restored_windows: usize) -> bool {

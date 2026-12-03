@@ -72,6 +72,8 @@ fn update_restore_tickets_cover_success_rollback_and_acknowledgement() {
     save("workspace.json", serde_json::to_value(vec![Session::new(0, Vec::new())]).unwrap());
     for recovered in [false, true] {
         plan.version = if recovered { "99.0.0".into() } else { env!("CARGO_PKG_VERSION").into() };
+        plan.original_version =
+            if recovered { env!("CARGO_PKG_VERSION").into() } else { "0.0.0".into() };
         save("plan.json", serde_json::to_value(&plan).unwrap());
         save(
             "result.json",
@@ -97,6 +99,7 @@ fn update_restore_tickets_cover_success_rollback_and_acknowledgement() {
                 || read_json::<u32>(&directory.join("restore-attempts.json")) == Some(0)
         );
         assert_eq!(restore_ticket().unwrap().len(), 1);
+        assert_eq!(restored_upgrade(), !recovered, "rollback must not open new-version notes");
         assert_eq!(
             restore_ticket_from(&directory.join("plan.json")).unwrap().len(),
             1,
@@ -105,6 +108,7 @@ fn update_restore_tickets_cover_success_rollback_and_acknowledgement() {
         acknowledge_restore(2);
         assert!(!directory.join("restored.json").exists());
         acknowledge_restore(1);
+        assert!(!restored_upgrade());
         assert!(directory.join("restored.json").exists());
         assert!(restore_ticket().is_none(), "a completed restore must not replay");
         std::fs::remove_file(directory.join("restored.json")).unwrap();

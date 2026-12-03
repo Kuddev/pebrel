@@ -24,6 +24,7 @@ const REMIND_LATER_SECS: u64 = 3 * 24 * 60 * 60;
 
 pub(crate) mod assets;
 mod fallback;
+pub(crate) mod release_notes;
 
 #[cfg(feature = "update-test-source")]
 pub(crate) mod test_source;
