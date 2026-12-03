@@ -425,13 +425,30 @@ pub fn settings_panel_bg(cx: &App) -> Hsla {
     solid(resolved_skin(cx).panel)
 }
 
+/// 只淡化表面颜色，文字和交互控件保持原来的不透明度；渲染使用已缓存的设置。
+fn settings_surface_opacity(cx: &App) -> f32 {
+    if cx
+        .try_global::<crate::gpui_shell::config::Settings>()
+        .is_some_and(|settings| settings.settings_follow_opacity)
+    {
+        // 壁纸合成会把卡片底色降为零；这里跟随用户的窗口滑块，避免有壁纸时始终全透明。
+        crate::gpui_shell::wallpaper::window_opacity(cx).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 pub(super) fn settings_surface_colors(cx: &App) -> (Hsla, Hsla) {
     let skin = resolved_skin(cx);
     let has_wallpaper = crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx);
     let (mut sidebar, mut content) =
         settings_surfaces(solid(skin.panel), skin.is_light, has_wallpaper);
-    if !has_wallpaper {
-        content.a = settings_content_bg(cx).a;
+    let opacity = settings_surface_opacity(cx);
+    if has_wallpaper {
+        sidebar.a *= opacity;
+        content.a *= opacity;
+    } else {
+        content.a = opacity;
         sidebar.a = content.a;
     }
     (sidebar, content)
@@ -469,6 +486,7 @@ pub(super) fn settings_wallpaper_header_fade(cx: &App) -> gpui::Background {
         tint.l *= 0.40;
         tint.a = 0.50;
     }
+    tint.a *= settings_surface_opacity(cx);
     gpui::linear_gradient(
         180.0,
         gpui::linear_color_stop(tint, 0.0),
@@ -542,7 +560,7 @@ pub fn settings_hairline(cx: &App) -> Hsla {
     // 浅色底上黑线比深色底上白线更"重"（同 alpha 视觉对比更高），所以浅色
     // 取更低的 alpha。
     let alpha = if sk.is_light { 20 } else { 18 };
-    wash(Rgba::new(sk.ink.r, sk.ink.g, sk.ink.b, alpha))
+    wash(Rgba::new(sk.ink.r, sk.ink.g, sk.ink.b, alpha)).opacity(settings_surface_opacity(cx))
 }
 
 /// Component focus is an input-modality signal. Pointer clicks already show a
@@ -564,7 +582,9 @@ fn sync_component_focus_ring_for_input(last_input_was_keyboard: bool, cx: &mut A
 
 /// 设置卡片借用当前主题的中性色阶，独立于选中与焦点色。
 pub(super) fn settings_card_fill(cx: &App) -> Hsla {
-    settings_card_fill_for_theme(&resolved_theme(cx))
+    let mut fill = settings_card_fill_for_theme(&resolved_theme(cx));
+    fill.a *= settings_surface_opacity(cx);
+    fill
 }
 
 fn settings_card_fill_for_theme(theme: &ResolvedTheme) -> Hsla {
@@ -596,7 +616,7 @@ pub(super) fn settings_card_shadow(cx: &App) -> Vec<gpui::BoxShadow> {
     [(0.06, 0.0, 0.0, 1.0), (0.08, 4.0, 12.0, 0.0)]
         .into_iter()
         .map(|(alpha, y, blur, spread)| gpui::BoxShadow {
-            color: hsla(220.0 / 360.0, 0.4, 0.14, alpha),
+            color: hsla(220.0 / 360.0, 0.4, 0.14, alpha * settings_surface_opacity(cx)),
             offset: point(px(0.0), px(y)),
             blur_radius: px(blur),
             spread_radius: px(spread),
@@ -607,7 +627,7 @@ pub(super) fn settings_card_shadow(cx: &App) -> Vec<gpui::BoxShadow> {
 
 pub(super) fn settings_canvas_tint(cx: &App) -> Hsla {
     if resolved_skin(cx).is_light {
-        hsla(220.0 / 360.0, 0.3, 0.2, 0.022)
+        hsla(220.0 / 360.0, 0.3, 0.2, 0.022 * settings_surface_opacity(cx))
     } else {
         gpui::transparent_black()
     }
@@ -806,11 +826,15 @@ pub(super) fn settings_card(element: gpui::Div, cx: &App) -> gpui::Div {
     let backdrop = crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx);
     fill.l += (1.0 - fill.l) * 0.035;
     fill.a = if backdrop { 0.50 } else { 1.0 };
-    let glass = GlassSurface {
+    let mut glass = GlassSurface {
         fill,
         border: gpui::white().opacity(0.10),
         sheen: GlassSurface::selection(ink(skin.accent)).sheen,
     };
+    let opacity = settings_surface_opacity(cx);
+    glass.fill.a *= opacity;
+    glass.border.a *= opacity;
+    glass.sheen.a *= opacity;
     element.relative().rounded(px(12.0)).border_1().border_color(glass.border).bg(glass.fill).child(
         // HTML 的 inset 0 1px 0 从边框内沿起算；按卡高渐变会让长卡的亮边变宽。
         gpui::canvas(
