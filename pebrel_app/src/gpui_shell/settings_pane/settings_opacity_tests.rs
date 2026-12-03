@@ -133,10 +133,10 @@ fn settings_opacity_choice_fades_surfaces_and_keeps_text_and_popups_opaque(
                 for opacity in [1.0, 0.5, 0.0, 1.0] {
                     crate::gpui_shell::wallpaper::set_opacity_live(opacity, cx);
                     let expected = if enabled { opacity } else { 1.0 };
-                    assert!(
-                        (crate::gpui_shell::theme::settings_navigation_bg(cx).a - expected).abs()
-                            < 1e-6
-                    );
+                    let (navigation, content) =
+                        crate::gpui_shell::theme::settings_surface_colors(cx);
+                    assert!((navigation.a - expected).abs() < 1e-6);
+                    assert!((content.a - expected).abs() < 1e-6);
                     let mut card = design::settings_card(cx);
                     let background = card.style().background.as_ref().unwrap().color().unwrap();
                     assert_eq!(background, default_card.opacity(expected));
@@ -149,6 +149,7 @@ fn settings_opacity_choice_fades_surfaces_and_keeps_text_and_popups_opaque(
                                 .all(|shadow| shadow.color.a == 0.0)
                         );
                         assert_eq!(crate::gpui_shell::theme::settings_canvas_tint(cx).a, 0.0);
+                        assert_eq!(crate::gpui_shell::theme::settings_hairline(cx).a, 0.0);
                     }
                     assert_eq!(crate::gpui_shell::theme::settings_panel_bg(cx).a, 1.0);
                     assert_eq!(cx.theme().foreground, foreground);

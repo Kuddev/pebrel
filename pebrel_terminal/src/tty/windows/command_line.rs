@@ -2,6 +2,8 @@
 
 use super::{powershell_launch, resolved_default_shell};
 use crate::tty::Options;
+use crate::tty::Shell;
+use std::borrow::Cow;
 
 // Modified per stdlib implementation.
 // https://github.com/rust-lang/rust/blob/6707bf0f59485cf054ac1095725df43220e4be20/library/std/src/sys/args/windows.rs#L174
@@ -33,19 +35,24 @@ fn push_escaped_arg(cmd: &mut String, arg: &str) {
     }
 }
 
-pub(super) fn cmdline(config: &Options) -> String {
-    let using_default_shell = config.shell.is_none();
-    let default_shell = using_default_shell.then(resolved_default_shell);
-    let refreshed =
-        config.shell.as_ref().filter(|_| !config.escape_args).and_then(powershell_launch::refresh);
-    let shell = refreshed.as_ref().or(config.shell.as_ref()).or(default_shell.as_ref()).unwrap();
+pub(super) fn resolve_launch_shell(config: &Options) -> Cow<'_, Shell> {
+    match config.shell.as_ref() {
+        // 命令 argv 保持原样；普通 shell 才刷新受应用管理的启动脚本。
+        Some(shell) if !config.escape_args => {
+            powershell_launch::refresh(shell).map_or(Cow::Borrowed(shell), Cow::Owned)
+        },
+        Some(shell) => Cow::Borrowed(shell),
+        None => Cow::Owned(resolved_default_shell()),
+    }
+}
 
+pub(super) fn cmdline(config: &Options, shell: &Shell) -> String {
     let mut cmd = String::new();
     push_escaped_arg(&mut cmd, &shell.program);
 
     for arg in &shell.args {
         cmd.push(' ');
-        if config.escape_args || using_default_shell {
+        if config.escape_args || config.shell.is_none() {
             push_escaped_arg(&mut cmd, arg);
         } else {
             cmd.push_str(arg)
@@ -75,7 +82,7 @@ mod tests {
             push_escaped_arg(&mut expected, arg);
         }
         let options = Options { shell: Some(shell), escape_args: true, ..Default::default() };
-        assert_eq!(cmdline(&options), expected);
+        assert_eq!(cmdline(&options, &resolve_launch_shell(&options)), expected);
     }
 
     #[test]
@@ -126,9 +133,9 @@ mod tests {
             env_is_complete: false,
             escape_args: false,
         };
-        assert_eq!(cmdline(&options), "echo hello world");
+        assert_eq!(cmdline(&options, &resolve_launch_shell(&options)), "echo hello world");
 
         options.escape_args = true;
-        assert_eq!(cmdline(&options), "echo \"hello world\"");
+        assert_eq!(cmdline(&options, &resolve_launch_shell(&options)), "echo \"hello world\"");
     }
 }

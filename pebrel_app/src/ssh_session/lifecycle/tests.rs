@@ -521,9 +521,8 @@ fn ssh_first_capability_query_receives_reply_and_input_keeps_flowing() {
         let (sender, mut input) = mpsc::unbounded_channel();
         let events = Events { replies: Some(sender.clone()), ..Events::default() };
         let options = super::super::terminal_config(pebrel_terminal::term::Config {
-            suppress_bringup_da1: true,
             conpty_resize: true,
-            kitty_keyboard: true,
+            kitty_keyboard: false,
             ..Default::default()
         });
         assert!(!options.conpty_resize);
@@ -560,7 +559,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
     use pebrel_terminal::vte::ansi::{CursorShape, CursorStyle};
 
     let local = Config {
-        suppress_bringup_da1: true,
         conpty_resize: true,
         kitty_keyboard: true,
         scrolling_history: 42,
@@ -570,7 +568,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
         ..Default::default()
     };
     let remote = super::super::terminal_config(local.clone());
-    assert!(!remote.suppress_bringup_da1);
     assert!(!remote.conpty_resize);
     assert_eq!(remote.kitty_keyboard, local.kitty_keyboard);
     assert_eq!(remote.scrolling_history, local.scrolling_history);
@@ -584,7 +581,8 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
     let mut parser: pebrel_terminal::vte::ansi::Processor =
         pebrel_terminal::vte::ansi::Processor::new();
     parser.advance(&mut terminal, b"\x1b[c");
-    assert!(input.try_recv().is_err(), "the pre-primed local handshake is still suppressed");
+    // 预应答状态由真实 PTY 注入；单独创建的 Term 必须正常回答每次查询。
+    assert!(matches!(input.try_recv(), Ok(Msg::Input(reply)) if reply.as_ref() == b"\x1b[?62;4c"));
     parser.advance(&mut terminal, b"\x1b[c");
     assert!(matches!(input.try_recv(), Ok(Msg::Input(reply)) if reply.as_ref() == b"\x1b[?62;4c"));
 }

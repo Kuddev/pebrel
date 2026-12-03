@@ -15,7 +15,10 @@
   },
   "tray": {
     "show": "顯示 Pebrel",
-    "quit": "結束"
+    "quit": "結束",
+    "agent_waiting": "{agent} — 等待輸入",
+    "tip_waiting": "Pebrel — {count} 個 agent 等待輸入",
+    "tip_running": "Pebrel — {count} 個 agent 執行中"
   },
   "notification": {
     "bell": "終端機響鈴",
@@ -866,6 +869,7 @@
     "green": "青綠"
   },
   "wallpaper": {
+    "video_codec": "在 Linux 上播放 H.264 影片需要安裝 GStreamer 的 base、good 和 libav 外掛程式。",
     "load_failed": "無法載入背景圖。請選擇可正常讀取的 PNG、JPEG、WebP、GIF 或 BMP 圖片。",
     "too_large": "背景圖片超過記憶體限制，請選擇尺寸較小的圖片。"
   },

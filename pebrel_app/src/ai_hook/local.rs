@@ -267,8 +267,8 @@ pub fn setup_ai_cli(remove: bool) -> i32 {
             },
         }
     };
-    if !remove && helper_path().is_none() {
-        eprintln!("runtime/ 和 Pebrel 可执行文件同目录中均未找到 Hook 辅助程序，无法安装。");
+    if !remove && let Err(error) = resolve_helper_path() {
+        eprintln!("无法准备 Hook 辅助程序：{error}");
         return 1;
     }
     let updates = if remove { AgentHook::all_updates(false) } else { AgentHook::setup_updates() };
@@ -287,6 +287,17 @@ pub fn setup_ai_cli(remove: bool) -> i32 {
             continue;
         }
         let name = agent.settings_key().trim_start_matches("ai_hooks_");
+        if agent == AgentHook::Dsh {
+            println!(
+                "dsh: {}",
+                if remove {
+                    "external hook source disabled"
+                } else {
+                    "external hook source enabled; plugin installation remains external"
+                }
+            );
+            continue;
+        }
         if !remove && !settings::configuration(agent).is_some_and(|(_, present)| present) {
             println!("{name}: 未检测到配置目录，首次运行该 Agent 后可在设置中开启。");
             continue;
@@ -478,21 +489,26 @@ fn report_bridge_install(path: &Path, result: std::io::Result<managed_files::Ins
 /// again (or removed later).
 static HELPER_MISSING_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
+fn resolve_helper_path() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let path = helper_path_from_exe(&exe).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "hook helper missing from runtime/ and executable directory",
+        )
+    })?;
+    crate::platform::appimage::provider_helper(&exe, path)
+}
+
 pub(super) fn helper_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let helper = helper_path_from_exe(&exe);
-    match helper {
-        Some(path) => {
-            // Permit a later installation/removal to be reported once on
-            // the next state transition rather than caching a stale path.
+    match resolve_helper_path() {
+        Ok(path) => {
             HELPER_MISSING_ANNOUNCED.store(false, Ordering::Relaxed);
             Some(path)
         },
-        None => {
+        Err(error) => {
             if !HELPER_MISSING_ANNOUNCED.swap(true, Ordering::Relaxed) {
-                log::warn!(
-                    "ai_hook: hook helper missing from runtime/ and executable directory; AI integrations not installed"
-                );
+                log::warn!("ai_hook: could not prepare the provider hook helper: {error}");
             }
             None
         },
