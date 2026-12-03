@@ -36,6 +36,8 @@ pub(crate) struct AgentActivity {
     status: AgentStatus,
     source: AgentStatusSource,
     rule: Option<String>,
+    pending_question: bool,
+    task_title: Option<String>,
     coverage: HookCoverage,
     owner: Option<Owner>,
     idle_samples: u8,
@@ -64,6 +66,8 @@ impl Default for AgentActivity {
             status: AgentStatus::Unknown,
             source: AgentStatusSource::Unknown,
             rule: None,
+            pending_question: false,
+            task_title: None,
             coverage: HookCoverage::None,
             owner: None,
             idle_samples: 0,
@@ -83,13 +87,29 @@ impl Default for AgentActivity {
 }
 
 impl AgentActivity {
+    pub(crate) fn task_title(&self) -> Option<&str> {
+        self.task_title.as_deref()
+    }
     pub fn status(&self) -> AgentStatus {
-        self.native_title.unwrap_or(self.status)
+        if self.pending_question {
+            AgentStatus::Blocked
+        } else {
+            self.native_title.unwrap_or(self.status)
+        }
     }
     pub fn source(&self) -> AgentStatusSource {
-        if self.native_title.is_some() { AgentStatusSource::Title } else { self.source }
+        if self.pending_question {
+            AgentStatusSource::Hook
+        } else if self.native_title.is_some() {
+            AgentStatusSource::Title
+        } else {
+            self.source
+        }
     }
     pub fn rule(&self) -> Option<&str> {
+        if self.pending_question {
+            return Some("codex.question.pending");
+        }
         match self.native_title {
             Some(AgentStatus::Blocked) => Some("codex.title.action_required"),
             Some(AgentStatus::Working) => Some("codex.title.working"),
@@ -174,6 +194,7 @@ impl AgentActivity {
     /// A concrete runtime submission or accepted confirmation starts work. The
     /// previous input frame must not manufacture a completion before work starts.
     pub fn submitted(&mut self) {
+        self.pending_question = false;
         self.native_title = None;
         self.status = AgentStatus::Working;
         self.source = AgentStatusSource::Process;
@@ -321,6 +342,7 @@ impl AgentActivity {
         let remote = owner.remote_process.is_some();
         if let Some(owner) = &mut self.owner {
             owner.session = Some(session_id.to_owned());
+            self.task_title = None;
             owner.antigravity_lease = (!remote)
                 .then(|| super::native_events::AntigravityForegroundLease::acquire(session_id));
         }
@@ -361,7 +383,29 @@ impl AgentActivity {
         if !self.accepts_hook(event) {
             return false;
         }
+        if event.kind == AiHookKind::SessionStart
+            && !event.session_compacted
+            && self.owner.as_ref().and_then(|owner| owner.session.as_deref())
+                != event.session_id.as_deref()
+        {
+            self.task_title = None;
+        }
+        if let Some(title) = event.task_title.as_ref() {
+            self.task_title = Some(title.clone());
+        }
         self.record_owner(event);
+        // 异步提问立即返回，工具完成不代表用户已经回答。
+        if event.kind == AiHookKind::PromptSubmit
+            || (event.kind == AiHookKind::SessionStart && !event.session_compacted)
+        {
+            self.pending_question = false;
+        } else if event.source == "codex"
+            && event.attention.as_ref().is_some_and(|attention| {
+                attention.permission_or_tool.as_deref() == Some("request_user_input_async")
+            })
+        {
+            self.pending_question = true;
+        }
         self.native_title = None;
         self.native_codex |= event.codex_hooks.is_some();
         if event.remote_process.is_some() && event.bridge_sequence.is_some() {

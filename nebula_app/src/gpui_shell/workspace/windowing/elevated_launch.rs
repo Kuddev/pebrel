@@ -204,7 +204,11 @@ mod tests {
             );
             let recovered =
                 cx.global::<WindowRegistry>().update_restore_windows.as_ref().unwrap()[1].unwrap();
-            assert_eq!(ready_update_windows(cx), None, "a failed PTY is not a successful recovery");
+            assert_eq!(
+                ready_update_windows(cx),
+                Some(2),
+                "a durable failed launch retries from the current workspace, not the update snapshot"
+            );
             entry_by_id(recovered, cx)
                 .unwrap()
                 .handle
@@ -215,6 +219,64 @@ mod tests {
                 ready_update_windows(cx),
                 Some(2),
                 "explicitly dismissed recovery windows do not reappear later"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn closing_a_restored_tab_preserves_pending_agents_without_replaying_the_update(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _lock = lock_theme_studio();
+        let _settings = SettingsBytesGuard::capture();
+        configure("use_any_existing");
+        initialize_test(cx);
+        cx.update(|cx| {
+            cx.global_mut::<WindowRegistry>().session_persistence =
+                SessionPersistence::ordinary_for_test();
+            let (id, workspace) = open_test_window(cx, 2);
+            let views = workspace
+                .read(cx)
+                .tabs
+                .iter()
+                .map(|tab| tab.focused_view().unwrap().clone())
+                .collect::<Vec<_>>();
+            for (index, view) in views.iter().enumerate() {
+                view.update(cx, |view, cx| {
+                    view.running_program = Some("codex".into());
+                    view.seed_ai_session(
+                        "codex".into(),
+                        format!("00000000-0000-4000-8000-{index:012}"),
+                        cx,
+                    );
+                    assert!(view.recovery_pending());
+                });
+            }
+            cx.global_mut::<WindowRegistry>().update_restore_windows = Some(vec![Some(id)]);
+            entry_by_id(id, cx)
+                .unwrap()
+                .handle
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.finish_close_tab(0, window, cx));
+                })
+                .unwrap();
+            save_combined_session(cx, true).unwrap();
+            let saved = cx.global::<WindowRegistry>().session_persistence.update_windows().unwrap();
+            assert_eq!(saved[0].tabs.len(), 1, "the closed tab must stay absent after exit");
+            let crate::session::LayoutSession::Pane { agent: Some(agent), .. } =
+                saved[0].tabs[0].layout.as_ref().unwrap()
+            else {
+                panic!("missing recovery target")
+            };
+            assert_eq!(agent.session_id.as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+            assert!(
+                views[1].read(cx).recovery_pending(),
+                "persistence must not fake live identity"
+            );
+            assert_eq!(
+                ready_update_windows(cx),
+                Some(1),
+                "pending identity must not keep the obsolete update layout authoritative"
             );
         });
     }

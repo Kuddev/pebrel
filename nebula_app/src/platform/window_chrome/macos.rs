@@ -23,7 +23,7 @@ pub(super) fn configure(window: &Window) {
     );
     // An empty native toolbar supplies the system's current window-control
     // treatment. AppKit retains it; GPUI continues to render the app controls.
-    native.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    native.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
     native.setToolbar(Some(&toolbar));
 }
 

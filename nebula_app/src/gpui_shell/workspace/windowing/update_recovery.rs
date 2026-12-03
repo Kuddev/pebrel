@@ -4,27 +4,18 @@ use super::*;
 pub(super) fn ready_update_windows(cx: &App) -> Option<usize> {
     let registry = cx.global::<WindowRegistry>();
     let windows = registry.update_restore_windows.as_ref()?;
-    for id in windows {
-        let id = (*id)?;
-        // 已创建后被用户关闭的窗口视为已处理；未创建的槽位不能由无关窗口补足。
-        let Some(workspace) = registry
-            .entries
-            .iter()
-            .find(|entry| entry.runtime_window_id == id)
-            .and_then(|entry| entry.workspace.upgrade())
-        else {
-            continue;
-        };
-        if !workspace.read(cx).tabs.iter().all(|tab| match tab {
-            WorkspaceTab::Terminal { panes, .. } => {
-                panes.iter().all(|pane| pane.view.read(cx).recovery_ready())
-            },
-            _ => true,
-        }) {
-            return None;
-        }
+    // 保存后的普通快照已经包含未确认的恢复目标。等待 provider 确认会使旧更新
+    // 快照一直拥有启动优先权，用户关闭的 tab 也会在下次启动时被重新创建。
+    // 这里只确认每个窗口槽位已创建；尚未创建的窗口仍保留原票据重试。
+    windows.iter().all(Option::is_some).then_some(windows.len())
+}
+
+pub(super) fn acknowledge_saved_update(cx: &mut App) {
+    if let Some(count) = ready_update_windows(cx)
+        && crate::update_download::handoff::acknowledge_restore(count)
+    {
+        cx.global_mut::<WindowRegistry>().update_restore_windows = None;
     }
-    Some(windows.len())
 }
 
 pub(super) fn open_update_windows(

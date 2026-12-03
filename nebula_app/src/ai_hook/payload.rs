@@ -58,6 +58,14 @@ pub(super) fn attention_message(payload: &Value) -> Option<String> {
         .map(|message| truncate(&message, MESSAGE_MAX_CHARS))
 }
 
+pub(super) fn task_title(text: &str) -> Option<String> {
+    // 标题只保留一行有界文本，清除控制字符与换行。
+    let cleaned: String =
+        text.chars().filter(|ch| !ch.is_control() || ch.is_whitespace()).take(4096).collect();
+    let title = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then(|| truncate(&title, 120))
+}
+
 /// Explicit blocking notification types and supported compatibility spellings.
 /// Substrings such as "input" would also match nonblocking "input_completed".
 const ACTIONABLE_ATTENTION_TYPES: &[&str] = &[

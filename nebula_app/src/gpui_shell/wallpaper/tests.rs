@@ -10,7 +10,10 @@ fn background_refresh_keeps_root_transparent_without_native_wallpaper(cx: &mut T
         }
     }
 
-    cx.update(gpui_component::init);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+    });
     let (root, window) = cx.add_window_view(|window, cx| {
         let content = cx.new(|_| Content);
         gpui_component::Root::new(content, window, cx).bg(gpui::transparent_black())
@@ -30,6 +33,26 @@ fn background_refresh_keeps_root_transparent_without_native_wallpaper(cx: &mut T
             );
         });
     }
+}
+
+#[gpui::test]
+#[cfg(windows)]
+fn subpixel_requires_opaque_content_and_rechecks_live_opacity(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        test_install_visual_effects(cx, 1.0, BlurModeName::Aero);
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Subpixel);
+        assert!(opaque_text_surface(cx));
+        set_opacity_live(0.99, cx);
+        assert!(!opaque_text_surface(cx));
+        set_opacity_live(1.0, cx);
+        assert!(opaque_text_surface(cx));
+        cx.global_mut::<VisualEffects>().tab_bar_material.opacity = Some(0.8);
+        assert!(!opaque_text_surface(cx));
+        cx.global_mut::<VisualEffects>().tab_bar_material.opacity = None;
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        assert!(!opaque_text_surface(cx));
+    });
 }
 
 #[test]

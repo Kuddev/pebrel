@@ -33,6 +33,10 @@ impl Default for SessionPersistence {
 }
 
 impl SessionPersistence {
+    pub(super) fn has_durable_current_snapshot(&self) -> bool {
+        self.saved.is_some() && self.saved == self.latest
+    }
+
     #[cfg(test)]
     pub(super) fn ordinary_for_test() -> Self {
         Self { isolated: false, ..Self::default() }
