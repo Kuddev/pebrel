@@ -404,7 +404,7 @@ impl NativeResult {
                 .map_or(phase.detail.as_str(), |(_, detail)| detail.trim());
             let item = div()
                 .id(("native-git-phase", index))
-                .debug_selector(|| "native-git-phase".into())
+                .debug_selector(move || format!("native-git-phase-{index}"))
                 .flex()
                 .items_center()
                 .gap(px(12.0))
@@ -426,6 +426,7 @@ impl NativeResult {
                 )
                 .child(
                     div()
+                        .debug_selector(move || format!("native-git-phase-name-{index}"))
                         .w(relative(0.28))
                         .min_w(px(100.0))
                         .flex_shrink_0()
