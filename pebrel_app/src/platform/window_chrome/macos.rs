@@ -49,7 +49,7 @@ pub(super) fn configure(window: &Window) {
     let toolbar: Retained<PebrelWindowControlsToolbar> = unsafe {
         msg_send![PebrelWindowControlsToolbar::alloc(native.mtm()), initWithIdentifier: ns_string!("pebrel-window-controls")]
     };
-    native.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    native.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
     native.setToolbar(Some(&toolbar));
 
     // AppKit retains the toolbar for this window. Selector observers are weak

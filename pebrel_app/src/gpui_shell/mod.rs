@@ -298,7 +298,6 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     crate::platform::acrylic::init(cx);
     // 图标字库独立注册，系统正文无需为提示符和界面图标加载完整 Maple。
     register_bundled_fonts(cx);
-    typography::init(cx);
 
     // 组件库必须只初始化一次，否则全局 action、菜单和主题状态会重复注册。
     gpui_component::init(cx);
@@ -313,6 +312,8 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // custom theme, terminal palette and chrome therefore start from the same
     // immutable value and cannot diverge during bootstrap.
     let runtime = pebrel_settings::RuntimeSettings::load();
+    typography::init(cx, runtime.text_antialiasing);
+    crate::platform::app_icon::apply(runtime.app_icon);
     let theme = theme::resolve_theme_name(
         runtime.theme,
         runtime.follow_system_theme,
@@ -478,6 +479,7 @@ pub(crate) fn apply_app_icon(variant: pebrel_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
+    crate::platform::app_icon::apply(variant);
     #[cfg(windows)]
     cx.defer(move |cx| {
         for handle in cx.windows() {

@@ -176,7 +176,7 @@ pub(super) fn options(
                 ),
                 size: size(width, height),
             };
-            WindowOptions {
+            crate::platform::window_chrome::configure_options(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // 与旧壳一致：无系统标题栏，但保留 Nebula 自绘标题栏及三枚
                 // 窗口按钮。TitleBar options 负责 Windows 客户区命中测试。
@@ -189,7 +189,7 @@ pub(super) fn options(
                 show: !cfg!(windows),
                 display_id,
                 ..Default::default()
-            }
+            })
         },
     }
 }

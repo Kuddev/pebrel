@@ -253,6 +253,31 @@ mod tests {
     }
 
     #[test]
+    fn non_interleaved_jpeg_keeps_neutral_colors_in_wallpaper_and_preview() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/background-jpeg/non-interleaved.jpg");
+        let loaded = load(request(path.clone())).unwrap().unwrap();
+        assert_eq!(loaded.source.pixels.dimensions(), (640, 640));
+        for (x, y, expected) in [(320, 400, 180u8), (100, 400, 220), (320, 320, 180)] {
+            let pixel = loaded.source.pixels.get_pixel(x, y);
+            for &channel in &pixel.0[..3] {
+                assert!(
+                    channel.abs_diff(expected) <= 4,
+                    "JPEG chroma corrupted at {x},{y}: {pixel:?}"
+                );
+            }
+            assert_eq!(pixel[3], 255);
+        }
+        let preview = load_preview(request(path)).unwrap().unwrap();
+        assert!(
+            preview
+                .pixels
+                .pixels()
+                .all(|pixel| pixel[0].abs_diff(pixel[1]) <= 4 && pixel[1].abs_diff(pixel[2]) <= 4)
+        );
+    }
+
+    #[test]
     fn output_budget_handles_large_square_panorama_and_portrait() {
         for (w, h) in [(7680, 4320), (4096, 4096), (32000, 8), (8, 32000), (7, 3)] {
             let (width, height) = bounded_dimensions(w, h);

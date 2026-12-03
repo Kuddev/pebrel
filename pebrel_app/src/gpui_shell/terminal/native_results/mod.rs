@@ -28,6 +28,7 @@ mod diff;
 mod fold;
 mod json;
 mod markdown;
+mod raw;
 mod table;
 mod tools;
 mod viewport;
@@ -146,6 +147,7 @@ pub(super) struct NativeResult {
     raw: model::RawText,
     stderr: model::RawText,
     raw_stderr: bool,
+    raw_rows: raw::RawRows,
     status: Status,
     raw_mode: bool,
     markdown: Entity<TextViewState>,
@@ -240,6 +242,7 @@ impl NativeResult {
             raw: model::RawText::default(),
             stderr: model::RawText::default(),
             raw_stderr: false,
+            raw_rows: raw::RawRows::default(),
             status: Status::Receiving,
             raw_mode: false,
             markdown: cx.new(|cx| TextViewState::markdown("", cx)),
@@ -279,6 +282,7 @@ impl NativeResult {
         if self.status == Status::Evicted {
             self.raw = model::RawText::default();
             self.stderr = model::RawText::default();
+            self.raw_rows = raw::RawRows::default();
             self.table = None;
             self.table_layout = table::Layout::default();
             self.code_blocks.clear();
@@ -396,44 +400,6 @@ impl NativeResult {
                 }
             });
         }));
-    }
-
-    fn raw_element(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let raw = self.selected_raw();
-        let body = div().debug_selector(|| "native-result-raw-content".into()).relative().w_full();
-        if raw.text.is_empty() && self.status != Status::Evicted {
-            let language = crate::gpui_shell::config::ui_language(cx);
-            let message = if self.status == Status::Receiving {
-                Message::NativeResultReceiving
-            } else {
-                Message::NativeResultNoOutput
-            };
-            // An empty stream still needs a body so the stream switcher can be reached.
-            return body
-                .min_h(self.row_height.max(px(tools::TOOLBAR_HEIGHT)))
-                .px_2()
-                .flex()
-                .items_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(message))
-                .into_any_element();
-        }
-        let first = (self.visible_top / self.row_height.as_f32()).floor() as usize;
-        let last = ((self.visible_top + self.visible_height) / self.row_height.as_f32()).ceil()
-            as usize
-            + 2;
-        body.h(self.row_height * raw.lines.len() as f32)
-            .children((first.saturating_sub(2)..last.min(raw.lines.len())).map(|index| {
-                div()
-                    .absolute()
-                    .top(self.row_height * index as f32)
-                    .h(self.row_height)
-                    .px_2()
-                    .font_family(self.font_family.clone())
-                    .whitespace_nowrap()
-                    .child(raw.text[raw.lines[index].clone()].to_owned())
-            }))
-            .into_any_element()
     }
 
     fn selected_raw(&self) -> &model::RawText {
@@ -685,6 +651,14 @@ impl Render for NativeResult {
                 cx.stop_propagation();
             }))
             .key_context("PebrelNativeResult")
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Copy, window, cx| {
+                if let Some(selected) = this.selected_raw_fragment(window, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                    cx.stop_propagation();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if super::keymap::is_native_window_shortcut(&event.keystroke) {
                     return;
@@ -692,7 +666,8 @@ impl Render for NativeResult {
                 if this.focus.is_focused(window) && event.keystroke.key == "c"
                     && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
                 {
-                    let selected = window.selected_text(cx);
+                    let selected = this.selected_raw_fragment(window, cx)
+                        .unwrap_or_else(|| window.selected_text(cx));
                     if selected.is_empty() {
                         this.copy_source(cx);
                     } else {
