@@ -1681,7 +1681,10 @@ impl Render for SettingsPane {
                     .w(px(1.0))
                     .h_full()
                     .flex_shrink_0()
-                    .bg(crate::gpui_shell::theme::settings_hairline(cx)),
+                    // 分隔格也要有页面底色，否则细线的透明部分会直接露出桌面。
+                    .bg(content_bg)
+                    .child(div().size_full().bg(crate::gpui_shell::theme::settings_hairline(cx)))
+                    .opacity(if peeking { 0.16 } else { 1.0 }),
             ))
             .child(
                 v_flex()
