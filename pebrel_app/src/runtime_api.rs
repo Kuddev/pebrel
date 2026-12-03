@@ -338,17 +338,8 @@ pub(crate) struct RuntimeDelegationCallback {
     pub prompt: String,
 }
 
-fn delegation_endpoint_matches(endpoint: &RuntimeDelegationEndpoint, agent: &RuntimeAgent) -> bool {
-    if let (Some(expected_id), Some(expected_generation)) =
-        (endpoint.agent_id.as_deref(), endpoint.generation)
-    {
-        return agent.agent_id.as_deref() == Some(expected_id)
-            && agent.generation == Some(expected_generation);
-    }
-    endpoint.kind == agent.kind
-        && endpoint.session_id.is_some()
-        && endpoint.session_id == agent.session_id
-}
+mod delegation_identity;
+use delegation_identity::matches as delegation_endpoint_matches;
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
