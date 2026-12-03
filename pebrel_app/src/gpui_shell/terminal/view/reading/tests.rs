@@ -6,6 +6,7 @@ use pebrel_terminal::event_loop::StreamProcessor;
 use std::sync::mpsc::Receiver;
 
 mod output_hover;
+mod raw_selection;
 
 #[test]
 #[ignore = "requires a native desktop and isolated PEBREL_READING_QA_DIR/config and source"]
