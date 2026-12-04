@@ -406,6 +406,11 @@ impl ProxyServer {
         if host.is_empty() {
             return Err("代理地址缺少主机名".to_owned());
         }
+        if port == 0 {
+            return Err("代理端口必须在 1–65535 之间".to_owned());
+        }
+        crate::ssh_profiles::validate_ssh_destination(&host)
+            .map_err(|_| "代理主机名或 IP 地址无效".to_owned())?;
         Ok(Self { scheme, host, port, username, password })
     }
 
@@ -436,9 +441,14 @@ fn split_host_port(host_port: &str, default_port: u16) -> Result<(String, u16), 
     if let Some(rest) = host_port.strip_prefix('[') {
         let (host, suffix) =
             rest.split_once(']').ok_or_else(|| format!("无效的 IPv6 代理地址: {host_port}"))?;
-        let port = match suffix.strip_prefix(':') {
-            Some(port) => port.parse().map_err(|_| format!("无效的代理端口: {port}"))?,
-            None => default_port,
+        host.parse::<std::net::Ipv6Addr>().map_err(|_| "无效的 IPv6 代理地址".to_owned())?;
+        let port = if suffix.is_empty() {
+            default_port
+        } else {
+            suffix
+                .strip_prefix(':')
+                .and_then(|port| port.parse().ok())
+                .ok_or_else(|| "无效的代理端口".to_owned())?
         };
         return Ok((host.to_owned(), port));
     }
@@ -1097,6 +1107,23 @@ mod tests {
         assert_eq!(ProxyServer::parse_url("socks5://host").unwrap().port, 1080, "socks5 缺省端口");
         assert!(ProxyServer::parse_url("proxy.lan:1080").is_err(), "缺协议前缀必须报错");
         assert!(ProxyServer::parse_url("ftp://proxy.lan").is_err());
+    }
+
+    #[test]
+    fn malformed_proxy_endpoints_are_rejected_without_rewriting_the_host() {
+        for value in [
+            "http://[::1]ignored",
+            "socks5://[::1]ignored:1080",
+            "http://[proxy.example]:8080",
+            "http://proxy.example:0",
+            "socks5://proxy.example/path",
+            "http://proxy.example?target=other",
+            "http://proxy example:8080",
+        ] {
+            assert!(ProxyServer::parse_url(value).is_err(), "{value}");
+        }
+        let proxy = ProxyServer::parse_url("http://[::1]:3128/").unwrap();
+        assert_eq!((proxy.host.as_str(), proxy.port), ("::1", 3128));
     }
 
     #[test]
