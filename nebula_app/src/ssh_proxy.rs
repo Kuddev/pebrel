@@ -544,29 +544,8 @@ pub fn parse_no_proxy(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// 目标主机是否命中绕过列表。规则与 curl 的 `NO_PROXY` 对齐：`*` 全绕过；
-/// 条目做完整匹配或点边界后缀匹配（`example.com` 命中 `a.example.com`，
-/// 不命中 `notexample.com`）。另收 WinINET ProxyOverride 的两种惯用形态：
-/// `<local>`（无点主机名）与尾通配（`192.168.*` / `*.example.com`）——
-/// Windows 代理软件写进注册表的就是这些，不认等于系统绕过列表白读。
-fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
-    let host = target_host.to_ascii_lowercase();
-    no_proxy.iter().any(|entry| {
-        if entry == "*" {
-            return true;
-        }
-        if entry == "<local>" {
-            return !host.contains('.') && !host.contains(':');
-        }
-        if let Some(prefix) = entry.strip_suffix('*') {
-            if !prefix.is_empty() {
-                return host.starts_with(prefix);
-            }
-        }
-        let suffix = entry.strip_prefix("*.").or_else(|| entry.strip_prefix('.')).unwrap_or(entry);
-        host == *suffix || host.ends_with(&format!(".{suffix}"))
-    })
-}
+mod no_proxy;
+use no_proxy::bypassed;
 
 /// 「跟随系统」只读取操作系统的代理设置。Windows 上使用 WinINET 注册表；
 /// 不读取 `ALL_PROXY`、`HTTP_PROXY` 等环境变量，避免终端启动环境悄悄改变
