@@ -901,7 +901,7 @@ pub async fn connect(
     crate::ssh_profiles::validate_ssh_destination(target_host)
         .map_err(|_| proxy_err("代理目标主机名无效"))?;
     tokio::time::timeout(PROXY_CONNECT_TIMEOUT, async {
-        let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+        let mut stream = crate::platform::tcp::connect(&proxy.host, proxy.port).await?;
         // russh 的 connect 会给自己的 socket 设 nodelay；走 connect_stream
         // 时这份职责归我们，漏掉就是整条 SSH 会话按键延迟。
         stream.set_nodelay(true)?;

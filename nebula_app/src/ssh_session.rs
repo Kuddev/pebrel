@@ -869,7 +869,7 @@ async fn open_transport(
         RouteTransport::Direct => {
             let stream = lifecycle::network(
                 "TCP connection",
-                tokio::net::TcpStream::connect((destination.host.as_str(), destination.port)),
+                crate::platform::tcp::connect(&destination.host, destination.port),
             )
             .await?;
             stream.set_nodelay(true)?;

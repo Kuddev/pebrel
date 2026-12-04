@@ -63,6 +63,7 @@ pub(crate) mod ssh_agent;
 #[cfg(all(test, target_os = "macos"))]
 mod ssh_config_probe_tests;
 pub mod startup;
+pub(crate) mod tcp;
 #[cfg(unix)]
 pub(crate) mod tray_native;
 pub(crate) mod update_installation;
