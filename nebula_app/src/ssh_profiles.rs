@@ -5,8 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 #[path = "ssh_profiles/connection.rs"]
 mod connection;
-mod key_paths;
-pub(crate) use key_paths::identity as key_path_identity;
+pub(crate) use crate::platform::ssh_key_path::identity as key_path_identity;
 #[path = "ssh_profiles/detected_os.rs"]
 pub(crate) mod detected_os;
 pub(crate) mod duplication;
