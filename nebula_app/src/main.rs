@@ -124,6 +124,7 @@ mod scientific_corpus;
 mod scrollbar;
 mod serial_session;
 mod session;
+mod shell_command;
 mod shell_detect;
 mod ssh;
 mod ssh_credentials;

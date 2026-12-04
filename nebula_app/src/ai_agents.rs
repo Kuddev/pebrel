@@ -223,10 +223,8 @@ impl AgentKind {
                 _ => None,
             };
         }
-        let mut tokens = command
-            .split_whitespace()
-            .map(|token| token.trim_matches(['"', '\'']))
-            .filter(|token| !token.is_empty());
+        let words = crate::shell_command::words(command)?;
+        let mut tokens = words.iter().map(String::as_str);
         let mut launcher = tokens.next()?;
         if launcher == "&" {
             launcher = tokens.next()?;
@@ -1051,6 +1049,19 @@ fn slice_from_line<'a>(screen: &'a str, lines: &[&str], index: usize) -> &'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_agent_launches_preserve_paths_and_empty_arguments() {
+        for command in [
+            r#""C:\Program Files\Claude\claude.exe" --resume thread"#,
+            r#"& 'C:\Program Files\nodejs\node.exe' 'C:\npm packages\@anthropic-ai\claude-code\cli.js'"#,
+            r#"node '/opt/My Tools/@anthropic-ai/claude-code/cli.js'"#,
+        ] {
+            assert_eq!(AgentKind::parse_command(command), Some(AgentKind::Claude), "{command}");
+        }
+        assert_eq!(AgentKind::parse_command("node '' codex"), None);
+        assert_eq!(AgentKind::parse_command("codex && echo done"), None);
+    }
 
     #[test]
     fn interpreter_arguments_do_not_become_foreground_agents() {
