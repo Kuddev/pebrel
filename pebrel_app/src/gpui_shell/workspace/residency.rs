@@ -988,7 +988,9 @@ impl NebulaWorkspace {
                     },
                     WorkspaceTab::Settings { .. } => ("settings", None, None, None, Vec::new()),
                     WorkspaceTab::Image { .. } => ("image", None, None, None, Vec::new()),
-                    WorkspaceTab::Document { .. } => ("document", None, None, None, Vec::new()),
+                    WorkspaceTab::Document { .. } | WorkspaceTab::DocumentGroup { .. } => {
+                        ("document", None, None, None, Vec::new())
+                    },
                     WorkspaceTab::Code { .. } => ("code", None, None, None, Vec::new()),
                 };
                 RuntimeTab {

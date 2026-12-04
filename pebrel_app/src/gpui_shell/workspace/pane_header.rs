@@ -129,6 +129,7 @@ pub(super) fn split_layout_icon(tab: &WorkspaceTab, label_px: f32, ink: Hsla) ->
     let height = width * 0.8;
     let rectangles = match tab {
         WorkspaceTab::Terminal { tree, .. } => split_icon_rects(tree, width, height),
+        WorkspaceTab::DocumentGroup { group } => split_icon_rects(&group.tree, width, height),
         _ => Vec::new(),
     };
     div().relative().flex_shrink_0().w(px(width)).h(px(height)).children(

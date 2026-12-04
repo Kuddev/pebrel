@@ -55,6 +55,11 @@ use keyboard_bindings::{
     STATIC_DEFAULT_COMBOS, custom_workspace_binding, default_workspace_bindings, gpui_binding_combo,
 };
 mod details_panel;
+mod document_groups;
+mod geometry;
+pub(crate) use geometry::{
+    SplitDragVisual, dock_tree, pane_card_divider_bounds, split_drag_visual_geometry, to_split_rect,
+};
 mod documents;
 mod export;
 mod file_tree;
@@ -199,6 +204,24 @@ struct TerminalPane {
     _subscription: Subscription,
 }
 
+/// 文档叶子的稳定身份和可随分屏移动的标签元数据。GPUI 实体始终由工作区
+/// 持有，分屏树只保存这个稳定 id，避免把渲染器类型带进 `pebrel_split`。
+struct DocumentPane {
+    id: u64,
+    view: Entity<crate::gpui_shell::doc_tabs::DocTabView>,
+    _subscription: Subscription,
+    custom_name: Option<String>,
+    color: Option<Rgb>,
+}
+
+/// 一个 Markdown 文档分屏组。顶层 `TabMeta` 描述整个组；叶子自己的标题和
+/// 色标保存在 `DocumentPane`，拆回独立 tab 时原样恢复。
+struct DocumentGroup {
+    panes: Vec<DocumentPane>,
+    tree: SplitTree<u64>,
+    focused: u64,
+}
+
 enum WorkspaceTab {
     Terminal {
         /// pane 实体属主（无序存储，按 id 查找）。见模块头的生命周期合同。
@@ -225,8 +248,13 @@ enum WorkspaceTab {
     },
     /// Markdown/文本文档 tab（文件树双击可读文本进入；旧壳 doc tab 同形态）。
     Document {
+        pane_id: u64,
         view: Entity<crate::gpui_shell::doc_tabs::DocTabView>,
         _subscription: Subscription,
+    },
+    /// 同窗拖拽形成的 Markdown 文档分屏组。终端 tab 保持自己的 PTY 专用树。
+    DocumentGroup {
+        group: DocumentGroup,
     },
     /// 源码查看 tab（tree-sitter 高亮 + 行级虚拟化，只读）。
     Code {
@@ -249,6 +277,21 @@ impl WorkspaceTab {
 
     fn is_terminal(&self) -> bool {
         matches!(self, Self::Terminal { .. })
+    }
+
+    fn is_document_surface(&self) -> bool {
+        matches!(self, Self::Document { .. } | Self::DocumentGroup { .. })
+    }
+
+    /// 聚焦文档叶子的视图；独立文档 tab 直接返回自身，分屏组按焦点 id 查找。
+    fn focused_document_view(&self) -> Option<&Entity<crate::gpui_shell::doc_tabs::DocTabView>> {
+        match self {
+            Self::Document { view, .. } => Some(view),
+            Self::DocumentGroup { group } => {
+                group.panes.iter().find(|pane| pane.id == group.focused).map(|pane| &pane.view)
+            },
+            _ => None,
+        }
     }
 
     /// 聚焦 pane 的视图（Terminal tab）；其余 tab 类型返回 None。
@@ -281,95 +324,6 @@ struct SplitDrag {
 type SplitBoundsStore = Rc<RefCell<HashMap<(usize, Vec<bool>), Bounds<Pixels>>>>;
 /// 键：pane id（方向导航要拿所有叶子的屏幕矩形算最近邻）。
 type PaneBoundsStore = Rc<RefCell<pane_header::PaneBounds>>;
-
-/// GPUI `Bounds` → `pebrel_split::Rect`（同为窗口逻辑像素坐标系）。
-fn to_split_rect(bounds: &Bounds<Pixels>) -> pebrel_split::Rect {
-    pebrel_split::Rect::new(
-        f32::from(bounds.origin.x),
-        f32::from(bounds.origin.y),
-        f32::from(bounds.size.width),
-        f32::from(bounds.size.height),
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SplitDragVisual {
-    divider: pebrel_split::Rect,
-    close_area: Option<pebrel_split::Rect>,
-}
-
-/// Compute the cheap split-drag overlay without changing either pane's layout.
-/// `close_target` uses [`pebrel_split::drag_close_target`] semantics: `false`
-/// is the first (left/top) child, `true` the second (right/bottom) child.
-fn split_drag_visual_geometry(
-    direction: SplitDirection,
-    viewport: pebrel_split::Rect,
-    preview_ratio: f32,
-    close_target: Option<bool>,
-) -> SplitDragVisual {
-    let usable = match direction {
-        SplitDirection::LeftRight => (viewport.w - DIVIDER_GAP).max(0.0),
-        SplitDirection::TopBottom => (viewport.h - DIVIDER_GAP).max(0.0),
-    };
-    let split = usable * preview_ratio.clamp(0.0, 1.0);
-    let divider = match direction {
-        SplitDirection::LeftRight => {
-            pebrel_split::Rect::new(viewport.x + split, viewport.y, DIVIDER_GAP, viewport.h)
-        },
-        SplitDirection::TopBottom => {
-            pebrel_split::Rect::new(viewport.x, viewport.y + split, viewport.w, DIVIDER_GAP)
-        },
-    };
-    let close_area = close_target.map(|second| match (direction, second) {
-        (SplitDirection::LeftRight, false) => {
-            pebrel_split::Rect::new(viewport.x, viewport.y, split, viewport.h)
-        },
-        (SplitDirection::LeftRight, true) => pebrel_split::Rect::new(
-            divider.x + divider.w,
-            viewport.y,
-            (viewport.w - split - divider.w).max(0.0),
-            viewport.h,
-        ),
-        (SplitDirection::TopBottom, false) => {
-            pebrel_split::Rect::new(viewport.x, viewport.y, viewport.w, split)
-        },
-        (SplitDirection::TopBottom, true) => pebrel_split::Rect::new(
-            viewport.x,
-            divider.y + divider.h,
-            viewport.w,
-            (viewport.h - split - divider.h).max(0.0),
-        ),
-    });
-    SplitDragVisual { divider, close_area }
-}
-
-/// 侧栏分界线在终端卡 canvas 里绘制，但视觉上属于整个窗口 chrome。
-/// 返回窗口坐标中的一条连续矩形，避免标题栏与正文各画一段产生缩放接缝。
-fn pane_card_divider_bounds(
-    bounds: Bounds<Pixels>,
-    divider: f32,
-    scale_factor: f32,
-) -> Option<Bounds<Pixels>> {
-    // x=0 表示终端左侧已经没有侧栏（顶部 tab 或折叠终态），贴边线没有分隔意义。
-    if divider <= 0.0 || bounds.origin.x <= px(0.0) {
-        return None;
-    }
-
-    let scale = scale_factor.max(1.0);
-    // Keep the default a physical hairline; wider custom dividers retain logical scaling.
-    let physical_width = if divider <= 1.0 { 1.0 } else { (divider * scale).round() };
-    let width = physical_width.max(1.0) / scale;
-    let height = bounds.size.height + bounds.origin.y;
-    let mut origin = bounds.origin;
-    origin.y = px(0.0);
-    Some(Bounds::new(origin, size(px(width), height)))
-}
-
-/// 纯树手术（dock 的核心）：把 `source` 整树挂到 `target` 树的 `nav` 侧，
-/// 根级 50/50 分割（旧壳 `dock_tab_into_active` 的布局公式）。
-fn dock_tree(target: SplitTree<u64>, source: SplitTree<u64>, nav: SplitNav) -> SplitTree<u64> {
-    target.joined(source, nav)
-}
 
 /// 右侧抽屉槽位宽度 = 抽屉自身宽度。抽屉贴满右侧整条竖带（上下右都不留卡缝，
 /// 左侧直接抵住终端卡），所以槽位里不再有额外的卡缝要算进来。
@@ -621,6 +575,7 @@ pub struct NebulaWorkspace {
     tab_rename: Option<TabRename>,
     pane_rename: Option<PaneRename>,
     next_pane_id: u64,
+    next_document_pane_id: u64,
     active: usize,
     /// Window-level Settings surface. It intentionally lives outside `tabs`:
     /// opening preferences must not alter tab order, session state, or PTYs.
@@ -666,6 +621,8 @@ pub struct NebulaWorkspace {
     /// 进行中的 pane 拖拽（把分屏里的一个 pane 拉出来成独立 tab）；
     /// 见 [`pane_header::PaneDrag`]。
     pane_drag: Option<pane_header::PaneDrag>,
+    /// 进行中的 Markdown 文档叶子拖拽；见 [`document_groups::DocumentDrag`]。
+    document_drag: Option<document_groups::DocumentDrag>,
     /// 其它窗口的标签悬停在本窗口终端区时的跨窗 dock 预览。
     cross_window_dock: Option<DockTarget>,
     /// 进行中的分隔条拖拽；预览比例写进树节点，松手提交（吸附整格）。
@@ -920,6 +877,7 @@ impl NebulaWorkspace {
                 .saturating_sub(1)
                 .saturating_mul(1u64 << 32)
                 .saturating_add(1),
+            next_document_pane_id: 1,
             active: 0,
             settings_surface: None,
             settings_tab_open: false,
@@ -945,6 +903,7 @@ impl NebulaWorkspace {
             initial_grid,
             tab_drag: None,
             pane_drag: None,
+            document_drag: None,
             cross_window_dock: None,
             split_drag: None,
             sidebar_resizing: None,
@@ -1103,6 +1062,12 @@ impl NebulaWorkspace {
     /// 设置页「启动目录」：宿主验证本机路径，WSL 验证来宾路径。
     fn startup_directory() -> Option<std::path::PathBuf> {
         shell_launch::configured_directory()
+    }
+
+    fn next_document_pane_id(&mut self) -> u64 {
+        let id = self.next_document_pane_id;
+        self.next_document_pane_id = self.next_document_pane_id.saturating_add(1);
+        id
     }
 
     /// 创建一个 pane 实体（分配 id、spawn 会话、挂宿主订阅）；调用方决定

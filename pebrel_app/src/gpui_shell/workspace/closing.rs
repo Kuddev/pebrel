@@ -167,7 +167,7 @@ impl NebulaWorkspace {
         let approved_drafts: Vec<_> = self
             .tabs
             .iter()
-            .filter_map(|tab| tab.file_editor(cx))
+            .flat_map(|tab| tab.file_editors(cx))
             .map(|file| {
                 let draft = file.read(cx).draft(cx);
                 (file, draft)
@@ -185,7 +185,7 @@ impl NebulaWorkspace {
             }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |workspace, cx| {
-                    if workspace.tabs.iter().filter_map(|tab| tab.file_editor(cx)).any(|file| {
+                    if workspace.tabs.iter().flat_map(|tab| tab.file_editors(cx)).any(|file| {
                         let view = file.read(cx);
                         view.is_saving()
                             || (view.is_dirty()
