@@ -4,7 +4,7 @@
 /// `<local>`（无点主机名）与尾通配（`192.168.*` / `*.example.com`）——
 /// Windows 代理软件写进注册表的就是这些，不认等于系统绕过列表白读。
 pub(super) fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
-    let host = target_host.to_ascii_lowercase();
+    let host = target_host.trim_end_matches('.').to_ascii_lowercase();
     no_proxy.iter().any(|entry| {
         if entry.contains('/') {
             return in_network(&host, entry);
@@ -20,7 +20,11 @@ pub(super) fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
                 return host.starts_with(prefix);
             }
         }
-        let suffix = entry.strip_prefix("*.").or_else(|| entry.strip_prefix('.')).unwrap_or(entry);
+        let suffix = entry
+            .strip_prefix("*.")
+            .or_else(|| entry.strip_prefix('.'))
+            .unwrap_or(entry)
+            .trim_end_matches('.');
         host == *suffix || host.ends_with(&format!(".{suffix}"))
     })
 }
@@ -80,5 +84,12 @@ mod tests {
         assert!(bypassed("100.64.1.1", &["100.64.*".into()]));
         assert!(bypassed("office", &["<local>".into()]));
         assert!(bypassed("::1", &["*".into()]));
+    }
+
+    #[test]
+    fn absolute_dns_names_keep_the_same_proxy_bypass_as_relative_names() {
+        assert!(bypassed("API.EXAMPLE.TEST.", &["example.test".into()]));
+        assert!(bypassed("api.example.test", &["example.test.".into()]));
+        assert!(!bypassed("badexample.test.", &["example.test".into()]));
     }
 }
