@@ -8,9 +8,10 @@ Implemented; focused identity and retirement regressions passed.
 
 Issue #83 requires results to return to the original calling Agent. A named Agent
 keeps its managed identifier and generation across a provider's `/new` operation.
-Matching only that managed identity can therefore deliver an earlier task to a
-different conversation. Pending tasks also occupied their worker slot indefinitely
-when either endpoint closed without a completion hook.
+Matching only that managed identity could accept initial-task submission after the
+calling conversation changed. The existing UI delivery check would then reject its
+result. Pending tasks also occupied their worker slot indefinitely when either
+endpoint closed without a completion hook.
 
 ## Evidence
 
@@ -40,9 +41,11 @@ bookkeeping; it does not interrupt the worker's running command.
 
 ## Consequences
 
-Callbacks cannot cross provider conversations. Missing completion hooks from closed
-or replaced endpoints no longer permanently consume delegation capacity. The scan
-is bounded by the existing 128-task limit and borrows snapshot identities.
+Initial tasks reject a replaced caller before submission, and callback preparation
+uses the same conversation identity as the final UI delivery check. Missing
+completion hooks from closed or replaced endpoints no longer permanently consume
+delegation capacity. The scan is bounded by the existing 128-task limit and borrows
+snapshot identities.
 
 ## Validation
 
