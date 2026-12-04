@@ -398,7 +398,11 @@ impl ProxyServer {
                     Some((user, pass)) => (user, Some(pass)),
                     None => (userinfo, None),
                 };
-                (Some(percent_decode(user)), pass.map(percent_decode))
+                let user = percent_decode(user)?;
+                if scheme == ProxyScheme::HttpConnect && user.contains(':') {
+                    return Err("HTTP 代理用户名不能包含冒号".to_owned());
+                }
+                (Some(user), pass.map(percent_decode).transpose()?)
             },
             None => (None, None),
         };
@@ -464,7 +468,7 @@ fn split_host_port(host_port: &str, default_port: u16) -> Result<(String, u16), 
 }
 
 /// URL userinfo 里的百分号转义（密码带 `@`/`:` 时必须转义才能进 URL）。
-fn percent_decode(value: &str) -> String {
+fn percent_decode(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -482,7 +486,7 @@ fn percent_decode(value: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| "代理凭据不是有效的 UTF-8 文本".to_owned())
 }
 
 /// 全局代理配置（设置页「网络」区块的持久化形态）。
@@ -1124,6 +1128,21 @@ mod tests {
         }
         let proxy = ProxyServer::parse_url("http://[::1]:3128/").unwrap();
         assert_eq!((proxy.host.as_str(), proxy.port), ("::1", 3128));
+    }
+
+    #[test]
+    fn proxy_url_credentials_are_decoded_without_loss_or_basic_user_ambiguity() {
+        for value in [
+            "http://user:%FF@proxy.example",
+            "socks5://%E4%B8:pass@proxy.example",
+            "http://first%3Alast:pass@proxy.example",
+        ] {
+            assert!(ProxyServer::parse_url(value).is_err(), "{value}");
+        }
+        let proxy = ProxyServer::parse_url("http://user:p%25%40%E4%B8%AD@proxy.example").unwrap();
+        assert_eq!(proxy.password.as_deref(), Some("p%@中"));
+        let proxy = ProxyServer::parse_url("socks5://first%3Alast:pass@proxy.example").unwrap();
+        assert_eq!(proxy.username.as_deref(), Some("first:last"));
     }
 
     #[test]
