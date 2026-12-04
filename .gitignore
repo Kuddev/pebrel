@@ -51,6 +51,9 @@ assets/windows/conhost/
 !/docs/screenshots/*.jpg
 !/docs/screenshots/*.jpeg
 !/docs/screenshots/*.webp
+!/docs/site/
+!/docs/site/content/
+!/docs/site/content/*.md
 
 /*.html
 /*.htm
