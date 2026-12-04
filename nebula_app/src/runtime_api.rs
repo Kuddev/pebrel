@@ -10,6 +10,8 @@ mod cli;
 mod command;
 pub(crate) mod conversation;
 mod delegation;
+mod delegation_identity;
+use delegation_identity::matches as delegation_endpoint_matches;
 pub(crate) mod git;
 mod handover;
 pub(crate) mod mobile_bridge;
