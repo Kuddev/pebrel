@@ -1,5 +1,16 @@
 //! Identity checks shared by delegation submission and result delivery.
-use super::{RuntimeAgent, RuntimeDelegationEndpoint};
+use super::{PendingDelegation, RuntimeAgent, RuntimeDelegationEndpoint};
+
+pub(super) fn retain_live<'a>(
+    pending: &mut std::collections::HashMap<String, PendingDelegation>,
+    mut resolve: impl FnMut(u64) -> Option<&'a RuntimeAgent>,
+) {
+    pending.retain(|_, task| {
+        [&task.receipt.origin, &task.receipt.target]
+            .into_iter()
+            .all(|endpoint| resolve(endpoint.pane_id).is_some_and(|agent| matches(endpoint, agent)))
+    });
+}
 
 pub(super) fn matches(endpoint: &RuntimeDelegationEndpoint, agent: &RuntimeAgent) -> bool {
     if let (Some(expected_id), Some(expected_generation)) =
@@ -21,6 +32,55 @@ pub(super) fn matches(endpoint: &RuntimeDelegationEndpoint, agent: &RuntimeAgent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_or_replaced_delegation_endpoints_release_the_worker() {
+        use super::super::RuntimeDelegationReceipt;
+        let origin: RuntimeAgent = serde_json::from_value(serde_json::json!({
+            "kind":"claude", "display_name":"Claude", "session_id":"origin",
+            "state_source":"hook", "hook_seen":true
+        }))
+        .unwrap();
+        let target: RuntimeAgent = serde_json::from_value(serde_json::json!({
+            "agent_id":"worker", "generation":1, "kind":"codex", "display_name":"Codex",
+            "session_id":"target", "state_source":"hook", "hook_seen":true
+        }))
+        .unwrap();
+        let endpoint = |pane_id, agent: &RuntimeAgent| RuntimeDelegationEndpoint {
+            window_id: 1,
+            pane_id,
+            agent_id: agent.agent_id.clone(),
+            generation: agent.generation,
+            kind: agent.kind.clone(),
+            session_id: agent.session_id.clone(),
+        };
+        let task = || PendingDelegation {
+            receipt: RuntimeDelegationReceipt {
+                task_id: "task".into(),
+                origin: endpoint(1, &origin),
+                target: endpoint(2, &target),
+                status: "submitted".into(),
+            },
+            target_name: "worker".into(),
+            first_hook_sequence: Some(1),
+        };
+        let mut pending = std::collections::HashMap::from([("task".into(), task())]);
+        retain_live(&mut pending, |pane| if pane == 1 { Some(&origin) } else { Some(&target) });
+        assert_eq!(pending.len(), 1);
+        retain_live(&mut pending, |pane| (pane == 1).then_some(&origin));
+        assert!(pending.is_empty(), "closed worker must release its task slot");
+        pending.insert("task".into(), task());
+        let mut replacement = target.clone();
+        replacement.session_id = Some("replacement".into());
+        retain_live(
+            &mut pending,
+            |pane| if pane == 1 { Some(&origin) } else { Some(&replacement) },
+        );
+        assert!(pending.is_empty(), "a new conversation must accept a new delegation");
+        pending.insert("task".into(), task());
+        retain_live(&mut pending, |pane| (pane == 2).then_some(&target));
+        assert!(pending.is_empty(), "closed caller cannot receive the result");
+    }
 
     #[test]
     fn a_managed_agent_cannot_receive_callbacks_for_its_replaced_conversation() {
