@@ -175,14 +175,14 @@ fn authentication_plan(
     use crate::ssh_profiles::SshAuthMode;
 
     let key_methods = |with_agent| {
-        let mut seen = Vec::<String>::new();
+        let mut seen = Vec::<std::ffi::OsString>::new();
         let mut methods = Vec::new();
         for (index, paths) in [explicit_keys, resolved_keys].into_iter().enumerate() {
             if with_agent && index == 1 {
                 methods.push(AuthMethod::Agent);
             }
             for path in paths {
-                let normalized = path.to_string_lossy().to_lowercase();
+                let normalized = crate::ssh_profiles::key_path_identity(path);
                 if !seen.contains(&normalized) {
                     seen.push(normalized);
                     methods.push(AuthMethod::PrivateKey(path.clone()));
