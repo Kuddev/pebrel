@@ -1029,29 +1029,38 @@ async fn http_connect_handshake(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
 
-    // 逐字节读到 CRLFCRLF：多读一个字节都会吞掉 SSH 的版本行。
+    // Header reads must stop before the first SSH byte, including after 1xx.
     let mut response = Vec::with_capacity(256);
+    let mut received = 0;
     let mut byte = [0u8; 1];
-    while !response.ends_with(b"\r\n\r\n") {
-        if response.len() > 16 * 1024 {
-            return Err(proxy_err("HTTP 代理应答头超长"));
+    loop {
+        response.clear();
+        while !response.ends_with(b"\r\n\r\n") {
+            if received >= 16 * 1024 {
+                return Err(proxy_err("HTTP 代理应答头超长"));
+            }
+            stream.read_exact(&mut byte).await?;
+            response.push(byte[0]);
+            received += 1;
         }
-        stream.read_exact(&mut byte).await?;
-        response.push(byte[0]);
-    }
-    let head = String::from_utf8_lossy(&response);
-    let status_line = head.lines().next().unwrap_or_default();
-    let mut status_parts = status_line.split_whitespace();
-    let protocol = status_parts.next();
-    let status = status_parts.next().and_then(|code| code.parse::<u16>().ok());
-    if !matches!(protocol, Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err(proxy_err("HTTP 代理应答协议无效"));
-    }
-    match status {
-        Some(200..=299) => Ok(()),
-        Some(407) => Err(proxy_err("HTTP 代理要求认证（407），请检查用户名/密码")),
-        Some(code) => Err(proxy_err(&format!("HTTP 代理拒绝建立隧道（{code}）"))),
-        None => Err(proxy_err("HTTP 代理应答无法解析")),
+        let head = String::from_utf8_lossy(&response);
+        let status_line = head.lines().next().unwrap_or_default();
+        let mut status_parts = status_line.split_whitespace();
+        let protocol = status_parts.next();
+        let status = status_parts
+            .next()
+            .filter(|code| code.len() == 3)
+            .and_then(|code| code.parse::<u16>().ok());
+        if !matches!(protocol, Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err(proxy_err("HTTP 代理应答协议无效"));
+        }
+        match status {
+            Some(100 | 102..=199) => continue,
+            Some(200..=299) => return Ok(()),
+            Some(407) => return Err(proxy_err("HTTP 代理要求认证（407），请检查用户名/密码")),
+            Some(code) => return Err(proxy_err(&format!("HTTP 代理拒绝建立隧道（{code}）"))),
+            None => return Err(proxy_err("HTTP 代理应答无法解析")),
+        }
     }
 }
 
@@ -1391,6 +1400,28 @@ mod tests {
             };
             let err = connect(&proxy, "vps.example.com", 22).await.unwrap_err();
             assert!(err.to_string().contains("407"), "{err}");
+        });
+    }
+
+    #[test]
+    fn http_connect_waits_for_the_final_response_without_swallowing_ssh_bytes() {
+        block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 Connected\r\n\r\nSSH-2.0-fixture\r\n").await.unwrap();
+            });
+            let proxy = ProxyServer::parse_url(&format!("http://127.0.0.1:{port}")).unwrap();
+            let mut stream = connect(&proxy, "host.example", 22).await.unwrap();
+            let mut greeting = Vec::new();
+            stream.read_to_end(&mut greeting).await.unwrap();
+            assert_eq!(greeting, b"SSH-2.0-fixture\r\n");
+            server.await.unwrap();
         });
     }
 
