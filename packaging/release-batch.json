@@ -25,6 +25,106 @@
       "id": "issue-993",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
       "verification": "Upstream multiscan JPEG failure reproduced; fixed pixels agree with libjpeg and wallpaper/preview regression passed."
+    },
+    {
+      "id": "osc9-directory-roots",
+      "commit": "6fd07f4f3b3c9739837921ae1ac9fe249c97c2e0",
+      "verification": "Linux ARM64 stable-source core regression osc9_cwd_preserves_roots: 1 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "osc7-directory-identity",
+      "commit": "9639e74673d61228c46432fe4fd2d9adfe7f5d87",
+      "verification": "Linux ARM64 stable-source core regression osc_cwd::tests: 35 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "agent-entry-identity",
+      "commit": "100651dcb309c9f31d3d9b82c008f1d326cfbbd6",
+      "verification": "Linux ARM64 stable-source app-core regression ai_agents::: 49 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "unchanged-bridge-rewrite",
+      "commit": "7ca8f868fde749fd040103867f4bfe1a36a8048b",
+      "verification": "Linux ARM64 stable-source app-core regression ai_hook::managed_files: 5 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "remembered-ssh-ipv6-port",
+      "commit": "cb4bda1cbb7ff23e2d5de6c5f7d6075ef01d145d",
+      "verification": "Linux ARM64 stable-source app-core regression destination::: 1 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "codex-notify-arguments",
+      "commit": "22fdb4d51b41f030adcde069b2e7e3df6fb34f5c",
+      "verification": "Linux ARM64 stable-source app-core regression ai_hook::installation: 5 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "openssh-proxy-command",
+      "commit": "f8977f1807751cb95daa631a773166d34b62b2da",
+      "verification": "Linux ARM64 stable-source profiles regression proxy_command: 2 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "ssh-address-fallback",
+      "commit": "19e95a3e1f0a618c1451d6ce88e8b63e830bc5e7",
+      "verification": "Linux ARM64 stable-source network regression suite: 4 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "ssh-cidr-bypass",
+      "commit": "b808529e61c0e07f0d363b4b218a6f4d3431abf4",
+      "verification": "Linux ARM64 stable-source proxy regression no_proxy::: 2 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "http-connect-informational",
+      "commit": "c09c0a36cff7a3f8242d87a06091fa914027578e",
+      "verification": "Linux ARM64 stable-source proxy regression http_connect: 3 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "ssh-config-probe-budget",
+      "commit": "f4f3093d4458b59bad12a14268bd1f4c58d7a24c",
+      "verification": "Linux ARM64 stable-source app-core regression ssh_session::config::probe: 2 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "proxy-endpoint-validation",
+      "commit": "9d73a9b6c43428097c8e74d68fef52da9a824c47",
+      "verification": "Linux ARM64 stable-source proxy regression malformed_proxy_endpoints: 1 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "proxy-credential-decoding",
+      "commit": "344172a42904968483d4f6fbe5ded5c32930a33f",
+      "verification": "Linux ARM64 stable-source proxy regression proxy_url_credentials: 1 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "delegation-provider-identity",
+      "commit": "39cd07daefa3d2f10f1d895a166675eca7469802",
+      "verification": "Linux ARM64 stable-source app-core regression delegation_identity: 1 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "delegation-endpoint-retirement",
+      "commit": "a5b6032b4c2657cafe803d467b02ff52d415f0e3",
+      "verification": "Linux ARM64 stable-source app-core regression delegation_identity: 2 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "quoted-agent-launches",
+      "commit": "942956f89962059250b7b1fe7f690edaaf837d72",
+      "verification": "Linux ARM64 stable-source app-core regression ai_agents::: 50 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "absolute-dns-bypass",
+      "commit": "dcfb415a84fd460c316e7509811519f35c1f730f",
+      "verification": "Linux ARM64 stable-source proxy regression no_proxy::: 3 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "native-key-path-identity",
+      "commit": "afe050a57e2367023deb6c446845a6f0291989d4",
+      "verification": "Linux ARM64 stable-source profiles regression ssh_profiles::: 43 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "ssh-csv-uri-columns",
+      "commit": "dac348b7b92b0d3e072491929fdb4ea7f9a228b8",
+      "verification": "Linux ARM64 stable-source profiles regression exchange: 5 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
+    },
+    {
+      "id": "managed-bridge-file-lock",
+      "commit": "fb6d1cf403de5cff59c333e306785f3f1c0cc05c",
+      "verification": "Linux ARM64 stable-source app-core regression managed_files: 6 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
     }
   ]
 }

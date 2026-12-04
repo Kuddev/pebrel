@@ -92,6 +92,18 @@ mod tests {
         "# Changelog\n## Unreleased\nfuture\n## 2.0.0 - today\nEnglish\n中文\n\n## 1.0.0\nold\n";
 
     #[test]
+    fn packaged_release_notes_include_both_languages_for_the_running_version() {
+        let root = tempfile::tempdir().unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let pending = prepare_in(root.path(), version, true, CHANGELOG).unwrap().unwrap();
+        let content = std::fs::read_to_string(&pending.path).unwrap();
+        assert!(content.starts_with(&format!("## {version}")));
+        assert!(content.contains("### English\n"));
+        assert!(content.contains("### 中文\n") || content.contains("### 简体中文\n"));
+        assert_eq!(content.lines().filter(|line| line.starts_with("## ")).count(), 1);
+    }
+
+    #[test]
     fn release_notes_open_once_after_upgrade_and_retry_unaccepted_tabs() {
         let root = tempfile::tempdir().unwrap();
         assert!(prepare_in(root.path(), "1.0.0", false, LOG).unwrap().is_none());
