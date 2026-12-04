@@ -50,8 +50,11 @@ impl Render for NebulaWorkspace {
                 Some(WorkspaceTab::Image { view }) => {
                     Some(gpui::IntoElement::into_any_element(view.clone()))
                 },
-                Some(WorkspaceTab::Document { view, .. }) => {
-                    Some(gpui::IntoElement::into_any_element(view.clone()))
+                Some(WorkspaceTab::Document { .. }) => {
+                    Some(self.render_document_surface(self.active, cx))
+                },
+                Some(WorkspaceTab::DocumentGroup { .. }) => {
+                    Some(self.render_document_surface(self.active, cx))
                 },
                 Some(WorkspaceTab::Code { view, .. }) => {
                     Some(gpui::IntoElement::into_any_element(view.clone()))
@@ -459,7 +462,9 @@ impl Render for NebulaWorkspace {
             .children(self.render_details_panel_resize_overlay(cx))
             .children(self.tabs_scrollbar_drag_overlay(cx))
             .child(self.pane_drag_capture(cx))
+            .child(self.document_drag_capture(cx))
             .children(self.pane_drag_overlay(cx))
+            .children(self.document_drag_overlay(cx))
             .children(self.split_drag_visual(cx))
             .children(self.render_left_sidebar_resize_overlay(cx))
             .when(self.pointer_drag_active(), |root| {

@@ -158,6 +158,7 @@ impl NebulaWorkspace {
                         this.update_left_sidebar_resize(event, window, cx);
                         this.update_details_panel_resize(event, window, cx);
                         this.update_tab_drag(event, window, cx);
+                        this.update_document_drag(event, cx);
                     });
                 });
                 let ups = entity.clone();
@@ -175,8 +176,15 @@ impl NebulaWorkspace {
                             cx.stop_propagation();
                             return;
                         }
-                        if this.release_tab_drag_at(event.position, event.modifiers.alt, window, cx)
-                        {
+                        let document_handled =
+                            this.release_document_drag(event.position, window, cx);
+                        let tab_handled = this.release_tab_drag_at(
+                            event.position,
+                            event.modifiers.alt,
+                            window,
+                            cx,
+                        );
+                        if document_handled || tab_handled {
                             cx.stop_propagation();
                         }
                     });
@@ -194,11 +202,11 @@ impl NebulaWorkspace {
             return false;
         };
         windowing::clear_cross_window_drag_target(drag.cross_window_target, cx);
-        if let Some(payload) = drag.cross_window {
-            cx.defer(move |cx| windowing::move_tab_to_new_window(payload, cx));
-        } else {
-            self.schedule_move_tab_to_new_window(drag.source, cx);
-        }
+        let Some(payload) = drag.cross_window else {
+            self.tab_drag = Some(drag);
+            return false;
+        };
+        cx.defer(move |cx| windowing::move_tab_to_new_window(payload, cx));
         cx.notify();
         true
     }
@@ -304,7 +312,7 @@ impl NebulaWorkspace {
             .then(|| {
                 source
                     .filter(|&source| self.dock_allowed(source))
-                    .and_then(|_| self.dock_nav_at(x, y))
+                    .and_then(|source| self.dock_nav_at_for_tab(source, x, y))
             })
             .flatten();
         let drag = self.tab_drag.as_mut().expect("checked above");
@@ -341,9 +349,28 @@ impl NebulaWorkspace {
     }
 
     fn dock_allowed(&self, source: usize) -> bool {
-        source != self.active
-            && self.tabs.get(source).is_some_and(WorkspaceTab::is_terminal)
-            && self.tabs.get(self.active).is_some_and(WorkspaceTab::is_terminal)
+        if source == self.active {
+            return false;
+        }
+        match (self.tabs.get(source), self.tabs.get(self.active)) {
+            (Some(source), Some(target)) => {
+                (source.is_terminal() && target.is_terminal())
+                    || (source.is_document_surface() && target.is_document_surface())
+            },
+            _ => false,
+        }
+    }
+
+    fn dock_nav_at_for_tab(&self, source: usize, x: f32, y: f32) -> Option<DockTarget> {
+        let source_is_document =
+            self.tabs.get(source).is_some_and(WorkspaceTab::is_document_surface);
+        if source_is_document {
+            if !self.tabs.get(self.active).is_some_and(WorkspaceTab::is_document_surface) {
+                return None;
+            }
+            return self.document_dock_nav_at(x, y);
+        }
+        self.dock_nav_at(x, y)
     }
 
     pub(super) fn active_terminal_area(&self) -> Option<pebrel_split::Rect> {
@@ -417,10 +444,20 @@ impl NebulaWorkspace {
     }
 
     pub(super) fn dock_preview_area(&self, target: DockTarget) -> Option<pebrel_split::Rect> {
-        let area = if let Some(pane) = target.pane {
-            self.dock_pane_areas().into_iter().find(|(id, _)| *id == pane)?.1
+        let source = self.tab_drag.as_ref().map(|drag| drag.source);
+        let document = source.is_some_and(|source| {
+            self.tabs.get(source).is_some_and(WorkspaceTab::is_document_surface)
+                && self.tabs.get(self.active).is_some_and(WorkspaceTab::is_document_surface)
+        });
+        let (active_area, panes) = if document {
+            (self.active_document_area()?, self.document_pane_areas())
         } else {
-            self.active_terminal_area()?
+            (self.active_terminal_area()?, self.dock_pane_areas())
+        };
+        let area = if let Some(pane) = target.pane {
+            panes.into_iter().find(|(id, _)| *id == pane)?.1
+        } else {
+            active_area
         };
         SplitTree::leaf(0)
             .joined(SplitTree::leaf(1), target.nav)
@@ -438,7 +475,25 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dock_allowed(source) || !self.tabs.get(self.active).is_some_and(|tab| matches!(tab, WorkspaceTab::Terminal { tree, .. } if target.pane.is_none_or(|pane| tree.contains(pane)))) {
+        if !self.dock_allowed(source) {
+            return;
+        }
+        let source_is_document =
+            self.tabs.get(source).is_some_and(WorkspaceTab::is_document_surface);
+        if source_is_document {
+            if !self.tabs.get(self.active).is_some_and(WorkspaceTab::is_document_surface)
+                || target.pane.is_some_and(|pane| match self.tabs.get(self.active) {
+                    Some(WorkspaceTab::Document { pane_id, .. }) => *pane_id != pane,
+                    Some(WorkspaceTab::DocumentGroup { group }) => !group.tree.contains(pane),
+                    _ => true,
+                })
+            {
+                return;
+            }
+            self.dock_document_tab_into_active(source, target, window, cx);
+            return;
+        }
+        if !self.tabs.get(self.active).is_some_and(|tab| matches!(tab, WorkspaceTab::Terminal { tree, .. } if target.pane.is_none_or(|pane| tree.contains(pane)))) {
             return;
         }
         let Some((
@@ -514,7 +569,7 @@ fn pane_at_point(panes: &[(u64, pebrel_split::Rect)], x: f32, y: f32) -> Option<
     panes.iter().find(|(_, area)| area.contains(x, y)).map(|(pane, _)| *pane)
 }
 
-fn dock_target_at(
+pub(super) fn dock_target_at(
     area: pebrel_split::Rect,
     panes: &[(u64, pebrel_split::Rect)],
     x: f32,

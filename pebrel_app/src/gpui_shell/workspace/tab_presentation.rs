@@ -59,6 +59,17 @@ impl NebulaWorkspace {
                 .into(),
             WorkspaceTab::Image { view } => view.read(cx).title.clone().into(),
             WorkspaceTab::Document { view, .. } => view.read(cx).tab_title().into(),
+            WorkspaceTab::DocumentGroup { group } => group
+                .panes
+                .iter()
+                .find(|pane| pane.id == group.focused)
+                .map(|pane| {
+                    pane.custom_name
+                        .clone()
+                        .map(Into::into)
+                        .unwrap_or_else(|| pane.view.read(cx).tab_title().into())
+                })
+                .unwrap_or_else(|| "document".into()),
             WorkspaceTab::Code { view, .. } => view.read(cx).tab_title(cx).into(),
             tab @ WorkspaceTab::Terminal { .. } => {
                 // 标签跟随聚焦 pane 的原生 AI 任务名，普通 shell 回退到目录或主机。
@@ -86,6 +97,7 @@ impl NebulaWorkspace {
                 .is_some_and(|view| view.read(cx).inherits_windows_host_token());
         let pane_count = match &self.tabs[ix] {
             WorkspaceTab::Terminal { panes, .. } => panes.len(),
+            WorkspaceTab::DocumentGroup { group } => group.panes.len(),
             _ => 0,
         };
         let (program, activity) = self.tabs[ix]
@@ -112,7 +124,9 @@ impl NebulaWorkspace {
             .filter(|_| logo_image.is_none())
             .map(crate::display::program_icon)
             .or_else(|| match &self.tabs[ix] {
-                WorkspaceTab::Document { .. } => Some("\u{eb1d}"),
+                WorkspaceTab::Document { .. } | WorkspaceTab::DocumentGroup { .. } => {
+                    Some("\u{eb1d}")
+                },
                 WorkspaceTab::Code { view, .. } => {
                     Some(crate::display::side_panel::file_type_icon(&view.read(cx).title))
                 },

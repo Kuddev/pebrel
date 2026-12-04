@@ -175,7 +175,7 @@ async fn approve_documents(cx: &mut gpui::AsyncApp) -> Option<ApprovedDrafts> {
                             .read(cx)
                             .tabs
                             .iter()
-                            .filter_map(|tab| tab.file_editor(cx))
+                            .flat_map(|tab| tab.file_editors(cx))
                             .map(|file| (entry.handle, file))
                             .collect::<Vec<_>>()
                     })
@@ -228,7 +228,7 @@ async fn approve_documents(cx: &mut gpui::AsyncApp) -> Option<ApprovedDrafts> {
 fn documents_unchanged(approved: &ApprovedDrafts, cx: &App) -> bool {
     cx.global::<WindowRegistry>().entries.iter().filter_map(|entry| entry.workspace.upgrade()).all(
         |workspace| {
-            workspace.read(cx).tabs.iter().filter_map(|tab| tab.file_editor(cx)).all(|file| {
+            workspace.read(cx).tabs.iter().flat_map(|tab| tab.file_editors(cx)).all(|file| {
                 let view = file.read(cx);
                 !view.is_saving()
                     && (!view.is_dirty()

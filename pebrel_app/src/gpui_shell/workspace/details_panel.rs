@@ -103,6 +103,11 @@ impl NebulaWorkspace {
         }
         match self.tabs.get(self.active) {
             Some(WorkspaceTab::Document { view, .. }) => Some(view.clone()),
+            Some(WorkspaceTab::DocumentGroup { group }) => group
+                .panes
+                .iter()
+                .find(|pane| pane.id == group.focused)
+                .map(|pane| pane.view.clone()),
             _ => None,
         }
     }

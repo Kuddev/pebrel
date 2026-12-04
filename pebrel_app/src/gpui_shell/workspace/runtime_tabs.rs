@@ -105,7 +105,7 @@ impl NebulaWorkspace {
             .tabs
             .get(index)
             .ok_or_else(|| ApiError::new("target_not_found", "the requested tab does not exist"))?;
-        if let Some(file) = tab.file_editor(cx) {
+        for file in tab.file_editors(cx) {
             let file = file.read(cx);
             if file.is_saving() || file.is_dirty() {
                 // 普通关闭会异步弹桌面对话框；RPC 在真正关闭之前必须保留失败状态。
