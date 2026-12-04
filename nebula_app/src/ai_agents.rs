@@ -236,9 +236,14 @@ impl AgentKind {
         }
 
         if launcher_stem(launcher) == "env" {
-            launcher = tokens
-                .by_ref()
-                .find(|token| !token.starts_with('-') && !is_env_assignment(token))?;
+            loop {
+                launcher = tokens.next()?;
+                if matches!(launcher, "-u" | "--unset" | "-C" | "--chdir") {
+                    tokens.next()?;
+                } else if !launcher.starts_with('-') && !is_env_assignment(launcher) {
+                    break;
+                }
+            }
         }
         if let Some(agent) = Self::parse(launcher) {
             return Some(agent);
@@ -246,13 +251,59 @@ impl AgentKind {
         if !is_agent_interpreter(launcher) {
             return None;
         }
-
-        tokens
-            .filter(|token| !token.starts_with('-'))
-            // The prewarm helper also lives inside the codebuddy-code package;
-            // its parent directory alone must not identify it as a live CLI.
-            .filter(|token| launcher_stem(token) != "cbc-prewarm")
-            .find_map(|token| token.split(['/', '\\']).find_map(Self::parse))
+        let interpreter = launcher_stem(launcher);
+        let entry = loop {
+            let token = tokens.next()?;
+            if matches!(token, "-e" | "--eval" | "-c" | "--command" | "--print")
+                || matches!(interpreter.as_str(), "npm" | "pnpm" | "yarn")
+                    && matches!(token, "run" | "run-script")
+            {
+                return None;
+            }
+            if matches!(
+                token,
+                "-r" | "--require"
+                    | "--import"
+                    | "--loader"
+                    | "--package"
+                    | "-p"
+                    | "--prefix"
+                    | "--cwd"
+                    | "-W"
+                    | "-X"
+            ) {
+                tokens.next()?;
+            } else if !token.starts_with('-')
+                && !(matches!(
+                    interpreter.as_str(),
+                    "npm" | "pnpm" | "yarn" | "bun" | "uv" | "pipx" | "deno"
+                ) && matches!(token, "exec" | "x" | "dlx" | "run" | "tool"))
+            {
+                break token;
+            }
+        };
+        if launcher_stem(entry) == "cbc-prewarm" {
+            return None;
+        }
+        if let Some(agent) = Self::parse(entry) {
+            return Some(agent);
+        }
+        if entry.strip_prefix("@deepseek-ai/dsh@").is_some_and(|version| !version.is_empty()) {
+            return Some(Self::Dsh);
+        }
+        let components = entry.split(['/', '\\']).collect::<Vec<_>>();
+        components.windows(2).find_map(|pair| {
+            let package = matches!(
+                pair[0],
+                "node_modules"
+                    | "@openai"
+                    | "@anthropic-ai"
+                    | "@google"
+                    | "@tencent-ai"
+                    | "@deepseek-ai"
+            );
+            package.then(|| Self::parse(pair[1])).flatten()
+        })
     }
 
     /// Shell-safe resume command. Session ids are untrusted hook/file input,
@@ -1000,6 +1051,24 @@ fn slice_from_line<'a>(screen: &'a str, lines: &[&str], index: usize) -> &'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpreter_arguments_do_not_become_foreground_agents() {
+        for command in [
+            "node server.js --output /work/codex/results.json",
+            "python3 report.py claude",
+            "node --eval 'codex'",
+            "python3 -c 'claude'",
+            "npm run codex",
+            "node /home/codex/server.js",
+        ] {
+            assert_eq!(AgentKind::parse_command(command), None, "{command}");
+        }
+        for command in ["node --require codex server.js", "node --import claude server.js"] {
+            assert_eq!(AgentKind::parse_command(command), None, "{command}");
+        }
+        assert_eq!(AgentKind::parse_command("env -u DEBUG codex"), Some(AgentKind::Codex));
+    }
 
     #[test]
     fn prediction_launcher_preserves_exact_native_agent_identity() {
