@@ -289,11 +289,9 @@ impl SshDestination {
         // Profile 与凭据的稳定身份。
         let output = ssh_config_output(&original);
         if let Ok(output) = output {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                if let Some(destination) = parse_resolved_config(&original, &text) {
-                    return Ok(destination);
-                }
+            let text = String::from_utf8_lossy(&output);
+            if let Some(destination) = parse_resolved_config(&original, &text) {
+                return Ok(destination);
             }
         }
 
@@ -466,8 +464,8 @@ fn find_ssh() -> PathBuf {
 /// SFTP used to run this probe on every directory change, which made the black
 /// flash particularly visible. Other platforms keep the ordinary process
 /// flags.
-fn ssh_config_output(target: &str) -> io::Result<std::process::Output> {
-    ssh_config_command(target, crate::ssh::ssh_config_path().as_deref()).output()
+fn ssh_config_output(target: &str) -> io::Result<Vec<u8>> {
+    config::read_probe(ssh_config_command(target, crate::ssh::ssh_config_path().as_deref()))
 }
 
 fn ssh_config_command(target: &str, config: Option<&Path>) -> Command {

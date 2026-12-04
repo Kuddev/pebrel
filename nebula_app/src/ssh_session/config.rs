@@ -6,6 +6,8 @@ use std::io;
 
 mod proxy_command;
 pub(super) use proxy_command::ProxyCommand;
+mod probe;
+pub(super) use probe::read as read_probe;
 
 pub(super) fn resolve_from_ssh_config(original: &str) -> io::Result<Option<SshDestination>> {
     match crate::ssh::read_ssh_config() {
