@@ -27,6 +27,7 @@ use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, Pro
 mod agent;
 pub(crate) mod completion;
 mod config;
+pub(crate) use config::parse_resolved_config;
 mod exec;
 mod forward;
 mod integration;
@@ -224,6 +225,7 @@ pub struct SshDestination {
     pub port: u16,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
+    proxy_command: Option<config::ProxyCommand>,
 }
 
 impl SshDestination {
@@ -250,6 +252,7 @@ impl SshDestination {
             port,
             identity_files: Vec::new(),
             proxy_jump: None,
+            proxy_command: None,
         })
     }
 
@@ -318,6 +321,7 @@ impl SshDestination {
             port,
             identity_files: default_identity_files(),
             proxy_jump: None,
+            proxy_command: None,
         })
     }
 
@@ -445,43 +449,6 @@ fn parse_host_port_optional(host_port: &str) -> io::Result<(String, Option<u16>)
     Ok((host, port))
 }
 
-pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDestination> {
-    let mut user = None;
-    let mut host = None;
-    let mut port = None;
-    let mut identity_files = Vec::new();
-    let mut proxy_jump = None;
-    for line in text.lines() {
-        let tokens = crate::ssh::ssh_config_tokens(line);
-        let Some(key) = tokens.first() else { continue };
-        let value = tokens[1..].join(" ");
-        if value.is_empty() {
-            continue;
-        }
-        match key.to_ascii_lowercase().as_str() {
-            "user" if user.is_none() => user = Some(value.to_owned()),
-            "hostname" if host.is_none() => host = Some(value.to_owned()),
-            "port" if port.is_none() => port = value.parse().ok(),
-            "identityfile" => {
-                if !value.eq_ignore_ascii_case("none") {
-                    identity_files.push(expand_home(&value));
-                }
-            },
-            "proxyjump" if !value.eq_ignore_ascii_case("none") => {
-                proxy_jump = Some(value);
-            },
-            _ => {},
-        }
-    }
-    Some(SshDestination {
-        original: original.to_owned(),
-        user: user?,
-        host: host?,
-        port: port.unwrap_or(22),
-        identity_files,
-        proxy_jump,
-    })
-}
 fn find_ssh() -> PathBuf {
     if let Some(root) = std::env::var_os("SystemRoot") {
         let path = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh.exe");
@@ -889,6 +856,14 @@ async fn open_transport(
             )
             .await
             .map_err(|err| format!("自定义代理命令启动失败: {err}"))?;
+            handshake.connect(client::connect_stream(config, stream, handler)).await?
+        },
+        RouteTransport::ConfigCommand(command) => {
+            let stream = lifecycle::network(
+                "SSH ProxyCommand",
+                crate::ssh_proxy::connect_prepared_command(command),
+            )
+            .await?;
             handshake.connect(client::connect_stream(config, stream, handler)).await?
         },
         RouteTransport::Direct => {

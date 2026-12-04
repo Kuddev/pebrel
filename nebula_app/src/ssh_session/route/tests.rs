@@ -64,6 +64,36 @@ fn defaults_follow_global_proxy_and_openssh_jump() {
 }
 
 #[test]
+fn openssh_proxy_command_reaches_the_route_without_losing_quoting() {
+    let config = "user deploy\nhostname 100.64.0.8\nport 2222\nproxycommand \"/tools/proxy client\" %h %p --alias %n\n";
+    let destination = super::super::parse_resolved_config("office", config).unwrap();
+    let profile = SshProfiles::default().for_destination("office");
+    let route =
+        resolve(destination.clone(), profile.clone(), &global_proxy(), &HashMap::new()).unwrap();
+    let RouteTransport::ConfigCommand(command) = &route.transport else {
+        panic!("expected configured command")
+    };
+    assert_eq!(command, "\"/tools/proxy client\" 100.64.0.8 2222 --alias office");
+    let command_key = route.pool_key();
+
+    let mut explicit = profile.clone();
+    explicit.connection.proxy_mode = SshHostProxyMode::Direct;
+    let direct = resolve(destination.clone(), explicit, &global_proxy(), &HashMap::new()).unwrap();
+    assert!(matches!(direct.transport, RouteTransport::Direct));
+    assert_ne!(direct.pool_key(), command_key);
+
+    let global_jump = SshProxyConfig {
+        mode: ProxyMode::Custom,
+        url: "jump:global-hop".into(),
+        no_proxy: Vec::new(),
+    };
+    assert!(matches!(
+        resolve(destination, profile, &global_jump, &HashMap::new()).unwrap().transport,
+        RouteTransport::ConfigCommand(_)
+    ));
+}
+
+#[test]
 fn explicit_network_proxy_overrides_jump_proxy_only_at_first_network_hop() {
     let (destination, mut profile) = host("root@target");
     custom_proxy(&mut profile, SshHostProxyMode::Http, "target-proxy");

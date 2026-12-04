@@ -4,6 +4,9 @@
 use super::{SshDestination, default_identity_files, expand_home, parse_host_port_optional};
 use std::io;
 
+mod proxy_command;
+pub(super) use proxy_command::ProxyCommand;
+
 pub(super) fn resolve_from_ssh_config(original: &str) -> io::Result<Option<SshDestination>> {
     match crate::ssh::read_ssh_config() {
         Ok(text) => resolve_from_ssh_config_text(original, &text),
@@ -114,6 +117,7 @@ pub(super) fn resolve_from_ssh_config_text(
         port: explicit_port.or(port).unwrap_or(22),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
+        proxy_command: None,
     }))
 }
 
@@ -159,4 +163,56 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
         pattern_index += 1;
     }
     pattern_index == pattern.len()
+}
+
+pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDestination> {
+    let mut user = None;
+    let mut host = None;
+    let mut port = None;
+    let mut identity_files = Vec::new();
+    let mut proxy_jump = None;
+    let mut proxy_command = None;
+    for line in text.lines() {
+        if let Some((key, command)) = line.trim_start().split_once(char::is_whitespace)
+            && key.eq_ignore_ascii_case("proxycommand")
+        {
+            let command = command.trim();
+            if !command.is_empty() && !command.eq_ignore_ascii_case("none") {
+                let address = original.strip_prefix("ssh://").unwrap_or(original);
+                let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
+                let (original_host, _) = parse_host_port_optional(host).ok()?;
+                proxy_command = Some(ProxyCommand::new(command, &original_host));
+            }
+            continue;
+        }
+        let tokens = crate::ssh::ssh_config_tokens(line);
+        let Some(key) = tokens.first() else { continue };
+        let value = tokens[1..].join(" ");
+        if value.is_empty() {
+            continue;
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "user" if user.is_none() => user = Some(value.to_owned()),
+            "hostname" if host.is_none() => host = Some(value.to_owned()),
+            "port" if port.is_none() => port = value.parse().ok(),
+            "identityfile" => {
+                if !value.eq_ignore_ascii_case("none") {
+                    identity_files.push(expand_home(&value));
+                }
+            },
+            "proxyjump" if !value.eq_ignore_ascii_case("none") => {
+                proxy_jump = Some(value);
+            },
+            _ => {},
+        }
+    }
+    Some(SshDestination {
+        original: original.to_owned(),
+        user: user?,
+        host: host?,
+        port: port.unwrap_or(22),
+        identity_files,
+        proxy_jump,
+        proxy_command,
+    })
 }

@@ -314,6 +314,10 @@ pub async fn connect_command(
     target_port: u16,
 ) -> io::Result<CommandStream> {
     let rendered = render_proxy_command(template, target_host, target_port)?;
+    connect_prepared_command(&rendered).await
+}
+
+pub(crate) async fn connect_prepared_command(rendered: &str) -> io::Result<CommandStream> {
     #[cfg(windows)]
     let mut command = {
         let mut command = tokio::process::Command::new("cmd.exe");
