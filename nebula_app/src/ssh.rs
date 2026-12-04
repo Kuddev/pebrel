@@ -230,27 +230,8 @@ pub(crate) fn command_words(line: &str) -> Option<Vec<String>> {
     (!words.is_empty()).then_some(words)
 }
 
-/// Fold `-l user` / `-p port` into a destination string that reconnects when
-/// handed back to `nebula ssh` as a single argument.
-fn format_destination(dest: &str, login_user: Option<&str>, port: Option<&str>) -> String {
-    // An ssh:// URI typed by the user already carries everything.
-    if dest.starts_with("ssh://") {
-        return dest.to_owned();
-    }
-    let mut host = dest.to_owned();
-    if let Some(user) = login_user {
-        if !host.contains('@') {
-            host = format!("{user}@{host}");
-        }
-    }
-    match port {
-        // A non-default port only round-trips as an ssh:// URI. Bare IPv6
-        // destinations (they contain ':') can't take the suffix unambiguously
-        // — keep the plain host and lose the port instead of corrupting it.
-        Some(p) if p != "22" && !dest.contains(':') => format!("ssh://{host}:{p}"),
-        _ => host,
-    }
-}
+mod destination;
+use destination::format_destination;
 
 /// Locate the system `ssh`. Windows 10+ ships OpenSSH; prefer the known path,
 /// fall back to whatever `ssh` is on `PATH`.
