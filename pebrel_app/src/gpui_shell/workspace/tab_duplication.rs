@@ -123,8 +123,8 @@ fn ssh_split_launch(
     remote_browser_path: Option<&str>,
 ) -> crate::gpui_shell::terminal::view::TerminalLaunch {
     let cwd = remote_cwd
-        .or_else(|| remote_browser_path.map(str::to_owned))
-        .filter(|dir| !dir.is_empty());
+        .filter(|dir| !dir.trim().is_empty())
+        .or_else(|| remote_browser_path.filter(|dir| !dir.trim().is_empty()).map(str::to_owned));
     crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
         destination: destination.to_owned(),
         cwd,
@@ -546,6 +546,13 @@ mod tests {
         assert!(resume_target.is_none());
 
         let TerminalLaunch::Ssh { cwd, .. } = ssh_split_launch("ops@prod", None, Some("/var/log"))
+        else {
+            panic!("expected SSH split launch");
+        };
+        assert_eq!(cwd.as_deref(), Some("/var/log"));
+
+        let TerminalLaunch::Ssh { cwd, .. } =
+            ssh_split_launch("ops@prod", Some(String::new()), Some("/var/log"))
         else {
             panic!("expected SSH split launch");
         };
