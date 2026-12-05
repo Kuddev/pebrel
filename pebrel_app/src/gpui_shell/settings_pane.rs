@@ -184,6 +184,7 @@ pub struct SettingsPane {
     scroll_speed_slider: Entity<SliderState>,
     scroll_speed_focus: FocusHandle,
     pub(super) proxy_url_input: Entity<InputState>,
+    pub(super) proxy_no_proxy_input: Entity<InputState>,
     pub(super) proxy_protocol_select: SharedSelect,
     pub(super) proxy_test_seq: u64,
     pub(super) proxy_test_status: crate::display::ProxyTestStatus,
@@ -332,7 +333,9 @@ impl SettingsPane {
         let settings = crate::gpui_shell::config::Settings::load_with_runtime(theme, runtime);
         gpui_component::set_locale(settings.ui_language.gpui_component_locale());
         cx.set_global(settings);
-        if updates.iter().any(|(key, _)| matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url")) {
+        if updates.iter().any(|(key, _)| {
+            matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url" | "ssh_proxy_no_proxy")
+        }) {
             self.invalidate_proxy_test();
         }
         cx.emit(SettingsPaneEvent::Changed);

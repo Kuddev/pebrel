@@ -50,6 +50,10 @@
       "address": {
         "label": "Proxyadresse"
       },
+      "no_proxy": {
+        "label": "Proxy umgehen",
+        "description": "Kommagetrennte Hosts oder Domains für direkte Verbindungen (no_proxy)"
+      },
       "action": {
         "test": "Netzwerk testen",
         "testing": "Test läuft…"
