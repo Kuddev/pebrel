@@ -206,7 +206,9 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "proxyjump" if !value.eq_ignore_ascii_case("none") => {
                 proxy_jump = Some(value);
             },
-            "remoteforward" => super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..]),
+            "remoteforward" => {
+                super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..])
+            },
             _ => {},
         }
     }

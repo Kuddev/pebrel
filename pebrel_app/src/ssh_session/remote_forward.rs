@@ -54,13 +54,18 @@ impl RemoteForwardTable {
     ) -> Option<(String, u16)> {
         let routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         let key = normalize_bind_key(connected_address);
+        let loopback = matches!(key.as_str(), "127.0.0.1" | "::1");
         routes
             .get(&(key, connected_port))
             .or_else(|| routes.get(&(String::new(), connected_port)))
             .or_else(|| {
                 // Servers commonly report `127.0.0.1` or `::1` for `localhost` binds.
-                matches!(connected_address, "127.0.0.1" | "::1" | "localhost")
-                    .then(|| routes.get(&("127.0.0.1".to_owned(), connected_port)))
+                loopback
+                    .then(|| {
+                        routes
+                            .get(&("127.0.0.1".to_owned(), connected_port))
+                            .or_else(|| routes.get(&("::1".to_owned(), connected_port)))
+                    })
                     .flatten()
             })
             .cloned()
@@ -172,6 +177,15 @@ pub(super) async fn activate(
                     .ok()
                     .filter(|port| *port != 0)
                     .unwrap_or(spec.bind_port);
+                if bound_port == 0 {
+                    warn!(
+                        "SSH RemoteForward {}:0 -> {}:{} returned no allocated port",
+                        if spec.bind_address.is_empty() { "*" } else { &spec.bind_address },
+                        spec.target_host,
+                        spec.target_port,
+                    );
+                    continue;
+                }
                 if bound_port != spec.bind_port {
                     table.register(
                         spec.bind_address.clone(),
@@ -471,7 +485,10 @@ remoteforward 7890 [127.0.0.1]:7897
 
                 cancel(&session, &table, "127.0.0.1", 41234).await.unwrap();
                 assert_eq!(table.lookup("127.0.0.1", 41234), None);
-                assert_eq!(cancelled.lock().unwrap().as_slice(), &[("127.0.0.1".to_owned(), 41234)]);
+                assert_eq!(
+                    cancelled.lock().unwrap().as_slice(),
+                    &[("127.0.0.1".to_owned(), 41234)]
+                );
                 server_task.abort();
             })
             .await

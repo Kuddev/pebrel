@@ -587,7 +587,15 @@ impl client::Handler for ClientHandler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         let (table, tasks) = (&self.remote_forwards, &mut self.remote_forward_tasks);
-        remote_forward::handle_channel(table, tasks, channel, connected_address, connected_port, reply).await;
+        remote_forward::handle_channel(
+            table,
+            tasks,
+            channel,
+            connected_address,
+            connected_port,
+            reply,
+        )
+        .await;
         Ok(())
     }
 
