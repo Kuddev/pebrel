@@ -197,6 +197,7 @@ impl Settings {
     /// panes use this entry point to avoid resolving the old theme between the
     /// write and the global cache update.
     pub fn load_with_runtime(theme: pebrel_settings::ThemeName, runtime: RuntimeSettings) -> Self {
+        crate::platform::credentials::configure(runtime.credentials.clone());
         let resolved_theme =
             Arc::new(crate::gpui_shell::theme::ResolvedTheme::from_runtime(&runtime, theme));
         let ui_language = resolve_ui_language(runtime.language);

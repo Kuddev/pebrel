@@ -57,6 +57,8 @@ pub use scrolling::{
     DEFAULT_SCROLL_SPEED, DEFAULT_SCROLLBACK_LINES, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED,
     SCROLL_SPEED_STEP, SCROLLBACK_VALUES, ScrollbarVisibility, normalize_scroll_speed,
 };
+mod credentials;
+pub use credentials::{CredentialBackend, CredentialSettings};
 mod tab_sleep;
 pub use tab_sleep::TabSleep;
 mod themes;
@@ -1046,6 +1048,7 @@ pub struct RuntimeSettings {
     pub auto_download_updates: bool,
     pub keep_session: bool,
     pub tab_sleep: TabSleep,
+    pub credentials: CredentialSettings,
     /// Start the first window hidden when a system tray is available and enabled.
     pub silent_start: bool,
     pub restore_session: bool,
@@ -1262,6 +1265,7 @@ impl RuntimeSettings {
             auto_download_updates: raw.bool_on("auto_download_updates").unwrap_or(false),
             keep_session: raw.bool_on("keep_session").unwrap_or(false),
             tab_sleep: TabSleep::from_raw(raw),
+            credentials: CredentialSettings::from_raw(raw),
             silent_start: raw.bool_on("silent_start").unwrap_or(false),
             restore_session: raw.bool_on("restore_session").unwrap_or(true),
             resume_ai: raw.bool_on("resume_ai").unwrap_or(true),
