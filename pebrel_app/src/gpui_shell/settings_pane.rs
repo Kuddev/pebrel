@@ -184,6 +184,7 @@ pub struct SettingsPane {
     scroll_speed_slider: Entity<SliderState>,
     scroll_speed_focus: FocusHandle,
     pub(super) proxy_url_input: Entity<InputState>,
+    credential_namespace_input: Entity<InputState>,
     pub(super) proxy_protocol_select: SharedSelect,
     pub(super) proxy_test_seq: u64,
     pub(super) proxy_test_status: crate::display::ProxyTestStatus,
@@ -1576,7 +1577,27 @@ impl SettingsPane {
                     cx,
                 ))
             });
-        v_flex().w_full().child(lifecycle)
+        let credentials = self
+            .group(language.text(crate::i18n::Message::SettingsCredentialsGroup), cx)
+            .child(self.select_row(
+                pebrel_settings::CredentialSettings::BACKEND_KEY,
+                language.text(crate::i18n::Message::SettingsCredentialsBackend),
+                language.text(crate::i18n::Message::SettingsCredentialsBackendHelp),
+                cx,
+            ))
+            .when(
+                self.runtime.credentials.backend != pebrel_settings::CredentialBackend::System,
+                |group| {
+                    group.child(self.input_row(
+                        language.text(crate::i18n::Message::SettingsCredentialsNamespace),
+                        language.text(crate::i18n::Message::SettingsCredentialsNamespaceHelp),
+                        pebrel_settings::CredentialSettings::NAMESPACE_KEY,
+                        &self.credential_namespace_input,
+                        cx,
+                    ))
+                },
+            );
+        v_flex().w_full().gap_6().child(lifecycle).child(credentials)
     }
 
     fn section_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {

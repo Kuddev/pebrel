@@ -150,6 +150,11 @@ pub(super) fn localized_select_labels(
             language.text(crate::i18n::Message::CommonBottom),
             language.text(crate::i18n::Message::SettingsOptionBottomRight),
         ],
+        "credential_backend" => vec![
+            language.text(crate::i18n::Message::SettingsCredentialsBackendSystem),
+            "Bitwarden",
+            "1Password",
+        ],
         "ssh_proxy_mode" => vec![
             language.tr("settings.network.mode.off"),
             language.tr("settings.network.mode.system"),
