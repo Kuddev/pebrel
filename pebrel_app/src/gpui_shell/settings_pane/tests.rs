@@ -175,16 +175,14 @@ fn custom_proxy_bypass_list_persists_and_clears(cx: &mut gpui::TestAppContext) {
     });
     let pane = pane_out.unwrap();
     cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(900.0)));
-    let select_all = if crate::platform::Platform::current() == crate::platform::Platform::MacOS
-    {
+    let select_all = if crate::platform::Platform::current() == crate::platform::Platform::MacOS {
         "cmd-a"
     } else {
         "ctrl-a"
     };
-    for (typed, expected) in [
-        ("git.internal.local, *.corp.example", "git.internal.local, *.corp.example"),
-        ("", ""),
-    ] {
+    for (typed, expected) in
+        [("git.internal.local, *.corp.example", "git.internal.local, *.corp.example"), ("", "")]
+    {
         cx.update(|window, cx| {
             let _ = window.draw(cx);
             pane.read(cx).proxy_no_proxy_input.read(cx).focus_handle(cx).focus(window, cx);
