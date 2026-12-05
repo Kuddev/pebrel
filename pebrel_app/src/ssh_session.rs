@@ -33,9 +33,11 @@ mod forward;
 mod integration;
 mod lifecycle;
 mod pane_connection;
+mod remote_forward;
 mod resume;
 mod route;
 mod sftp;
+pub(crate) use config::parse_resolved_config;
 pub(crate) use forward::{LocalForward, open_local_forward};
 pub(crate) use integration::setup_cli as setup_ai_cli;
 pub use pane_connection::PaneConnection;
@@ -66,6 +68,7 @@ struct AcquiredSession {
 struct OpenedTransport {
     session: ClientSession,
     jump_sessions: Vec<SharedSession>,
+    remote_forwards: Arc<remote_forward::RemoteForwardTable>,
 }
 
 /// 直连 SSH 会话的宿主回调抽象：终端事件泵（[`EventListener`]）+ 连接
@@ -218,6 +221,7 @@ pub struct SshDestination {
     pub port: u16,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
+    pub(crate) remote_forwards: Vec<remote_forward::RemoteForwardSpec>,
 }
 
 impl SshDestination {
@@ -244,6 +248,7 @@ impl SshDestination {
             port,
             identity_files: Vec::new(),
             proxy_jump: None,
+            remote_forwards: Vec::new(),
         })
     }
 
@@ -312,6 +317,7 @@ impl SshDestination {
             port,
             identity_files: default_identity_files(),
             proxy_jump: None,
+            remote_forwards: Vec::new(),
         })
     }
 
@@ -439,43 +445,6 @@ fn parse_host_port_optional(host_port: &str) -> io::Result<(String, Option<u16>)
     Ok((host, port))
 }
 
-pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDestination> {
-    let mut user = None;
-    let mut host = None;
-    let mut port = None;
-    let mut identity_files = Vec::new();
-    let mut proxy_jump = None;
-    for line in text.lines() {
-        let tokens = crate::ssh::ssh_config_tokens(line);
-        let Some(key) = tokens.first() else { continue };
-        let value = tokens[1..].join(" ");
-        if value.is_empty() {
-            continue;
-        }
-        match key.to_ascii_lowercase().as_str() {
-            "user" if user.is_none() => user = Some(value.to_owned()),
-            "hostname" if host.is_none() => host = Some(value.to_owned()),
-            "port" if port.is_none() => port = value.parse().ok(),
-            "identityfile" => {
-                if !value.eq_ignore_ascii_case("none") {
-                    identity_files.push(expand_home(&value));
-                }
-            },
-            "proxyjump" if !value.eq_ignore_ascii_case("none") => {
-                proxy_jump = Some(value);
-            },
-            _ => {},
-        }
-    }
-    Some(SshDestination {
-        original: original.to_owned(),
-        user: user?,
-        host: host?,
-        port: port.unwrap_or(22),
-        identity_files,
-        proxy_jump,
-    })
-}
 fn find_ssh() -> PathBuf {
     if let Some(root) = std::env::var_os("SystemRoot") {
         let path = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh.exe");
@@ -540,6 +509,8 @@ struct ClientHandler {
     port: u16,
     allow_prompt: bool,
     handshake: lifecycle::Handshake,
+    remote_forwards: Arc<remote_forward::RemoteForwardTable>,
+    remote_forward_tasks: tokio::task::JoinSet<()>,
     #[cfg(test)]
     known_hosts_path: Option<PathBuf>,
 }
@@ -605,12 +576,37 @@ impl client::Handler for ClientHandler {
         }
     }
 
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let (table, tasks) = (&self.remote_forwards, &mut self.remote_forward_tasks);
+        remote_forward::handle_channel(
+            table,
+            tasks,
+            channel,
+            connected_address,
+            connected_port,
+            reply,
+        )
+        .await;
+        Ok(())
+    }
+
     // A pane only sees its channel vanish; keep the transport cause
     // (keepalive timeout, socket error, server disconnect) in the log.
     async fn disconnected(
         &mut self,
         reason: client::DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
+        self.remote_forward_tasks.abort_all();
+        self.remote_forwards.clear();
         match reason {
             client::DisconnectReason::ReceivedDisconnect(info) => {
                 info!("SSH 连接 {}:{} 已关闭: {info:?}", self.host, self.port);
@@ -833,6 +829,10 @@ async fn authenticated_route<H: SshEventHost>(
         test_authenticate(&mut transport.session, &route.destination, &request).await?;
     } else {
         authenticate(&mut transport.session, &route.destination, &route.profile).await?;
+        let rf = &route.destination.remote_forwards;
+        if !rf.is_empty() {
+            remote_forward::activate(&transport.session, &transport.remote_forwards, rf).await;
+        }
     }
 
     let session = Arc::new(transport.session);
@@ -878,11 +878,14 @@ async fn open_transport(
 ) -> Result<OpenedTransport, SessionError> {
     let destination = &route.destination;
     let handshake = lifecycle::Handshake::default();
+    let remote_forwards = Arc::new(remote_forward::RemoteForwardTable::default());
     let handler = ClientHandler {
         host: destination.host.clone(),
         port: destination.port,
         allow_prompt: allow_host_key_prompt,
         handshake: handshake.clone(),
+        remote_forwards: remote_forwards.clone(),
+        remote_forward_tasks: tokio::task::JoinSet::new(),
         #[cfg(test)]
         known_hosts_path: route.known_hosts_path.clone(),
     };
@@ -951,7 +954,7 @@ async fn open_transport(
             handshake.connect(client::connect_stream(config, stream, handler)).await?
         },
     };
-    Ok(OpenedTransport { session, jump_sessions })
+    Ok(OpenedTransport { session, jump_sessions, remote_forwards })
 }
 
 async fn authenticate(
