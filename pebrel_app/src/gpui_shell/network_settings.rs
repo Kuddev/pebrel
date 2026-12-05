@@ -96,12 +96,21 @@ impl SettingsPane {
         self.persist(&[("ssh_proxy_url", url)], cx);
     }
 
+    pub(super) fn commit_proxy_no_proxy(&mut self, cx: &mut Context<Self>) {
+        let value = self.proxy_no_proxy_input.read(cx).value().trim().to_owned();
+        if value == self.runtime.ssh_proxy_no_proxy {
+            return;
+        }
+        self.persist(&[("ssh_proxy_no_proxy", value)], cx);
+    }
+
     pub(super) fn request_proxy_test(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if matches!(self.proxy_test_status, ProxyTestStatus::Running) {
             return;
         }
         // 先落盘当前输入，再跑测试：验证的是下一条真实连接会读到的值。
         self.commit_proxy_address(window, cx);
+        self.commit_proxy_no_proxy(cx);
         self.proxy_test_seq = self.proxy_test_seq.wrapping_add(1);
         let request_id = self.proxy_test_seq;
         self.proxy_test_status = ProxyTestStatus::Running;
@@ -173,6 +182,12 @@ impl SettingsPane {
         }
     }
 
+    pub(super) fn on_proxy_no_proxy_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change) {
+            self.commit_proxy_no_proxy(cx);
+        }
+    }
+
     pub(super) fn section_network(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let custom = shows_manual_proxy_address(self.runtime.ssh_proxy_mode);
         let language = crate::gpui_shell::config::ui_language(cx);
@@ -180,7 +195,9 @@ impl SettingsPane {
         let settings = self
             .group(language.tr("settings.network.title"), cx)
             .child(self.proxy_mode_row(cx))
-            .when(custom, |page| page.child(self.proxy_address_row(cx)))
+            .when(custom, |page| {
+                page.child(self.proxy_address_row(cx)).child(self.proxy_no_proxy_row(cx))
+            })
             .child(self.switch_row(
                 "terminal_proxy",
                 language.text(crate::i18n::Message::SettingsNetworkTerminalLabel),
@@ -276,6 +293,20 @@ impl SettingsPane {
                         .child(Select::new(&self.proxy_protocol_select)),
                 )
                 .child(div().flex_1().min_w_0().child(Input::new(&self.proxy_url_input))),
+            cx,
+        )
+    }
+
+    fn proxy_no_proxy_row(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::gpui_shell::config::ui_language(cx);
+        self.row(
+            language.tr("settings.network.no_proxy.label"),
+            language.tr("settings.network.no_proxy.description"),
+            div()
+                .flex_1()
+                .min_w(px(PROXY_PROTOCOL_SELECT_W + PROXY_MANUAL_GAP + 80.0))
+                .max_w(px(360.0))
+                .child(Input::new(&self.proxy_no_proxy_input)),
             cx,
         )
     }
