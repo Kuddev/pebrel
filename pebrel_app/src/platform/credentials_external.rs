@@ -265,7 +265,8 @@ fn bw_load(namespace: &str, target: &str) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn bw_store(namespace: &str, target: &str, username: &str, secret: &str) -> io::Result<()> {
-    let folder_id = bw_folder_id(namespace, true)?.unwrap();
+    let folder_id = bw_folder_id(namespace, true)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bw folder missing id"))?;
     if let Some(mut item) = bw_find_item(&folder_id, target)? {
         let id = item
             .get("id")

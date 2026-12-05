@@ -413,6 +413,11 @@ impl SettingsPane {
                 }
             },
         ));
+        let credential_namespace_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(pebrel_settings::CredentialSettings::DEFAULT_NAMESPACE)
+                .default_value(runtime.credentials.namespace.clone())
+        });
         let proxy_url_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("127.0.0.1:7890")
@@ -816,11 +821,7 @@ impl SettingsPane {
             keymap_shortcut_task: None,
             keymap_shortcut_feedback: None,
             keymap_capture_preview: String::new(),
-            credential_namespace_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(pebrel_settings::CredentialSettings::DEFAULT_NAMESPACE)
-                    .default_value(runtime.credentials.namespace.clone())
-            }),
+            credential_namespace_input,
             keymap_binds: pebrel_settings::keybind_pairs(),
             slider_persist: None,
             _subscriptions: subscriptions,
