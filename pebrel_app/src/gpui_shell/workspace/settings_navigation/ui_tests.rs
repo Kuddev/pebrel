@@ -305,9 +305,7 @@ fn density_changes_real_tab_bounds_and_sidebar_drag_pitch(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn hiding_tab_status_keeps_hover_close_selection_and_keyboard(
-    cx: &mut TestAppContext,
-) {
+fn hiding_tab_status_keeps_hover_close_selection_and_keyboard(cx: &mut TestAppContext) {
     use crate::gpui_shell::config::Settings;
     use pebrel_settings::TabsPositionName;
     let (_directory, workspace, mut window) = open_workspace(2, cx);

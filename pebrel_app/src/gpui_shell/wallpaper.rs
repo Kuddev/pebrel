@@ -253,7 +253,12 @@ fn sync_root_background(cx: &mut App) {
             if let Err(error) = handle.update(cx, |_, window, cx| {
                 let Some(Some(root)) = window.root::<gpui_component::Root>() else { return };
                 root.update(cx, |root, cx| {
-                    let background = Some(gpui::Fill::from(gpui::transparent_black()));
+                    let background = Some(gpui::Fill::from(if opaque_text_surface(cx) {
+                        use gpui_component::ActiveTheme as _;
+                        cx.theme().background.opacity(1.0)
+                    } else {
+                        gpui::transparent_black()
+                    }));
                     let style = gpui::Styled::style(root);
                     if style.background != background {
                         style.background = background;
@@ -318,12 +323,14 @@ pub fn window_opacity(cx: &App) -> f32 {
 /// [`crate::gpui_shell::theme::reapply_shell_opacity`] 与 `cx.notify()`。
 pub fn set_opacity_live(opacity: f32, cx: &mut App) {
     let previous = tab_bar::native_blur(cx);
+    let was_opaque = opaque_text_surface(cx);
     if cx.has_global::<VisualEffects>() {
         cx.global_mut::<VisualEffects>().opacity = opacity.clamp(0.0, 1.0);
     }
     // Only crossing the opaque-content boundary can change a tab-only backdrop.
-    if previous != tab_bar::native_blur(cx) {
+    if previous != tab_bar::native_blur(cx) || was_opaque != opaque_text_surface(cx) {
         apply_window_effects(cx);
+        sync_root_background(cx);
     }
 }
 
@@ -412,6 +419,15 @@ pub(super) fn set_image_opacity_live(opacity: f32, cx: &mut App) {
 pub fn initial_background_appearance() -> WindowBackgroundAppearance {
     let runtime = pebrel_settings::RuntimeSettings::load();
     let (opacity, blur) = effective_material(&runtime);
+    if crate::platform::window_material::supports_opaque_subpixel_surface()
+        && runtime.text_antialiasing != pebrel_settings::TextAntialiasing::Grayscale
+        && opacity >= 1.0
+        && runtime.tab_bar_material.opacity.unwrap_or(opacity) >= 1.0
+        && runtime.background_image.is_none()
+        && runtime.background_effects.preset() == "off"
+    {
+        return WindowBackgroundAppearance::Opaque;
+    }
     background_appearance(
         tab_bar::resolve_blur(blur, runtime.tab_bar_material.blur, opacity >= 1.0).0,
     )
@@ -428,6 +444,7 @@ fn effective_material(runtime: &pebrel_settings::RuntimeSettings) -> (f32, BlurM
 /// 拖成幻灯片——2026-08-21 实测。档位没变时一次都不碰。
 struct AppliedBlur {
     blur: BlurModeName,
+    appearance: WindowBackgroundAppearance,
     tab_bar_conflict: Option<BlurModeName>,
     windows: HashSet<gpui::WindowId>,
 }
@@ -465,8 +482,13 @@ impl gpui::Global for AppliedBlur {}
 fn apply_window_effects(cx: &mut App) {
     // 全局缺失时按"关"处理而不是缺省档：这条路径只在极早期或异常态走到，
     // 宁可少一层材质，也不要凭空给窗口开上模糊再被 refresh 纠正一次。
-    let (blur, tab_bar_conflict) = tab_bar::native_blur(cx);
-    let appearance = background_appearance(blur);
+    let (mut blur, tab_bar_conflict) = tab_bar::native_blur(cx);
+    let appearance = if opaque_text_surface(cx) {
+        blur = BlurModeName::None;
+        WindowBackgroundAppearance::Opaque
+    } else {
+        background_appearance(blur)
+    };
     cx.defer(move |cx| {
         if tab_bar_conflict.is_some()
             && cx.try_global::<AppliedBlur>().and_then(|applied| applied.tab_bar_conflict)
@@ -482,7 +504,7 @@ fn apply_window_effects(cx: &mut App) {
         let window_ids = handles.iter().map(|handle| handle.window_id()).collect::<HashSet<_>>();
         let already_applied = cx
             .try_global::<AppliedBlur>()
-            .filter(|applied| applied.blur == blur)
+            .filter(|applied| applied.blur == blur && applied.appearance == appearance)
             .map(|applied| applied.windows.clone())
             .unwrap_or_default();
         let pending = handles
@@ -503,8 +525,20 @@ fn apply_window_effects(cx: &mut App) {
                 applied.insert(handle.window_id());
             }
         }
-        cx.set_global(AppliedBlur { blur, tab_bar_conflict, windows: applied });
+        cx.set_global(AppliedBlur { blur, appearance, tab_bar_conflict, windows: applied });
     });
+}
+
+fn opaque_text_surface(cx: &App) -> bool {
+    // ClearType 的 RGB coverage 只能落在完整不透明的窗口；壁纸下衬和独立透明
+    // Tab 仍保留原有合成，不能仅凭主滑块为 100% 就取消透明通道。
+    crate::platform::window_material::supports_opaque_subpixel_surface()
+        && cx.text_rendering_mode() != gpui::TextRenderingMode::Grayscale
+        && cx.try_global::<VisualEffects>().is_some_and(|effects| effects.wallpaper.is_none())
+        && !native_underlay_active(cx)
+        && chrome_surface_opacity(cx) >= 1.0
+        && card_surface_opacity(cx) >= 1.0
+        && tab_bar_surface_opacity(cx) >= 1.0
 }
 
 // ---- 以下一组只服务已停用的 [`paint_glass_overlay`]（见其文档）。按用户要求
@@ -745,10 +779,15 @@ fn paint_wallpaper(
     if matches!(layer, WallpaperLayer::Window) && !layout.cover_chrome {
         return;
     }
-    if effects.kind.is_animated() && !matches!(layer, WallpaperLayer::Settings) {
-        if !matches!(layer, WallpaperLayer::Preview) && under_chrome == layout.cover_chrome {
-            animated::paint(bounds, under_chrome, layout, window, cx);
-        }
+    let animated_media = effects.kind.is_animated();
+    // Shader 首帧准备也由 paint 驱动，不能以媒体类型或尚未产生的 ready 状态拦截。
+    if matches!(layer, WallpaperLayer::Window | WallpaperLayer::Card)
+        && under_chrome == layout.cover_chrome
+        && animated::paint(bounds, under_chrome, layout, window, cx)
+    {
+        return;
+    }
+    if animated_media && !matches!(layer, WallpaperLayer::Settings) {
         return;
     }
     let effects = cx.global::<VisualEffects>();
@@ -890,6 +929,11 @@ fn background_ready(effects: &VisualEffects, cx: &App) -> bool {
     animated::shader_ready(cx)
         || effects.wallpaper.as_ref().is_some_and(|wp| wp.images.is_some())
         || animated::media_ready(cx)
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) fn shader_ready_for_test(cx: &App) -> bool {
+    animated::shader_ready(cx)
 }
 pub(super) fn show_video_error(cx: &mut App) {
     show_media_error(pebrel_settings::BackgroundMediaKind::Video, cx);

@@ -143,6 +143,7 @@ impl TerminalView {
             return;
         }
         let target = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "antigravity".to_owned(),
@@ -163,6 +164,11 @@ impl TerminalView {
         }
         if previous != self.recovery.target {
             cx.emit(TerminalViewEvent::SessionIdentityChanged);
+        }
+        if self.ai_session.as_ref().is_some_and(|previous| {
+            previous.source == "antigravity" && previous.session_id != session.session_id
+        }) {
+            self.title = "shell".into();
         }
         self.ai_session = Some(crate::display::AiSessionIdentity {
             source: "antigravity".to_owned(),
@@ -190,6 +196,7 @@ impl TerminalView {
         };
         log::debug!("agent session identity from active rollout: pane={}", self.pane_id);
         let target = crate::session::AgentSession {
+            launch_options: self.active_launch_options.as_ref().and_then(|o| o.for_cli("codex")),
             codex_profile: self.active_codex_profile.clone(),
             permission_mode: None,
             source: "codex".to_owned(),
@@ -355,6 +362,7 @@ mod tests {
                     crate::ai_hook::parse_remote_envelope(start_wire.as_bytes(), Some(view.pane_id))
                         .unwrap();
                 start.agent_pid = Some(32656);
+                start.task_title = Some("Previous conversation task".into());
                 assert!(view.handle_ai_hook(&start, cx));
                 assert!(!view.ai_session_from_probe);
 
@@ -380,6 +388,7 @@ mod tests {
                         .unwrap();
                 done.agent_pid = Some(32656);
                 assert!(view.handle_ai_hook(&done, cx));
+                view.title = "Previous native title".into();
 
                 // Foreign PID switch is rejected; matching primary PID succeeds.
                 view.apply_antigravity_presence(
@@ -394,6 +403,8 @@ mod tests {
                 );
                 assert_eq!(view.runtime_agent().unwrap().session_id.as_deref(), Some(second));
                 assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(second));
+                assert_eq!(view.agent_activity.task_title(), None);
+                assert_eq!(view.title, "shell");
 
                 // Next turn hook on the switched conversation is accepted without SessionStart.
                 let next_wire = format!(

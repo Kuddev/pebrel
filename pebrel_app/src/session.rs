@@ -22,6 +22,16 @@ use crate::display::color::Rgb;
 
 pub(crate) mod codex_profile;
 mod identity;
+pub(crate) mod launch_options;
+
+pub(crate) fn submitted_launch_options(command: &str) -> Option<launch_options::LaunchOptions> {
+    let kind = crate::ai_agents::AgentKind::parse_command(command)?;
+    let cli = kind.slug();
+    if !matches!(cli, "claude" | "codex" | "gemini" | "opencode") {
+        return None;
+    }
+    launch_options::LaunchOptions::from_submission(cli, command)
+}
 #[cfg(test)]
 mod recovery_tests;
 mod window_layout;
@@ -97,6 +107,8 @@ pub enum SplitAxis {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_options: Option<launch_options::LaunchOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_profile: Option<String>,
     /// CLI identity as the hook reports it (`claude` / `codex`).
     pub source: String,
@@ -127,6 +139,17 @@ pub(crate) fn valid_native_session_file(path: &str) -> bool {
 }
 
 impl AgentSession {
+    pub(crate) fn codex_picker_command(&self) -> Option<String> {
+        if self.source != "codex" {
+            return None;
+        }
+        let profile = match &self.launch_options {
+            Some(options) => Some(options.codex_picker_profile()?),
+            None => self.codex_profile.as_deref(),
+        };
+        codex_profile::resume("codex resume".into(), profile)
+    }
+
     /// 恢复时敲进 shell 的命令行；无法安全构造（未知来源、异形 id、codex
     /// 缺 id）时返回 `None`，只恢复布局。
     pub fn resume_command(&self) -> Option<String> {
@@ -137,7 +160,11 @@ impl AgentSession {
                 .as_deref()
                 .and_then(codex_rollout_id)
                 .or(self.session_id.as_deref())?;
-            return codex_profile::resume(agent.resume_command(id)?, self.codex_profile.as_deref());
+            let command = agent.resume_command(id)?;
+            if let Some(options) = &self.launch_options {
+                return options.command("codex", command, None);
+            }
+            return codex_profile::resume(command, self.codex_profile.as_deref());
         }
         let command = match self.session_id.as_deref() {
             Some(id) if agent == crate::ai_agents::AgentKind::Pi && id.starts_with("pid-") => None,
@@ -159,12 +186,18 @@ impl AgentSession {
             // codex 没有按目录 continue 的形式，缺 id 只能放弃接续。
             _ => None,
         }?;
+        if let Some(options) = &self.launch_options {
+            // A directory's most recent conversation need not be this pane's conversation.
+            self.session_id.as_deref()?;
+            return options.command(agent.slug(), command, self.permission_mode.as_deref());
+        }
         if agent == crate::ai_agents::AgentKind::Claude
             && let Some(
                 mode @ ("default" | "acceptEdits" | "bypassPermissions" | "plan" | "auto"
                 | "dontAsk"),
             ) = self.permission_mode.as_deref()
         {
+            self.session_id.as_deref()?;
             // Claude 普通 resume 不恢复 bypass；只重用该会话明确报告过的模式。
             return Some(format!("{command} --permission-mode {mode}"));
         }
@@ -532,6 +565,7 @@ mod tests {
                 launch: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
+                    launch_options: None,
                     codex_profile: None,
                     permission_mode: None,
                     session_file: None,
@@ -586,6 +620,7 @@ mod tests {
             launch: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 session_file: None,
@@ -602,6 +637,7 @@ mod tests {
     #[test]
     fn agent_resume_commands_are_exact_and_injection_safe() {
         let agent = |source: &str, id: Option<&str>| AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             session_file: None,
@@ -695,6 +731,7 @@ mod tests {
                     launch: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
+                        launch_options: None,
                         codex_profile: None,
                         permission_mode: None,
                         session_file: None,

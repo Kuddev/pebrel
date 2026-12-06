@@ -425,6 +425,7 @@ pub struct TerminalView {
     pub(super) ai_session_probe_pending: bool,
     pub(super) ai_session_from_probe: bool,
     active_codex_profile: Option<String>,
+    active_launch_options: Option<crate::session::launch_options::LaunchOptions>,
     pub(super) ai_session_probe_epoch: u64,
     pub(super) last_ai_session_probe: Option<std::time::Instant>,
     error: Option<String>,

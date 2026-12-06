@@ -223,7 +223,9 @@
     },
     "opacity": {
       "title": "Window background opacity",
-      "description": "Lower values make terminal and Settings backgrounds more transparent. Text stays opaque."
+      "description": "Lower values make terminal backgrounds more transparent. Text stays opaque.",
+      "follow": "Settings follows window opacity",
+      "follow_description": "Also fades Settings navigation and cards. At 0% their backgrounds disappear; text and controls stay visible. Off by default to preserve readability."
     },
     "quick_terminal_unavailable": "Global shortcut could not be registered: {error}. Enable a GlobalShortcuts desktop portal or use the tray to show Pebrel.",
     "completion": {
@@ -868,6 +870,7 @@
     "update_notice": "Pebrel v{latest} is available (current v{current})",
     "copied_lines": "Copied {lines} lines to clipboard",
     "copy_working_directory": "Copy working directory",
+    "open_folder": "Open folder",
     "cwd_copied": "Working directory copied",
     "paste_lines": "Paste {lines} lines?",
     "drop_paths_invalid": "Could not paste these paths. Check for special characters or drop fewer files.",

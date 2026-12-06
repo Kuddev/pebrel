@@ -111,6 +111,7 @@ impl TerminalView {
             && Some(title) != self.ssh_destination.as_deref()
             && pebrel_terminal::event::shell_title_payload(title).is_none())
         .then_some(title)
+        .or_else(|| self.agent_activity.task_title())
     }
 
     /// Hover uses only already observed state: no filesystem scans, SSH calls,

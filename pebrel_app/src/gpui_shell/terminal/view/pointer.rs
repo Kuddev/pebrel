@@ -747,7 +747,7 @@ impl TerminalView {
             return;
         }
         if self.selecting && !pending_link_open {
-            self.finish_shell_pointer(event);
+            self.finish_shell_pointer(event, cx);
         }
         self.selecting = false;
         let open_link = pending_link_open

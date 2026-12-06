@@ -17,11 +17,57 @@ use pebrel_settings::{RawSettings, RuntimeSettings, ThemeDefinition, ThemeName};
 mod background_tests;
 #[path = "theme_community_tests.rs"]
 mod community_tests;
+#[path = "settings_opacity_tests.rs"]
+mod opacity_tests;
 #[path = "theme_package_tests.rs"]
 mod package_tests;
 #[cfg(feature = "shader-background")]
 #[path = "terminal_effect_tests.rs"]
 mod terminal_effect_tests;
+
+#[gpui::test]
+fn settings_scrollbars_drag_in_the_wide_track_and_release_outside(cx: &mut TestAppContext) {
+    let _fixture_guard = lock_theme_studio();
+    let (pane, mut window) = open_settings(cx);
+    window.simulate_resize(size(px(1000.0), px(400.0)));
+    draw(&mut window);
+    for (region, selector) in [
+        (scrollbar::Region::Navigation, "settings-nav-scrollbar"),
+        (scrollbar::Region::Content, "settings-content-scrollbar"),
+    ] {
+        let track = window.debug_bounds(selector).unwrap();
+        assert_eq!(track.size.width, px(16.0), "thin drawing keeps the full pointer target");
+        let (initial, maximum) = pane.read_with(&window, |pane, _| {
+            let handle = match region {
+                scrollbar::Region::Navigation => &pane.nav_scroll,
+                scrollbar::Region::Content => &pane.content_scroll,
+            };
+            (handle.offset(), handle.max_offset())
+        });
+        assert!(maximum.y > px(0.0), "fixture must overflow");
+        let start = gpui::point(track.left() + px(1.0), track.top() + px(5.0));
+        window.simulate_mouse_move(start, None, Modifiers::default());
+        draw(&mut window);
+        window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_some()));
+        let outside = gpui::point(track.left() - px(60.0), track.bottom() + px(30.0));
+        window.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
+        draw(&mut window);
+        pane.read_with(&window, |pane, _| {
+            let handle = match region {
+                scrollbar::Region::Navigation => &pane.nav_scroll,
+                scrollbar::Region::Content => &pane.content_scroll,
+            };
+            assert!(handle.offset().y < initial.y);
+            assert!(handle.offset().y >= -handle.max_offset().y);
+            assert_eq!(handle.offset().x, initial.x);
+        });
+        window.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_none()));
+    }
+}
 
 const TEST_SETTINGS: &str =
     "theme=Nord\nfollow_system_theme=0\napp_icon=graphite-violet\nfont_size=15\n";

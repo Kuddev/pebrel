@@ -202,6 +202,7 @@ fn antigravity_in_process_subagents_never_hijack_primary_conversation_or_turn() 
         assert_eq!(active_session.as_deref(), Some(root_id));
 
         let saved = crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "antigravity".into(),

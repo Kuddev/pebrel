@@ -11,6 +11,7 @@ pub(super) struct SessionRecovery {
     submitted: bool,
     failed: bool,
     choosing_session: bool,
+    staged_print: Option<String>,
 }
 
 impl SessionRecovery {
@@ -51,6 +52,9 @@ impl SessionRecovery {
             if target.codex_profile.is_none() && target.source == "codex" {
                 target.codex_profile.clone_from(&previous.codex_profile);
             }
+            if target.launch_options.is_none() {
+                target.launch_options.clone_from(&previous.launch_options);
+            }
             if target.session_file.is_none() {
                 target.session_file = previous.session_file.clone();
             }
@@ -67,10 +71,27 @@ impl SessionRecovery {
     }
 
     pub(super) fn command_ended(&mut self) {
+        if self.staged_print.is_some() {
+            return;
+        }
         if !self.awaiting_confirmation {
             self.target = None;
         } else if self.submitted {
             self.failed = true;
+        }
+    }
+
+    pub(super) fn observe_staged_submission(&mut self, command: &str) {
+        let Some(prefix) = self.staged_print.take() else { return };
+        if command.trim() == prefix
+            || command
+                .trim_start()
+                .strip_prefix(&prefix)
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+        {
+            self.submitted = true;
+        } else {
+            *self = Self::default();
         }
     }
 }
@@ -126,9 +147,7 @@ impl TerminalView {
     pub(super) fn choose_codex_recovery_session(&mut self, cx: &mut Context<Self>) {
         // Keep the old target until the user's choice receives a native
         // acknowledgement. Directory similarity cannot recover a missing ID.
-        let profile =
-            self.recovery.target.as_ref().and_then(|target| target.codex_profile.as_deref());
-        let Some(command) = crate::session::codex_profile::resume("codex resume".into(), profile)
+        let Some(command) = self.recovery.target.as_ref().and_then(|t| t.codex_picker_command())
         else {
             self.recovery.failed = true;
             return;
@@ -146,7 +165,7 @@ impl TerminalView {
 
     pub(crate) fn can_choose_recovery_session(&self) -> bool {
         self.can_retry_recovery()
-            && self.recovery.target.as_ref().is_some_and(|target| target.source == "codex")
+            && self.recovery.target.as_ref().and_then(|t| t.codex_picker_command()).is_some()
     }
 
     pub(crate) fn choose_recovery_session(&mut self, cx: &mut Context<Self>) {
@@ -163,6 +182,10 @@ impl TerminalView {
     /// a live foreground agent before the shell accepts the command.
     pub(crate) fn session_agent(&self) -> Option<crate::session::AgentSession> {
         let mut agent = self.session_agent_identity()?;
+        if agent.launch_options.is_none() {
+            agent.launch_options =
+                self.active_launch_options.as_ref().and_then(|o| o.for_cli(&agent.source));
+        }
         if agent.source == "codex" && agent.codex_profile.is_none() {
             agent.codex_profile = self.active_codex_profile.clone();
         }
@@ -176,6 +199,7 @@ impl TerminalView {
         let pending = self.pending_shell_command.as_ref();
         if let Some(identity) = &self.ai_session {
             return Some(crate::session::AgentSession {
+                launch_options: None,
                 codex_profile: None,
                 permission_mode: None,
                 source: identity.source.clone(),
@@ -189,6 +213,7 @@ impl TerminalView {
                 self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse)
             })?;
         Some(crate::session::AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             session_file: None,
@@ -275,6 +300,7 @@ impl TerminalView {
         {
             self.recovery = SessionRecovery {
                 target: Some(crate::session::AgentSession {
+                    launch_options: None,
                     codex_profile: None,
                     permission_mode: None,
                     source,
@@ -304,6 +330,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         agent.normalize_identity();
+        self.active_launch_options.clone_from(&agent.launch_options);
         self.active_codex_profile = agent.codex_profile.clone().filter(|_| agent.source == "codex");
         self.recovery = SessionRecovery {
             target: Some(agent.clone()),
@@ -449,6 +476,24 @@ impl TerminalView {
             return;
         }
         let pending = self.pending_shell_command.take().expect("checked above");
+        if self.recovery.awaiting_confirmation
+            && self.recovery.target.as_ref().is_some_and(|target| {
+                target.launch_options.as_ref().is_some_and(|o| o.needs_print_input())
+                    && target.resume_command().as_deref() == Some(pending.text.as_str())
+            })
+        {
+            // A print invocation with no new input can fail or resume a deferred tool.
+            // Leave the validated command editable; only the user submits the next request.
+            let draft = format!("{} ", pending.text);
+            if self.runtime_prompt(draft.clone(), false, cx).is_err() {
+                self.pending_shell_command = Some(pending);
+                return;
+            }
+            self.suggest.line_buf = draft;
+            self.recovery.staged_print = Some(pending.text);
+            cx.notify();
+            return;
+        }
         let kind = crate::ai_agents::AgentKind::parse_command(&pending.text);
         // Retain the native command for session/recovery identity. Only its
         // submission gets the local launcher; installation runs in that process.
@@ -461,6 +506,7 @@ impl TerminalView {
             return;
         }
         self.recovery.submitted = self.recovery.awaiting_confirmation;
+        self.active_launch_options = crate::session::submitted_launch_options(&pending.text);
         self.active_codex_profile =
             crate::session::codex_profile::launch_profile(&pending.text).map(str::to_owned);
         if let Some(kind) = kind {
@@ -496,6 +542,7 @@ fn local_omp_recovery_queues_only_a_matching_session_file(cx: &mut gpui::TestApp
                 Some(crate::runtime_exec::PaneExecContext::from_pty_options(&Default::default()));
             view.restore_agent(
                 crate::session::AgentSession {
+                    launch_options: None,
                     codex_profile: None,
                     permission_mode: None,
                     source: "omp".into(),

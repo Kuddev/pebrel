@@ -282,6 +282,33 @@ pub fn encode(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
     }
     let mods = &ks.modifiers;
 
+    // Apply shell line editing only to the primary screen's legacy protocol.
+    // Fullscreen applications and negotiated keyboard modes keep their own keys.
+    if crate::platform::Platform::current() == crate::platform::Platform::MacOS
+        && !mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD_PROTOCOL)
+        && mods.platform
+        && !mods.control
+        && !mods.alt
+        && !mods.shift
+        && !mods.function
+    {
+        let key = match ks.key.as_str() {
+            "left" => "a",
+            "right" => "e",
+            _ => "",
+        };
+        if !key.is_empty() {
+            return encode(
+                &Keystroke {
+                    modifiers: gpui::Modifiers { control: true, ..Default::default() },
+                    key: key.to_owned(),
+                    key_char: None,
+                },
+                mode,
+            );
+        }
+    }
+
     // macOS supplies the layout/IME result in `key_char` while `key` is the
     // logical key name. A plain printable key must stay on the text input
     // path so commas, underscores, and non-ASCII IME commits are written
@@ -422,6 +449,83 @@ mod tests {
 
     fn keystroke(key: &str) -> Keystroke {
         Keystroke { modifiers: gpui::Modifiers::default(), key: key.to_owned(), key_char: None }
+    }
+
+    #[test]
+    fn macos_command_arrows_follow_terminal_line_editing_bindings() {
+        for mode in [TermMode::empty(), TermMode::APP_CURSOR] {
+            for (arrow, control) in [("left", "ctrl-a"), ("right", "ctrl-e")] {
+                let encode_chord = |combo: &str| encode(&Keystroke::parse(combo).unwrap(), &mode);
+                let expected =
+                    if crate::platform::Platform::current() == crate::platform::Platform::MacOS {
+                        control
+                    } else {
+                        arrow
+                    };
+                assert_eq!(encode_chord(&format!("cmd-{arrow}")), encode_chord(expected));
+                for modifier in ["ctrl", "alt", "shift"] {
+                    assert_eq!(
+                        encode_chord(&format!("{modifier}-cmd-{arrow}")),
+                        encode_chord(&format!("{modifier}-{arrow}")),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn macos_command_arrows_preserve_application_keyboard_modes() {
+        for mode in [
+            TermMode::ALT_SCREEN,
+            TermMode::DISAMBIGUATE_ESC_CODES,
+            TermMode::REPORT_EVENT_TYPES,
+            TermMode::REPORT_ALTERNATE_KEYS,
+            TermMode::REPORT_ALL_KEYS_AS_ESC,
+            TermMode::REPORT_ASSOCIATED_TEXT,
+            TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD_PROTOCOL,
+        ] {
+            for (key, letter) in [("cmd-left", "D"), ("cmd-right", "C")] {
+                let key = Keystroke::parse(key).unwrap();
+                for application_cursor in [false, true] {
+                    let mut mode = mode;
+                    mode.set(TermMode::APP_CURSOR, application_cursor);
+                    let expected =
+                        format!("\x1b{}{letter}", if application_cursor { "O" } else { "[" });
+                    assert_eq!(
+                        encode(&key, &mode),
+                        Some(expected.into_bytes()),
+                        "{key:?} {mode:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_arrows_edit_zsh_without_changing_vim_content() {
+        let hex = |key: &str, mode| {
+            encode(&Keystroke::parse(key).unwrap(), &mode)
+                .unwrap()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let output = std::process::Command::new("python3")
+            .args(["-c", include_str!("keymap/line_navigation_native.py")])
+            .arg(root)
+            .arg(hex("cmd-left", TermMode::empty()))
+            .arg(hex("cmd-right", TermMode::empty()))
+            .arg(hex("cmd-left", TermMode::ALT_SCREEN | TermMode::APP_CURSOR))
+            .output()
+            .expect("start native Zsh/Vim input verification");
+        assert!(
+            output.status.success(),
+            "native line navigation: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]

@@ -485,6 +485,7 @@ fn ai_hook_routing_never_falls_back_for_a_stale_exact_pane() {
 #[test]
 fn restored_agent_command_honors_resume_ai_without_changing_session_data() {
     let agent = crate::session::AgentSession {
+        launch_options: None,
         codex_profile: None,
         permission_mode: None,
         session_file: None,
@@ -961,6 +962,7 @@ mod boot_breaker_tests {
         let workspace = workspace.unwrap();
 
         let saved = AgentSession {
+            launch_options: None,
             codex_profile: None,
             permission_mode: None,
             source: "codex".into(),
