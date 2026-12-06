@@ -1,7 +1,7 @@
 //! OpenSSH command text keeps its quoting and expands only documented tokens.
 use std::io;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProxyCommand {
     template: String,
     original_host: String,
