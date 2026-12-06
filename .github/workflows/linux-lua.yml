@@ -7,6 +7,10 @@ on:
         description: Diagnose a previous Windows runtime without running a release validation
         type: string
         default: ""
+      application_cursor_qa:
+        description: Capture and check application cursor contrast on native Windows
+        type: boolean
+        default: false
   workflow_call:
   schedule:
     - cron: "23 19 * * *"
@@ -171,6 +175,26 @@ jobs:
           ./scripts/tests/windows-runtime.tests.ps1 -Architecture $architecture
       - name: Test complete workspace and native harness
         run: python scripts/ci_native_tests.py --runner nextest
+      - name: Capture native application cursor contrast
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifacts = @(cargo test --config .github/ci-profile.toml --profile ci --locked --workspace --features nebula/gpui-test-support --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json })
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the native test executable.' }
+          $executables = @($artifacts | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'pebrel' -and $_.profile.test -and $_.executable
+          })
+          if ($executables.Count -ne 1) { throw 'Expected exactly one application cursor test executable.' }
+          ./scripts/tests/native-application-cursor.ps1 -TestExecutable $executables[0].executable -OutputDirectory "${{ runner.temp }}/application-cursor"
+      - name: Upload native application cursor evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-cursor-${{ matrix.os }}
+          path: ${{ runner.temp }}/application-cursor
+          if-no-files-found: error
+          retention-days: 14
       - name: Test native Linux silent startup and window residency
         if: ${{ runner.os == 'Linux' }}
         run: python scripts/ci_linux_desktop.py --output "${{ runner.temp }}/pebrel-desktop-evidence"

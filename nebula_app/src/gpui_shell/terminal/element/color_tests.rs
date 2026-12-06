@@ -45,16 +45,18 @@ fn application_cursor_remains_visible_on_dark_light_and_custom_surfaces() {
 }
 
 #[test]
-fn application_cursor_preserves_a_visible_theme_blend() {
+fn application_cursor_remains_visible_on_black_and_white_surfaces() {
     use crate::display::color::Rgb;
-    use crate::display::content::{application_cursor_color, composite_overlay};
-    use crate::display::ui::tokens::terminal_feedback::BLOCK_CURSOR_ALPHA_DARK;
+    use crate::display::content::application_cursor_color;
 
-    let anchor = Rgb::new(255, 255, 255);
-    let background = Rgb::new(0, 0, 0);
-    let (expected, _) = composite_overlay(anchor, BLOCK_CURSOR_ALPHA_DARK, background, 1.0);
-    assert!(expected.contrast(*background) >= 3.0);
-    assert_eq!(application_cursor_color(anchor, anchor, background, false), expected);
+    let black = Rgb::new(0, 0, 0);
+    let white = Rgb::new(255, 255, 255);
+    for (anchor, background, light) in [(white, black, false), (black, white, true)] {
+        for foreground in [anchor, background] {
+            let cursor = application_cursor_color(anchor, foreground, background, light);
+            assert!(cursor.contrast(*background) >= 3.0, "{cursor:?} on {background:?}");
+        }
+    }
 }
 
 fn capture(palette: &Palette) -> (RenderSnapshot, Rgb) {
