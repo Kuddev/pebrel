@@ -205,7 +205,8 @@ fn native_application_cursor_contrast_preview() {
                         view.exec_context = None;
                         view.apply_settings(cx);
                     });
-                    window.focus(&view.read(cx).focus_handle, cx);
+                    let focus = view.read(cx).focus_handle.clone();
+                    window.focus(&focus, cx);
                     terminal = Some(view.clone());
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
