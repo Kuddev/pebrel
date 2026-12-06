@@ -569,18 +569,17 @@ impl Element for TerminalElement {
         // CC/Codex：DECSCUSR Hidden 后自己画反色空格。旧壳把那格从反色黑
         // 改成叠在主题底上的 theme_anchor；块元素则只换前景，保留字形。
         let app_cursor_color = app_cursor.map(|cursor| {
-            let alpha = if theme_is_light {
-                crate::display::ui::tokens::terminal_feedback::BLOCK_CURSOR_ALPHA_LIGHT
-            } else {
-                crate::display::ui::tokens::terminal_feedback::BLOCK_CURSOR_ALPHA_DARK
-            };
             let base = if cursor.cell_ch == ' ' {
                 rgb_from_rgba(theme.background)
             } else {
                 rgb_from_rgba(theme.resolve(cursor.cell_bg, &overrides, false))
             };
-            let (color, _) =
-                crate::display::content::composite_overlay(theme_anchor, alpha, base, 1.0);
+            let color = crate::display::content::application_cursor_color(
+                theme_anchor,
+                rgb_from_rgba(theme.foreground),
+                base,
+                theme_is_light,
+            );
             rgba_rgb(color, 1.0)
         });
         if let Some(cursor) = app_cursor {
