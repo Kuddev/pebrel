@@ -53,7 +53,7 @@ pub(crate) fn open_initial_window(
     // The Runtime can accept subscriptions during boot. Publish once after
     // all initial windows are registered, including when startup stays quiet.
     publish_runtime_snapshot(cx);
-    if !hold && !crate::platform::startup::instance::explicitly_requested() {
+    if !hold {
         open_updated_release_notes(cx);
     }
 }
