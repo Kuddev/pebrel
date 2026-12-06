@@ -19,6 +19,23 @@ pub(super) fn submitted_delegation(
 }
 
 #[test]
+fn delegation_completion_with_unicode_controls_can_be_submitted_to_the_caller() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+    submitted_delegation(&hub, 3, &target);
+    let output = "完成\u{7f}\u{85}\u{9b}原始结果：\"quoted\"\n下一行😀";
+    let mut event = codex_turn_done("done");
+    event.answer = None;
+    event.message = Some(output.into());
+    hub.complete_delegations_for_turn(&event);
+    let callbacks = hub.take_ready_delegation_callbacks();
+    assert_eq!(callbacks.len(), 1);
+    validate_prompt(&callbacks[0].prompt).expect("completion must pass the terminal input guard");
+    let encoded = callbacks[0].prompt.split_once("worker_output=").unwrap().1;
+    assert_eq!(serde_json::from_str::<String>(encoded).unwrap(), output);
+    assert!(hub.take_ready_delegation_callbacks().is_empty());
+}
+
+#[test]
 fn only_completions_received_after_submission_own_the_delegated_task() {
     let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
     let receipt = hub.begin_delegation(3, &target).unwrap();
