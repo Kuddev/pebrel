@@ -53,7 +53,7 @@ function Get-Luminance($Color) {
 }
 
 $reports = @()
-foreach ($theme in @('Nord', 'MintLight')) {
+foreach ($theme in @('Nord', 'MintLight', 'ReportedGrey')) {
     foreach ($glyph in @('inverse', 'block')) {
         $directory = Join-Path $OutputDirectory "$theme-$glyph"
         $config = Join-Path $directory 'config'
@@ -67,7 +67,9 @@ foreach ($theme in @('Nord', 'MintLight')) {
         }
         $start.Environment['PEBREL_CURSOR_QA_DIR'] = $directory
         $start.Environment['PEBREL_CONFIG_DIR'] = $config
-        $start.Environment['PEBREL_CURSOR_QA_THEME'] = $theme
+        $start.Environment['PEBREL_CURSOR_QA_THEME'] = if ($theme -eq 'ReportedGrey') { 'Nord' } else { $theme }
+        if ($theme -eq 'ReportedGrey') { $start.Environment['PEBREL_CURSOR_QA_REPORTED_SURFACE'] = '1' }
+        else { [void]$start.Environment.Remove('PEBREL_CURSOR_QA_REPORTED_SURFACE') }
         $start.Environment['PEBREL_CURSOR_QA_GLYPH'] = $glyph
         $process = [Diagnostics.Process]::Start($start)
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -100,6 +102,12 @@ foreach ($theme in @('Nord', 'MintLight')) {
                 $backgroundX = $x + [int][Math]::Round(3 * $ready.cell[0] * $ready.scale)
                 $cursor = $bitmap.GetPixel($x, $y)
                 $background = $bitmap.GetPixel($backgroundX, $y)
+                $actualBackground = @($background.R, $background.G, $background.B)
+                for ($channel = 0; $channel -lt 3; $channel++) {
+                    if ([Math]::Abs($actualBackground[$channel] - $ready.background[$channel]) -gt 1) {
+                        throw 'Captured background differs from the terminal surface.'
+                    }
+                }
                 $a = Get-Luminance $cursor
                 $b = Get-Luminance $background
                 $contrast = ([Math]::Max($a, $b) + 0.05) / ([Math]::Min($a, $b) + 0.05)

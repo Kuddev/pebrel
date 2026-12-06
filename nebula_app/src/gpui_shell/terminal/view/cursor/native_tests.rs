@@ -164,6 +164,7 @@ fn native_application_cursor_contrast_preview() {
     assert!(!output.join("ready.json").exists(), "use a fresh fixture");
     let theme = std::env::var("PEBREL_CURSOR_QA_THEME").unwrap_or_else(|_| "Nord".into());
     let theme = nebula_settings::ThemeName::from_prompt_name(&theme).expect("built-in theme");
+    let reported_surface = std::env::var_os("PEBREL_CURSOR_QA_REPORTED_SURFACE").is_some();
     let glyph = std::env::var("PEBREL_CURSOR_QA_GLYPH").unwrap_or_else(|_| "inverse".into());
     assert!(matches!(glyph.as_str(), "inverse" | "block"));
     let passed = Arc::new(Mutex::new(false));
@@ -204,11 +205,16 @@ fn native_application_cursor_contrast_preview() {
                         view.error = None;
                         view.exec_context = None;
                         view.apply_settings(cx);
+                        if reported_surface {
+                            view.palette.background = gpui::rgb(0x50545c);
+                        }
                     });
                     let focus = view.read(cx).focus_handle.clone();
                     window.focus(&focus, cx);
                     terminal = Some(view.clone());
-                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                    // The terminal card supplies this surface in the product.
+                    let background = view.read(cx).palette.background;
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx).bg(background))
                 },
             ).unwrap();
             let view = terminal.unwrap();
@@ -225,12 +231,15 @@ fn native_application_cursor_contrast_preview() {
                     window.refresh();
                     let _ = window.draw(cx);
                     let terminal = view.read(cx);
+                    let background = terminal.palette.background;
                     serde_json::json!({
                         "pid": std::process::id(), "theme": format!("{theme:?}"), "glyph": glyph,
                         "scale": window.scale_factor(),
                         "origin": [terminal.origin.x.as_f32(), terminal.origin.y.as_f32()],
                         "cell": [terminal.cell_width.as_f32(), terminal.line_height.as_f32()],
                         "cursor": [2, 2],
+                        "background": [background.r, background.g, background.b]
+                            .map(|value| (value * 255.0).round() as u8),
                     })
                 }).unwrap();
                 cx.background_executor().timer(Duration::from_millis(300)).await;

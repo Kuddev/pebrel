@@ -38,7 +38,7 @@ fn application_cursor_remains_visible_on_dark_light_and_custom_surfaces() {
         assert!(cursor.contrast(*background) >= 3.0, "{name:?}: {cursor:?}");
     }
     // The report's grey surface and an intentionally low-contrast custom theme.
-    for background in [Rgb::new(78, 83, 92), Rgb::new(128, 128, 128)] {
+    for background in [Rgb::new(80, 84, 92), Rgb::new(128, 128, 128)] {
         let cursor = application_cursor_color(anchor, background, background, false);
         assert!(cursor.contrast(*background) >= 3.0, "{background:?}: {cursor:?}");
     }
