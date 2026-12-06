@@ -32,6 +32,7 @@ pub(super) fn format_destination(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ssh_destination;
     use super::format_destination;
 
     #[test]
@@ -52,5 +53,62 @@ mod tests {
             format_destination("ssh://user@[::1]:2200", Some("ignored"), Some("2222")),
             "ssh://user@[::1]:2200"
         );
+    }
+    #[test]
+    fn destination_parsed_from_typed_logins() {
+        let d = ssh_destination;
+        assert_eq!(d("ssh host"), Some("host".into()));
+        assert_eq!(d("ssh user@host"), Some("user@host".into()));
+        assert_eq!(d("  ssh.exe   user@host  "), Some("user@host".into()));
+        assert_eq!(d("/usr/bin/ssh host"), Some("host".into()));
+        assert_eq!(
+            d(r#"& 'C:\Program Files\OpenSSH\ssh.exe' -i 'key file' host"#),
+            Some("host".into())
+        );
+        assert_eq!(d(r#"ssh -o 'ProxyCommand=ssh -W %h:%p jump' host"#), Some("host".into()));
+        assert_eq!(d("nebula ssh host"), Some("host".into()));
+        assert_eq!(d("pebrel ssh host"), Some("host".into()));
+        assert_eq!(d("pebrel.exe ssh -- user@host"), Some("user@host".into()));
+        assert_eq!(d("ssh -i key -t user@host"), Some("user@host".into()));
+        assert_eq!(d("ssh -J jump user@host"), Some("user@host".into()));
+        assert_eq!(d("ssh -- host"), Some("host".into()));
+        assert_eq!(d("ssh ssh://user@host:2200"), Some("ssh://user@host:2200".into()));
+        // -l / -p fold into a reconnectable single-token destination.
+        assert_eq!(d("ssh -l root host"), Some("root@host".into()));
+        assert_eq!(d("ssh -lroot host"), Some("root@host".into()));
+        assert_eq!(d("ssh -p 2222 host"), Some("ssh://host:2222".into()));
+        assert_eq!(d("ssh -p2222 user@host"), Some("ssh://user@host:2222".into()));
+        assert_eq!(d("ssh -p 22 host"), Some("host".into())); // default port
+        // Bracket IPv6 in the reconnect URI so the explicit port survives.
+        assert_eq!(d("ssh -p 2222 ::1"), Some("ssh://[::1]:2222".into()));
+        assert_eq!(
+            d("ssh -l root -p 2222 2001:db8::1"),
+            Some("ssh://root@[2001:db8::1]:2222".into())
+        );
+        assert_eq!(d("ssh -p 22 ::1"), Some("::1".into()));
+        // -l never overrides an explicit user@.
+        assert_eq!(d("ssh -l root admin@host"), Some("admin@host".into()));
+    }
+
+    #[test]
+    fn destination_rejected_for_non_logins() {
+        let d = ssh_destination;
+        assert_eq!(d(""), None);
+        assert_eq!(d("vim notes.md"), None);
+        assert_eq!(d("nebula run x"), None);
+        assert_eq!(d("pebrel run x"), None);
+        assert_eq!(d("ssh"), None); // no destination
+        assert_eq!(d("ssh -p 2222"), None);
+        assert_eq!(d("ssh host ls -la"), None); // explicit remote command
+        assert_eq!(d("ssh -- host ls"), None);
+        assert_eq!(d("ssh -G host"), None); // query / no-session forms
+        assert_eq!(d("ssh -T git@github.com"), None);
+        assert_eq!(d("ssh -N -L 8080:localhost:80 host"), None);
+        assert_eq!(d("ssh -fN host"), None);
+        assert_eq!(d("ssh -W target:22 jump"), None);
+        assert_eq!(d("ssh -V"), None);
+        assert_eq!(d("ssh host; echo done"), None);
+        assert_eq!(d("ssh host | cat"), None);
+        assert_eq!(d("ssh 'host"), None);
     }
 }
