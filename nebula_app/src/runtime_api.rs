@@ -1059,9 +1059,12 @@ impl RuntimeHub {
         observe_removed_panes(&mut state, &snapshot, &relocations);
         snapshot.pane_lifecycles = state.pane_lifecycles.iter().cloned().collect();
         let agent_lifecycle_changed = project_managed_agents(&mut state, &mut snapshot);
-        delegation_identity::retain_live(&mut state.pending_delegations, |pane| {
-            snapshot.pane(None, pane).ok()?.agent.as_ref()
-        });
+        let HubState { pending_delegations, pending_delegation_callbacks, .. } = &mut *state;
+        delegation_identity::retain_live(
+            pending_delegations,
+            pending_delegation_callbacks,
+            |pane| snapshot.pane(None, pane).ok()?.agent.as_ref(),
+        );
         // Stamp per-pane transition counters before the dedup compare. Panes
         // whose state is unchanged keep their previous counter, so an
         // otherwise-identical projection still compares equal here.

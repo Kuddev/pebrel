@@ -1,14 +1,21 @@
 //! Identity checks shared by delegation submission and result delivery.
-use super::{PendingDelegation, RuntimeAgent, RuntimeDelegationEndpoint};
+use super::{
+    PendingDelegation, RuntimeAgent, RuntimeDelegationCallback, RuntimeDelegationEndpoint,
+};
 
 pub(super) fn retain_live<'a>(
     pending: &mut std::collections::HashMap<String, PendingDelegation>,
+    callbacks: &mut std::collections::VecDeque<RuntimeDelegationCallback>,
     mut resolve: impl FnMut(u64) -> Option<&'a RuntimeAgent>,
 ) {
     pending.retain(|_, task| {
         [&task.receipt.origin, &task.receipt.target]
             .into_iter()
             .all(|endpoint| resolve(endpoint.pane_id).is_some_and(|agent| matches(endpoint, agent)))
+    });
+    // A completed result belongs to its caller even after the worker closes.
+    callbacks.retain(|callback| {
+        resolve(callback.origin.pane_id).is_some_and(|agent| matches(&callback.origin, agent))
     });
 }
 
@@ -65,20 +72,22 @@ mod tests {
             first_hook_sequence: Some(1),
         };
         let mut pending = std::collections::HashMap::from([("task".into(), task())]);
-        retain_live(&mut pending, |pane| if pane == 1 { Some(&origin) } else { Some(&target) });
+        let mut callbacks = std::collections::VecDeque::new();
+        retain_live(&mut pending, &mut callbacks, |pane| {
+            if pane == 1 { Some(&origin) } else { Some(&target) }
+        });
         assert_eq!(pending.len(), 1);
-        retain_live(&mut pending, |pane| (pane == 1).then_some(&origin));
+        retain_live(&mut pending, &mut callbacks, |pane| (pane == 1).then_some(&origin));
         assert!(pending.is_empty(), "closed worker must release its task slot");
         pending.insert("task".into(), task());
         let mut replacement = target.clone();
         replacement.session_id = Some("replacement".into());
-        retain_live(
-            &mut pending,
-            |pane| if pane == 1 { Some(&origin) } else { Some(&replacement) },
-        );
+        retain_live(&mut pending, &mut callbacks, |pane| {
+            if pane == 1 { Some(&origin) } else { Some(&replacement) }
+        });
         assert!(pending.is_empty(), "a new conversation must accept a new delegation");
         pending.insert("task".into(), task());
-        retain_live(&mut pending, |pane| (pane == 2).then_some(&target));
+        retain_live(&mut pending, &mut callbacks, |pane| (pane == 2).then_some(&target));
         assert!(pending.is_empty(), "closed caller cannot receive the result");
     }
 
