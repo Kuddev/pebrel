@@ -3,11 +3,15 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$')]
     [string] $Version,
 
-    [ValidateSet('debug', 'release')]
+    # 与便携包相同，安装器只能收录已内嵌 GPUI 着色器的发布构建。
+    [ValidateSet('release')]
     [string] $Configuration = 'release',
 
     [ValidateSet('NebulaTerminal', 'Pebrel')]
     [string] $PackageBrand = 'Pebrel',
+
+    [ValidateSet('x64', 'arm64')]
+    [string] $Architecture = 'x64',
 
     [switch] $SkipBuild,
     # 与 -SkipBuild 联用：跳过「exe 必须比源码新」的陈旧检查。仅用于脚本
@@ -24,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$manifestPath = Join-Path $repo 'nebula_app\Cargo.toml'
+$manifestPath = Join-Path $repo 'pebrel_app\Cargo.toml'
 $installerScript = Join-Path $PSScriptRoot 'installer.iss'
 $translationPath = Join-Path $repo 'target\installer-tools\ChineseSimplified.isl'
 $translationUrl = 'https://raw.githubusercontent.com/jrsoftware/issrc/c495623a97376d524f298b1b160e8fd612375c62/Files/Languages/ChineseSimplified.isl'
@@ -57,10 +61,11 @@ if ([string]::IsNullOrWhiteSpace($TargetDirectory)) {
 }
 $cargoTargetRoot = [System.IO.Path]::GetFullPath($TargetDirectory)
 $targetRoot = Join-Path $cargoTargetRoot $Configuration
-$setupPath = Join-Path $outputRoot "$PackageBrand-v$Version-windows-x64-setup.exe"
+$setupPath = Join-Path $outputRoot "$PackageBrand-v$Version-windows-$Architecture-setup.exe"
 
 $requiredFiles = @(
     (Join-Path $targetRoot 'pebrel.exe'),
+    (Join-Path $targetRoot 'pebrel-cli.exe'),
     (Join-Path $targetRoot 'pebrel-hook.exe'),
     (Join-Path $targetRoot 'conpty.dll'),
     (Join-Path $targetRoot 'OpenConsole.exe'),
@@ -85,28 +90,7 @@ if (-not (Test-Path -LiteralPath $installerScript -PathType Leaf)) {
 }
 
 if (-not $SkipBuild) {
-    Push-Location $repo
-    $previousTargetDirectory = $env:CARGO_TARGET_DIR
-    try {
-        $env:CARGO_TARGET_DIR = $cargoTargetRoot
-        $workspaceArgs = @('build', '--workspace', '--exclude', 'nebula', '--locked')
-        $gpuiArgs = @('build', '-p', 'nebula', '--bin', 'pebrel', '--features', 'gpui-shell', '--locked')
-        if ($Configuration -eq 'release') {
-            $workspaceArgs += '--release'
-            $gpuiArgs += '--release'
-        }
-        & cargo @workspaceArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Cargo workspace build failed with exit code $LASTEXITCODE"
-        }
-        & cargo @gpuiArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Cargo gpui-shell build failed with exit code $LASTEXITCODE"
-        }
-    } finally {
-        $env:CARGO_TARGET_DIR = $previousTargetDirectory
-        Pop-Location
-    }
+    & (Join-Path $PSScriptRoot 'build-windows-product.ps1') -Configuration $Configuration -TargetDirectory $cargoTargetRoot
 }
 
 $missing = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
@@ -115,6 +99,8 @@ if ($missing.Count -ne 0) {
 }
 
 $packagedExe = Join-Path $targetRoot 'pebrel.exe'
+. (Join-Path $PSScriptRoot 'windows-package-architecture.ps1')
+Assert-WindowsPackageArchitecture -Root $targetRoot -Architecture $Architecture
 if ($PackageBrand -eq 'Pebrel' -and (Get-Item -LiteralPath $packagedExe).VersionInfo.ProductName -ne 'Pebrel') {
     throw 'Pebrel packages require a freshly built Pebrel executable, not renamed Nebula binaries.'
 }
@@ -122,14 +108,15 @@ if ($PackageBrand -eq 'Pebrel' -and (Get-Item -LiteralPath $packagedExe).Version
 # 变更目标不重链接，不能拿运行开始时刻当基准。
 if (-not $AllowStale) {
     $memberDirs = @(
-        'nebula_app', 'nebula_terminal', 'nebula_config', 'nebula_config_derive',
-        'nebula-completions', 'nebula_gpui', 'nebula_settings', 'nebula_split'
+        'pebrel_app', 'pebrel_terminal', 'pebrel_config', 'pebrel_config_derive',
+        'pebrel-completions', 'pebrel_gpui', 'pebrel_settings', 'pebrel_split'
     ) | ForEach-Object { Join-Path $repo $_ }
     $sourceScopes = @(
+        @{ Binary = (Join-Path $targetRoot 'pebrel-cli.exe'); Roots = $memberDirs + @((Join-Path $repo 'Cargo.toml')) },
         @{ Binary = $packagedExe; Roots = $memberDirs + @(
             (Join-Path $repo 'Cargo.toml'), (Join-Path $repo '..\gpui-component-fork\crates')) },
         @{ Binary = (Join-Path $targetRoot 'pebrel-hook.exe'); Roots = @(
-            (Join-Path $repo 'nebula_hook'), (Join-Path $repo 'Cargo.toml')) }
+            (Join-Path $repo 'pebrel_hook'), (Join-Path $repo 'Cargo.toml')) }
     )
     foreach ($scope in $sourceScopes) {
         $newestSource = [datetime]::MinValue
@@ -166,6 +153,7 @@ if ($ValidateOnly) {
         InstallerScript = $installerScript
         Version = $Version
         Configuration = $Configuration
+        Architecture = $Architecture
         Files = $requiredFiles.Count
     } | Format-List
     return
@@ -223,7 +211,7 @@ if (-not $translationValid) {
 
 Push-Location $PSScriptRoot
 try {
-    & $InnoCompiler "/DAppVersion=$Version" "/DNumericVersion=$numericVersion" "/DConfiguration=$Configuration" "/DPackageBrand=$PackageBrand" "/DBuildRoot=$targetRoot" "/O$outputRoot" $installerScript
+    & $InnoCompiler "/DAppVersion=$Version" "/DNumericVersion=$numericVersion" "/DConfiguration=$Configuration" "/DPackageBrand=$PackageBrand" "/DArchitecture=$Architecture" "/DBuildRoot=$targetRoot" "/O$outputRoot" $installerScript
     if ($LASTEXITCODE -ne 0) {
         throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
     }

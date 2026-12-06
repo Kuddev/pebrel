@@ -4,11 +4,28 @@ run-name: >-
   Cross-platform Preview (${{ inputs.preview_id || format('run-{0}', github.run_number) }})
 
 on:
-  pull_request:
-    paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "nebula_app/res/**", "assets/**", "packaging/**", "scripts/**", ".github/workflows/preview-packages.yml"]
+  # Pull requests use Full native tests; packages are built after merge or on request.
   push:
     branches: [main]
-    paths: ["**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "nebula_app/res/**", "assets/**", "packaging/**", "scripts/**", ".github/workflows/preview-packages.yml"]
+    # Native tests cover every PR; package only when package inputs change.
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "pebrel_app/build.rs"
+      - "pebrel_app/build/**"
+      - "pebrel_app/res/**"
+      - "pebrel_app/windows/**"
+      - "assets/**"
+      - "packaging/**"
+      - "scripts/package*"
+      - "scripts/build-*"
+      - "scripts/installer*"
+      - "scripts/prepare-windows-runtime.ps1"
+      - "scripts/preview_release.py"
+      - "scripts/conformance/**"
+      - "scripts/tests/test_preview_release.py"
+      - ".github/workflows/preview-packages.yml"
   workflow_dispatch:
     inputs:
       preview_id:
@@ -61,7 +78,7 @@ jobs:
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         run: |
           version="$(python3 scripts/preview_release.py \
-            --print-package-version nebula_app/Cargo.toml)"
+            --print-package-version pebrel_app/Cargo.toml)"
 
           preview_id="$REQUESTED_PREVIEW_ID"
           if [[ -z "$preview_id" ]]; then
@@ -143,7 +160,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             appstream build-essential cmake curl desktop-file-utils dpkg-dev \
-            imagemagick libasound2-dev libdbus-1-dev libegl1-mesa-dev \
+            imagemagick gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libasound2-dev libdbus-1-dev libegl1-mesa-dev \
             libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev \
             libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
@@ -166,10 +184,10 @@ jobs:
         run: python3 -m unittest scripts.tests.test_shell_integration -v
 
       - name: Test SSH confirmation and password dialogs
-        run: cargo test --locked -p nebula --features gpui-test-support dialog
+        run: cargo test --locked -p pebrel --features gpui-test-support dialog
 
       - name: Build GPUI release binary
-        run: cargo build --locked --release -p nebula --bin pebrel --features gpui-shell
+        run: cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
 
       - name: Download pinned linuxdeploy
         env:
@@ -203,7 +221,7 @@ jobs:
 
       - name: Run AppImage conformance under X11
         env:
-          NEBULA_RESIZE_TRACE: "1"
+          PEBREL_RESIZE_TRACE: "1"
         run: |
           xvfb-run -a -s "-screen 0 1600x1000x24" \
             python3 scripts/conformance/run.py \
@@ -213,7 +231,7 @@ jobs:
 
       - name: Run AppImage conformance under Wayland
         env:
-          NEBULA_RESIZE_TRACE: "1"
+          PEBREL_RESIZE_TRACE: "1"
         run: |
           # Weston headless has no wl_seat. A private X11 backend provides
           # input devices while DISPLAY is cleared for the Wayland client.
@@ -261,7 +279,7 @@ jobs:
 
       - name: Install and run Debian package conformance under X11
         env:
-          NEBULA_RESIZE_TRACE: "1"
+          PEBREL_RESIZE_TRACE: "1"
         run: |
           sudo apt-get install -y \
             "./dist/Pebrel-v$ASSET_VERSION-linux-x86_64.deb"
@@ -302,10 +320,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             architecture: aarch64
             native_architecture: arm64
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             architecture: x86_64
             native_architecture: x86_64
     runs-on: ${{ matrix.runner }}
@@ -322,6 +340,11 @@ jobs:
 
       - name: Verify native runner architecture
         run: test "$(uname -m)" = "${{ matrix.native_architecture }}"
+
+      - name: Require the modern AppKit SDK for native window controls
+        run: |
+          sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+          test "${sdk_version%%.*}" -ge 26
 
       - name: Test native DMG capacity and mounted contents
         run: python3 -m unittest scripts.tests.test_macos_dmg -v
@@ -343,17 +366,17 @@ jobs:
           scripts.conformance.tests.test_posix_lifecycle -v
 
       - name: Test SSH confirmation and password dialogs
-        run: cargo test --locked -p nebula --features gpui-test-support dialog
+        run: cargo test --locked -p pebrel --features gpui-test-support dialog
 
       - name: Release completed test artifacts before building the package
         run: |
           df -h . "${TMPDIR:-/tmp}"
           du -sh target/debug
-          cargo clean --profile dev --package nebula
+          cargo clean --profile dev --package pebrel
           df -h . "${TMPDIR:-/tmp}"
 
       - name: Build GPUI release binary
-        run: cargo build --locked --release -p nebula --bin pebrel --features gpui-shell
+        run: cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
 
       - name: Import signing credentials into a temporary keychain
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_signing == 'developer-id' }}
@@ -416,7 +439,7 @@ jobs:
 
       - name: Mount final DMG and run conformance
         env:
-          NEBULA_RESIZE_TRACE: "1"
+          PEBREL_RESIZE_TRACE: "1"
         run: |
           dmg="dist/Pebrel-v$ASSET_VERSION-macos-${{ matrix.architecture }}.dmg"
           mount_point="$RUNNER_TEMP/pebrel-preview-${{ matrix.architecture }}"
@@ -492,17 +515,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Prepare pinned Windows console runtime
+        shell: pwsh
+        run: ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost
       - name: Test workspace natively
         run: cargo test --locked --workspace
       - name: Test SSH confirmation and password dialogs
-        run: cargo test --locked -p nebula --features gpui-test-support dialog
+        run: cargo test --locked -p pebrel --features gpui-test-support dialog
       - name: Build GPUI comparison binary
-        run: cargo build --locked --release -p nebula --bin pebrel --features gpui-shell
+        run: cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell
       - name: Run Windows conformance
         env:
-          NEBULA_RESIZE_TRACE: "1"
+          PEBREL_RESIZE_TRACE: "1"
         run: >-
-          python scripts/conformance/run.py --app target/release/pebrel.exe
+          python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app target/release/pebrel.exe
           --platform windows-x86_64 --output dist/conformance/windows-report.json
       - name: Upload Windows conformance evidence
         if: always()

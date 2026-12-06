@@ -24,11 +24,25 @@ release workflow builds on Ubuntu 22.04 and runs the same
 Runtime API conformance suite against the final AppImage under X11 and
 Wayland, and against the installed Debian package under X11.
 
+Video wallpapers play local MP4/H.264 files up to 32 MiB, 1280 × 720 and 60 fps.
+The Debian package installs the GStreamer base, good and libav plugins.
+For the AppImage or tarball on Ubuntu or Debian, install them with
+`sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav`.
+GIF wallpapers use the built-in decoder.
+
 SSH password login works without a keyring. Saving SSH passwords or encrypted-key
 passphrases requires `libsecret-tools` and an unlocked Secret Service keyring
 (for example GNOME Keyring or a compatible KWallet setup). The Debian package
 recommends these dependencies. If storage is unavailable, enter the secret for
 the current connection instead; Pebrel does not silently claim to save it.
+
+## NixOS
+
+On x86_64 Linux with Nix flakes enabled, install the application and its hook helper:
+
+```sh
+nix profile add github:Kuddev/pebrel#pebrel
+```
 
 ## macOS Preview
 
@@ -56,11 +70,13 @@ a UTF-8 locale and starts from the home directory when launched from `/`, while
 an explicit working directory is preserved. Both platforms use the embedded
 Maple Mono terminal font without requiring a system font installation.
 
-Linux/macOS do not yet provide full Windows feature parity: tray/close-to-background residency,
-global quick-terminal hotkeys, automatic update installation, and automatic
-local AI-hook configuration are not enabled on Linux/macOS. Native IME, display
-scaling, notification permissions, and interactive SSH/SFTP still need native
-user testing. The release procedure and acceptance checklist are in
+Pebrel 2.1 connects macOS and Linux tray actions, quick-terminal windows,
+login startup, terminal sounds, folder-opening entry points, and local AI-hook
+configuration. Linux tray integration requires a desktop status notifier;
+Wayland global shortcuts use the desktop portal and its permission flow.
+Linux upgrades use the package manager or a new downloaded package, while macOS
+can install updates through its native bundle replacement flow.
+The release procedure and acceptance checklist are in
 [`docs/preview-release-checklist.md`](docs/preview-release-checklist.md).
 
 Earlier CI Preview archives may contain `-preview.<id>` and use `x86_64` /
@@ -128,12 +144,23 @@ Keep the extracted directory structure intact:
 Install [rustup](https://rustup.rs) and the build dependencies for your platform.
 The repository pins Rust 1.97.1 in `rust-toolchain.toml`. Linux dependency packages
 are listed in `.github/workflows/release.yml`; macOS requires Xcode command-line
-tools. Windows requires Windows 10 1809+ / 11 and a supported Rust linker toolchain.
+tools with macOS SDK 26 or newer (`xcrun --sdk macosx --show-sdk-version`) for
+the native Liquid Glass window controls. This build requirement does not raise
+the macOS 14 minimum runtime version. Windows requires Windows 10 1809+ / 11
+and a supported Rust linker toolchain.
+
+The matching server compatibility target is **Windows Server 2019 Desktop
+Experience (build 17763)**. The desktop renderer requires Direct3D feature level
+10.1 or later. Server Core and releases before Server 2019 are outside this target.
+The installer retains the 17763 minimum; newer window effects are optional and
+the console transport can fall back to the older ConPTY input mode. Hosted CI
+runs on newer Windows versions, so it does not replace runtime acceptance on a
+Server 2019 desktop or the intended Remote Desktop/graphics configuration.
 
 ```powershell
 git clone https://github.com/Kuddev/pebrel
 cd pebrel
-cargo build --release --locked -p nebula --bin pebrel --features gpui-shell
+cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
 ```
 
 Build and assemble the portable archive with:
