@@ -11,6 +11,10 @@ on:
         description: Capture and check application cursor contrast on native Windows
         type: boolean
         default: false
+      window_chrome_qa:
+        description: Capture native macOS fullscreen toolbar transitions
+        type: boolean
+        default: false
   workflow_call:
   schedule:
     - cron: "23 19 * * *"
@@ -193,6 +197,29 @@ jobs:
         with:
           name: application-cursor-${{ matrix.os }}
           path: ${{ runner.temp }}/application-cursor
+          if-no-files-found: error
+          retention-days: 14
+      - name: Capture native macOS fullscreen chrome
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
+        env:
+          PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
+          PEBREL_CONFIG_DIR: ${{ runner.temp }}/window-chrome/config
+        run: |
+          cargo test --config .github/ci-profile.toml --profile ci --locked --workspace --features nebula/gpui-test-support --no-run --message-format=json > "$RUNNER_TEMP/chrome-tests.jsonl"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          records = [json.loads(line) for line in pathlib.Path(os.environ['RUNNER_TEMP'], 'chrome-tests.jsonl').read_text().splitlines()]
+          executables = [r['executable'] for r in records if r.get('reason') == 'compiler-artifact' and r['target']['name'] == 'pebrel' and r['profile']['test'] and r.get('executable')]
+          if len(executables) != 1:
+              raise SystemExit('Expected exactly one native application test executable')
+          subprocess.run([executables[0], 'native_macos_fullscreen_restores_toolbar_and_transparency', '--ignored', '--nocapture', '--test-threads=1'], check=True, timeout=120)
+          PY
+      - name: Upload native macOS fullscreen evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-chrome-${{ matrix.os }}
+          path: ${{ runner.temp }}/window-chrome
           if-no-files-found: error
           retention-days: 14
       - name: Test native Linux silent startup and window residency
