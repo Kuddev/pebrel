@@ -20,6 +20,16 @@
       "id": "issue-1143",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
       "verification": "Image-mode Window/Card shader path verified with all three built-ins on the native Windows GPU."
+    },
+    {
+      "id": "issue-574",
+      "commit": "db4e4812fb3c81e7adde628e9e5988ef2b5c1784",
+      "verification": "Native Windows x64 and ARM64 acceptance passed at 29e1339e: 12 captures cover inverse-space and block cursors on Nord, MintLight and the reported grey surface; every measured contrast exceeds 3:1 and the captured background matches the terminal surface. Evidence: https://github.com/Kuddev/pebrel/actions/runs/47816284767 (application-cursor artifacts)."
+    },
+    {
+      "id": "issue-1178",
+      "commit": "23a3f4829ec8e5f4b97460c5a5c4fc4d38528cfc",
+      "verification": "Native Windows x64 and ARM64 acceptance passed at 29e1339e: eight settings captures show identical top-edge pixel profiles for short Cursor and tall Interface cards in both Nord and NordLight. Evidence: https://github.com/Kuddev/pebrel/actions/runs/47816284767 (settings-card-edges artifacts)."
     }
   ],
   "additional_fixes": [
