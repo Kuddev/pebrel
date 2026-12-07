@@ -31,6 +31,7 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
     let passed = Arc::new(AtomicBool::new(false));
     let after_run = passed.clone();
     gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit).run(move |cx| {
+        cx.activate(true);
         // MainThreadOnly AppKit objects stay on this application's UI thread.
         let handle = cx.open_window(
             super::super::configure_options(WindowOptions {
@@ -71,17 +72,26 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                 }).unwrap();
                 for fullscreen in [true, false] {
                     let mut settled = false;
-                    for _ in 0..100 {
+                    let mut observations = Vec::new();
+                    for _ in 0..300 {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         settled = cx.update_window(handle.into(), |_, window, _| {
                             let native = native_window(window).unwrap();
+                            observations.push(serde_json::json!({
+                                "fullscreen": window.is_fullscreen(),
+                                "toolbar_visible": native.toolbar().unwrap().isVisible(),
+                                "transparent_titlebar": native.titlebarAppearsTransparent(),
+                                "active": window.is_window_active(),
+                            }));
                             window.is_fullscreen() == fullscreen
                                 && native.toolbar().unwrap().isVisible() != fullscreen
                                 && native.titlebarAppearsTransparent()
                         }).unwrap();
                         if settled { break; }
                     }
-                    assert!(settled, "AppKit transition did not settle: cycle {cycle}, fullscreen {fullscreen}");
+                    std::fs::write(output.join(format!("transition-{cycle}-{fullscreen}.json")),
+                        serde_json::to_vec_pretty(&observations).unwrap()).unwrap();
+                    assert!(settled, "AppKit transition did not settle: cycle {cycle}, fullscreen {fullscreen}: {:?}", observations.last());
                     cx.background_executor().timer(Duration::from_millis(700)).await;
                     let report = cx.update_window(handle.into(), |_, window, cx| {
                         window.refresh();

@@ -9,6 +9,14 @@ use std::time::Duration;
 
 struct Grid(Vec<Entity<TerminalView>>);
 
+struct CursorSurface(Entity<TerminalView>);
+
+impl Render for CursorSurface {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(self.0.read(cx).palette.background).child(self.0.clone())
+    }
+}
+
 impl Render for Grid {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().bg(gpui::rgb(0x2e3440)).children(self.0.chunks(2).map(
@@ -213,8 +221,8 @@ fn native_application_cursor_contrast_preview() {
                     window.focus(&focus, cx);
                     terminal = Some(view.clone());
                     // The terminal card supplies this surface in the product.
-                    let background = view.read(cx).palette.background;
-                    cx.new(|cx| gpui_component::Root::new(view, window, cx).bg(background))
+                    let surface = cx.new(|_| CursorSurface(view));
+                    cx.new(|cx| gpui_component::Root::new(surface, window, cx))
                 },
             ).unwrap();
             let view = terminal.unwrap();
