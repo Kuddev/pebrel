@@ -20,6 +20,10 @@ path = "src/console_main.rs"
 test = false
 bench = false
 
+[[example]]
+name = "native_macos_chrome"
+required-features = ["gpui-test-support"]
+
 [dependencies.nebula_terminal]
 path = "../nebula_terminal"
 version = "2.6.7"

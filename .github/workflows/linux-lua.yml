@@ -15,6 +15,10 @@ on:
         description: Capture native macOS fullscreen toolbar transitions
         type: boolean
         default: false
+      settings_card_qa:
+        description: Compare native settings card edges across card heights
+        type: boolean
+        default: false
   workflow_call:
   schedule:
     - cron: "23 19 * * *"
@@ -180,7 +184,7 @@ jobs:
       - name: Test complete workspace and native harness
         run: python scripts/ci_native_tests.py --runner nextest
       - name: Capture native application cursor contrast
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.application_cursor_qa || inputs.settings_card_qa) && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -190,7 +194,12 @@ jobs:
             $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'pebrel' -and $_.profile.test -and $_.executable
           })
           if ($executables.Count -ne 1) { throw 'Expected exactly one application cursor test executable.' }
-          ./scripts/tests/native-application-cursor.ps1 -TestExecutable $executables[0].executable -OutputDirectory "${{ runner.temp }}/application-cursor"
+          if ('${{ inputs.application_cursor_qa }}' -eq 'true') {
+            ./scripts/tests/native-application-cursor.ps1 -TestExecutable $executables[0].executable -OutputDirectory "${{ runner.temp }}/application-cursor"
+          }
+          if ('${{ inputs.settings_card_qa }}' -eq 'true') {
+            ./scripts/tests/native-settings-card-edges.ps1 -TestExecutable $executables[0].executable -OutputDirectory "${{ runner.temp }}/settings-card-edges"
+          }
       - name: Upload native application cursor evidence
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v4
@@ -199,21 +208,21 @@ jobs:
           path: ${{ runner.temp }}/application-cursor
           if-no-files-found: error
           retention-days: 14
+      - name: Upload native settings card edge evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.settings_card_qa && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: settings-card-edges-${{ matrix.os }}
+          path: ${{ runner.temp }}/settings-card-edges
+          if-no-files-found: error
+          retention-days: 14
       - name: Capture native macOS fullscreen chrome
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
         env:
           PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
           PEBREL_CONFIG_DIR: ${{ runner.temp }}/window-chrome/config
         run: |
-          cargo test --config .github/ci-profile.toml --profile ci --locked --workspace --features nebula/gpui-test-support --no-run --message-format=json > "$RUNNER_TEMP/chrome-tests.jsonl"
-          python3 - <<'PY'
-          import json, os, pathlib, subprocess
-          records = [json.loads(line) for line in pathlib.Path(os.environ['RUNNER_TEMP'], 'chrome-tests.jsonl').read_text().splitlines()]
-          executables = [r['executable'] for r in records if r.get('reason') == 'compiler-artifact' and r['target']['name'] == 'pebrel' and r['profile']['test'] and r.get('executable')]
-          if len(executables) != 1:
-              raise SystemExit('Expected exactly one native application test executable')
-          subprocess.run([executables[0], 'native_macos_fullscreen_restores_toolbar_and_transparency', '--ignored', '--nocapture', '--test-threads=1'], check=True, timeout=120)
-          PY
+          cargo run --config .github/ci-profile.toml --profile ci --locked -p nebula --features gpui-test-support --example native_macos_chrome
       - name: Upload native macOS fullscreen evidence
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v4

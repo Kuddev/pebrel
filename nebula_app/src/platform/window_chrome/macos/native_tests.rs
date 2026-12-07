@@ -19,9 +19,7 @@ impl Render for ChromeSurface {
     }
 }
 
-#[test]
-#[ignore = "requires a native macOS desktop and fresh PEBREL_CHROME_QA_DIR/config"]
-fn native_macos_fullscreen_restores_toolbar_and_transparency() {
+pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
     let output = PathBuf::from(std::env::var_os("PEBREL_CHROME_QA_DIR").expect("QA output"));
     assert!(output.is_absolute());
     assert_eq!(
@@ -52,6 +50,7 @@ fn native_macos_fullscreen_restores_toolbar_and_transparency() {
             },
         ).unwrap();
         cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
             let mut reports = Vec::new();
             for cycle in 0..2 {
                 // The two system appearances produce white and grey native overlays.

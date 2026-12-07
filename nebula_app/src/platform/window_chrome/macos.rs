@@ -10,8 +10,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSRect, ns_string};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-#[cfg(test)]
-mod native_tests;
+#[cfg(feature = "gpui-test-support")]
+#[path = "macos/native_tests.rs"]
+pub(super) mod native_tests;
 
 fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;

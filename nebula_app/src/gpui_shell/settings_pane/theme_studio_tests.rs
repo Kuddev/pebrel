@@ -1251,6 +1251,10 @@ fn native_theme_picker_visual_review() {
                                 window,
                                 cx,
                             );
+                        } else if mode == "cursor" {
+                            settings.active_nav_child = Some(NavChild::Cursor);
+                        } else if mode == "interface" {
+                            settings.active_nav_child = Some(NavChild::Interface);
                         } else if mode == "appearance" {
                             settings.active_nav_child = Some(NavChild::TerminalLook);
                         } else if mode == "theme" {
@@ -1286,7 +1290,13 @@ fn native_theme_picker_visual_review() {
                     let language = crate::gpui_shell::config::ui_language(cx);
                     let theme_card =
                         format!("settings-group-card-{}", NavChild::Theme.label(language));
+                    let cursor_card =
+                        format!("settings-group-card-{}", NavChild::Cursor.label(language));
+                    let interface_card =
+                        format!("settings-group-card-{}", NavChild::Interface.label(language));
                     [
+                        cursor_card.as_str(),
+                        interface_card.as_str(),
                         "settings-content-column",
                         theme_card.as_str(),
                         "settings-nav-scroll",
@@ -1324,12 +1334,15 @@ fn native_theme_picker_visual_review() {
                 .unwrap(),
             )
             .unwrap();
+            let mut captured = false;
             for _ in 0..240 {
                 if output.join("capture-complete").exists() {
+                    captured = true;
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
             }
+            assert!(captured, "native theme capture was not acknowledged");
             cx.update(|cx| cx.quit());
         })
         .detach();

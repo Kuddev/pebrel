@@ -9,39 +9,7 @@ $TestExecutable = (Resolve-Path $TestExecutable).Path
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path $OutputDirectory) { throw 'Use a fresh cursor acceptance directory.' }
 [void](New-Item -ItemType Directory -Path $OutputDirectory)
-Add-Type -AssemblyName System.Drawing
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class CursorCapture {
-    public struct Rect { public int Left, Top, Right, Bottom; }
-    public struct Point { public int X, Y; }
-    public delegate bool Enumerate(IntPtr window, IntPtr context);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(Enumerate callback, IntPtr context);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
-    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
-    [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
-    public static IntPtr Find(uint pid) {
-        IntPtr found = IntPtr.Zero;
-        long largest = 0;
-        EnumWindows(delegate(IntPtr window, IntPtr context) {
-            uint owner;
-            GetWindowThreadProcessId(window, out owner);
-            Rect rect;
-            if (owner == pid && IsWindowVisible(window) && GetWindowRect(window, out rect)) {
-                long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
-                if (area > largest) { largest = area; found = window; }
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found;
-    }
-}
-'@
-[void][CursorCapture]::SetProcessDpiAwareness(2)
+. (Join-Path $PSScriptRoot 'native-window-capture.ps1')
 
 function Get-Luminance($Color) {
     $channels = @($Color.R, $Color.G, $Color.B) | ForEach-Object {
@@ -83,18 +51,18 @@ foreach ($theme in @('Nord', 'MintLight', 'ReportedGrey')) {
             if (!(Test-Path $readyPath)) { throw 'Native cursor fixture did not become ready.' }
             $ready = Get-Content -Raw $readyPath | ConvertFrom-Json
             if ($ready.pid -ne $process.Id) { throw 'Fixture PID differs from the owned process.' }
-            $handle = [CursorCapture]::Find($process.Id)
+            $handle = [NativeWindowCapture]::Find($process.Id)
             if ($handle -eq [IntPtr]::Zero) { throw 'Fixture has no visible native window.' }
-            $rect = [CursorCapture+Rect]::new()
-            $client = [CursorCapture+Point]::new()
-            if (![CursorCapture]::GetWindowRect($handle, [ref]$rect)) { throw 'GetWindowRect failed.' }
-            if (![CursorCapture]::ClientToScreen($handle, [ref]$client)) { throw 'ClientToScreen failed.' }
+            $rect = [NativeWindowCapture+Rect]::new()
+            $client = [NativeWindowCapture+Point]::new()
+            if (![NativeWindowCapture]::GetWindowRect($handle, [ref]$rect)) { throw 'GetWindowRect failed.' }
+            if (![NativeWindowCapture]::ClientToScreen($handle, [ref]$client)) { throw 'ClientToScreen failed.' }
             $bitmap = [Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
             $graphics = [Drawing.Graphics]::FromImage($bitmap)
             try {
                 $dc = $graphics.GetHdc()
                 try {
-                    if (![CursorCapture]::PrintWindow($handle, $dc, 2)) { throw 'PrintWindow failed.' }
+                    if (![NativeWindowCapture]::PrintWindow($handle, $dc, 2)) { throw 'PrintWindow failed.' }
                 } finally { $graphics.ReleaseHdc($dc) }
                 $bitmap.Save((Join-Path $directory 'cursor.png'), [Drawing.Imaging.ImageFormat]::Png)
                 $x = [int][Math]::Floor($client.X - $rect.Left + ($ready.origin[0] + ($ready.cursor[0] + 0.5) * $ready.cell[0]) * $ready.scale)

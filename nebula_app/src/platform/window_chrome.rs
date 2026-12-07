@@ -5,7 +5,11 @@
 use gpui::{Window, WindowOptions};
 
 #[cfg(target_os = "macos")]
+#[path = "window_chrome/macos.rs"]
 mod macos;
+
+#[cfg(all(target_os = "macos", feature = "gpui-test-support"))]
+pub(crate) use macos::native_tests::native_macos_fullscreen_restores_toolbar_and_transparency;
 
 pub(crate) fn application_id(_fallback: &str) -> String {
     #[cfg(target_os = "linux")]
