@@ -206,7 +206,7 @@ fn native_application_cursor_contrast_preview() {
                         view.exec_context = None;
                         view.apply_settings(cx);
                         if reported_surface {
-                            view.palette.background = gpui::rgb(0x50545c);
+                            Arc::make_mut(&mut view.palette).background = gpui::rgb(0x50545c);
                         }
                     });
                     let focus = view.read(cx).focus_handle.clone();
