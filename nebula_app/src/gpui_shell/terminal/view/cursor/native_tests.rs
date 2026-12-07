@@ -232,14 +232,15 @@ fn native_application_cursor_contrast_preview() {
                     let _ = window.draw(cx);
                     let terminal = view.read(cx);
                     let background = terminal.palette.background;
+                    let background_rgb = [background.r, background.g, background.b]
+                        .map(|value| (value * 255.0).round() as u8);
                     serde_json::json!({
                         "pid": std::process::id(), "theme": format!("{theme:?}"), "glyph": glyph,
                         "scale": window.scale_factor(),
                         "origin": [terminal.origin.x.as_f32(), terminal.origin.y.as_f32()],
                         "cell": [terminal.cell_width.as_f32(), terminal.line_height.as_f32()],
                         "cursor": [2, 2],
-                        "background": [background.r, background.g, background.b]
-                            .map(|value| (value * 255.0).round() as u8),
+                        "background": background_rgb,
                     })
                 }).unwrap();
                 cx.background_executor().timer(Duration::from_millis(300)).await;
