@@ -57,6 +57,7 @@ const RESET_KEYS: &[&str] = &[
     "fetch",
     "auto_check_updates",
     "auto_download_updates",
+    "update_release_url",
     "keep_session",
     "tab_sleep_minutes",
     "restore_session",
