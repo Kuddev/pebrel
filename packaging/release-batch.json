@@ -2,9 +2,14 @@
   "base": "v2.6.6",
   "fixes": [
     {
-      "id": "codex-async-question-attention",
+      "id": "issue-931",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Async question hook regression: synchronous and asynchronous questions, tool return and Stop retain attention until submission."
+      "verification": "Prior issue acceptance verified the tab Open folder action for local and explicitly identified WSL paths; included in the post-v2.6.6 stable source."
+    },
+    {
+      "id": "issue-985",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Prior native Windows acceptance verified that opaque windows without wallpaper or transparent tab surfaces honor the subpixel text preference."
     },
     {
       "id": "issue-1101",
@@ -12,14 +17,21 @@
       "verification": "Antigravity payload, title fallback, static/native priority and three presence-switch regressions passed."
     },
     {
-      "id": "update-closed-tab-replay",
-      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Closed-tab pending-agent regression, update retry and restore-ticket replay tests passed."
-    },
-    {
       "id": "issue-1143",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
       "verification": "Image-mode Window/Card shader path verified with all three built-ins on the native Windows GPU."
+    }
+  ],
+  "additional_fixes": [
+    {
+      "id": "codex-async-question-attention",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Async question hook regression: synchronous and asynchronous questions, tool return and Stop retain attention until submission."
+    },
+    {
+      "id": "update-closed-tab-replay",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Closed-tab pending-agent regression, update retry and restore-ticket replay tests passed."
     },
     {
       "id": "issue-993",
@@ -126,5 +138,6 @@
       "commit": "fb6d1cf403de5cff59c333e306785f3f1c0cc05c",
       "verification": "Linux ARM64 stable-source app-core regression managed_files: 6 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
     }
-  ]
+  ],
+  "counting_rule": "Ten distinct fully accepted Issues since v2.6.6. Additional code defects and incomplete issue acceptance do not advance the release threshold."
 }
