@@ -579,7 +579,7 @@ pub struct NebulaWorkspace {
     tabs_viewport_h: f32,
     tabs_list_width: f32,
     tabs_list_origin: gpui::Point<gpui::Pixels>,
-    tabs_scroll_grab: Option<f32>,
+    tabs_scroll_gesture: tab_scroll::TabsScrollGesture,
     tabs_list_hot: bool,
     /// 顶栏 tab 的水平滚动；ScrollHandle 负责内容边界钳制。
     top_tabs_scroll: gpui::ScrollHandle,
@@ -862,7 +862,7 @@ impl NebulaWorkspace {
             tabs_viewport_h: 0.0,
             tabs_list_width: 0.0,
             tabs_list_origin: gpui::point(px(0.0), px(0.0)),
-            tabs_scroll_grab: None,
+            tabs_scroll_gesture: Default::default(),
             tabs_list_hot: false,
             top_tabs_scroll: gpui::ScrollHandle::new(),
             initial_grid,

@@ -364,7 +364,7 @@ impl NebulaWorkspace {
         } else {
             self.sidebar_tab_layout.collapsed.insert(group);
         }
-        self.tabs_scroll_grab = None;
+        self.tabs_scroll_gesture.grab = None;
         cx.notify();
     }
 
@@ -404,7 +404,7 @@ impl NebulaWorkspace {
             },
             MenuCommand::Divider => {},
         }
-        self.tabs_scroll_grab = None;
+        self.tabs_scroll_gesture.grab = None;
         self.reveal_active_tab(cx);
         cx.notify();
     }

@@ -318,3 +318,48 @@ fn density_changes_real_tab_bounds_and_sidebar_drag_pitch(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+fn sidebar_does_not_take_over_a_content_scroll_gesture(cx: &mut TestAppContext) {
+    let (_directory, workspace, mut cx) = open_workspace(32, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.close_settings(window, cx);
+            workspace.tabs_position = nebula_settings::TabsPositionName::Sidebar;
+            workspace.sync_settings_layout(false);
+            workspace.tabs_scroll = 5;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let (inside, before) = workspace.read_with(&cx, |workspace, _| {
+        (workspace.tabs_list_origin + gpui::point(px(20.0), px(20.0)), workspace.tabs_scroll)
+    });
+    let outside = gpui::point(px(1000.0), px(500.0));
+    let send = |cx: &mut gpui::VisualTestContext, position, phase, delta| {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta,
+            touch_phase: phase,
+            modifiers: Default::default(),
+        });
+        cx.run_until_parked();
+    };
+    let pixels = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-800.0)));
+    send(&mut cx, outside, gpui::TouchPhase::Started, pixels);
+    cx.simulate_mouse_move(inside, None, Default::default());
+    for phase in [gpui::TouchPhase::Moved, gpui::TouchPhase::Ended, gpui::TouchPhase::Moved] {
+        send(&mut cx, inside, phase, pixels);
+        assert_eq!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll), before);
+    }
+    send(&mut cx, inside, gpui::TouchPhase::Started, pixels);
+    assert!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll) > before);
+    workspace.update(&mut cx, |workspace, _| workspace.tabs_scroll = before);
+    let lines = gpui::ScrollDelta::Lines(gpui::point(0.0, -1.0));
+    send(&mut cx, inside, gpui::TouchPhase::Moved, lines);
+    assert_eq!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll), before + 1);
+}
