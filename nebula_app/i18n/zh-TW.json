@@ -130,6 +130,8 @@
       }
     },
     "appearance": {
+      "powershell_native_prompt": "使用 PowerShell 原生提示字元",
+      "powershell_native_prompt_description": "顯示 PowerShell 自己的提示字元，保留 Shell 整合與命令補全。",
       "background_color_description": "覆蓋主題的終端機背景色。變更後，OSC 11 回報給程式的背景色也會跟著改變；TUI 會根據這個值判斷明暗模式。",
       "background_cover_title": "讓背景圖覆蓋視窗控制項區域？",
       "background_cover_description": "背景圖片會延伸到標題列、視窗按鈕、分頁和 SSH 側邊欄下方。對比不足的圖片可能讓控制項不易辨識；介面仍會維持最低不透明度。"

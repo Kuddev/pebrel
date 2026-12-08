@@ -347,6 +347,8 @@
       }
     },
     "appearance": {
+      "powershell_native_prompt": "使用 PowerShell 原生提示符",
+      "powershell_native_prompt_description": "显示 PowerShell 自己的提示符，保留 Shell 集成和命令补全。",
       "background_color_description": "覆盖主题自带的终端底色。改了它，OSC 11 上报给程序的背景色也跟着变——TUI 判断明暗模式靠的就是这个值。",
       "background_cover_title": "让背景图覆盖窗口控件区域？",
       "background_cover_description": "背景图会延伸到标题栏、窗口按钮、Tab 与 SSH 侧栏下方，低对比度图片可能影响操作可见性；界面仍会保留最低不透明度保护。",
