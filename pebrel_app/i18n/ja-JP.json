@@ -162,8 +162,6 @@
       }
     },
     "appearance": {
-      "powershell_native_prompt": "PowerShell 本来のプロンプトを使う",
-      "powershell_native_prompt_description": "シェル統合とコマンド補完を維持したまま、PowerShell のプロンプトを表示します。",
       "background_color_description": "テーマで指定されたターミナルの背景色を上書きします。OSC 11 でアプリケーションに通知される色も変わります。TUI はこの値でライト／ダークモードを判断します。",
       "background_cover_title": "背景画像をウィンドウコントロールの下まで広げますか？",
       "background_cover_description": "画像がタイトルバー、ウィンドウボタン、タブ、SSH サイドバーの下まで広がります。コントラストの低い画像ではコントロールが見えにくくなる場合があります。インターフェイスには最低限の不透明度が保たれます。",

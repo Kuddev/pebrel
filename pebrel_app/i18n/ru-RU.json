@@ -23,10 +23,6 @@
     "en_us": "English"
   },
   "settings": {
-    "appearance": {
-      "powershell_native_prompt": "Использовать исходное приглашение PowerShell",
-      "powershell_native_prompt_description": "Показывает приглашение PowerShell, сохраняя интеграцию оболочки и автодополнение команд."
-    },
     "opacity": {
       "title": "Непрозрачность фона окна",
       "description": "Чем меньше значение, тем прозрачнее фон терминала и настроек. Текст остаётся непрозрачным."

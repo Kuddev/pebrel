@@ -194,16 +194,7 @@ impl SettingsPane {
                 help("powerline", language),
                 self.runtime.powerline,
                 cx,
-            ))
-            .when(crate::platform::Platform::current() == crate::platform::Platform::Windows, |group| {
-                group.child(self.switch_row(
-                    "powershell_native_prompt",
-                    language.text(crate::i18n::Message::SettingsAppearancePowershellNativePrompt),
-                    language.text(crate::i18n::Message::SettingsAppearancePowershellNativePromptDescription),
-                    self.runtime.powershell_native_prompt,
-                    cx,
-                ))
-            });
+            ));
 
         v_flex()
             .w_full()
