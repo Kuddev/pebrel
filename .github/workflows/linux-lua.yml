@@ -55,7 +55,12 @@ jobs:
           PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
         run: |
           mkdir -p "$PEBREL_CHROME_QA_DIR"
-          ps -axo user,pid,comm | rg 'Dock|WindowServer|loginwindow' > "$PEBREL_CHROME_QA_DIR/desktop-processes.txt" || true
+          python3 -c 'import subprocess; print("\n".join(line for line in subprocess.check_output(["ps", "-axo", "user,pid,comm"], text=True).splitlines() if any(name in line for name in ["Dock", "WindowServer", "loginwindow"])))' > "$PEBREL_CHROME_QA_DIR/desktop-processes-before.txt"
+          launchctl print "gui/$(id -u)/com.apple.Dock.agent" > "$PEBREL_CHROME_QA_DIR/dock-launch-agent-before.txt" 2>&1 || true
+          open /System/Library/CoreServices/Dock.app
+          python3 -c 'import time; time.sleep(3)'
+          python3 -c 'import subprocess; print("\n".join(line for line in subprocess.check_output(["ps", "-axo", "user,pid,comm"], text=True).splitlines() if any(name in line for name in ["Dock", "WindowServer", "loginwindow"])))' > "$PEBREL_CHROME_QA_DIR/desktop-processes-after.txt"
+          launchctl print "gui/$(id -u)/com.apple.Dock.agent" > "$PEBREL_CHROME_QA_DIR/dock-launch-agent-after.txt" 2>&1 || true
           defaults read com.apple.dock > "$PEBREL_CHROME_QA_DIR/dock-preferences.txt" 2>&1 || true
           who > "$PEBREL_CHROME_QA_DIR/login-sessions.txt"
           cat > "$RUNNER_TEMP/stock-fullscreen.swift" <<'SWIFT'
