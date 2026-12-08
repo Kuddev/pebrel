@@ -623,6 +623,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--timeout-ms=[Maximum time to wait for the runtime probe. The environment half of the answer is reported regardless]:TIMEOUT_MS:_default' \
 '--pretty[Pretty-print the JSON response. Output is JSON either way]' \
+'--brief[Show caller identity and runtime availability without the command catalog]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
