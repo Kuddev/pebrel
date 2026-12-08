@@ -82,7 +82,12 @@ fn capture_protocol(action: impl FnOnce(&str)) -> Vec<String> {
     let protocol = format!(
         "pebrel-uri-fixture-{}-{}",
         std::process::id(),
-        temp.path().file_name().unwrap().to_string_lossy().trim_start_matches('.')
+        temp.path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
     );
     let path = wide(&format!("Software\\Classes\\{protocol}"));
     let mut key = std::ptr::null_mut();
@@ -173,10 +178,9 @@ fn normal_query_old_default_truncates_while_native_handler_receives_all_paramete
     let mut uri = String::new();
     let old = capture_protocol(|protocol| {
         uri = format!("{protocol}://example.invalid/a?x=1&y=2");
-        let command = crate::config::ui_config::default_hint_command();
-        let mut args = command.args().to_vec();
-        args.push(uri.clone());
-        crate::daemon::spawn_detached(command.program(), &args).unwrap();
+        // Historical v2.6.6 Windows default, independent of future opener defaults.
+        let args = vec!["/c".into(), "start".into(), String::new(), uri.clone()];
+        crate::daemon::spawn_detached("cmd", &args).unwrap();
     });
     assert_eq!(old, [uri.strip_suffix("&y=2").unwrap()]);
     let new = capture(|| super::open(&uri).unwrap());

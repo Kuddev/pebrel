@@ -1,7 +1,7 @@
 //! GPUI 壳的 OSC 8 / 正则 hint 接线：虚线下划线、悬停预览、平台修饰键+点击打开。
 //!
-//! 匹配与动作全部复用旧壳 `display::hint` + `file_uri` + `daemon`，这里只做
-//! 视口坐标、GPUI 修饰键和打开入口。
+//! 匹配和本地路径复用 `display::hint` + `file_uri`；默认 URI 交给平台打开器，
+//! 自定义命令交给 `daemon`。这里负责视口坐标、GPUI 修饰键和打开入口。
 
 use std::collections::HashMap;
 use std::sync::Arc;
