@@ -30,6 +30,7 @@ pub(super) fn resolve_from_ssh_config_text(
     let (mut user, mut hostname, mut port, mut proxy_jump) = (None, None, None, None);
     let mut identities = Vec::new();
     let mut identities_specified = false;
+    let mut remote_forwards = Vec::new();
     let mut active = true;
     let mut matched = false;
     for line in text.lines() {
@@ -49,6 +50,26 @@ pub(super) fn resolve_from_ssh_config_text(
             continue;
         }
         if !active {
+            continue;
+        }
+        if keyword == "remoteforward" {
+            let [bind_spec, target_spec] = values else {
+                return Err(invalid("invalid RemoteForward value"));
+            };
+            if bind_spec.contains('%')
+                || bind_spec.contains("${")
+                || target_spec.contains('%')
+                || target_spec.contains("${")
+            {
+                return Err(invalid("RemoteForward expansion requires the system SSH client"));
+            }
+            matched = true;
+            if let Some(spec) =
+                super::remote_forward::parse_remote_forward_tokens(bind_spec, target_spec)
+                && !remote_forwards.contains(&spec)
+            {
+                remote_forwards.push(spec);
+            }
             continue;
         }
         let [value] = values else { return Err(invalid(format!("invalid {keyword} value"))) };
@@ -111,6 +132,7 @@ pub(super) fn resolve_from_ssh_config_text(
         port: explicit_port.or(port).unwrap_or(22),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
+        remote_forwards,
     }))
 }
 
@@ -156,4 +178,47 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
         pattern_index += 1;
     }
     pattern_index == pattern.len()
+}
+
+pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDestination> {
+    let mut user = None;
+    let mut host = None;
+    let mut port = None;
+    let mut identity_files = Vec::new();
+    let mut proxy_jump = None;
+    let mut remote_forwards = Vec::new();
+    for line in text.lines() {
+        let tokens = crate::ssh::ssh_config_tokens(line);
+        let Some(key) = tokens.first() else { continue };
+        let value = tokens[1..].join(" ");
+        if value.is_empty() {
+            continue;
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "user" if user.is_none() => user = Some(value.to_owned()),
+            "hostname" if host.is_none() => host = Some(value.to_owned()),
+            "port" if port.is_none() => port = value.parse().ok(),
+            "identityfile" => {
+                if !value.eq_ignore_ascii_case("none") {
+                    identity_files.push(expand_home(&value));
+                }
+            },
+            "proxyjump" if !value.eq_ignore_ascii_case("none") => {
+                proxy_jump = Some(value);
+            },
+            "remoteforward" => {
+                super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..])
+            },
+            _ => {},
+        }
+    }
+    Some(SshDestination {
+        original: original.to_owned(),
+        user: user?,
+        host: host?,
+        port: port.unwrap_or(22),
+        identity_files,
+        proxy_jump,
+        remote_forwards,
+    })
 }
