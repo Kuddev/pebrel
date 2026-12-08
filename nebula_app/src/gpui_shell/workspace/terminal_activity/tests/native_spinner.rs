@@ -69,17 +69,10 @@ fn native_spinner_cadence() {
                         window.gpu_specs().expect("native acceptance needs renderer identity")
                     })
                     .unwrap();
-                workspace
-                    .read_with(cx, |workspace, _| {
-                        assert!(workspace.spinner.visible.get(), "native badge must be painted");
-                    })
-                    .unwrap();
-                let frames_before = workspace
-                    .read_with(cx, |workspace, _| workspace.spinner.painted_frames.get())
-                    .unwrap();
-                let content_before = workspace
-                    .read_with(cx, |workspace, _| workspace.spinner.content_renders)
-                    .unwrap();
+                let (frames_before, content_before) = workspace.read_with(cx, |workspace, _| {
+                    assert!(workspace.spinner.visible.get(), "native badge must be painted");
+                    (workspace.spinner.painted_frames.get(), workspace.spinner.content_renders)
+                });
                 let start = std::time::Instant::now();
                 std::fs::write(
                     output.join("ready.tmp"),
@@ -93,15 +86,12 @@ fn native_spinner_cadence() {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                 }
                 let elapsed = start.elapsed().as_secs_f64();
-                let updates = workspace
-                    .read_with(cx, |workspace, _| workspace.spinner.painted_frames.get())
-                    .unwrap()
-                    - frames_before;
+                let (frames_after, content_after) = workspace.read_with(cx, |workspace, _| {
+                    (workspace.spinner.painted_frames.get(), workspace.spinner.content_renders)
+                });
+                let updates = frames_after - frames_before;
                 let fps = updates as f64 / elapsed;
-                let content_renders = workspace
-                    .read_with(cx, |workspace, _| workspace.spinner.content_renders)
-                    .unwrap()
-                    - content_before;
+                let content_renders = content_after - content_before;
                 let metrics = serde_json::json!({
                     "sample_seconds": elapsed,
                     "phase_updates": updates,
