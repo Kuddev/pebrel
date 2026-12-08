@@ -22,8 +22,17 @@ Every release entry is provided in English and Simplified Chinese.
 
 macOS, Linux, and Android downloads are Preview builds.
 
+#### Added
+
+- Added an opt-in Windows setting to display the original PowerShell prompt with shell integration and command completion. Addresses [#1181](https://github.com/Kuddev/nebula/issues/1181).
+
 #### Fixed
 
+- Fixed high-resolution Ctrl+wheel input shrinking terminal text by a full step for each tiny movement.
+- Fixed sidebar tabs jumping during fractional scrolling or when an active trackpad gesture crossed over from the terminal.
+- Fixed low-contrast application-drawn cursors on dark, light, and custom terminal backgrounds. Addresses [#574](https://github.com/Kuddev/nebula/issues/574).
+- Fixed inconsistent inner shadows at the top of settings cards with different heights. Addresses [#1178](https://github.com/Kuddev/nebula/issues/1178).
+- Fixed an empty toolbar covering the top of native macOS fullscreen windows. Addresses [#1179](https://github.com/Kuddev/nebula/issues/1179).
 - Fixed newly orchestrated Agent tasks missing the return path to the calling conversation. Addresses [#83](https://github.com/Kuddev/nebula/issues/83).
 - Fixed WSL Bash command-start reporting and delivery of OSC 1337 directory and text-notification reports through the shared terminal path.
 - Fixed closed tabs reappearing after restart when an update recovery ticket was waiting for an AI session to become ready. The latest saved layout now owns the next startup while pending conversations remain recoverable.
@@ -56,14 +65,25 @@ macOS, Linux, and Android downloads are Preview builds.
 
 #### Improved
 
+- Improved routine Runtime skill output with `pebrel env --brief`, retaining pane identity and runtime availability while omitting the full protocol catalog and recent commands. Addresses [#85](https://github.com/Kuddev/nebula/issues/85).
+- Improved local Antigravity tabs to follow the saved conversation name across short follow-ups and renames. Windows shell and MCP process titles now yield to the conversation name. Addresses [#1176](https://github.com/Kuddev/nebula/issues/1176).
 - Improved the tab context menu by replacing Copy working directory with Open folder, using the system default file manager and background directory access. Local and pinned WSL paths are supported. Addresses [#931](https://github.com/Kuddev/pebrel/issues/931).
 
 ### 中文
 
 macOS、Linux 和 Android 下载为预览版。
 
+#### 新增
+
+- 新增 Windows“使用 PowerShell 原生提示符”开关，保留 Shell 集成和命令补全，默认关闭。对应 [#1181](https://github.com/Kuddev/nebula/issues/1181)。
+
 #### 修复
 
+- 修复按住 Ctrl 时，细微滚动使终端字号连续整档缩小的问题。
+- 修复微量滚动或手势从终端跨入左侧标签时，标签列表突然跳动的问题。
+- 修复应用绘制的光标在深色、浅色和自定义终端背景上对比度过低的问题。对应 [#574](https://github.com/Kuddev/nebula/issues/574)。
+- 修复不同高度设置卡片顶部内阴影不一致的问题。对应 [#1178](https://github.com/Kuddev/nebula/issues/1178)。
+- 修复 macOS 窗口进入原生全屏后，顶部被空白工具栏遮挡的问题。对应 [#1179](https://github.com/Kuddev/nebula/issues/1179)。
 - 修复新编排启动的 Agent 首任务缺少向原发起会话回传结果的路径。对应 [#83](https://github.com/Kuddev/nebula/issues/83)。
 - 修复 WSL Bash 命令开始事件及 OSC 1337 工作目录、文字通知回报的共享终端通路。
 - 修复更新恢复票据等待 AI 会话就绪时，已关闭的 tab 在重启后再次出现的问题；后续启动采用最新保存的布局，待确认对话仍保留恢复目标。
@@ -96,6 +116,8 @@ macOS、Linux 和 Android 下载为预览版。
 
 #### 改进
 
+- 改进 Runtime skill 日常输出，使用 `pebrel env --brief` 保留窗格身份和 Runtime 可达性，省略完整协议清单及最近命令记录。对应 [#85](https://github.com/Kuddev/nebula/issues/85)。
+- 改进本地 Antigravity 标签，短追问后保留会话名称，重命名后跟随更新。Windows Shell 和 MCP 的进程标题也会让位于会话名称。对应 [#1176](https://github.com/Kuddev/nebula/issues/1176)。
 - 将 tab 右键菜单的“复制工作目录”改为“打开文件夹”，使用系统默认文件管理器，目录访问在后台进行，支持本地路径和已确定发行版的 WSL 路径。对应 [#931](https://github.com/Kuddev/pebrel/issues/931)。
 
 ### Contributors
