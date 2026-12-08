@@ -278,6 +278,28 @@ pub(crate) fn themed_cursor_style(
     (theme_anchor, cell_foreground, opacity)
 }
 
+/// Keep an application-drawn cursor distinguishable from its actual surface.
+pub(crate) fn application_cursor_color(
+    theme_anchor: Rgb,
+    foreground: Rgb,
+    background: Rgb,
+    theme_is_light: bool,
+) -> Rgb {
+    let opacity = if theme_is_light {
+        terminal_feedback::BLOCK_CURSOR_ALPHA_LIGHT
+    } else {
+        terminal_feedback::BLOCK_CURSOR_ALPHA_DARK
+    };
+    let (cursor, _) = composite_overlay(theme_anchor, opacity, background, 1.0);
+    super::terminal_color::ensure_contrast(
+        cursor,
+        background,
+        foreground,
+        background,
+        terminal_feedback::APPLICATION_CURSOR_MIN_CONTRAST,
+    )
+}
+
 #[cfg(feature = "legacy-shell")]
 impl Iterator for RenderableContent<'_> {
     type Item = RenderableCell;
@@ -376,15 +398,15 @@ impl RenderableCell {
             cell.flags,
             fixed_bg,
         ) {
-            let opacity = if content.theme_is_light {
-                terminal_feedback::BLOCK_CURSOR_ALPHA_LIGHT
-            } else {
-                terminal_feedback::BLOCK_CURSOR_ALPHA_DARK
-            };
             // 反色空格的 `bg` 此时就是应用写入的黑色光标本身；以它为
             // 合成底色只会得到深色。宿主光标应叠在真实主题终端底色上。
             let cursor_base = if cell.c == ' ' { content.theme_background } else { bg };
-            let (cursor, _) = composite_overlay(content.theme_anchor, opacity, cursor_base, 1.0);
+            let cursor = application_cursor_color(
+                content.theme_anchor,
+                content.theme_foreground,
+                cursor_base,
+                content.theme_is_light,
+            );
             if cell.c == ' ' {
                 bg = cursor;
                 bg_alpha = 1.0;
