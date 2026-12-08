@@ -99,7 +99,12 @@ pub(super) fn install(
     {
         return Ok(Install::Current);
     }
-    crate::atomic_file::write(path, content.as_bytes())?;
+    // Repair ownership metadata without retriggering provider reload/trust when
+    // the bridge itself already has the expected bytes (including a rename).
+    let installed = current.as_deref().or(old.as_deref());
+    if installed != Some(content.as_bytes()) {
+        crate::atomic_file::write(path, content.as_bytes())?;
+    }
     crate::atomic_file::write(&marker, format!("{expected}\n").as_bytes())?;
     Ok(Install::Installed)
 }
@@ -140,6 +145,25 @@ pub(super) fn remove(
 #[cfg(test)]
 mod tests {
     use super::{Install, fingerprint, install, remove};
+
+    #[test]
+    fn repairing_a_marker_keeps_an_unchanged_bridge_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pebrel.js");
+        let legacy = directory.path().join("nebula.js");
+        let content = "same bridge";
+        std::fs::write(&path, content).unwrap();
+        let saved = std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH);
+        std::fs::File::options().write(true).open(&path).unwrap().set_times(saved).unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(install(&path, &legacy, content, &[]).unwrap(), Install::Installed);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        std::fs::write(&legacy, content).unwrap();
+        assert_eq!(install(&path, &legacy, content, &[]).unwrap(), Install::Installed);
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        assert_eq!(install(&path, &legacy, content, &[]).unwrap(), Install::Current);
+    }
 
     #[test]
     fn legacy_bridge_is_replaced_without_duplicate_loading() {
