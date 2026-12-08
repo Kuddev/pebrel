@@ -24,15 +24,18 @@ fn sequence(program:&str,mode:TermMode)->Vec<u8>{terminal_input::build_runtime_s
 fn main(){
  let args:Vec<_>=std::env::args().collect();
  if args.get(1).map(String::as_str)==Some("--reader") {use windows_sys::Win32::System::Console::{GetStdHandle,SetConsoleMode,STD_INPUT_HANDLE};unsafe{assert_ne!(SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE),0x200|0x80),0)};let mut b=[0;3];std::io::stdin().read_exact(&mut b).unwrap();fs::write(&args[2],format!("{:02x?}",b)).unwrap();return;}
- let out=PathBuf::from(&args[1]);let agy=args[2].clone();fs::create_dir_all(&out).unwrap();
+ let fixed=args.get(3).map(String::as_str)==Some("fixed");let out=PathBuf::from(&args[1]);let agy=args[2].clone();fs::create_dir_all(&out).unwrap();
  let native=sequence("antigravity",TermMode::WIN32_INPUT_MODE);fs::write(out.join("production-shift-enter.hex"),format!("{:02x?}",native)).unwrap();
- for (label,key) in [("native-record",native.clone()),("lf",b"\n".to_vec())]{let path=out.join(format!("reader-{label}.txt"));let mut s=session(std::env::current_exe().unwrap().to_string_lossy().into_owned(),vec!["--reader".into(),path.to_string_lossy().into_owned()],&out.join(format!("reader-home-{label}")));s.pump(500);s.send(b"A");s.send(&key);s.send(b"B");s.pump(1500);println!("reader {label}={}",fs::read_to_string(path).unwrap());}
+ for (label,key) in [("native-record",native.clone()),("lf",b"\n".to_vec())]{let path=out.join(format!("reader-{label}.txt"));let mut s=session(std::env::current_exe().unwrap().to_string_lossy().into_owned(),vec!["--reader".into(),path.to_string_lossy().into_owned()],&out.join(format!("reader-home-{label}")));s.pump(500);s.send(b"A");s.send(&key);s.send(b"B");s.pump(1500);let received=fs::read_to_string(path).unwrap();println!("reader {label}={received}");assert_eq!(received,if label=="native-record" && !fixed {"[41, 0d, 42]"}else{"[41, 0a, 42]"});}
  for (label,key) in [("production-shift",native),("control-j",b"\n".to_vec())]{
   let home=out.join(format!("agy-home-{label}"));fs::create_dir_all(home.join(".gemini/antigravity-cli/cache")).unwrap();fs::write(home.join(".gemini/antigravity-cli/cache/onboarding.json"),r#"{"onboardingComplete":true,"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true}"#).unwrap();fs::write(home.join(".gemini/antigravity-cli/settings.json"),r#"{"modelProvider":"gemini"}"#).unwrap();
   let mut s=session(agy.clone(),vec!["--settings".into(),r#"{"modelProvider":"gemini"}"#.into()],&home);
   s.pump(2500);s.save(&out,&format!("{label}-startup"));if s.screen().contains("Do you trust"){s.send(b"\r");s.pump(2000);}s.save(&out,&format!("{label}-ready"));assert!(s.screen().contains("Gemini API key"),"actual prompt not ready: {}",s.screen());
   assert!(s.term.mode().contains(TermMode::WIN32_INPUT_MODE),"9001 not negotiated: {:?}",s.term.mode());assert!(!s.term.mode().intersects(TermMode::KITTY_KEYBOARD_PROTOCOL));
   s.send(b"FIRST1189");s.pump(500);s.send(&key);s.pump(1200);s.save(&out,&format!("{label}-after-key"));s.send(b"SECOND1189");s.pump(600);s.save(&out,&format!("{label}-after-text"));
-  println!("AGY {label} mode={:?}\n{}",s.term.mode(),s.screen());
+  let screen=s.screen();let multiline=screen.lines().any(|line|line.starts_with("  SECOND1189")) && !screen.contains("esc to cancel");
+  assert_eq!(multiline,label=="control-j" || fixed,"actual agy edit/submit state: {label}: {screen}");
+  println!("AGY {label} multiline={multiline} mode={:?}\n{}",s.term.mode(),screen);
  }
+ fs::write(out.join("acceptance.json"),format!(r#"{{"expected_fixed":{fixed},"native_byte_reader":true,"actual_agy_1_5_26":true}}"#)).unwrap();
 }

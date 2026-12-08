@@ -1,6 +1,14 @@
 name: Issue 1189 native Antigravity protocol reproduction
 on:
   workflow_dispatch:
+    inputs:
+      source_ref:
+        type: string
+        default: v2.6.6
+      expected:
+        type: choice
+        options: [baseline, fixed]
+        default: baseline
 permissions:
   contents: read
 jobs:
@@ -15,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: v2.6.6
+          ref: ${{ inputs.source_ref }}
           path: baseline
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -43,9 +51,11 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'issue1189-probe'
           $out = Join-Path $env:RUNNER_TEMP 'issue1189-evidence'
           New-Item -Type Directory $out -Force | Out-Null
-          git rev-parse HEAD | Out-File "$out/source-sha.txt" -Encoding utf8
-          cargo run --manifest-path "$probe/Cargo.toml" -- "$out" "$env:RUNNER_TEMP/agy.exe" 2>&1 | Tee-Object "$out/native.log"
+          git -C baseline rev-parse HEAD | Out-File "$out/source-sha.txt" -Encoding utf8
+          cargo run --manifest-path "$probe/Cargo.toml" -- "$out" "$env:RUNNER_TEMP/agy.exe" "${{ inputs.expected }}" 2>&1 | Tee-Object "$out/native.log"
           if ($LASTEXITCODE -ne 0) { throw 'Native probe failed' }
+          cargo test --manifest-path "$probe/Cargo.toml" terminal_input:: -- --nocapture 2>&1 | Tee-Object "$out/encoder-tests.log"
+          if ($LASTEXITCODE -ne 0) { throw 'Production encoder regressions failed' }
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
