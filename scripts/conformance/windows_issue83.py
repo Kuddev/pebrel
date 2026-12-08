@@ -148,6 +148,12 @@ def delegation_script(candidate):
     return '''import json, os, subprocess
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
+measurements = {'started':True, 'origin_present':bool(os.environ.get('PEBREL_PANE_ID') or os.environ.get('NEBULA_PANE_ID')),
+                'cli_present':bool(os.environ.get('PEBREL_CLI') or os.environ.get('NEBULA_CLI')),
+                'workflow_returned':False, 'dispatch_ok':False, 'return_registered':False}
+def record():
+    Path('delegation-measurements.json').write_text(json.dumps(measurements), encoding='utf-8')
+record()
 origin = int(os.environ.get('PEBREL_PANE_ID') or os.environ['NEBULA_PANE_ID'])
 step = {'id':'worker','op':'agent_launch','target':{'step':'tab','field':'pane_id'},
         'name':'issue83-worker','kind':'codex','initial_prompt':%r,
@@ -160,14 +166,17 @@ path.write_text(json.dumps(spec), encoding='utf-8')
 cli = os.environ.get('PEBREL_CLI') or os.environ['NEBULA_CLI']
 p = subprocess.run([cli,'ctl','orchestrate','--file',str(path),'--timeout-ms','65000'],
                    capture_output=True, text=True, timeout=75)
+measurements['workflow_returned'] = True
 try:
     response=json.loads(p.stdout)
     result=response.get('result') or {}
     actions=[item.get('action') or {} for item in result.get('steps',[])]
-    print(json.dumps({'dispatch_ok':p.returncode==0 and response.get('ok') is True,
-                      'return_registered':any('delegation' in item for item in actions)}))
+    measurements['dispatch_ok'] = p.returncode==0 and response.get('ok') is True
+    measurements['return_registered'] = any('delegation' in item for item in actions)
 except (ValueError,TypeError):
-    print(json.dumps({'dispatch_ok':False,'return_registered':False}))
+    pass
+record()
+print('fixture dispatch complete ' + json.dumps(measurements))
 ''' % (WORKER_TASK, candidate)
 
 
@@ -254,6 +263,10 @@ def main():
             except Exception as error:
                 result['failure_type']=type(error).__name__
                 result['provider_counts']=server.snapshot()
+                measurements=ctx.work_dir/'delegation-measurements.json'
+                result['delegation_tool_started']=measurements.exists()
+                if measurements.exists():
+                    result['delegation_measurements']=json.loads(measurements.read_text(encoding='utf-8'))
                 if ctx.client is not None:
                     try:
                         read=ctx.api('pane.read',{'window_id':ctx.window_id,
@@ -273,6 +286,8 @@ def main():
                             'api_auth_error': 'invalid api key' in text or 'authentication error' in text,
                             'update_prompt': 'update available' in text,
                             'missing_cli': 'not recognized' in text,
+                            'bash_approval_prompt': 'do you want to proceed' in text or 'allow this bash command' in text,
+                            'bash_unavailable': 'git bash' in text and ('not found' in text or 'requires' in text),
                         }
                     except Exception:
                         result['startup_diagnostics_unavailable']=True
