@@ -25,6 +25,7 @@ mod drag;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod follow_tests;
 mod interaction;
+mod rename;
 mod selection;
 mod target;
 mod transfers;
@@ -38,8 +39,10 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, ExternalPaths, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, uniform_list,
+    Anchor, App, Context, DismissEvent, Entity, ExternalPaths, Focusable as _,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
+    deferred, div, px, uniform_list,
 };
 
 use crate::gpui_shell::prelude::*;
@@ -52,8 +55,15 @@ use crate::ssh_sftp::{
 use super::{NebulaWorkspace, workspace_ui_language};
 
 const TEXT_INSET: f32 = 12.0;
+
+/// 远端文件右键菜单挂在 workspace 根上，避免被抽屉裁剪或随虚拟行重复渲染。
+pub(super) struct RemoteFilesContextMenu {
+    pub(super) menu: Entity<PopupMenu>,
+    pub(super) position: Point<Pixels>,
+    pub(super) _subscription: Subscription,
+}
 pub(super) const KEY_CONTEXT: &str = "RemoteFiles";
-gpui::actions!(remote_files, [UploadFiles, DownloadSelection]);
+gpui::actions!(remote_files, [UploadFiles, DownloadSelection, RenameSelection]);
 
 #[derive(Clone)]
 struct RemoteDirectorySnapshot {
@@ -119,6 +129,12 @@ pub(super) struct RemoteBrowser {
     needs_refresh: bool,
     /// 远端复制载荷必须带稳定的源 destination，不能从当前标题反推源主机。
     clipboard: Option<RemoteClipboard>,
+    /// 当前的行内重命名编辑器与异步任务。
+    rename: Option<rename::RemoteRename>,
+    rename_task: Option<gpui::Task<()>>,
+    rename_request_id: u64,
+    /// 远端文件右键菜单挂在 workspace 根上，但生命周期属于远端浏览器。
+    context_menu: Option<RemoteFilesContextMenu>,
 }
 
 #[derive(Clone)]
@@ -152,6 +168,10 @@ impl RemoteBrowser {
         if self.path.is_empty() { self.retry_path.as_deref().unwrap_or("") } else { &self.path }
     }
 
+    pub(super) fn rename_working(&self) -> bool {
+        self.rename.as_ref().is_some_and(|edit| edit.pending)
+    }
+
     fn park_active(&mut self) {
         let Some(pane) = self.pane else { return };
         if self.path.is_empty() {
@@ -182,6 +202,10 @@ impl RemoteBrowser {
     /// 绑定 pane。返回 `true` 表示已恢复快照；失效的目录内容仍需刷新。
     fn bind(&mut self, pane: u64, destination: String) -> bool {
         self.last_outcome = None;
+        self.rename_request_id = self.rename_request_id.wrapping_add(1);
+        self.rename = None;
+        self.rename_task = None;
+        self.context_menu = None;
         self.park_active();
         self.navigation = None;
         self.pending_path = None;
@@ -234,6 +258,10 @@ impl RemoteBrowser {
     pub(super) fn forget(&mut self, pane: u64) {
         self.snapshots.remove(&pane);
         self.scrolls.remove(&pane);
+        self.rename_request_id = self.rename_request_id.wrapping_add(1);
+        self.rename = None;
+        self.rename_task = None;
+        self.context_menu = None;
         self.browse_sessions.remove(&pane);
         if self.pane == Some(pane) {
             self.pane = None;
@@ -256,6 +284,10 @@ impl RemoteBrowser {
     /// 解绑：聚焦回本地 pane 时调用。目录、选择和滚动位置先按 pane 停放；
     /// 连接本身由下层按目的地缓存，这里不触碰 transport。
     fn detach(&mut self) {
+        self.rename_request_id = self.rename_request_id.wrapping_add(1);
+        self.rename = None;
+        self.rename_task = None;
+        self.context_menu = None;
         self.park_active();
         self.pane = None;
         self.destination.clear();
@@ -431,6 +463,11 @@ impl NebulaWorkspace {
         cx: &mut Context<'_, Self>,
     ) {
         self.remote_browser.last_outcome = None;
+        self.remote_browser.rename_request_id =
+            self.remote_browser.rename_request_id.wrapping_add(1);
+        self.remote_browser.rename = None;
+        self.remote_browser.rename_task = None;
+        self.remote_browser.context_menu = None;
         self.remote_browser.following_cwd = false;
         let Some(pane) = self.remote_browser.pane else { return };
         let Some(session) = self.remote_browser.browse_sessions.get(&pane).cloned() else {
@@ -585,7 +622,7 @@ impl NebulaWorkspace {
             .focus_handle
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        let busy = self.remote_file_operation_busy();
+        let busy = self.remote_file_operation_busy() || self.remote_browser.rename_working();
         let ready = self.current_remote_transfer_target().is_some();
         let has_selection = !self.selected_remote_entries().is_empty();
         let has_clipboard = self.remote_browser.clipboard.is_some();
@@ -786,6 +823,11 @@ impl NebulaWorkspace {
                     .relative()
                     .overflow_hidden()
                     .on_key_down(cx.listener(Self::remote_files_key_down))
+                    .on_action(cx.listener(|this, _: &RenameSelection, window, cx| {
+                        if this.begin_remote_rename_from_selection(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &UploadFiles, window, cx| {
                         cx.stop_propagation();
                         this.remote_pick_upload_files(window, cx);
@@ -892,7 +934,8 @@ impl NebulaWorkspace {
         let loading = progress.is_none_or(|progress| progress.total == 0);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let has_error = self.remote_browser.error.is_some();
+        let has_error = self.remote_browser.error.is_some()
+            || self.remote_browser.rename.as_ref().and_then(|edit| edit.error.as_ref()).is_some();
         let tip = label.clone();
         let can_act =
             self.current_remote_transfer_target().is_some() && !self.remote_file_operation_busy();
@@ -1010,6 +1053,7 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
+        let rename_input = self.remote_rename_input(&row, cx);
         let theme = cx.theme();
         let selected = self.remote_browser.selection.contains(&row.path);
         let focused = self.remote_browser.selection.focus() == Some(row.path.as_str())
@@ -1042,7 +1086,9 @@ impl NebulaWorkspace {
         let press = row.clone();
         let download = row.clone();
         let copy = row.clone();
-        let busy = self.remote_file_operation_busy();
+        let context_row = row.clone();
+        let rename_active = self.remote_browser.rename.is_some();
+        let busy = self.remote_file_operation_busy() || self.remote_browser.rename_working();
         let ready = self.current_remote_transfer_target().is_some();
         let native_drag = (!row.is_parent && !busy)
             .then(|| self.current_remote_transfer_target())
@@ -1092,15 +1138,18 @@ impl NebulaWorkspace {
                             .text_color(ink)
                             .child(icon),
                     )
-                    .child(
+                    .child(if let Some(rename_input) = rename_input {
+                        rename_input
+                    } else {
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(px(13.0))
                             .text_color(theme.foreground)
                             .truncate()
-                            .child(label),
-                    )
+                            .child(label)
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .text_xs()
@@ -1109,7 +1158,7 @@ impl NebulaWorkspace {
                             .flex_shrink_0()
                             .child(size),
                     )
-                    .when(!row.is_parent, |item| {
+                    .when(!row.is_parent && !rename_active, |item| {
                         item.child(
                             h_flex()
                                 .id(SharedString::from(format!("remote-actions-{}", row.path)))
@@ -1235,6 +1284,18 @@ impl NebulaWorkspace {
                         ))
                     })
                     .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_remote_files_context_menu(
+                                context_row.clone(),
+                                event.position,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, event, window, cx| {
                             this.remote_row_press(&press, event, window, cx);
@@ -1258,6 +1319,21 @@ impl NebulaWorkspace {
             .into_any_element()
     }
 
+    pub(super) fn render_remote_files_context_menu(&self) -> Option<gpui::AnyElement> {
+        let state = self.remote_browser.context_menu.as_ref()?;
+        Some(
+            deferred(
+                anchored()
+                    .position(state.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .anchor(Anchor::TopLeft)
+                    .child(state.menu.clone()),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
     /// 底栏的浏览状态：正在读、读失败、或者目录确实是空的。
     ///
     /// 三种情况必须分开说。"读不到"和"是空的"混为一谈，用户就不知道该重试
@@ -1268,6 +1344,11 @@ impl NebulaWorkspace {
         }
         if let Some(error) = self.remote_browser.error.as_deref() {
             return Some(language.format(Message::RemoteErrorRetry, &[("error", error)]));
+        }
+        if let Some(error) =
+            self.remote_browser.rename.as_ref().and_then(|edit| edit.error.as_deref())
+        {
+            return Some(error.to_owned());
         }
         if self.remote_browser.preflighting {
             return Some(language.text(crate::i18n::Message::TransferChecking).to_owned());

@@ -219,6 +219,9 @@ impl Render for NebulaWorkspace {
                 let _ = this.split_focused(SplitDirection::TopBottom, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameActiveTab, window, cx| {
+                if this.begin_remote_rename_from_selection(window, cx) {
+                    return;
+                }
                 let ix = this.active;
                 this.begin_rename(ix, window, cx);
             }))
@@ -502,6 +505,9 @@ impl Render for NebulaWorkspace {
                 root.child(self.render_command_manager(window, cx))
             })
             .when_some(self.render_file_tree_context_menu(), |root, menu| {
+                root.child(menu)
+            })
+            .when_some(self.render_remote_files_context_menu(), |root, menu| {
                 root.child(menu)
             })
             .when_some(self.render_tab_context_menu(), |root, menu| root.child(menu))

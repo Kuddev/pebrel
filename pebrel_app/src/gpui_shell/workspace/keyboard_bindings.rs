@@ -83,6 +83,7 @@ pub(super) fn init(cx: &mut App) {
             remote_files::DownloadSelection,
             Some(remote_files::KEY_CONTEXT),
         ),
+        KeyBinding::new("f2", remote_files::RenameSelection, Some(remote_files::KEY_CONTEXT)),
     ]);
     // 平台判定复用已有入口；共享表不意味着给其他平台注册 ⌘ 快捷键。
     if crate::platform::Platform::current() == crate::platform::Platform::MacOS {
