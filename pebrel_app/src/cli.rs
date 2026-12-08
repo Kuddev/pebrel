@@ -375,6 +375,10 @@ pub struct EnvOptions {
     #[clap(flatten)]
     pub output: ShortOutput,
 
+    /// Show caller identity and runtime availability without the command catalog.
+    #[clap(long)]
+    pub brief: bool,
+
     /// Maximum time to wait for the runtime probe. The environment half of the
     /// answer is reported regardless.
     #[clap(long, default_value_t = SHORT_TIMEOUT_MS)]
@@ -1541,6 +1545,22 @@ mod tests {
                 })
             }))
         ));
+    }
+
+    #[test]
+    fn parses_brief_environment_without_changing_default_output() {
+        for (args, brief, pretty) in [
+            (vec!["pebrel", "env"], false, false),
+            (vec!["pebrel", "env", "--brief"], true, false),
+            (vec!["pebrel", "env", "--brief", "--pretty"], true, true),
+        ] {
+            let options = Options::try_parse_from(args).unwrap();
+            let Some(Subcommands::Env(env)) = options.subcommands else {
+                panic!("expected the environment command");
+            };
+            assert_eq!(env.brief, brief);
+            assert_eq!(env.output.pretty, pretty);
+        }
     }
 
     #[test]
