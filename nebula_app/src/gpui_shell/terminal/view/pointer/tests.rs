@@ -968,8 +968,9 @@ fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestApp
                 } else {
                     view.install_completion_test_session()
                 };
-                #[cfg(windows)]
-                if !remote {
+                if !remote
+                    && crate::platform::Platform::current() == crate::platform::Platform::Windows
+                {
                     super::super::startup_tests::feed(view, b"\x1b[?9001h");
                 }
                 view.focus_handle.focus(window, cx);
@@ -1010,7 +1011,7 @@ fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestApp
             })
             .collect();
         assert_eq!(input.len(), 4, "local/SSH={remote}");
-        if remote || !cfg!(windows) {
+        if remote || crate::platform::Platform::current() != crate::platform::Platform::Windows {
             assert!(input.iter().all(|bytes| bytes == &[0x0f]));
         } else {
             assert!(input.iter().all(|bytes| {
