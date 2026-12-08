@@ -185,6 +185,7 @@ class NativeSuiteTests(unittest.TestCase):
                 "filter": "test(serial_editor_saves_reloads_and_reopens_without_ssh_username)"
                           " or test(gpui_shell::settings_pane::theme_studio_tests::)"
                           " or test(ctrl_wheel_font_zoom_toggle_gates_zoom_and_terminal_scroll)"
+                          " or test(=gpui_shell::terminal::view::pointer::tests::repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal)"
                           " or test(ctrl_wheel_font_zoom_setting_is_searchable_and_has_a_visible_switch)"
                           " or test(=gpui_shell::settings_pane::tests::automatic_command_output_switch_is_searchable_and_persists)"
                           " or test(environment_refresh_switch_is_searchable_and_persists)"
