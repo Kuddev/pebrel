@@ -216,8 +216,11 @@ def main():
                 result['provider_counts']=server.snapshot()
                 if ctx.client is not None:
                     try:
-                        text=json.dumps(ctx.api('pane.read',{'window_id':ctx.window_id,
-                            'pane_id':ctx.pane_id,'lines':30})).lower()
+                        read=ctx.api('pane.read',{'window_id':ctx.window_id,
+                            'pane_id':ctx.pane_id,'lines':30,'screen':True,'screen_viewport':True})
+                        rows=(read.get('screen') or {}).get('rows',[])
+                        visible='\n'.join(''.join(cell[0] for cell in row) for row in rows)
+                        text=(str(read.get('text',''))+'\n'+visible).lower()
                         result['startup_diagnostics']={
                             'trust_prompt': 'trust' in text,
                             'login_prompt': 'sign in' in text or 'log in' in text,
