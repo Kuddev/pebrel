@@ -193,12 +193,15 @@ impl NebulaWorkspace {
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests {
+    mod native_spinner;
     mod session_failure;
+    mod spinner_cadence;
 
     use super::*;
     use crate::gpui_shell::prelude::IconName;
     use crate::gpui_shell::terminal::element::snapshot_probe::{self, PaintedSnapshot};
     use crate::gpui_shell::terminal::view::TerminalLaunch;
+    use crate::gpui_shell::workspace::agents::ACTIVITY_SPINNER_FRAME_INTERVAL;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
     use nebula_terminal::event::Event;
     use nebula_terminal::event_loop::Msg;
@@ -330,7 +333,8 @@ mod tests {
             workspace.spinner_phase
         });
         for _ in 0..8 {
-            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.executor().advance_clock(ACTIVITY_SPINNER_FRAME_INTERVAL);
+            cx.run_until_parked();
             cx.update(|window, cx| {
                 assert!(window.simulate_next_frame(cx) > 0);
             });
@@ -349,7 +353,8 @@ mod tests {
     }
 
     fn spinner_tick(cx: &mut VisualTestContext) -> usize {
-        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.executor().advance_clock(ACTIVITY_SPINNER_FRAME_INTERVAL);
+        cx.run_until_parked();
         let callbacks = cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(cx);
         callbacks

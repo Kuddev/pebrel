@@ -688,11 +688,11 @@ pub struct NebulaWorkspace {
     spinner_window_active: bool,
     _spinner_activation_sub: Subscription,
     /// 侧栏「运行中」spinner 的相位（0..1，每秒一圈）与上次帧时刻。
-    /// 侧栏和顶栏共用 GPUI 屏幕帧时钟。
+    /// 侧栏和顶栏共用有帧率上限的时钟；到期后才请求 GPUI 屏幕帧。
     spinner_phase: f32,
     spinner_last: std::time::Instant,
-    /// render 与 next-frame 回调之间的单槽门闩：防止其他 UI 更新重复挂帧。
-    spinner_frame_pending: std::cell::Cell<bool>,
+    /// 每窗口一个待执行计时任务，直到帧回调完成；随 workspace 释放取消。
+    spinner_frame_task: Option<gpui::Task<()>>,
     /// 上一次 render 是否真的画出了运行态徽章；滚出视口后不应继续唤醒窗口。
     spinner_visible: std::cell::Cell<bool>,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
@@ -922,7 +922,7 @@ impl NebulaWorkspace {
             _spinner_activation_sub: spinner_activation_sub,
             spinner_phase: 0.0,
             spinner_last: cx.background_executor().now(),
-            spinner_frame_pending: std::cell::Cell::new(false),
+            spinner_frame_task: None,
             spinner_visible: std::cell::Cell::new(false),
             window_close_confirm_open: false,
             window_close_pending: false,

@@ -14,6 +14,9 @@ use super::{
     new_tab_insert_index,
 };
 
+pub(super) const ACTIVITY_SPINNER_FRAME_INTERVAL: Duration =
+    Duration::from_nanos(1_000_000_000 / 30);
+
 /// 精确 pane id 必须严格路由：已关闭 pane 的迟到事件不能污染当前活跃
 /// pane；只有环境链路确实丢失 `NEBULA_PANE_ID` 的事件才允许回退到活跃
 /// tab 的聚焦 pane。
@@ -110,31 +113,49 @@ fn window_minimized(_window: &Window) -> bool {
 }
 
 impl NebulaWorkspace {
-    pub(super) fn arm_activity_spinner_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn arm_activity_spinner_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         const PERIOD_SECS: f32 = 1.0;
 
-        if self.spinner_frame_pending.get()
+        if self.spinner_frame_task.is_some()
             || !self.spinner_visible.get()
             || self.spinner_offscreen(window)
         {
             return;
         }
-        self.spinner_frame_pending.set(true);
-        let workspace = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.spinner_frame_pending.set(false);
+        let executor = cx.background_executor().clone();
+        let elapsed = executor.now().saturating_duration_since(self.spinner_last);
+        let delay = ACTIVITY_SPINNER_FRAME_INTERVAL.saturating_sub(elapsed);
+        // Delay frame demand itself: skipping phase updates inside a vsync callback
+        // would still wake the window at the display's refresh rate.
+        self.spinner_frame_task = Some(cx.spawn_in(window, async move |workspace, cx| {
+            executor.timer(delay).await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
                 if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                    workspace.spinner_frame_task = None;
                     return;
                 }
-                let now = cx.background_executor().now();
-                let delta = now.saturating_duration_since(workspace.spinner_last);
-                workspace.spinner_last = now;
-                workspace.spinner_phase =
-                    (workspace.spinner_phase + delta.as_secs_f32() / PERIOD_SECS).rem_euclid(1.0);
-                cx.notify();
+                let workspace = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.spinner_frame_task = None;
+                        if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                            return;
+                        }
+                        let now = cx.background_executor().now();
+                        let delta = now.saturating_duration_since(workspace.spinner_last);
+                        workspace.spinner_last = now;
+                        workspace.spinner_phase = (workspace.spinner_phase
+                            + delta.as_secs_f32() / PERIOD_SECS)
+                            .rem_euclid(1.0);
+                        cx.notify();
+                    });
+                });
             });
-        });
+        }));
     }
 
     /// 转圈没有观众只有两种情况：托盘隐藏（Nebula 自己记账）和最小化。

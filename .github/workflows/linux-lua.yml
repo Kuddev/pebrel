@@ -19,6 +19,10 @@ on:
         description: Compare native settings card edges across card heights
         type: boolean
         default: false
+      spinner_cadence_qa:
+        description: Measure native Windows spinner frame demand and process CPU
+        type: boolean
+        default: false
   workflow_call:
   schedule:
     - cron: "23 19 * * *"
@@ -185,7 +189,7 @@ jobs:
         run: python scripts/ci_native_tests.py --runner nextest
       - name: Locate the native Windows acceptance executable
         id: windows-acceptance
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.application_cursor_qa || inputs.settings_card_qa) && runner.os == 'Windows' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.application_cursor_qa || inputs.settings_card_qa || inputs.spinner_cadence_qa) && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -204,6 +208,18 @@ jobs:
         if: ${{ !cancelled() && inputs.settings_card_qa && steps.windows-acceptance.outputs.executable != '' }}
         shell: pwsh
         run: ./scripts/tests/native-settings-card-edges.ps1 -TestExecutable '${{ steps.windows-acceptance.outputs.executable }}' -OutputDirectory "${{ runner.temp }}/settings-card-edges"
+      - name: Measure native spinner cadence and CPU
+        if: ${{ !cancelled() && inputs.spinner_cadence_qa && steps.windows-acceptance.outputs.executable != '' }}
+        shell: pwsh
+        run: ./scripts/tests/native-spinner-cadence.ps1 -TestExecutable '${{ steps.windows-acceptance.outputs.executable }}' -OutputDirectory "${{ runner.temp }}/spinner-cadence"
+      - name: Upload native spinner evidence
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.spinner_cadence_qa && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: spinner-cadence-${{ matrix.os }}
+          path: ${{ runner.temp }}/spinner-cadence
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload native application cursor evidence
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v4
