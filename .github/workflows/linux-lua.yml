@@ -50,6 +50,47 @@ jobs:
           sw_vers > "$PEBREL_CHROME_QA_DIR/macos-version.txt"
           uname -m > "$PEBREL_CHROME_QA_DIR/architecture.txt"
           xcrun --sdk macosx --show-sdk-version > "$PEBREL_CHROME_QA_DIR/sdk-version.txt"
+      - name: Diagnose desktop and stock AppKit fullscreen
+        env:
+          PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
+        run: |
+          mkdir -p "$PEBREL_CHROME_QA_DIR"
+          ps -axo user,pid,comm | rg 'Dock|WindowServer|loginwindow' > "$PEBREL_CHROME_QA_DIR/desktop-processes.txt" || true
+          defaults read com.apple.dock > "$PEBREL_CHROME_QA_DIR/dock-preferences.txt" 2>&1 || true
+          who > "$PEBREL_CHROME_QA_DIR/login-sessions.txt"
+          cat > "$RUNNER_TEMP/stock-fullscreen.swift" <<'SWIFT'
+          import AppKit
+          let app = NSApplication.shared
+          app.setActivationPolicy(.regular)
+          let window = NSWindow(contentRect: NSRect(x: 60, y: 80, width: 900, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+          window.title = "Stock AppKit fullscreen control"
+          window.titlebarAppearsTransparent = true
+          window.collectionBehavior = [.fullScreenPrimary]
+          window.makeKeyAndOrderFront(nil)
+          app.activate(ignoringOtherApps: true)
+          var observers: [NSObjectProtocol] = []
+          let center = NotificationCenter.default
+          for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification, NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+              observers.append(center.addObserver(forName: name, object: window, queue: .main) { note in
+                  print("stock notification=\(note.name.rawValue) mask=\(window.styleMask.rawValue) visible=\(window.isVisible) active=\(app.isActive)")
+                  fflush(stdout)
+                  if note.name == NSWindow.didEnterFullScreenNotification {
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { window.toggleFullScreen(nil) }
+                  }
+                  if note.name == NSWindow.didExitFullScreenNotification { print("stock result=passed"); exit(0) }
+              })
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+              print("stock begin mask=\(window.styleMask.rawValue) visible=\(window.isVisible) active=\(app.isActive)")
+              window.toggleFullScreen(nil)
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+              print("stock result=timeout mask=\(window.styleMask.rawValue) visible=\(window.isVisible) active=\(app.isActive)")
+              exit(0)
+          }
+          app.run()
+          SWIFT
+          swift "$RUNNER_TEMP/stock-fullscreen.swift" 2>&1 | tee "$PEBREL_CHROME_QA_DIR/stock-appkit.log"
       - name: Capture native macOS fullscreen chrome
         env:
           PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
