@@ -65,7 +65,7 @@ def verify(ctx, baseline, result):
         click()
         time.sleep(0.25)
         row = active()
-        if row["tab_id"] != original and row.get("kind") == "file":
+        if row["tab_id"] != original and Path((row.get("file") or {}).get("path", "")).parent == ctx.work_dir:
             initial = row["index"]
             break
         focus_terminal()
