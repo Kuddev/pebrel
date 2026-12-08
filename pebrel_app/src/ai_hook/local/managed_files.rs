@@ -73,6 +73,8 @@ pub(super) fn install(
     content: &str,
     legacy_hashes: &[&str],
 ) -> io::Result<Install> {
+    let _lock = crate::atomic_file::try_lock(path)?
+        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
     let current = read_if_present(path)?;
     let old = read_if_present(legacy)?;
     for (file, existing) in [(path, &current), (legacy, &old)] {
@@ -115,6 +117,11 @@ pub(super) fn remove(
     content: &str,
     legacy_hashes: &[&str],
 ) -> io::Result<bool> {
+    if !path.try_exists()? && !legacy.try_exists()? {
+        return Ok(false);
+    }
+    let _lock = crate::atomic_file::try_lock(path)?
+        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
     let current = read_if_present(path)?;
     let old = read_if_present(legacy)?;
     for (file, existing) in [(path, &current), (legacy, &old)] {
@@ -145,6 +152,26 @@ pub(super) fn remove(
 #[cfg(test)]
 mod tests {
     use super::{Install, fingerprint, install, remove};
+
+    #[test]
+    fn bridge_changes_wait_for_the_provider_file_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pebrel.js");
+        let legacy = directory.path().join("nebula.js");
+        install(&path, &legacy, "old bridge", &[]).unwrap();
+        let lease = crate::atomic_file::try_lock(&path).unwrap().unwrap();
+        assert!(install(&path, &legacy, "new bridge", &[]).is_err());
+        assert!(remove(&path, &legacy, "old bridge", &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old bridge");
+        drop(lease);
+        assert_eq!(install(&path, &legacy, "new bridge", &[]).unwrap(), Install::Installed);
+        assert!(remove(&path, &legacy, "new bridge", &[]).unwrap());
+        let missing = directory.path().join("not-installed");
+        assert!(
+            !remove(&missing.join("pebrel.js"), &missing.join("nebula.js"), "bridge", &[]).unwrap()
+        );
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn repairing_a_marker_keeps_an_unchanged_bridge_file() {
