@@ -20,10 +20,6 @@
     "en_us": "English"
   },
   "settings": {
-    "appearance": {
-      "powershell_native_prompt": "Usa il prompt originale di PowerShell",
-      "powershell_native_prompt_description": "Mostra il prompt di PowerShell mantenendo l’integrazione della shell e il completamento dei comandi."
-    },
     "opacity": {
       "title": "Opacità dello sfondo della finestra",
       "description": "Valori inferiori rendono più trasparenti gli sfondi di terminale e impostazioni. Il testo resta opaco."

@@ -32,7 +32,6 @@ const RESET_KEYS: &[&str] = &[
     "terminal_proxy",
     "refresh_environment",
     "powerline",
-    "powershell_native_prompt",
     "shell",
     "executor",
     "startup_directory",
@@ -206,23 +205,6 @@ mod tests {
         let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&restored));
         assert_eq!(runtime.scrollback_lines, 10_000);
         assert_eq!(runtime.scroll_speed, 1.0);
-    }
-
-    #[test]
-    fn native_powershell_prompt_round_trips_and_resets_to_the_managed_prompt() {
-        let enabled = |text: &str| {
-            RuntimeSettings::from_raw(&RawSettings::from_text(text)).powershell_native_prompt
-        };
-        assert!(!enabled("powershell_native_prompt=invalid"));
-        let original = "powerline=0\n";
-        let saved = crate::apply_updates(original, &[("powershell_native_prompt", "1".into())]);
-        assert!(enabled(&saved));
-        assert!(!enabled(&crate::apply_updates(
-            &saved,
-            &[("powershell_native_prompt", "0".into())]
-        )));
-        let reset = default_settings_text(&saved);
-        assert!(!enabled(&reset));
     }
 
     #[test]

@@ -90,8 +90,6 @@
       "group_description": "La première famille est principale ; les autres sont utilisées dans l’ordre de repli."
     },
     "appearance": {
-      "powershell_native_prompt": "Utiliser l’invite PowerShell d’origine",
-      "powershell_native_prompt_description": "Affiche l’invite PowerShell en conservant l’intégration du shell et la complétion des commandes.",
       "background_color_description": "Remplace le fond du terminal fourni par le thème. Cela modifie aussi la couleur signalée aux applications par OSC 11, utilisée par les interfaces en terminal pour choisir le mode clair ou sombre.",
       "background_cover_title": "Étendre l’image d’arrière-plan sous les commandes de la fenêtre ?",
       "background_cover_description": "L’image s’étendra sous la barre de titre, les boutons de fenêtre, les onglets et la barre latérale SSH. Les images peu contrastées peuvent rendre les commandes moins visibles ; une opacité minimale est conservée."

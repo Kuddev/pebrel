@@ -347,8 +347,6 @@
       }
     },
     "appearance": {
-      "powershell_native_prompt": "Use the original PowerShell prompt",
-      "powershell_native_prompt_description": "Show PowerShell’s prompt and keep shell integration and command completion.",
       "background_color_description": "Overrides the terminal background supplied by the theme. This also changes the color reported to applications by OSC 11, which TUIs use to choose light or dark mode.",
       "background_cover_title": "Extend the background image beneath window controls?",
       "background_cover_description": "The image will extend beneath the title bar, window buttons, tabs, and SSH sidebar. Low-contrast images may make controls harder to see; the interface retains a minimum-opacity safeguard.",
