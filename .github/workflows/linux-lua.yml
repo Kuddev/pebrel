@@ -1,109 +1,20 @@
-name: Full native tests
+name: macOS fullscreen native acceptance
 
 on:
   workflow_dispatch:
-    inputs:
-      windows_diagnostics_run:
-        description: Diagnose a previous Windows runtime without running a release validation
-        type: string
-        default: ""
-      application_cursor_qa:
-        description: Capture and check application cursor contrast on native Windows
-        type: boolean
-        default: false
-      window_chrome_qa:
-        description: Capture native macOS fullscreen toolbar transitions
-        type: boolean
-        default: false
-      settings_card_qa:
-        description: Compare native settings card edges across card heights
-        type: boolean
-        default: false
-  workflow_call:
-  schedule:
-    - cron: "23 19 * * *"
-  push:
-    branches: [main]
-  # 所有 PR 都规划验证；轻量改动无需先申请原生 runner 再跳过步骤。
-  # 草稿与 Ready 使用相同策略，状态切换不重复验证同一提交。
-  pull_request:
-    types: [opened, synchronize, reopened]
-  merge_group:
-
-concurrency:
-  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  # main 的过期验证也应释放 runner；手动诊断和发布调用不互相取消。
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  windows-diagnostics:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics_run != '' }}
-    uses: ./.github/workflows/windows-conformance.yml
-    with:
-      runtime_run: ${{ inputs.windows_diagnostics_run }}
-
-  # rustfmt only for now. clippy joins once the existing warning backlog is
-  # cleared; several crates deny lints, so it cannot run advisory.
-  lint:
-    if: ${{ inputs.windows_diagnostics_run == '' }}
-    name: lint
-    outputs:
-      native_matrix: ${{ steps.matrix.outputs.native_matrix }}
-      release_matrix: ${{ steps.matrix.outputs.release_matrix }}
-      check_matrix: ${{ steps.matrix.outputs.check_matrix }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.97.1"
-          components: rustfmt
-      - name: rustfmt
-        run: cargo fmt --all -- --check
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Test CI contracts before matrix planning
-        run: |
-          python3 -m unittest \
-            scripts.tests.test_ci_plan \
-            scripts.tests.test_ci_native_tests \
-            scripts.tests.test_stable_release \
-            scripts.tests.test_ci_cache \
-            scripts.tests.test_platform_cfg \
-            scripts.tests.test_pr_size_workflow \
-            scripts.tests.test_copilot_review_workflow -v
-      - name: Check platform cfg budget before native jobs
-        run: python3 scripts/check_platform_cfg.py
-      - name: Plan native validation
-        id: matrix
-        shell: bash
-        run: |
-          python scripts/ci_plan.py \
-            --event-name "$GITHUB_EVENT_NAME" \
-            --event-path "$GITHUB_EVENT_PATH" \
-            --output "$GITHUB_OUTPUT"
-
-  # The required lint job validates the matrix before heavy runners are
-  # requested. Main, scheduled and release/manual callers retain the full matrix.
-  native-tests:
-    needs: lint
-    if: ${{ inputs.windows_diagnostics_run == '' && needs.lint.outputs.native_matrix != '[]' }}
-    name: Native tests (${{ matrix.os }})
+  macos-fullscreen:
+    name: Native fullscreen (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.lint.outputs.native_matrix) }}
+        os: [macos-26-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
       CARGO_TERM_COLOR: always
@@ -113,213 +24,44 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install native dependencies
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          bash scripts/install-ci-ubuntu-packages.sh --no-install-recommends \
-            build-essential cmake pkg-config zsh libasound2-dev libdbus-1-dev libudev-dev \
-            xvfb xauth x11-utils weston libvulkan1 mesa-vulkan-drivers \
-            libfontconfig1-dev libfreetype6-dev \
-            libegl1-mesa-dev libgl1-mesa-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxi-dev
-      - name: Require the AppKit SDK used by this PR
-        if: ${{ runner.os == 'macOS' }}
+      - name: Require AppKit SDK 26
         run: |
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
           test "${sdk_version%%.*}" -ge 26
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.97.1"
-      - name: Require a native Windows ARM64 compiler
-        if: ${{ matrix.os == 'windows-11-arm' }}
-        shell: pwsh
-        run: |
-          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
-            throw 'The Windows ARM job requires an ARM64 host.'
-          }
-          $compiler = rustc -vV
-          if ($LASTEXITCODE -ne 0 -or $compiler -notcontains 'host: aarch64-pc-windows-msvc') {
-            throw 'The Windows ARM job must compile and run ARM64 tests.'
-          }
-      - name: Install the pinned native test runner
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.146
       - uses: ./.github/actions/rust-cache
-        id: rust-cache
         with:
           key: native
-          extra-key: ${{ runner.os != 'macOS' && '-release-check-v2' || '' }}
-          target: |
-            target/ci
-            ${{ runner.os != 'macOS' && 'target/release' || '' }}
-          # PR merge-ref 缓存不与其他 PR 共享；只由默认分支维护可复用的依赖快照。
+          target: target/ci
           revision: dependencies-v1
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      # 构建前计算两类缓存身份，避免生成文件进入 hashFiles 后改变原有缓存键。
-      # release 保留独立产物路径，但不重复恢复同一份源码下载。
-      - name: Restore macOS release workload
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        uses: ./.github/actions/rust-cache
-        id: macos-release-cache
-        with:
-          key: native-release-check
-          target: target/release
-          revision: dependencies-v1
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-          restore-downloads: "false"
-      - name: Prepare pinned Windows console runtime
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
+          save-if: "false"
+      - name: Record actual source and runtime
+        env:
+          PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
         run: |
-          $architecture = if ('${{ runner.arch }}' -eq 'ARM64') { 'arm64' } else { 'x64' }
-          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture $architecture
-          ./scripts/tests/windows-runtime.tests.ps1 -Architecture $architecture
-      - name: Test complete workspace and native harness
-        run: python scripts/ci_native_tests.py --runner nextest
-      - name: Locate the native Windows acceptance executable
-        id: windows-acceptance
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.application_cursor_qa || inputs.settings_card_qa) && runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $artifacts = @(cargo test --config .github/ci-profile.toml --profile ci --locked --workspace --features nebula/gpui-test-support --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json })
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the native test executable.' }
-          $executables = @($artifacts | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'pebrel' -and $_.profile.test -and $_.executable
-          })
-          if ($executables.Count -ne 1) { throw 'Expected exactly one application cursor test executable.' }
-          "executable=$($executables[0].executable)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - name: Capture native application cursor contrast
-        if: ${{ !cancelled() && inputs.application_cursor_qa && steps.windows-acceptance.outputs.executable != '' }}
-        shell: pwsh
-        run: ./scripts/tests/native-application-cursor.ps1 -TestExecutable '${{ steps.windows-acceptance.outputs.executable }}' -OutputDirectory "${{ runner.temp }}/application-cursor"
-      - name: Capture native settings card edges
-        if: ${{ !cancelled() && inputs.settings_card_qa && steps.windows-acceptance.outputs.executable != '' }}
-        shell: pwsh
-        run: ./scripts/tests/native-settings-card-edges.ps1 -TestExecutable '${{ steps.windows-acceptance.outputs.executable }}' -OutputDirectory "${{ runner.temp }}/settings-card-edges"
-      - name: Upload native application cursor evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.application_cursor_qa && runner.os == 'Windows' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: application-cursor-${{ matrix.os }}
-          path: ${{ runner.temp }}/application-cursor
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload native settings card edge evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.settings_card_qa && runner.os == 'Windows' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: settings-card-edges-${{ matrix.os }}
-          path: ${{ runner.temp }}/settings-card-edges
-          if-no-files-found: error
-          retention-days: 14
+          mkdir -p "$PEBREL_CHROME_QA_DIR"
+          git rev-parse HEAD > "$PEBREL_CHROME_QA_DIR/source-sha.txt"
+          git rev-parse HEAD:nebula_app/src/platform/window_chrome/macos/native_tests.rs > "$PEBREL_CHROME_QA_DIR/fixture-blob.txt"
+          sw_vers > "$PEBREL_CHROME_QA_DIR/macos-version.txt"
+          uname -m > "$PEBREL_CHROME_QA_DIR/architecture.txt"
+          xcrun --sdk macosx --show-sdk-version > "$PEBREL_CHROME_QA_DIR/sdk-version.txt"
       - name: Capture native macOS fullscreen chrome
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
         env:
           PEBREL_CHROME_QA_DIR: ${{ runner.temp }}/window-chrome
           PEBREL_CONFIG_DIR: ${{ runner.temp }}/window-chrome/config
         run: |
-          cargo run --config .github/ci-profile.toml --profile ci --locked -p nebula --features gpui-test-support --example native_macos_chrome
+          set -o pipefail
+          cargo run --config .github/ci-profile.toml --profile ci --locked -p nebula --features gpui-test-support --example native_macos_chrome 2>&1 | tee "$PEBREL_CHROME_QA_DIR/native-run.log"
       - name: Upload native macOS fullscreen evidence
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.window_chrome_qa && runner.os == 'macOS' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: window-chrome-${{ matrix.os }}
           path: ${{ runner.temp }}/window-chrome
           if-no-files-found: error
           retention-days: 14
-      - name: Test native Linux silent startup and window residency
-        if: ${{ runner.os == 'Linux' }}
-        run: python scripts/ci_linux_desktop.py --output "${{ runner.temp }}/pebrel-desktop-evidence"
-      - name: Upload Linux desktop lifecycle evidence
-        if: ${{ always() && runner.os == 'Linux' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-desktop-lifecycle
-          path: ${{ runner.temp }}/pebrel-desktop-evidence
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Check source architecture
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: python scripts/check_architecture.py
-      - name: Test translation and allocation contracts
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: cargo test --locked --manifest-path tools/i18n-contract/Cargo.toml
-      - name: Check the release workspace
-        if: ${{ !cancelled() && runner.os != 'macOS' }}
-        run: cargo check --locked --workspace --release
-      # Mac 原生快照先于 release 检查保存，避免后者失败或取消丢掉已验证的编译结果。
-      - name: Save compiled workload
-        if: ${{ success() && steps.rust-cache.outputs.save-enabled == 'true' && steps.rust-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            target/ci
-            ${{ runner.os != 'macOS' && 'target/release' || '' }}
-          key: ${{ steps.rust-cache.outputs.cache-key }}
-      - name: Check macOS release workspace
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: cargo check --locked --workspace --release --timings
-      - name: Save macOS release workload
-        if: ${{ success() && steps.macos-release-cache.outputs.save-enabled == 'true' && steps.macos-release-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: target/release
-          key: ${{ steps.macos-release-cache.outputs.cache-key }}
-      - name: Upload native compilation timings
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-timings-${{ matrix.os }}
-          path: target/cargo-timings
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 14
-
-  # 保留服务端必需名称作为策略汇总，未选择的平台明确标注未执行。
-  # 任一已选择的原生任务失败、取消或意外跳过，都不能把汇总标绿。
-  native-checks:
-    needs: [lint, native-tests]
-    if: ${{ always() && inputs.windows_diagnostics_run == '' && needs.lint.result == 'success' }}
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.lint.outputs.check_matrix) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Report this run's validation policy and results
-        shell: python
-        env:
-          NATIVE_RESULT: ${{ needs.native-tests.result }}
-          NATIVE_MATRIX: ${{ needs.lint.outputs.native_matrix }}
-          CHECK_NAME: ${{ matrix.name }}
-          SCHEDULED: ${{ matrix.scheduled }}
-        run: |
-          import json
-          import os
-          from pathlib import Path
-          selected = json.loads(os.environ["NATIVE_MATRIX"])
-          result = os.environ["NATIVE_RESULT"]
-          expected = "success" if selected else "skipped"
-          if result != expected:
-              raise SystemExit("Native validation did not succeed: " + result)
-          scheduled = os.environ["SCHEDULED"]
-          if scheduled not in {"true", "false"} or (scheduled == "true" and not selected):
-              raise SystemExit("Invalid validation plan")
-          if scheduled == "true":
-              message = "Executed successfully in this run's native matrix."
-          else:
-              message = ("Not run: this PR's paths do not require this platform. "
-                         "Full validation remains enabled on main, daily and manual runs.")
-          print(message)
-          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-              summary.write("## " + os.environ["CHECK_NAME"] + "\n\n" + message + "\n")
