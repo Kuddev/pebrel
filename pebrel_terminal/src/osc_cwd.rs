@@ -465,9 +465,17 @@ impl CwdSniffer {
             return parse_osc7_uri(rest).map(OscEvent::Cwd);
         }
         if let Some(rest) = self.payload.strip_prefix(b"9;9;") {
-            let s = String::from_utf8_lossy(rest);
-            let s = s.trim().trim_end_matches(['/', '\\']);
-            return (!s.is_empty()).then(|| OscEvent::Cwd(s.to_string()));
+            let path = std::str::from_utf8(rest).ok()?.trim();
+            let path = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(path);
+            if path.is_empty() || path.chars().any(char::is_control) {
+                return None;
+            }
+            let trimmed = path.trim_end_matches(['/', '\\']);
+            let drive = trimmed.as_bytes();
+            // A bare drive is relative to that drive's last directory on Windows.
+            let root = trimmed.is_empty()
+                || drive.len() == 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':';
+            return Some(OscEvent::Cwd(if root { path } else { trimmed }.to_owned()));
         }
         if let Some(rest) = self.payload.strip_prefix(b"1337;") {
             if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
@@ -841,6 +849,34 @@ mod tests {
     #[test]
     fn osc9_9_conemu_path() {
         assert_eq!(one(b"\x1b]9;9;C:\\Users\\foo\\\x07").as_deref(), Some("C:\\Users\\foo"));
+    }
+
+    #[test]
+    fn osc9_cwd_preserves_roots_and_unquotes_conemu_paths() {
+        for (path, expected) in [
+            ("/", "/"),
+            ("C:\\", "C:\\"),
+            ("D:/", "D:/"),
+            ("\"C:\\Program Files\\project\"", "C:\\Program Files\\project"),
+            ("\"C:\\\"", "C:\\"),
+            ("\"/tmp/trailing space \"", "/tmp/trailing space "),
+        ] {
+            let wire = format!("\x1b]9;9;{path}\x1b\\");
+            for split in 0..=wire.len() {
+                let mut parser = CwdSniffer::default();
+                let mut found = parser.feed(&wire.as_bytes()[..split]);
+                found.extend(parser.feed(&wire.as_bytes()[split..]));
+                assert_eq!(
+                    one_of(found).as_deref(),
+                    Some(expected),
+                    "path={path:?}, split={split}"
+                );
+            }
+        }
+        for path in [b"\xff".as_slice(), b"\"\"", b"C:\\work\0other"] {
+            let wire = [b"\x1b]9;9;".as_slice(), path, b"\x07"].concat();
+            assert!(one(&wire).is_none());
+        }
     }
 
     #[test]
