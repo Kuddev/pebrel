@@ -93,10 +93,14 @@ pub(super) struct TabsScrollGesture {
 
 /// A phased pixel gesture belongs to the region where it began. Keep its owner
 /// through Ended: macOS can follow the finger release with unphased momentum.
-/// Line wheels and Linux pixel streams without Started remain position-routed.
+/// Phase-less wheels acquire ownership after two consecutive same-direction
+/// events in one region; isolated events remain position-routed.
 #[derive(Default)]
 struct TabsWheel {
     owner: Option<bool>,
+    explicit_phase: bool,
+    previous_region: Option<bool>,
+    direction: i8,
     last_event: Option<std::time::Instant>,
     remainder: f32,
 }
@@ -119,26 +123,53 @@ impl TabsWheel {
         now: std::time::Instant,
     ) -> bool {
         use gpui::{ScrollDelta, TouchPhase};
-        // Momentum keeps arriving frequently. After a quiet interval a different
-        // device may send an independent pixel wheel with no Started phase.
+        let delta_y = match delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
+        };
+        if phase == TouchPhase::Cancelled || !delta_y.is_finite() {
+            *self = Self::default();
+            return false;
+        }
+        // No device identity is supplied. A quiet interval separates independent
+        // streams; frequent momentum keeps the previous region's ownership.
         if self.last_event.is_some_and(|last| {
             now.saturating_duration_since(last) > std::time::Duration::from_millis(250)
         }) {
-            self.owner = None;
-            self.remainder = 0.0;
+            *self = Self::default();
         }
         self.last_event = Some(now);
-        if matches!(delta, ScrollDelta::Lines(_)) {
-            self.owner = None;
-        } else if phase == TouchPhase::Started {
+        let direction = if delta_y > 0.0 {
+            1
+        } else if delta_y < 0.0 {
+            -1
+        } else {
+            0
+        };
+        if phase == TouchPhase::Started {
             self.owner = Some(over_tabs);
+            self.explicit_phase = true;
+        } else if !self.explicit_phase && direction != 0 {
+            if self.direction != 0 && direction != self.direction {
+                self.owner = None;
+                self.previous_region = None;
+                self.remainder = 0.0;
+            }
+            // One event may be an isolated notch. Two events in the same region
+            // establish a burst before a later event can cross the boundary.
+            if self.owner.is_none()
+                && self.previous_region == Some(over_tabs)
+                && self.direction == direction
+            {
+                self.owner = Some(over_tabs);
+            }
+            self.previous_region = Some(over_tabs);
         }
-        if matches!(phase, TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled) {
+        if direction != 0 {
+            self.direction = direction;
+        }
+        if matches!(phase, TouchPhase::Started | TouchPhase::Ended) {
             self.remainder = 0.0;
-        }
-        if phase == TouchPhase::Cancelled {
-            self.owner = None;
-            return false;
         }
         self.owner.is_none_or(|owner| owner == over_tabs)
     }
@@ -567,7 +598,12 @@ mod tests {
         assert!(wheel.accepts(pixels, TouchPhase::Moved, true));
         assert!(wheel.accepts(pixels, TouchPhase::Moved, false));
         assert!(wheel.accepts(pixels, TouchPhase::Started, false));
-        assert!(wheel.accepts(lines, TouchPhase::Moved, true));
+        assert!(wheel.accepts_at(
+            lines,
+            TouchPhase::Moved,
+            true,
+            std::time::Instant::now() + std::time::Duration::from_millis(251),
+        ));
         assert_eq!(wheel.rows(-40.0, 40.0), 1);
         assert!(wheel.accepts(pixels, TouchPhase::Started, true));
         assert_eq!(wheel.remainder, 0.0);
@@ -614,6 +650,63 @@ mod tests {
         assert_eq!(wheel.line_rows(-0.25), 0);
         assert_eq!(wheel.line_rows(-0.5), 1);
         assert_eq!(wheel.rows(-120.0, 40.0), 3);
+    }
+
+    #[test]
+    fn rapid_phase_less_bursts_do_not_transfer_between_content_and_tabs() {
+        use gpui::{ScrollDelta, TouchPhase, point, px};
+        use std::time::{Duration, Instant};
+        for delta in
+            [ScrollDelta::Lines(point(0.0, -3.0)), ScrollDelta::Pixels(point(px(0.0), px(-120.0)))]
+        {
+            for origin in [false, true] {
+                let mut wheel = TabsWheel::default();
+                let now = Instant::now();
+                assert!(wheel.accepts_at(delta, TouchPhase::Moved, origin, now));
+                assert!(wheel.accepts_at(
+                    delta,
+                    TouchPhase::Moved,
+                    origin,
+                    now + Duration::from_millis(10)
+                ));
+                assert!(!wheel.accepts_at(
+                    delta,
+                    TouchPhase::Moved,
+                    !origin,
+                    now + Duration::from_millis(20)
+                ));
+                assert!(!wheel.accepts_at(
+                    delta,
+                    TouchPhase::Moved,
+                    !origin,
+                    now + Duration::from_millis(30)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_wheels_reverse_direction_idle_and_new_start_can_scroll_here() {
+        use gpui::{ScrollDelta, TouchPhase, point};
+        use std::time::{Duration, Instant};
+        let down = ScrollDelta::Lines(point(0.0, -3.0));
+        let up = ScrollDelta::Lines(point(0.0, 3.0));
+        let now = Instant::now();
+        let mut wheel = TabsWheel::default();
+        assert!(wheel.accepts_at(down, TouchPhase::Moved, false, now));
+        // A single preceding event in another region is not a captured burst.
+        assert!(wheel.accepts_at(down, TouchPhase::Moved, true, now + Duration::from_millis(10)));
+        assert!(wheel.accepts_at(down, TouchPhase::Moved, true, now + Duration::from_millis(20)));
+        assert!(!wheel.accepts_at(down, TouchPhase::Moved, false, now + Duration::from_millis(30)));
+        assert!(wheel.accepts_at(up, TouchPhase::Moved, false, now + Duration::from_millis(40)));
+        assert!(wheel.accepts_at(up, TouchPhase::Moved, false, now + Duration::from_millis(50)));
+        assert!(wheel.accepts_at(up, TouchPhase::Moved, true, now + Duration::from_millis(301)));
+        assert!(wheel.accepts_at(
+            down,
+            TouchPhase::Started,
+            false,
+            now + Duration::from_millis(310)
+        ));
     }
 
     #[cfg(feature = "gpui-test-support")]

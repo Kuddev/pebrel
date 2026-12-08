@@ -347,4 +347,33 @@ fn sidebar_does_not_take_over_a_content_scroll_gesture(cx: &mut TestAppContext) 
     let lines = gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0));
     send(&mut cx, inside, gpui::TouchPhase::Moved, lines);
     assert_eq!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll), before + 1);
+
+    // Windows wheel messages and Linux pixel streams can have no Started.
+    // Dispatch a rapid burst without parking between its events.
+    for (down, up) in [
+        (
+            gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)),
+            gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+        ),
+        (pixels, gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(120.0)))),
+    ] {
+        workspace.update(&mut cx, |workspace, cx| {
+            workspace.tabs_scroll = before;
+            workspace.tabs_scroll_gesture = Default::default();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for position in [outside, outside, inside, inside] {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: down,
+                touch_phase: gpui::TouchPhase::Moved,
+                modifiers: Default::default(),
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll), before);
+        send(&mut cx, inside, gpui::TouchPhase::Moved, up);
+        assert!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll) < before);
+    }
 }
