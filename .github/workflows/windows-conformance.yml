@@ -7,6 +7,11 @@ on:
         required: true
         type: string
         default: e50ce886d6bd4f268807604692eaf50de6a63971
+      acceptance_mode:
+        description: Which isolated side of the comparison to run
+        type: choice
+        options: [both, baseline, candidate]
+        default: both
 permissions:
   contents: read
 jobs:
@@ -17,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [baseline, candidate]
+        mode: ${{ fromJSON(inputs.acceptance_mode == 'baseline' && '["baseline"]' || inputs.acceptance_mode == 'candidate' && '["candidate"]' || '["baseline","candidate"]') }}
     defaults:
       run:
         shell: pwsh

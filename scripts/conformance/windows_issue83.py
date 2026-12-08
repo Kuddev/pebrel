@@ -79,7 +79,8 @@ def configure_clients(ctx, server):
         os.environ.pop(key, None)
     os.environ['NO_PROXY'] = '127.0.0.1,localhost'
     claude.write_text(json.dumps({'env': fixture_env,
-        'permissions': {'allow': ['Bash'], 'defaultMode': 'bypassPermissions'}}), encoding='utf-8')
+        'permissions': {'allow': ['Bash'], 'defaultMode': 'default'},
+        'skipDangerousModePermissionPrompt': True}), encoding='utf-8')
     project = {'hasTrustDialogAccepted': True, 'allowedTools': ['Bash'],
                'hasCompletedProjectOnboarding': True, 'projectOnboardingSeenCount': 1}
     state.write_text(json.dumps({'hasCompletedOnboarding': True, 'theme': 'dark',
@@ -215,6 +216,12 @@ def main():
                             'trust_prompt': 'trust' in text,
                             'login_prompt': 'sign in' in text or 'log in' in text,
                             'permission_prompt': 'bypass permissions' in text or 'permission mode' in text,
+                            'bypass_confirmation_dialog': 'no, exit' in text or 'yes, i accept' in text,
+                            'api_key_confirmation': 'do you want to use this api key' in text,
+                            'text_style_onboarding': 'choose the text style' in text,
+                            'parent_task_visible': PARENT_TASK.lower() in text,
+                            'connection_error': 'connection error' in text or 'unable to connect' in text,
+                            'api_auth_error': 'invalid api key' in text or 'authentication error' in text,
                             'update_prompt': 'update available' in text,
                             'missing_cli': 'not recognized' in text,
                         }
