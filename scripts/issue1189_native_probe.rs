@@ -1,3 +1,4 @@
+extern crate pebrel_terminal as nebula_terminal;
 use std::{collections::HashMap,fs,io::{Read,Write},path::{Path,PathBuf},sync::{Arc,Mutex},thread,time::{Duration,Instant}};
 use pebrel_terminal::{event::{Event,EventListener,WindowSize},grid::Dimensions,index::{Line,Column},term::{Config,Term,TermMode,test::TermSize},tty::{self,EventedReadWrite},vte::ansi};
 mod runtime_api { include!(concat!(env!("CARGO_MANIFEST_DIR"),"/runtime.rs")); }

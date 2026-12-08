@@ -13,6 +13,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: v2.6.6
+          path: baseline
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -23,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'issue1189-probe'
-          python scripts/issue1189_generate_probe.py $probe
+          python scripts/issue1189_generate_probe.py $probe "$env:GITHUB_WORKSPACE/baseline"
           if ($LASTEXITCODE -ne 0) { throw "Probe generation failed" }
           $url = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/windows-x64/cli_windows_x64.exe'
           $exe = Join-Path $env:RUNNER_TEMP 'agy.exe'
