@@ -1,4 +1,4 @@
-name: Windows Ctrl+O and terminal font acceptance
+name: Windows terminal input acceptance
 on:
   workflow_dispatch:
     inputs:
@@ -47,6 +47,8 @@ jobs:
           if ($app.Count -ne 1) { throw 'Expected one portable package' }
           $mode = if ($env:PACKAGE_RUN) { 'candidate' } else { 'baseline' }
           python scripts/conformance/windows_standard_user.py scripts/conformance/windows_ctrl_o.py $app[0].FullName input-result/ctrl-o.json $mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/conformance/windows_standard_user.py scripts/conformance/windows_sidebar_scroll.py $app[0].FullName input-result/sidebar.json $mode
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
