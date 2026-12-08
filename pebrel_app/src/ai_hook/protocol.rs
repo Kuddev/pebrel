@@ -358,10 +358,17 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         .filter(|path| path.is_absolute());
     let task_title = (source == "antigravity")
         .then(|| {
-            payload
-                .get("lastUserInput")
-                .and_then(Value::as_str)
-                .and_then(super::payload::task_title)
+            let annotation = if local_transport {
+                session_id.as_deref().and_then(super::native_events::local_antigravity_title)
+            } else {
+                None
+            };
+            annotation.as_deref().and_then(super::payload::task_title).or_else(|| {
+                payload
+                    .get("lastUserInput")
+                    .and_then(Value::as_str)
+                    .and_then(super::payload::task_title)
+            })
         })
         .flatten();
     Some(AiHookEvent {
