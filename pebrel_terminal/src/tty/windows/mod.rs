@@ -460,7 +460,7 @@ $global:NebulaPromptTemplate = {
                     Write-Error '' -ErrorAction Ignore
                 }
                 $previousOutput = & $script:NebulaPreviousPrompt
-                if ($script:NebulaUserOwnsPrompt) {
+                if ($script:NebulaUserOwnsPrompt -or (Get-NebulaBoolSetting 'powershell_native_prompt' $false)) {
                     # 提示符函数可以返回多个对象，宿主是按顺序拼起来显示的。
                     $userPrompt = (@($previousOutput) | ForEach-Object { [string]$_ }) -join ''
                 }
@@ -1243,6 +1243,14 @@ mod test {
 
     /// 用户提示符的归属判据必须留在脚本里：靠 `ScriptBlock.File` 判断会把
     /// oh-my-posh（经 Invoke-Expression 装载）误判成 PowerShell 内置提示符。
+    #[test]
+    fn native_powershell_prompt_keeps_command_boundaries() {
+        let prelude = format!("{PS_PRELUDE}\n$expected = (prompt) -join ''");
+        for shell in ["powershell", "pwsh"] {
+            run_powershell_case(shell, &prelude, include_str!("test/native_prompt.ps1"));
+        }
+    }
+
     #[test]
     fn powershell_prompt_detects_a_user_prompt_by_its_body() {
         assert!(NEBULA_PROMPT_PS1.contains("function global:Test-NebulaUserPrompt"));
