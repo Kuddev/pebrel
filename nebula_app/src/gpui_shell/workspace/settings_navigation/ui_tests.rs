@@ -359,7 +359,7 @@ fn sidebar_does_not_take_over_a_content_scroll_gesture(cx: &mut TestAppContext) 
     send(&mut cx, inside, gpui::TouchPhase::Started, pixels);
     assert!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll) > before);
     workspace.update(&mut cx, |workspace, _| workspace.tabs_scroll = before);
-    let lines = gpui::ScrollDelta::Lines(gpui::point(0.0, -1.0));
+    let lines = gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0));
     send(&mut cx, inside, gpui::TouchPhase::Moved, lines);
     assert_eq!(workspace.read_with(&cx, |workspace, _| workspace.tabs_scroll), before + 1);
 }

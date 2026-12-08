@@ -30,9 +30,12 @@ The existing list canvas registers a window capture listener. A pixel Started
 records whether it began over the tab list. Later events crossing that boundary
 are consumed before either region handles them. Keep that ownership after Ended
 so unphased momentum cannot transfer to the other region. A new Started replaces
-it; line wheels reset it. Streams that never supply Started remain position-routed.
+it; line wheels reset it. A 250 ms gap without wheel events also releases it,
+so a later unphased device can start an independent scroll. Continuing momentum
+refreshes that inactivity deadline. Streams that never supply Started remain position-routed.
 
-Accumulate sidebar distance into whole rows. Clear the fractional remainder at
+Accumulate sidebar pixel distance into whole rows. Traditional line wheels retain
+at most one row per event; fractional line events accumulate. Clear the fractional remainder at
 phase boundaries and pointer entry/exit. Scrollbar dragging and wheel state share
 a small workspace-owned gesture object; list offsets and selection retain their
 existing owners.
@@ -53,8 +56,11 @@ streams retain pointer routing because their events contain no gesture boundary.
 
 ## Validation
 
-Four tests of the extracted production state and row calculations pass. A negative
+Six tests of the extracted production state and row calculations pass, including
+immediate momentum, timeout recovery and traditional three-line notch input. A negative
 control restoring position routing and sign-only row steps fails three tests.
+A second negative control retaining ownership indefinitely and applying all three
+line units fails both new regressions.
 The workspace regression sends Started outside the list, moves the pointer inside,
 then sends large Moved/Ended/momentum events and checks the actual list offset.
 It also checks a new gesture and a phase-less line wheel inside the list.

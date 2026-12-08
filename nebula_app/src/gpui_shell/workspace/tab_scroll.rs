@@ -97,6 +97,7 @@ pub(super) struct TabsScrollGesture {
 #[derive(Default)]
 struct TabsWheel {
     owner: Option<bool>,
+    last_event: Option<std::time::Instant>,
     remainder: f32,
 }
 
@@ -107,7 +108,26 @@ impl TabsWheel {
         phase: gpui::TouchPhase,
         over_tabs: bool,
     ) -> bool {
+        self.accepts_at(delta, phase, over_tabs, std::time::Instant::now())
+    }
+
+    fn accepts_at(
+        &mut self,
+        delta: gpui::ScrollDelta,
+        phase: gpui::TouchPhase,
+        over_tabs: bool,
+        now: std::time::Instant,
+    ) -> bool {
         use gpui::{ScrollDelta, TouchPhase};
+        // Momentum keeps arriving frequently. After a quiet interval a different
+        // device may send an independent pixel wheel with no Started phase.
+        if self.last_event.is_some_and(|last| {
+            now.saturating_duration_since(last) > std::time::Duration::from_millis(250)
+        }) {
+            self.owner = None;
+            self.remainder = 0.0;
+        }
+        self.last_event = Some(now);
         if matches!(delta, ScrollDelta::Lines(_)) {
             self.owner = None;
         } else if phase == TouchPhase::Started {
@@ -121,6 +141,12 @@ impl TabsWheel {
             return false;
         }
         self.owner.is_none_or(|owner| owner == over_tabs)
+    }
+
+    fn line_rows(&mut self, lines: f32) -> i32 {
+        // Preserve the sidebar's one-step notch behavior, while high-resolution
+        // fractional line events accumulate instead of each advancing a row.
+        self.rows(lines.clamp(-1.0, 1.0), 1.0)
     }
 
     fn rows(&mut self, delta_y: f32, pitch: f32) -> i32 {
@@ -261,7 +287,12 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) {
         let delta_y = f32::from(event.delta.pixel_delta(px(self.tab_row_pitch())).y);
-        let rows = self.tabs_scroll_gesture.wheel.rows(delta_y, self.tab_row_pitch());
+        let rows = match event.delta {
+            gpui::ScrollDelta::Lines(lines) => self.tabs_scroll_gesture.wheel.line_rows(lines.y),
+            gpui::ScrollDelta::Pixels(_) => {
+                self.tabs_scroll_gesture.wheel.rows(delta_y, self.tab_row_pitch())
+            },
+        };
         if rows == 0 {
             return;
         }
@@ -527,6 +558,49 @@ mod tests {
         assert_eq!(wheel.rows(-40.0, 40.0), 1);
         assert!(wheel.accepts(pixels, TouchPhase::Started, true));
         assert_eq!(wheel.remainder, 0.0);
+    }
+
+    #[test]
+    fn immediate_momentum_stays_owned_but_a_quiet_interval_releases_it() {
+        use gpui::{ScrollDelta, TouchPhase, point, px};
+        use std::time::{Duration, Instant};
+        let pixels = ScrollDelta::Pixels(point(px(0.0), px(-800.0)));
+        let mut wheel = TabsWheel::default();
+        let start = Instant::now();
+        assert!(wheel.accepts_at(pixels, TouchPhase::Started, false, start));
+        assert!(wheel.accepts_at(
+            pixels,
+            TouchPhase::Ended,
+            false,
+            start + Duration::from_millis(10)
+        ));
+        for elapsed in [20, 120, 240, 360] {
+            assert!(!wheel.accepts_at(
+                pixels,
+                TouchPhase::Moved,
+                true,
+                start + Duration::from_millis(elapsed)
+            ));
+        }
+        // Even a long momentum stream stays owned while events keep arriving;
+        // the next independent phase-less device works after the stream is quiet.
+        assert!(wheel.accepts_at(
+            pixels,
+            TouchPhase::Moved,
+            true,
+            start + Duration::from_millis(611)
+        ));
+    }
+
+    #[test]
+    fn line_notches_stay_one_row_and_fractional_lines_accumulate() {
+        let mut wheel = TabsWheel::default();
+        assert_eq!(wheel.line_rows(3.0), -1);
+        assert_eq!(wheel.line_rows(-3.0), 1);
+        assert_eq!(wheel.line_rows(-0.25), 0);
+        assert_eq!(wheel.line_rows(-0.25), 0);
+        assert_eq!(wheel.line_rows(-0.5), 1);
+        assert_eq!(wheel.rows(-120.0, 40.0), 3);
     }
 
     #[cfg(feature = "gpui-test-support")]
