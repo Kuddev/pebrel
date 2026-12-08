@@ -24,6 +24,39 @@ fn palette(name: pebrel_settings::ThemeName) -> Palette {
     }
 }
 
+#[test]
+fn application_cursor_remains_visible_on_dark_light_and_custom_surfaces() {
+    use crate::display::color::Rgb;
+    use crate::display::content::application_cursor_color;
+
+    let anchor = Rgb::new(124, 90, 196);
+    for name in pebrel_settings::ThemeName::BUILTIN {
+        let theme = palette(name);
+        let background = rgb_from_rgba(theme.background);
+        let foreground = rgb_from_rgba(theme.foreground);
+        let cursor = application_cursor_color(anchor, foreground, background, !theme.is_dark());
+        assert!(cursor.contrast(*background) >= 3.0, "{name:?}: {cursor:?}");
+    }
+    // The report's grey surface and an intentionally low-contrast custom theme.
+    for background in [Rgb::new(78, 83, 92), Rgb::new(128, 128, 128)] {
+        let cursor = application_cursor_color(anchor, background, background, false);
+        assert!(cursor.contrast(*background) >= 3.0, "{background:?}: {cursor:?}");
+    }
+}
+
+#[test]
+fn application_cursor_preserves_a_visible_theme_blend() {
+    use crate::display::color::Rgb;
+    use crate::display::content::{application_cursor_color, composite_overlay};
+    use crate::display::ui::tokens::terminal_feedback::BLOCK_CURSOR_ALPHA_DARK;
+
+    let anchor = Rgb::new(255, 255, 255);
+    let background = Rgb::new(0, 0, 0);
+    let (expected, _) = composite_overlay(anchor, BLOCK_CURSOR_ALPHA_DARK, background, 1.0);
+    assert!(expected.contrast(*background) >= 3.0);
+    assert_eq!(application_cursor_color(anchor, anchor, background, false), expected);
+}
+
 fn capture(palette: &Palette) -> (RenderSnapshot, Rgb) {
     let bg = palette.query_reply(NamedColor::Background as usize, &Colors::default());
     let fg = palette.query_reply(NamedColor::Foreground as usize, &Colors::default());
