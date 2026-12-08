@@ -316,6 +316,7 @@ impl TerminalView {
             cx.observe_window_activation(window, |view, window, cx| {
                 let active = window.is_window_active();
                 if !active {
+                    view.wheel_zoom.focus_lost();
                     view.shell_pointer.invalidate();
                     view.cancel_pointer_gesture();
                 }
@@ -331,6 +332,7 @@ impl TerminalView {
                 }
             }),
             cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
+                view.wheel_zoom.focus_lost();
                 view.shell_pointer.invalidate();
                 view.cancel_pointer_gesture();
                 view.path_drop.invalidate();

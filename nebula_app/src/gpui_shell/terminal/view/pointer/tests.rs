@@ -956,13 +956,22 @@ fn compaction_gap_before_fixed_sidebar_does_not_hover_or_open_shifted_link(
 
 #[gpui::test]
 fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestAppContext) {
+    use crate::gpui_shell::settings_fixture::{SettingsBytesGuard, lock_theme_studio};
     use nebula_terminal::event_loop::Msg;
 
+    let _fixture_guard = lock_theme_studio();
+    let _guard = SettingsBytesGuard::capture();
     let (terminal, mut window) = terminal_with_history(cx);
     let key = gpui::Keystroke::parse("ctrl-o").unwrap();
     for remote in [false, true] {
         let receiver = window.update(|window, cx| {
+            {
+                let settings = cx.global_mut::<Settings>();
+                settings.font_size_px = 15.0;
+                settings.ctrl_wheel_font_zoom = true;
+            }
             terminal.update(cx, |view, cx| {
+                view.apply_settings(cx);
                 let receiver = if remote {
                     view.install_remote_files_test_session("fixture@remote", cx)
                 } else {
@@ -994,6 +1003,26 @@ fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestApp
             // Ctrl remains held when the letter is released.
             window.simulate_event(gpui::KeyUpEvent { keystroke: key.clone() });
         }
+        let position = window.debug_bounds("mouse-terminal").unwrap().center();
+        let notch = terminal.read_with(&window, |view, _| view.line_height * 3.0);
+        for index in 0..11 {
+            window.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: if index % 2 == 0 {
+                    gpui::ScrollDelta::Lines(point(0.0, -3.0))
+                } else {
+                    gpui::ScrollDelta::Pixels(point(px(0.0), -notch))
+                },
+                modifiers: Modifiers { control: true, ..Default::default() },
+                touch_phase: gpui::TouchPhase::Started,
+            });
+        }
+        window.run_until_parked();
+        assert_eq!(
+            terminal.read_with(&window, |view, _| (view.font_size, view.cols, view.rows)),
+            before,
+            "Ctrl+O's Ctrl hold must not become wheel zoom: local/SSH={remote}"
+        );
         window.simulate_event(gpui::ModifiersChangedEvent {
             modifiers: Default::default(),
             capslock: Default::default(),
@@ -1021,5 +1050,29 @@ fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestApp
                     && records.contains(";15;0;8;1_")
             }));
         }
+        window.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: Modifiers { control: true, ..Default::default() },
+            capslock: Default::default(),
+        });
+        wheel_over_terminal(&mut window, -notch.as_f32(), true);
+        assert_eq!(terminal.read_with(&window, |view, _| view.font_size), px(14.0));
+        window.simulate_event(gpui::KeyDownEvent {
+            keystroke: key.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        window.simulate_event(gpui::KeyUpEvent { keystroke: key.clone() });
+        let other_focus = window.update(|_, cx| cx.focus_handle());
+        window.update(|window, cx| window.focus(&other_focus, cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            terminal.update(cx, |view, cx| view.focus_handle.focus(window, cx))
+        });
+        wheel_over_terminal(&mut window, -notch.as_f32(), true);
+        assert_eq!(terminal.read_with(&window, |view, _| view.font_size), px(13.0));
+        window.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: Default::default(),
+            capslock: Default::default(),
+        });
     }
 }

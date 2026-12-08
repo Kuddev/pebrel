@@ -1002,6 +1002,7 @@ impl TerminalView {
                 delta.y.as_f32() / (self.line_height.as_f32().max(1.0) * 3.0)
             },
         };
+        self.wheel_zoom.control_changed(event.modifiers.control);
         let zoom_step = self.wheel_zoom.observe(
             zoom_delta,
             event.modifiers.control && !event.modifiers.alt,

@@ -1423,6 +1423,16 @@ impl TerminalView {
         }
         let ks = &event.keystroke;
         let mods = &ks.modifiers;
+        self.wheel_zoom.control_changed(mods.control);
+        if mods.control
+            && !mods.shift
+            && !mods.alt
+            && !mods.platform
+            && !mods.function
+            && ks.key.as_str() == "o"
+        {
+            self.wheel_zoom.block_control_hold();
+        }
 
         if self.handle_ssh_reconnect_key(event, cx) {
             cx.stop_propagation();
@@ -1754,6 +1764,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::on_terminal_tab))
             .on_action(cx.listener(Self::on_terminal_back_tab))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
+                this.wheel_zoom.control_changed(event.modifiers.control);
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
