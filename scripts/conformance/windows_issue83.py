@@ -1,0 +1,219 @@
+"""Exercise real Claude/Codex CLIs and Pebrel delegation with loopback model replies.
+
+The only retained artifact is a bounded JSON summary. CLI transcripts, user-profile
+configuration and application logs remain in the ephemeral CI runner.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from conformance.harness import ConformanceContext, ResolvedApp, require
+from conformance.issue83_loopback import FixtureServer, PARENT_TASK, WORKER_TASK, PARENT_RESULT
+
+
+def wait_for(sample, accept, message, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = sample()
+        if accept(value):
+            return value
+        time.sleep(0.1)
+    raise AssertionError(message)
+
+
+def versions():
+    result = {}
+    for name in ('claude', 'codex'):
+        value = subprocess.run(['cmd.exe', '/d', '/c', name + ' --version'],
+                               capture_output=True, text=True, check=True, timeout=15)
+        result[name] = value.stdout.strip().splitlines()[0]
+    return result
+
+
+def configure_clients(ctx, server):
+    # This acceptance runs only on a disposable Actions host. Never reuse a
+    # developer's provider profile or copy an authentication file into the job.
+    require(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true',
+            'This fixture requires an ephemeral Windows Actions runner')
+    home = Path.home()
+    claude = home / '.claude' / 'settings.json'
+    state = home / '.claude.json'
+    codex = home / '.codex' / 'config.toml'
+    for path in (claude, state, codex):
+        require(not path.exists(), 'The acceptance requires a fresh CLI profile')
+        path.parent.mkdir(parents=True, exist_ok=True)
+    fixture_env = {
+        'ANTHROPIC_BASE_URL': server.base_url,
+        'ANTHROPIC_API_KEY': 'pebrel-loopback-test',
+        'ANTHROPIC_MODEL': 'claude-sonnet-4-6',
+        'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+        'DISABLE_AUTOUPDATER': '1',
+    }
+    os.environ.update(fixture_env)
+    os.environ['PEBREL_ISSUE83_CODEX_KEY'] = 'pebrel-loopback-test'
+    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+        os.environ.pop(key, None)
+    os.environ['NO_PROXY'] = '127.0.0.1,localhost'
+    claude.write_text(json.dumps({'env': fixture_env,
+        'permissions': {'allow': ['Bash'], 'defaultMode': 'bypassPermissions'}}), encoding='utf-8')
+    project = {'hasTrustDialogAccepted': True, 'allowedTools': ['Bash'],
+               'hasCompletedProjectOnboarding': True, 'projectOnboardingSeenCount': 1}
+    state.write_text(json.dumps({'hasCompletedOnboarding': True, 'theme': 'dark',
+        'bypassPermissionsModeAccepted': True, 'hasIdeOnboardingBeenShown': True,
+        'customApiKeyResponses': {'approved': ['pebrel-loopback-test'], 'rejected': []},
+        'projects': {str(ctx.work_dir): project, ctx.work_dir.as_posix(): project}}), encoding='utf-8')
+    codex.write_text('\n'.join([
+        'model = "gpt-5.3-codex"', 'model_provider = "fixture"',
+        'approval_policy = "never"', 'sandbox_mode = "danger-full-access"',
+        'check_for_update_on_startup = false',
+        '[model_providers.fixture]', 'name = "Pebrel loopback fixture"',
+        f'base_url = "{server.base_url}/v1"', 'env_key = "PEBREL_ISSUE83_CODEX_KEY"',
+        'wire_api = "responses"', 'requires_openai_auth = false',
+        'supports_websockets = false',
+        '[projects.' + json.dumps(ctx.work_dir.as_posix()) + ']', 'trust_level = "trusted"', ''
+    ]), encoding='utf-8')
+
+
+def delegation_script(candidate):
+    # A real Claude Bash tool executes this script. The candidate follows the
+    # shipped skill's explicit first-task return parameter. The baseline follows
+    # its older submit-only launch contract rather than rejecting an unknown field.
+    return '''import json, os, subprocess
+from pathlib import Path
+os.chdir(Path(__file__).resolve().parent)
+origin = int(os.environ.get('PEBREL_PANE_ID') or os.environ['NEBULA_PANE_ID'])
+step = {'id':'worker','op':'agent_launch','target':{'step':'tab','field':'pane_id'},
+        'name':'issue83-worker','kind':'codex','initial_prompt':%r,
+        'ready_timeout_ms':60000}
+if %r:
+    step['origin_pane_id'] = origin
+spec = {'steps':[{'id':'tab','op':'new_tab','cwd':str(Path.cwd())},step], 'on_error':'stop'}
+path = Path('launch-workflow.json')
+path.write_text(json.dumps(spec), encoding='utf-8')
+cli = os.environ.get('PEBREL_CLI') or os.environ['NEBULA_CLI']
+p = subprocess.run([cli,'ctl','orchestrate','--file',str(path),'--timeout-ms','65000'],
+                   capture_output=True, text=True, timeout=75)
+try:
+    response=json.loads(p.stdout)
+    result=response.get('result') or {}
+    actions=[item.get('action') or {} for item in result.get('steps',[])]
+    print(json.dumps({'dispatch_ok':p.returncode==0 and response.get('ok') is True,
+                      'return_registered':any('delegation' in item for item in actions)}))
+except (ValueError,TypeError):
+    print(json.dumps({'dispatch_ok':False,'return_registered':False}))
+''' % (WORKER_TASK, candidate)
+
+
+def verify(ctx, candidate, server, result):
+    ctx.prepare()
+    settings = ctx.config_dir / 'pebrel_settings.txt'
+    settings.write_text(settings.read_text(encoding='utf-8').replace('ai_hooks=0', 'ai_hooks=1')
+                        + 'ai_hooks_claude=1\nai_hooks_codex=1\n', encoding='utf-8')
+    subprocess.run(['git', 'init', '--quiet', str(ctx.work_dir)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (ctx.work_dir / 'delegate.py').write_text(delegation_script(candidate), encoding='utf-8')
+    configure_clients(ctx, server)
+    python = Path(sys.executable).as_posix()
+    task = (ctx.work_dir / 'delegate.py').as_posix()
+    server.command = f'"{python}" "{task}"'
+    ctx.start()
+    ctx.refresh_targets()
+    result['app_version'] = ctx.description.get('app_version')
+    result['executable_sha256'] = hashlib.sha256(ctx.app.executable.read_bytes()).hexdigest()
+    result['stage'] = 'parent_launch'
+    started = ctx.api('agent.start', {'window_id':ctx.window_id, 'pane_id':ctx.pane_id,
+                                    'kind':'claude', 'name':'issue83-parent'})
+    parent = started.get('agent', started)
+    selector = parent.get('agent_id', 'issue83-parent')
+    def get_parent(): return ctx.api('agent.get', {'agent':selector})
+    result['stage'] = 'parent_hook_readiness'
+    ready = wait_for(get_parent, lambda item:
+        (item.get('pane') or {}).get('task_state') in ('idle','finished')
+        and ((item.get('pane') or {}).get('agent') or {}).get('hook_seen') is True,
+        'The real Claude CLI did not reach hook-confirmed readiness', 75)
+    result['parent_official_hook_seen'] = True
+    result['stage'] = 'first_task_dispatch'
+    ctx.api('agent.prompt', {'agent':selector, 'text':PARENT_TASK, 'submit':True})
+    wait_for(server.snapshot, lambda counts:counts['worker_started'] > 0,
+             'The real Codex CLI did not receive the submitted first task', 120)
+    result['worker_first_task_received_without_manual_enter'] = True
+    result['stage'] = 'worker_completion_hook'
+    worker = wait_for(lambda:ctx.api('agent.get', {'agent':'issue83-worker'}), lambda item:
+        (item.get('pane') or {}).get('task_state') == 'finished'
+        and ((item.get('pane') or {}).get('agent') or {}).get('hook_seen') is True,
+        'The real Codex CLI did not report completion through its official hook', 60)
+    result['worker_official_completion_hook_seen'] = True
+    result['stage'] = 'parent_callback'
+    if candidate:
+        wait_for(server.snapshot, lambda counts:counts['parent_callback'] > 0,
+                 'The completed first task did not return to the real Claude CLI', 60)
+        wait_for(lambda:ctx.api('agent.read', {'agent':selector,'lines':50}),
+                 lambda item:PARENT_RESULT in json.dumps(item),
+                 'The real Claude CLI did not render the returned-result summary', 30)
+    else:
+        time.sleep(15)
+        require(server.snapshot()['parent_callback'] == 0,
+                'The baseline unexpectedly returned the first task; no failing baseline established')
+    result['parent_received_first_task_result'] = server.snapshot()['parent_callback'] > 0
+    result['model_response_source'] = 'deterministic_loopback_fixture'
+    result['first_task_return_parameter'] = candidate
+    result['observed_issue83_completion_failure'] = not result['parent_received_first_task_result']
+    result['provider_counts'] = server.snapshot()
+    result['stage'] = 'complete'
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app',required=True)
+    parser.add_argument('--mode',choices=('baseline','candidate'),required=True)
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--source',required=True)
+    args=parser.parse_args()
+    result={'passed':False,'mode':args.mode,'source':args.source,'cli_versions':versions()}
+    server=FixtureServer(command='python delegate.py')
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    app=ResolvedApp(args.app)
+    try:
+        with tempfile.TemporaryDirectory(prefix='pebrel-issue83-') as directory:
+            root=Path(directory)
+            ctx=ConformanceContext(app,'windows-x86_64',root/'config',root/'work',root/'logs',startup_timeout=30)
+            try:
+                verify(ctx,args.mode=='candidate',server,result)
+                result['passed']=True
+            except Exception as error:
+                result['failure_type']=type(error).__name__
+                result['provider_counts']=server.snapshot()
+                if ctx.client is not None:
+                    try:
+                        text=json.dumps(ctx.api('pane.read',{'window_id':ctx.window_id,
+                            'pane_id':ctx.pane_id,'lines':30})).lower()
+                        result['startup_diagnostics']={
+                            'trust_prompt': 'trust' in text,
+                            'login_prompt': 'sign in' in text or 'log in' in text,
+                            'permission_prompt': 'bypass permissions' in text or 'permission mode' in text,
+                            'update_prompt': 'update available' in text,
+                            'missing_cli': 'not recognized' in text,
+                        }
+                    except Exception:
+                        result['startup_diagnostics_unavailable']=True
+                raise
+            finally:
+                ctx.stop(force=True)
+    finally:
+        app.close();server.shutdown()
+        args.output.parent.mkdir(parents=True,exist_ok=True)
+        args.output.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
+        print(json.dumps(result))
+
+if __name__=='__main__':
+    main()
