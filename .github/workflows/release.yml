@@ -537,6 +537,12 @@ jobs:
           $env:GITHUB_SHA = $actual
           python "$env:RUNNER_TEMP/windows-standard-user.py" scripts/conformance/run.py --app target/release/pebrel.exe --platform windows-x86_64 --output dist/conformance/windows-report.json
           exit $LASTEXITCODE
+      - name: Verify packaged Runtime brief orientation
+        if: ${{ hashFiles('scripts/conformance/brief_env.py') != '' }}
+        shell: pwsh
+        run: |
+          python "$env:RUNNER_TEMP/windows-standard-user.py" scripts/conformance/brief_env.py --app "dist/Pebrel-v${{ needs.prepare.outputs.version }}-windows-x64.zip" --output dist/conformance/windows-brief-env.json
+          exit $LASTEXITCODE
       - name: Upload Windows stable assets
         if: always()
         uses: actions/upload-artifact@v4
