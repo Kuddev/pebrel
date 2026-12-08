@@ -7,6 +7,8 @@ jobs:
   native-agy:
     runs-on: windows-2022
     timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +24,7 @@ jobs:
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'issue1189-probe'
           python scripts/issue1189_generate_probe.py $probe
+          if ($LASTEXITCODE -ne 0) { throw "Probe generation failed" }
           $url = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/windows-x64/cli_windows_x64.exe'
           $exe = Join-Path $env:RUNNER_TEMP 'agy.exe'
           Invoke-WebRequest $url -OutFile $exe
