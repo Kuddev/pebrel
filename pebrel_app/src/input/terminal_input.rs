@@ -575,8 +575,9 @@ pub(crate) fn use_win32_input_mode(mode: TermMode) -> bool {
 
 /// Multiline compatibility when the application has not negotiated a keyboard
 /// protocol. Claude enables CSI-u only for a terminal-name allowlist (including
-/// WT); unknown terminals use its LF newline binding. ConPTY translates a native
-/// Shift+Return record to CR for byte readers, even when UnicodeChar is LF.
+/// WT); unknown terminals use its LF newline binding. Antigravity 1.5.26 also
+/// binds Ctrl+J to multiline input and reads VT bytes on Windows. ConPTY turns
+/// native Shift+Return records into CR for byte readers, even with UnicodeChar LF.
 /// CodeBuddy's own terminal setup maps Shift+Enter to ESC CR. ConPTY's 9001
 /// announcement describes its host input, not this byte reader's capabilities.
 /// Keep native records for other Windows readers (Codex and PSReadLine).
@@ -590,7 +591,7 @@ pub(crate) fn shift_enter_compatibility(
     }
     match program.and_then(AgentKind::parse) {
         Some(AgentKind::CodeBuddy) => Some(b"\x1b\r"),
-        Some(AgentKind::Claude) => Some(b"\n"),
+        Some(AgentKind::Claude | AgentKind::Antigravity) => Some(b"\n"),
         _ if cfg!(windows) && use_win32_input_mode(mode) => None,
         _ => Some(b"\n"),
     }
@@ -1205,6 +1206,42 @@ mod vt_tests {
             ),
             build_runtime_sequence(RuntimeKey::Enter, combined, 1, native),
         );
+    }
+
+    #[test]
+    fn antigravity_runtime_shift_enter_uses_its_lf_binding_only_without_kitty() {
+        let shift = RuntimeKeyModifiers { shift: true, ..Default::default() };
+        for program in ["agy", "antigravity", "antigravity-cli"] {
+            for mode in [TermMode::empty(), TermMode::WIN32_INPUT_MODE] {
+                for repeat in [0, 1, 2] {
+                    assert_eq!(
+                        build_runtime_sequence_for_program(
+                            RuntimeKey::Enter,
+                            shift,
+                            repeat,
+                            mode,
+                            Some(program),
+                        ),
+                        b"\n".repeat(usize::from(repeat)),
+                    );
+                }
+            }
+            for mode in [
+                TermMode::DISAMBIGUATE_ESC_CODES,
+                TermMode::WIN32_INPUT_MODE | TermMode::DISAMBIGUATE_ESC_CODES,
+            ] {
+                assert_eq!(
+                    build_runtime_sequence_for_program(
+                        RuntimeKey::Enter,
+                        shift,
+                        1,
+                        mode,
+                        Some(program),
+                    ),
+                    build_runtime_sequence(RuntimeKey::Enter, shift, 1, mode),
+                );
+            }
+        }
     }
 
     #[test]

@@ -864,22 +864,24 @@ mod tests {
     }
 
     #[test]
-    fn claude_newline_fallback_preserves_codex_and_negotiated_protocols() {
+    fn byte_reader_newline_fallback_preserves_native_and_negotiated_protocols() {
         let key = Keystroke::parse("shift-enter").unwrap();
         let mode = TermMode::WIN32_INPUT_MODE;
-        for program in ["claude", "claude-code"] {
+        for program in ["claude", "claude-code", "agy", "antigravity", "antigravity-cli"] {
             assert_eq!(encode_for_program(&key, &mode, Some(program)), Some(b"\n".to_vec()));
             assert_eq!(
                 encode_for_program(&key, &(mode | TermMode::DISAMBIGUATE_ESC_CODES), Some(program)),
                 Some(b"\x1b[13;2u".to_vec())
             );
         }
-        for program in [None, Some("codex"), Some("pwsh")] {
+        for program in [None, Some("codex"), Some("pi"), Some("pwsh")] {
             assert_eq!(encode_for_program(&key, &mode, program), encode(&key, &mode));
         }
         for chord in ["enter", "ctrl-enter", "alt-enter", "ctrl-shift-enter"] {
             let key = Keystroke::parse(chord).unwrap();
-            assert_eq!(encode_for_program(&key, &mode, Some("claude")), encode(&key, &mode));
+            for program in ["claude", "agy", "antigravity", "antigravity-cli"] {
+                assert_eq!(encode_for_program(&key, &mode, Some(program)), encode(&key, &mode));
+            }
         }
     }
 
