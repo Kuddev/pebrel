@@ -1722,7 +1722,14 @@
     "busy_other": "Another host is transferring: {destination}",
     "items": "{count} items",
     "selected_items": "{count} items selected",
-    "clear_selection": "Clear selection (Esc)"
+    "clear_selection": "Clear selection (Esc)",
+    "rename": "Rename",
+    "rename_hint": "Enter a new name",
+    "rename_invalid": "Enter a valid name",
+    "rename_exists": "An item with that name already exists",
+    "rename_failed": "Could not rename: {error}",
+    "renaming": "Renaming…",
+    "renamed": "Renamed successfully"
   },
   "backup_flow": {
     "password_notice": "Pebrel keeps this password in memory only for the current run and never writes it to disk. You will be asked again for the first backup after restarting. If you forget it, existing backups cannot be unlocked.",
