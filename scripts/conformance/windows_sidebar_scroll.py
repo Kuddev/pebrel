@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes as wt
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -73,18 +74,35 @@ def verify(ctx, baseline, result):
         raise AssertionError("No selectable file row in the sidebar")
     result["initial_tab_index"] = initial
 
+    def visible_history():
+        read = ctx.api("pane.read", {"window_id": ctx.window_id, "pane_id": ctx.pane_id,
+                                     "screen": True, "screen_viewport": True, "lines": 1})
+        numbers = []
+        for cells in read["screen"]["rows"]:
+            text = "".join(cell[0] for cell in cells).strip()
+            match = re.fullmatch(r"History line (\d+)", text)
+            if match:
+                numbers.append(int(match.group(1)))
+        assert numbers, "The visible terminal did not contain the numbered history"
+        return [numbers[0], numbers[-1]]
+
     def cross_or_start_here(cross):
         focus_terminal()
         if cross:
             move(rect.right * 2 // 3, rect.bottom // 2)
-            for _ in range(4):
+            for _ in range(10):
                 desktop.wheel(120)
             time.sleep(0.35)
             for _ in range(4):
                 desktop.wheel(-120)
+            result["visible_history_before_crossing"] = visible_history()
+            assert result["visible_history_before_crossing"][-1] < 90
         move(x, y)
         for _ in range(12):
             desktop.wheel(-120)
+        if cross:
+            result["visible_history_after_crossing"] = visible_history()
+            assert result["visible_history_before_crossing"] == result["visible_history_after_crossing"]
         return clicked_tab()["index"]
 
     crossed = cross_or_start_here(True)
