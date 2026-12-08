@@ -24,6 +24,51 @@ fn palette(name: pebrel_settings::ThemeName) -> Palette {
     }
 }
 
+#[test]
+fn application_cursor_remains_visible_on_dark_light_and_custom_surfaces() {
+    use crate::display::color::Rgb;
+    use crate::display::content::application_cursor_color;
+
+    let anchor = Rgb::new(124, 90, 196);
+    for name in pebrel_settings::ThemeName::BUILTIN {
+        let theme = palette(name);
+        let background = rgb_from_rgba(theme.background);
+        let foreground = rgb_from_rgba(theme.foreground);
+        let cursor = application_cursor_color(anchor, foreground, background, !theme.is_dark());
+        assert!(cursor.contrast(*background) >= 3.0, "{name:?}: {cursor:?}");
+    }
+    // The report's grey surface and an intentionally low-contrast custom theme.
+    for background in [Rgb::new(78, 83, 92), Rgb::new(128, 128, 128)] {
+        let cursor = application_cursor_color(anchor, background, background, false);
+        assert!(cursor.contrast(*background) >= 3.0, "{background:?}: {cursor:?}");
+    }
+}
+
+#[test]
+fn application_cursor_corrects_a_faint_blend_and_keeps_visible_colors() {
+    use crate::display::color::Rgb;
+    use crate::display::content::{application_cursor_color, composite_overlay};
+    use crate::display::terminal_color::ensure_contrast;
+    use crate::display::ui::tokens::terminal_feedback::{
+        APPLICATION_CURSOR_MIN_CONTRAST, BLOCK_CURSOR_ALPHA_DARK,
+    };
+
+    let anchor = Rgb::new(255, 255, 255);
+    let background = Rgb::new(0, 0, 0);
+    let (faint, _) = composite_overlay(anchor, BLOCK_CURSOR_ALPHA_DARK, background, 1.0);
+    assert!(faint.contrast(*background) < APPLICATION_CURSOR_MIN_CONTRAST);
+    let corrected = application_cursor_color(anchor, anchor, background, false);
+    assert!(corrected.contrast(*background) >= APPLICATION_CURSOR_MIN_CONTRAST);
+    assert_ne!(corrected, anchor);
+
+    let (visible, _) = composite_overlay(anchor, 0.5, background, 1.0);
+    assert!(visible.contrast(*background) >= APPLICATION_CURSOR_MIN_CONTRAST);
+    assert_eq!(
+        ensure_contrast(visible, background, anchor, background, APPLICATION_CURSOR_MIN_CONTRAST),
+        visible
+    );
+}
+
 fn capture(palette: &Palette) -> (RenderSnapshot, Rgb) {
     let bg = palette.query_reply(NamedColor::Background as usize, &Colors::default());
     let fg = palette.query_reply(NamedColor::Foreground as usize, &Colors::default());
