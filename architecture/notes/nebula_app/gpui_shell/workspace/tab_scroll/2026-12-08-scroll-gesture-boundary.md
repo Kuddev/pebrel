@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; native workspace event regression awaits a runner with build capacity.
+Implemented.
 
 ## Context
 
@@ -30,9 +30,11 @@ The existing list canvas registers a window capture listener. A pixel Started
 records whether it began over the tab list. Later events crossing that boundary
 are consumed before either region handles them. Keep that ownership after Ended
 so unphased momentum cannot transfer to the other region. A new Started replaces
-it; line wheels reset it. A 250 ms gap without wheel events also releases it,
+it. A 250 ms gap without wheel events also releases it,
 so a later unphased device can start an independent scroll. Continuing momentum
-refreshes that inactivity deadline. Streams that never supply Started remain position-routed.
+refreshes that inactivity deadline. Without Started, two consecutive same-direction
+events in one region establish a burst. A reversal releases inferred ownership.
+An isolated event in a new region remains position-routed.
 
 Accumulate sidebar pixel distance into whole rows. Traditional line wheels retain
 at most one row per event; fractional line events accumulate. Clear the fractional remainder at
@@ -44,6 +46,8 @@ existing owners.
 
 - Reject every Moved event without a sidebar Started: breaks Linux and ordinary
   Windows wheel input.
+- Capture the first unphased event: a single unrelated wheel notch in another
+  region would be swallowed. Two events must establish a burst first.
 - Only accumulate distance: reduces small-event amplification but still lets a
   large tail move a different viewport.
 - Reveal the active tab on hover: changes manual list position without selection.
@@ -51,21 +55,38 @@ existing owners.
 ## Consequences
 
 Crossing the tab-list boundary pauses the gesture; it does not forward events to
-the starting element. A fresh gesture in the new region works normally. Unphased
-streams retain pointer routing because their events contain no gesture boundary.
+the starting element. A fresh gesture in the new region works normally. For
+unphased streams, two same-direction events in one region establish a burst. A
+single event remains position-routed; reversal or a 250 ms pause releases the
+inferred owner. Device identity is absent, so two devices producing rapid
+same-direction events can be treated as one burst until reversal or a pause.
 
 ## Validation
 
-Six tests of the extracted production state and row calculations pass, including
-immediate momentum, timeout recovery and traditional three-line notch input. A negative
-control restoring position routing and sign-only row steps fails three tests.
-A second negative control retaining ownership indefinitely and applying all three
-line units fails both new regressions.
-The workspace regression sends Started outside the list, moves the pointer inside,
-then sends large Moved/Ended/momentum events and checks the actual list offset.
-It also checks a new gesture and a phase-less line wheel inside the list.
-Its native Cargo run stopped before compilation: 4.27 GiB available, 5 GiB required
-by the host resource guard. This is not a native Windows reproduction result.
+`nebula_app/src/gpui_shell/workspace/tab_scroll.rs` covers the state and row rules:
+
+- `phased_gesture_cannot_cross_into_or_out_of_tabs`
+- `phase_less_wheels_remain_position_routed`
+- `immediate_momentum_stays_owned_but_a_quiet_interval_releases_it`
+- `line_notches_stay_one_row_and_fractional_lines_accumulate`
+- `tiny_pixel_tail_does_not_become_one_row_per_event`
+- `wheel_steps_one_row_and_clamps`
+- `rapid_phase_less_bursts_do_not_transfer_between_content_and_tabs`
+- `isolated_wheels_reverse_direction_idle_and_new_start_can_scroll_here`
+
+`sidebar_does_not_take_over_a_content_scroll_gesture` in
+`nebula_app/src/gpui_shell/workspace/settings_navigation/ui_tests.rs` sends Started
+outside the actual list, moves the pointer inside, then sends large
+Moved/Ended/momentum events and checks the list offset. It also verifies that a new
+gesture scrolls the list and a phase-less three-line wheel event moves one row.
+The same real dispatcher test also sends Windows-shaped Lines/Moved and
+Linux-shaped Pixels/Moved bursts from content into the list and checks that only
+a reversal starts scrolling there.
+
+On Linux, run `48063107730` at `66c0d942` executed the initial phased dispatcher
+regression successfully, alongside 3,969 workspace tests. The phase-less burst
+regressions extend that case because the initial owner rule did not capture those
+event streams.
 
 ## Supersedes
 
