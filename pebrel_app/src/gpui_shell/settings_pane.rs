@@ -829,6 +829,7 @@ impl SettingsPane {
             "terminal_proxy" => flag!(terminal_proxy),
             "refresh_environment" => flag!(refresh_environment),
             "powerline" => flag!(powerline),
+            "powershell_native_prompt" => flag!(powershell_native_prompt),
             "ghost" => flag!(ghost),
             "ai_toasts" => flag!(ai_toasts),
             "ctrl_wheel_font_zoom" => flag!(ctrl_wheel_font_zoom),

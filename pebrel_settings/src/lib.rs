@@ -943,6 +943,7 @@ pub struct RuntimeSettings {
     /// launching process environment, including its temporary PATH additions.
     pub refresh_environment: bool,
     pub powerline: bool,
+    pub powershell_native_prompt: bool,
     /// 默认 shell 的原始 id（`shell=` 原文：powershell/bash/cmd/pwsh/WSL
     /// 发行版等）。解析归 shell 检测层，这里只做持久化往返。
     pub shell: Option<String>,
@@ -1153,6 +1154,7 @@ impl RuntimeSettings {
             terminal_proxy: raw.bool_on("terminal_proxy").unwrap_or(false),
             refresh_environment: raw.bool_on("refresh_environment").unwrap_or(true),
             powerline: raw.bool_on("powerline").unwrap_or(true),
+            powershell_native_prompt: raw.bool_on("powershell_native_prompt").unwrap_or(false),
             shell: raw.value("shell").or_else(|| raw.value("executor")).map(str::to_owned),
             startup_directory: raw.value("startup_directory").map(str::to_owned),
             ghost: raw.value("ghost").map(|v| v != "0").unwrap_or(true),
@@ -1465,6 +1467,7 @@ mod tests {
              cell_width_mode=relaxed\n\
              fetch=1\n\
              powerline=0\n\
+             powershell_native_prompt=1\n\
              keep_session=1\n\
              silent_start=1\n\
              restore_session=0\n\
@@ -1499,6 +1502,7 @@ mod tests {
         assert!(settings.static_tab_titles, "static_tab_titles=1 固定标签标题为目录名");
         assert_eq!(settings.bell, BellModeName::Audible);
         assert!(!settings.powerline);
+        assert!(settings.powershell_native_prompt);
         assert_eq!(settings.shell.as_deref(), Some("pwsh"));
         assert_eq!(settings.accept, AcceptKeyName::Tab);
         assert_eq!(settings.completion_style, CompletionStyleName::Popup);
@@ -1544,6 +1548,7 @@ mod tests {
         assert!(!settings.static_tab_titles, "标签标题默认跟随 AI 任务标题（上游行为）");
         assert!(!settings.terminal_proxy, "终端网络代理上游默认关（兼容）");
         assert!(settings.powerline);
+        assert!(!settings.powershell_native_prompt);
         assert!(settings.ghost);
         assert_eq!(settings.accept, AcceptKeyName::Both);
         assert_eq!(settings.completion_style, CompletionStyleName::Inline);

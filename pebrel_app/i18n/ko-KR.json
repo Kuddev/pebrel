@@ -23,6 +23,10 @@
     "en_us": "English"
   },
   "settings": {
+    "appearance": {
+      "powershell_native_prompt": "PowerShell 기본 프롬프트 사용",
+      "powershell_native_prompt_description": "셸 통합과 명령 자동 완성을 유지하면서 PowerShell 프롬프트를 표시합니다."
+    },
     "opacity": {
       "title": "창 배경 불투명도",
       "description": "값이 낮을수록 터미널과 설정 배경이 투명해집니다. 텍스트는 불투명하게 유지됩니다."
