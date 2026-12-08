@@ -21,13 +21,17 @@ pub(super) fn open(
             match crate::file_uri::handle_legacy_hint_command(&text, command.args(), language) {
                 LegacyHintOutcome::Handled => Ok(()),
                 LegacyHintOutcome::Failed(message) => Err(message),
-                LegacyHintOutcome::SpawnCommand(args) => {
-                    crate::daemon::spawn_detached(command.program(), &args).map_err(|error| {
-                        language.format(
-                            Message::CommonLinkOpenUrlFailed,
-                            &[("error", &error.to_string())],
-                        )
-                    })
+                LegacyHintOutcome::SpawnCommand(_) => {
+                    // This worker only handles the default hint action. Local
+                    // paths were handled above; protocol URIs use the OS opener.
+                    crate::platform::uri::open(crate::file_uri::extract_link_target(&text)).map_err(
+                        |error| {
+                            language.format(
+                                Message::CommonLinkOpenUrlFailed,
+                                &[("error", &error.to_string())],
+                            )
+                        },
+                    )
                 },
             };
         if let Err(message) = result {
