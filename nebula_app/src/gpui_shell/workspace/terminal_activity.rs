@@ -201,7 +201,7 @@ mod tests {
     use crate::gpui_shell::prelude::IconName;
     use crate::gpui_shell::terminal::element::snapshot_probe::{self, PaintedSnapshot};
     use crate::gpui_shell::terminal::view::TerminalLaunch;
-    use crate::gpui_shell::workspace::agents::ACTIVITY_SPINNER_FRAME_INTERVAL;
+    use crate::gpui_shell::workspace::activity_spinner::FRAME_INTERVAL as ACTIVITY_SPINNER_FRAME_INTERVAL;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
     use nebula_terminal::event::Event;
     use nebula_terminal::event_loop::Msg;
@@ -329,8 +329,8 @@ mod tests {
     ) {
         let before: Vec<_> = terminals.iter().map(|terminal| painted(terminal, cx).count).collect();
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(workspace.spinner_visible.get(), "a real running badge must be painted");
-            workspace.spinner_phase
+            assert!(workspace.spinner.visible.get(), "a real running badge must be painted");
+            workspace.spinner.phase
         });
         for _ in 0..8 {
             cx.executor().advance_clock(ACTIVITY_SPINNER_FRAME_INTERVAL);
@@ -340,7 +340,7 @@ mod tests {
             });
             draw(cx);
         }
-        assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
+        assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner.phase), phase);
         let after: Vec<_> = terminals.iter().map(|terminal| painted(terminal, cx).count).collect();
         assert_eq!(after, before, "spinner frames must reuse actual terminal paint");
     }
@@ -363,24 +363,24 @@ mod tests {
     #[track_caller]
     fn assert_spinner_running(workspace: &Entity<NebulaWorkspace>, cx: &mut VisualTestContext) {
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(workspace.spinner_visible.get());
-            workspace.spinner_phase
+            assert!(workspace.spinner.visible.get());
+            workspace.spinner.phase
         });
         assert_eq!(spinner_tick(cx), 1, "visible badges share one workspace frame callback");
-        assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
-        assert_eq!(spinner_tick(cx), 1, "actual paint must renew frame demand");
+        assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner.phase), phase);
+        assert_eq!(spinner_tick(cx), 1, "visible cached badges must retain frame demand");
     }
 
     #[track_caller]
     fn assert_spinner_stopped(workspace: &Entity<NebulaWorkspace>, cx: &mut VisualTestContext) {
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(!workspace.spinner_visible.get());
-            workspace.spinner_phase
+            assert!(!workspace.spinner.visible.get());
+            workspace.spinner.phase
         });
         // The last visible paint may already have queued one callback. It must
         // expire without advancing phase or renewing itself after the hide.
         assert!(spinner_tick(cx) <= 1);
-        assert_eq!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
+        assert_eq!(workspace.read_with(cx, |workspace, _| workspace.spinner.phase), phase);
         assert_eq!(spinner_tick(cx), 0, "hidden badges must leave no frame demand");
     }
 

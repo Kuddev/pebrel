@@ -1,6 +1,5 @@
 use super::*;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 #[test]
 #[ignore = "requires a native desktop and fresh PEBREL_SPINNER_QA_DIR/config"]
@@ -31,7 +30,7 @@ fn native_spinner_cadence() {
                             point(px(30.0), px(30.0)),
                             size(px(1000.0), px(700.0)),
                         ))),
-                        focus: false,
+                        focus: true,
                         show: true,
                         ..Default::default()
                     },
@@ -56,27 +55,29 @@ fn native_spinner_cadence() {
                     },
                 )
                 .unwrap();
+            handle.update(cx, |_, window, _| window.activate_window()).unwrap();
             let (workspace, receiver) = fixture.unwrap();
-            let frames = Rc::new(Cell::new(0_u64));
-            let counted = frames.clone();
-            let mut phase = workspace.read(cx).spinner_phase;
-            let subscription = cx.observe(&workspace, move |workspace, cx| {
-                let current = workspace.read(cx).spinner_phase;
-                if current != phase {
-                    counted.set(counted.get() + 1);
-                    phase = current;
-                }
-            });
             cx.spawn(async move |cx| {
                 let _receiver = receiver;
-                let _subscription = subscription;
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
+                cx.update_window(handle.into(), |_, window, _| {
+                    assert!(
+                        window.is_window_active(),
+                        "60 Hz acceptance needs a focused desktop window"
+                    );
+                })
+                .unwrap();
                 workspace
                     .read_with(cx, |workspace, _| {
-                        assert!(workspace.spinner_visible.get(), "native badge must be painted");
+                        assert!(workspace.spinner.visible.get(), "native badge must be painted");
                     })
                     .unwrap();
-                frames.set(0);
+                let frames_before = workspace
+                    .read_with(cx, |workspace, _| workspace.spinner.painted_frames.get())
+                    .unwrap();
+                let content_before = workspace
+                    .read_with(cx, |workspace, _| workspace.spinner.content_renders)
+                    .unwrap();
                 let start = std::time::Instant::now();
                 std::fs::write(
                     output.join("ready.tmp"),
@@ -90,17 +91,33 @@ fn native_spinner_cadence() {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                 }
                 let elapsed = start.elapsed().as_secs_f64();
-                let updates = frames.get();
+                let updates = workspace
+                    .read_with(cx, |workspace, _| workspace.spinner.painted_frames.get())
+                    .unwrap()
+                    - frames_before;
                 let fps = updates as f64 / elapsed;
+                let content_renders = workspace
+                    .read_with(cx, |workspace, _| workspace.spinner.content_renders)
+                    .unwrap()
+                    - content_before;
                 let metrics = serde_json::json!({
                     "sample_seconds": elapsed,
                     "phase_updates": updates,
                     "updates_per_second": fps,
+                    "target_updates_per_second": 60,
+                    "content_renders": content_renders,
                 });
                 std::fs::write(output.join("metrics.json"), metrics.to_string()).unwrap();
                 assert!(output.join("capture-complete").exists(), "capture timed out");
                 assert!(elapsed >= 4.0 && updates >= 10, "measure a running native spinner");
-                assert!(fps <= 30.5, "native spinner exceeded its frame budget: {fps}");
+                assert!(
+                    (55.0..=60.5).contains(&fps),
+                    "native spinner missed its 60 Hz target: {fps}"
+                );
+                assert!(
+                    content_renders < updates as usize / 4,
+                    "spinner rebuilt content {content_renders} times in {updates} frames"
+                );
                 cx.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
                 cx.update(|cx| cx.quit());
             })

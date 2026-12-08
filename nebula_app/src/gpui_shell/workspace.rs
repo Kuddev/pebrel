@@ -45,6 +45,7 @@ use gpui_component::input::InputEvent;
 use gpui_component::notification::Notification;
 use nebula_split::{DIVIDER_GAP, HIT_SLOP, RemoveOutcome, SplitDirection, SplitNav, SplitTree};
 
+mod activity_spinner;
 mod agents;
 mod closing;
 mod command_manager;
@@ -687,14 +688,7 @@ pub struct NebulaWorkspace {
     /// 可见失焦窗口继续转圈；活跃状态只用于跳过不必要的最小化查询。
     spinner_window_active: bool,
     _spinner_activation_sub: Subscription,
-    /// 侧栏「运行中」spinner 的相位（0..1，每秒一圈）与上次帧时刻。
-    /// 侧栏和顶栏共用有帧率上限的时钟；到期后才请求 GPUI 屏幕帧。
-    spinner_phase: f32,
-    spinner_last: std::time::Instant,
-    /// 每窗口一个待执行计时任务，直到帧回调完成；随 workspace 释放取消。
-    spinner_frame_task: Option<gpui::Task<()>>,
-    /// 上一次 render 是否真的画出了运行态徽章；滚出视口后不应继续唤醒窗口。
-    spinner_visible: std::cell::Cell<bool>,
+    spinner: activity_spinner::ActivityAnimation,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
     window_close_confirm_open: bool,
     window_close_pending: bool,
@@ -790,7 +784,7 @@ impl NebulaWorkspace {
                 }
                 if workspace.spinner_window_active != active {
                     workspace.spinner_window_active = active;
-                    workspace.spinner_last = cx.background_executor().now();
+                    workspace.spinner.last = cx.background_executor().now();
                     cx.notify();
                 }
             });
@@ -920,10 +914,7 @@ impl NebulaWorkspace {
             _appearance_sub: appearance_sub,
             spinner_window_active,
             _spinner_activation_sub: spinner_activation_sub,
-            spinner_phase: 0.0,
-            spinner_last: cx.background_executor().now(),
-            spinner_frame_task: None,
-            spinner_visible: std::cell::Cell::new(false),
+            spinner: activity_spinner::ActivityAnimation::new(cx),
             window_close_confirm_open: false,
             window_close_pending: false,
             window_hidden: false,

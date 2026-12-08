@@ -66,8 +66,11 @@ try {
     if (!$process.WaitForExit(10000)) { throw 'Native spinner fixture did not exit.' }
     if ($process.ExitCode -ne 0) { throw "Native spinner fixture failed: $($process.ExitCode)." }
     $metrics = Get-Content -Raw (Join-Path $OutputDirectory 'metrics.json') | ConvertFrom-Json
-    if ($metrics.phase_updates -lt 10 -or $metrics.updates_per_second -gt 30.5) {
+    if ($metrics.updates_per_second -lt 55 -or $metrics.updates_per_second -gt 60.5) {
         throw 'Native spinner cadence is outside its running frame budget.'
+    }
+    if ($metrics.content_renders -ge $metrics.phase_updates / 4) {
+        throw 'Native spinner animation is repeatedly rebuilding workspace content.'
     }
     $metrics | ConvertTo-Json
 } finally {

@@ -1,5 +1,7 @@
 # Bound activity spinner frame demand
 
+Superseded by [60 Hz retained content](2026-12-08-spinner-retained-content.md).
+
 ## Status
 
 WIP: implementation and regression fixtures prepared; native validation pending.
