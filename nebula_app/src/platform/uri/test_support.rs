@@ -53,7 +53,7 @@ pub(super) fn select_private_association(
 pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_VOLATILE, REG_SZ, RegCloseKey,
+        HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
         RegCreateKeyExW, RegDeleteTreeW, RegSetKeyValueW,
     };
     fn wide(text: &str) -> Vec<u16> {
@@ -87,7 +87,7 @@ pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
                 path.as_ptr(),
                 0,
                 std::ptr::null(),
-                REG_OPTION_VOLATILE,
+                REG_OPTION_NON_VOLATILE,
                 KEY_ALL_ACCESS,
                 std::ptr::null(),
                 &mut key,
