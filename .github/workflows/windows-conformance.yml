@@ -1,56 +1,57 @@
-name: Windows conformance diagnostics
-
+name: Windows Ctrl+O and terminal font acceptance
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      runtime_run:
-        description: Release run whose Windows runtime artifact should be diagnosed
-        required: true
+      package_run:
+        description: Windows package run, or empty for the v2.6.6 baseline
         type: string
-
+        default: ""
 permissions:
   contents: read
   actions: read
-
 jobs:
-  diagnose:
+  input:
+    name: Win32 input in the packaged terminal
     runs-on: windows-2022
-    timeout-minutes: 10
-    env:
-      PYTHONUTF8: "1"
-      NEBULA_RESIZE_TRACE: "1"
-      NEBULA_BOOT_TRACE: "1"
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Fetch the public v2.6.6 baseline
+        if: inputs.package_run == ''
+        run: |
+          New-Item -ItemType Directory -Path input-package | Out-Null
+          $name = 'Pebrel-v2.6.6-windows-x64.zip'
+          $path = "input-package/$name"
+          Invoke-WebRequest "https://github.com/Kuddev/pebrel/releases/download/v2.6.6/$name" -OutFile $path
+          if ((Get-FileHash $path).Hash -ne 'e567d7cc6da8f3111a94f2d42cde3752b181c0244dfa444d6150129737022a5d') { throw 'Baseline hash differs' }
       - uses: actions/download-artifact@v4
+        if: inputs.package_run != ''
         with:
-          name: stable-runtime-windows-x64
-          run-id: ${{ inputs.runtime_run }}
+          name: stable-package-windows-x64
+          run-id: ${{ inputs.package_run }}
           github-token: ${{ github.token }}
-          path: diagnostic-runtime
-      - name: Test native permission helpers
-        run: python -m unittest scripts.conformance.tests.test_windows_standard_user -v
-      - name: Read runtime file permissions
-        if: always()
-        shell: pwsh
+          path: input-package
+      - name: Exercise the active terminal with real Win32 keys and wheel input
+        env:
+          PACKAGE_RUN: ${{ inputs.package_run }}
         run: |
-          Get-Acl diagnostic-runtime/pebrel.exe | Format-List
-          Get-Acl $env:pythonLocation/python.exe | Format-List
-      - name: Test containment with an ordinary token
-        if: always()
-        run: python scripts/conformance/windows_standard_user.py -m unittest scripts.conformance.tests.test_lifecycle -v
-      - name: Diagnose the previously built runtime
-        if: always()
-        shell: pwsh
-        run: |
-          python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app diagnostic-runtime/pebrel.exe --platform windows-x86_64 --output diagnostic-output/windows-report.json
+          $app = @(Get-ChildItem -File input-package/*.zip)
+          if ($app.Count -ne 1) { throw 'Expected one portable package' }
+          $mode = if ($env:PACKAGE_RUN) { 'candidate' } else { 'baseline' }
+          python scripts/conformance/windows_standard_user.py scripts/conformance/windows_ctrl_o.py $app[0].FullName input-result/ctrl-o.json $mode
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-conformance-diagnostics
-          path: diagnostic-output
+          name: windows-ctrl-o
+          path: input-result
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
