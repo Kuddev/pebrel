@@ -5,7 +5,45 @@ use gpui::{
     AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _,
     TitlebarOptions, WindowBounds, WindowOptions, div, point, px, size,
 };
-use std::{path::PathBuf, sync::Arc, sync::atomic::AtomicBool, time::Duration};
+use objc2::DefinedClass;
+use std::{cell::RefCell, path::PathBuf, sync::Arc, sync::atomic::AtomicBool, time::Duration};
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RefCell<Vec<String>>]
+    struct ChromeTransitionObserver;
+
+    impl ChromeTransitionObserver {
+        #[unsafe(method(pebrelChromeTransitionCompleted:))]
+        fn completed(&self, notification: &NSNotification) {
+            self.ivars().borrow_mut().push(notification.name().to_string());
+        }
+    }
+);
+
+impl ChromeTransitionObserver {
+    fn observe(window: &NSWindow) -> Retained<Self> {
+        let allocated = Self::alloc(window.mtm()).set_ivars(RefCell::new(Vec::new()));
+        // SAFETY: NSObject initializes the observer after its Rust ivars are set.
+        let observer: Retained<Self> = unsafe { msg_send![super(allocated), init] };
+        let center = NSNotificationCenter::defaultCenter();
+        for name in unsafe {
+            [NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification]
+        } {
+            // SAFETY: the selector receives notifications for this main-thread window.
+            unsafe {
+                center.addObserver_selector_name_object(
+                    &observer,
+                    sel!(pebrelChromeTransitionCompleted:),
+                    Some(name),
+                    Some(window),
+                );
+            }
+        }
+        observer
+    }
+}
 
 struct ChromeSurface;
 
@@ -50,6 +88,11 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                 cx.new(|_| ChromeSurface)
             },
         ).unwrap();
+        // Register before the first toggle; styleMask changes before AppKit completes
+        // its animation and cannot authorize the next transition on its own.
+        let transitions = cx.update_window(handle.into(), |_, window, _| {
+            ChromeTransitionObserver::observe(&native_window(window).unwrap())
+        }).unwrap();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let mut reports = Vec::new();
@@ -71,19 +114,29 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                     window.toggle_fullscreen();
                 }).unwrap();
                 for fullscreen in [true, false] {
+                    let expected_completions = cycle * 2 + if fullscreen { 1 } else { 2 };
+                    let expected_notification = unsafe {
+                        if fullscreen { NSWindowDidEnterFullScreenNotification }
+                        else { NSWindowDidExitFullScreenNotification }
+                    }.to_string();
                     let mut settled = false;
                     let mut observations = Vec::new();
                     for _ in 0..300 {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         settled = cx.update_window(handle.into(), |_, window, _| {
                             let native = native_window(window).unwrap();
+                            let completed = transitions.ivars().borrow();
+                            let transition_complete = completed.len() == expected_completions
+                                && completed.last() == Some(&expected_notification);
                             observations.push(serde_json::json!({
+                                "completed_notifications": &*completed,
+                                "transition_complete": transition_complete,
                                 "fullscreen": window.is_fullscreen(),
                                 "toolbar_visible": native.toolbar().unwrap().isVisible(),
                                 "transparent_titlebar": native.titlebarAppearsTransparent(),
                                 "active": window.is_window_active(),
                             }));
-                            window.is_fullscreen() == fullscreen
+                            transition_complete && window.is_fullscreen() == fullscreen
                                 && native.toolbar().unwrap().isVisible() != fullscreen
                                 && native.titlebarAppearsTransparent()
                         }).unwrap();
@@ -100,6 +153,7 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                         let layout = layout(window);
                         let frame = native.frame();
                         serde_json::json!({
+                            "completed_notifications": &*transitions.ivars().borrow(),
                             "cycle": cycle, "fullscreen": window.is_fullscreen(),
                             "toolbar_visible": native.toolbar().unwrap().isVisible(),
                             "transparent_titlebar": native.titlebarAppearsTransparent(),
@@ -109,6 +163,9 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                             "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
                         })
                     }).unwrap();
+                    assert_eq!(report["fullscreen"], fullscreen);
+                    assert_eq!(report["toolbar_visible"], !fullscreen);
+                    assert_eq!(report["transparent_titlebar"], true);
                     assert_eq!(report["native_controls_visible"], !fullscreen);
                     let image = output.join(format!("cycle-{cycle}-fullscreen-{fullscreen}.png"));
                     let status = std::process::Command::new("/usr/sbin/screencapture")
@@ -122,6 +179,8 @@ pub(crate) fn native_macos_fullscreen_restores_toolbar_and_transparency() {
                 }
             }
             std::fs::write(output.join("acceptance.json"), serde_json::to_vec_pretty(&reports).unwrap()).unwrap();
+            // SAFETY: keep the observer alive until all transitions have finished.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(&transitions) };
             passed.store(true, std::sync::atomic::Ordering::SeqCst);
             cx.update_window(handle.into(), |_, window, _| window.remove_window()).unwrap();
             cx.update(|cx| cx.quit());
