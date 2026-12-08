@@ -13,6 +13,7 @@ public static class NativeWindowCapture {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
     public static IntPtr Find(uint pid) {
         IntPtr found = IntPtr.Zero;

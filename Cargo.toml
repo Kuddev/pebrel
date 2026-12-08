@@ -78,7 +78,7 @@ toml_edit = "0.24.0"
 # GPUI v1.16.1 把平台启动入口拆到独立 crate。它必须与 `gpui` 使用完全相同
 # 的 Git URL 和 rev，否则 Cargo 会把同名类型解析成两套互不兼容的 crate。
 # Without font-kit, the macOS platform uses NoopTextSystem and renders no text.
-gpui_platform = { git = "https://github.com/Kuddev/zed", rev = "e55d6c36ffe3e1b054b582c6012f08f185438fd4", version = "=0.1.0", features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/Kuddev/zed", rev = "b6dba286b2a284995b9696e1e9a5ac1a6783de62", version = "=0.1.0", features = ["font-kit"] }
 
 # TODO: Drop this pin and return to the crates.io release once the fix ships there.
 [patch.crates-io]
@@ -212,9 +212,11 @@ pulldown-latex = { git = "https://github.com/Carlosted/pulldown-latex.git", rev 
 # 同一提交，避免一套窗口里出现两份不兼容的 GPUI 类型。功能仍显式启用。
 # Cached paint retains native window controls and selector bounds.
 # Rationale and removal condition: architecture/notes/nebula_app/gpui_shell/workspace/2026-12-08-spinner-retained-content.md.
-gpui = { git = "https://github.com/Kuddev/zed", rev = "e55d6c36ffe3e1b054b582c6012f08f185438fd4", version = "=0.2.2" }
+# Windows prefers usable hardware before software and validates DWM refresh timing.
+# Rationale: architecture/notes/nebula_app/platform/2026-12-08-windows-render-adapter.md.
+gpui = { git = "https://github.com/Kuddev/zed", rev = "b6dba286b2a284995b9696e1e9a5ac1a6783de62", version = "=0.2.2" }
 # Native inputs share rendered text's device-pixel line height and expose a
 # post-paint point lookup. Window selection ends on release even when a child
 # consumes MouseUp or the platform reports the next move without a held button.
-gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "e871a139fea9058b17b0cc77f62710d1ddb367e5", version = "=0.5.2" }
-gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "e871a139fea9058b17b0cc77f62710d1ddb367e5", version = "=0.5.1" }
+gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "4ead86222e3466d0ed9717feff19c37d88645b71", version = "=0.5.2" }
+gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "4ead86222e3466d0ed9717feff19c37d88645b71", version = "=0.5.1" }

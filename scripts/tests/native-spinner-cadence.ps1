@@ -10,6 +10,19 @@ if (Test-Path $OutputDirectory) { throw 'Use a fresh spinner acceptance director
 [void](New-Item -ItemType Directory -Path $OutputDirectory)
 . (Join-Path $PSScriptRoot 'native-window-capture.ps1')
 
+$operatingSystem = Get-CimInstance Win32_OperatingSystem
+$environment = [ordered]@{
+    os = $operatingSystem.Caption
+    version = $operatingSystem.Version
+    build = $operatingSystem.BuildNumber
+    remoteSession = [NativeWindowCapture]::GetSystemMetrics(0x1000) -ne 0
+    hardwareBeforeSoftwarePolicy = [Microsoft.Win32.Registry]::GetValue(
+        'HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services',
+        'bEnumerateHWBeforeSW', $null)
+    displayControllers = @(Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion)
+}
+$environment | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutputDirectory 'environment.json') -Encoding utf8
+
 $start = [Diagnostics.ProcessStartInfo]::new($TestExecutable)
 $start.UseShellExecute = $false
 $start.RedirectStandardOutput = $true
@@ -31,6 +44,7 @@ try {
     if (!(Test-Path $readyPath)) { throw 'Native spinner fixture did not become ready.' }
     $ready = Get-Content -Raw $readyPath | ConvertFrom-Json
     if ($ready.pid -ne $process.Id) { throw 'Fixture PID differs from the owned process.' }
+    if (!$ready.gpu -or !$ready.gpu.device_name) { throw 'Fixture did not identify its render adapter.' }
     $handle = [NativeWindowCapture]::Find($process.Id)
     if ($handle -eq [IntPtr]::Zero) { throw 'Fixture has no native window.' }
 
@@ -45,7 +59,9 @@ try {
         cpuSeconds = $cpu
         elapsedSeconds = $clock.Elapsed.TotalSeconds
         percentOfOneCore = 100 * $cpu / $clock.Elapsed.TotalSeconds
+        percentOfMachine = 100 * $cpu / $clock.Elapsed.TotalSeconds / [Environment]::ProcessorCount
         logicalProcessors = [Environment]::ProcessorCount
+        gpu = $ready.gpu
     } | ConvertTo-Json | Set-Content (Join-Path $OutputDirectory 'cpu.json') -Encoding utf8
 
     $rect = [NativeWindowCapture+Rect]::new()

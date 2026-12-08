@@ -81,6 +81,7 @@ const ALLOWED_TARGETS: &[&str] = &[
     "nebula_config_derive",
     "nebula_terminal",
     "nebula",
+    "gpui_windows",
     "crossfont",
 ];
 

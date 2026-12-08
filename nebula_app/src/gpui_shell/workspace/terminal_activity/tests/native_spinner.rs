@@ -60,13 +60,15 @@ fn native_spinner_cadence() {
             cx.spawn(async move |cx| {
                 let _receiver = receiver;
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
-                cx.update_window(handle.into(), |_, window, _| {
-                    assert!(
-                        window.is_window_active(),
-                        "60 Hz acceptance needs a focused desktop window"
-                    );
-                })
-                .unwrap();
+                let gpu = cx
+                    .update_window(handle.into(), |_, window, _| {
+                        assert!(
+                            window.is_window_active(),
+                            "60 Hz acceptance needs a focused desktop window"
+                        );
+                        window.gpu_specs().expect("native acceptance needs renderer identity")
+                    })
+                    .unwrap();
                 workspace
                     .read_with(cx, |workspace, _| {
                         assert!(workspace.spinner.visible.get(), "native badge must be painted");
@@ -81,7 +83,7 @@ fn native_spinner_cadence() {
                 let start = std::time::Instant::now();
                 std::fs::write(
                     output.join("ready.tmp"),
-                    serde_json::json!({"pid": std::process::id()}).to_string(),
+                    serde_json::json!({"pid": std::process::id(), "gpu": gpu}).to_string(),
                 )
                 .unwrap();
                 std::fs::rename(output.join("ready.tmp"), output.join("ready.json")).unwrap();
@@ -106,6 +108,7 @@ fn native_spinner_cadence() {
                     "updates_per_second": fps,
                     "target_updates_per_second": 60,
                     "content_renders": content_renders,
+                    "gpu": gpu,
                 });
                 std::fs::write(output.join("metrics.json"), metrics.to_string()).unwrap();
                 assert!(output.join("capture-complete").exists(), "capture timed out");
