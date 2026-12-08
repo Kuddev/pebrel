@@ -20,6 +20,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from conformance.harness import ConformanceContext, ResolvedApp, require
 from conformance.issue83_loopback import FixtureServer, PARENT_TASK, WORKER_TASK, PARENT_RESULT
+from conformance.issue83_desktop import submit_parent_request
 
 
 def wait_for(sample, accept, message, timeout=60):
@@ -158,7 +159,12 @@ def verify(ctx, candidate, server, result):
         'The real Claude CLI did not reach hook-confirmed readiness', 75)
     result['parent_official_hook_seen'] = True
     result['stage'] = 'first_task_dispatch'
-    ctx.api('agent.prompt', {'agent':selector, 'text':PARENT_TASK, 'submit':True})
+    ctx.api('window.focus', {'window_id':ctx.window_id, 'pane_id':ctx.pane_id})
+    submit_parent_request(ctx.snapshot()['process_id'], PARENT_TASK)
+    wait_for(server.snapshot, lambda counts:counts['parent_task_seen'] > 0,
+             'The unique manually submitted parent request did not reach the loopback provider', 30)
+    result['parent_initial_submission'] = 'native_win32_keyboard'
+    result['parent_initial_request_observed'] = True
     wait_for(server.snapshot, lambda counts:counts['worker_started'] > 0,
              'The real Codex CLI did not receive the submitted first task', 120)
     result['worker_first_task_received_without_manual_enter'] = True

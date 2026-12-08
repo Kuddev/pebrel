@@ -13,7 +13,7 @@ class FixtureServer(ThreadingHTTPServer):
     def __init__(self, command=None):
         super().__init__(('127.0.0.1', 0), Handler)
         self.command = command
-        self.counts = {'claude_requests':0,'codex_requests':0,'worker_started':0,'parent_callback':0,'tool_requests':0,'tool_errors':0,'tool_permission_errors':0,'tool_missing_program_errors':0,'tool_dispatch_marker':0}
+        self.counts = {'claude_requests':0,'parent_task_seen':0,'codex_requests':0,'worker_started':0,'parent_callback':0,'tool_requests':0,'tool_errors':0,'tool_permission_errors':0,'tool_missing_program_errors':0,'tool_dispatch_marker':0}
         self.lock = threading.Lock()
     @property
     def base_url(self): return f'http://127.0.0.1:{self.server_address[1]}'
@@ -83,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
                     if 'not found' in detail or 'not recognized' in detail or 'no such' in detail: self.server.increment('tool_missing_program_errors')
                 if block.get('type')=='tool_result' and 'fixture dispatch complete' in json.dumps(block.get('content')):
                     self.server.increment('tool_dispatch_marker')
+        if PARENT_TASK in content and any(tool.get('name') == 'Bash' for tool in body.get('tools', [])):
+            self.server.increment('parent_task_seen')
         callback='worker_output=' in content and WORKER_RESULT in content
         if callback: self.server.increment('parent_callback')
         if callback:
