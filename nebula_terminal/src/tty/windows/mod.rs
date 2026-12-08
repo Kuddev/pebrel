@@ -1563,7 +1563,11 @@ try {
 function global:git { $global:LASTEXITCODE = 0; 'test-branch' }
 foreach ($powerline in @($true, $false)) {
     $global:TestPowerline = $powerline
-    function global:Get-NebulaBoolSetting { param($key, $default); $global:TestPowerline }
+    function global:Get-NebulaBoolSetting {
+        param($key, $default)
+        if ($key -eq 'powerline') { return $global:TestPowerline }
+        return $default
+    }
     $rendered = prompt
     $colors = [regex]::Matches($rendered, '\x1b\[(?:38|48);5;(\d+)m')
     if ($colors.Count -eq 0) { throw 'No indexed prompt colors' }
