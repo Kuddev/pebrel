@@ -23,10 +23,6 @@
     "en_us": "English"
   },
   "settings": {
-    "appearance": {
-      "powershell_native_prompt": "Ursprünglichen PowerShell-Prompt verwenden",
-      "powershell_native_prompt_description": "Zeigt den PowerShell-Prompt an. Shell-Integration und Befehlsvervollständigung bleiben aktiv."
-    },
     "opacity": {
       "title": "Deckkraft des Fensterhintergrunds",
       "description": "Kleinere Werte machen Terminal und Einstellungen transparenter. Text bleibt deckend."

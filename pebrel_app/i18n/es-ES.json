@@ -23,10 +23,6 @@
     "en_us": "English"
   },
   "settings": {
-    "appearance": {
-      "powershell_native_prompt": "Usar el indicador original de PowerShell",
-      "powershell_native_prompt_description": "Muestra el indicador de PowerShell y conserva la integración del shell y el autocompletado."
-    },
     "opacity": {
       "title": "Opacidad del fondo de la ventana",
       "description": "Un valor menor hace más transparentes los fondos del terminal y de Ajustes. El texto sigue opaco."
