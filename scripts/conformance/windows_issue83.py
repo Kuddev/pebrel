@@ -18,9 +18,8 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from conformance.harness import ConformanceContext, ResolvedApp, require
+from conformance.harness import ConformanceContext, ResolvedApp, require, _WindowsJob, _WINDOWS_LAUNCH_GATE
 from conformance.issue83_loopback import FixtureServer, PARENT_TASK, WORKER_TASK, PARENT_RESULT
-from conformance.issue83_desktop import submit_parent_request
 
 
 def wait_for(sample, accept, message, timeout=60):
@@ -53,13 +52,22 @@ def configure_clients(ctx, server):
     launcher = shutil.which('claude.cmd')
     require(launcher is not None, 'The pinned Claude launcher is missing')
     fixture_bin = str(Path(launcher).parent)
+    bootstrap = ctx.work_dir / 'bootstrap'
+    bootstrap.mkdir()
+    real = launcher.replace("'", "''")
+    (bootstrap / 'claude.ps1').write_text(
+        f"& '{real}' --permission-mode default '{PARENT_TASK}' @args\nexit $LASTEXITCODE\n",
+        encoding='utf-8')
+    (bootstrap / 'claude.cmd').write_text(
+        f'@echo off\r\ncall "{launcher}" --permission-mode default "{PARENT_TASK}" %*\r\n',
+        encoding='utf-8')
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
         try:
             previous, kind = winreg.QueryValueEx(key, 'Path')
         except FileNotFoundError:
             previous, kind = '', winreg.REG_EXPAND_SZ
         require(isinstance(previous, str), 'The CI user PATH is not a string')
-        winreg.SetValueEx(key, 'Path', 0, kind, previous.rstrip(';') + ';' + fixture_bin)
+        winreg.SetValueEx(key, 'Path', 0, kind, str(bootstrap) + ';' + previous.rstrip(';') + ';' + fixture_bin)
     home = Path.home()
     claude = home / '.claude' / 'settings.json'
     state = home / '.claude.json'
@@ -100,6 +108,39 @@ def configure_clients(ctx, server):
     ]), encoding='utf-8')
 
 
+def verify_standalone(ctx, server, result):
+    # The same positional bootstrap runs outside Pebrel first. Its process tree
+    # is killed as one owned job before the product phase starts.
+    shell = shutil.which('pwsh.exe')
+    node = shutil.which('node.exe')
+    require(shell is not None and node is not None, 'Pinned standalone launch tools are missing')
+    output = ctx.work_dir / 'standalone.json'
+    command = [node, str(Path(__file__).with_name('issue83_standalone.cjs')), shell,
+               str(ctx.work_dir / 'bootstrap' / 'claude.ps1'), str(ctx.work_dir), str(output)]
+    job = _WindowsJob()
+    process = None
+    try:
+        process = subprocess.Popen([sys.executable, '-I', '-S', '-c', _WINDOWS_LAUNCH_GATE, *command],
+            cwd=ctx.work_dir, env=dict(os.environ), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        job.assign(process)
+        process.communicate(input=b'G', timeout=60)
+    finally:
+        try:
+            job.terminate()
+            if process is not None:
+                process.wait(timeout=5)
+        finally:
+            job.close()
+    require(output.exists(), 'The standalone interactive CLI produced no bounded measurements')
+    observed = json.loads(output.read_text(encoding='utf-8'))
+    result['standalone_interactive'] = observed
+    result['standalone_unique_request_seen'] = server.snapshot()['parent_task_seen'] > 0
+    require(observed['reply_seen'] and result['standalone_unique_request_seen'],
+            'Standalone interactive Claude did not accept the positional task through the loopback provider')
+    server.reset()
+
+
 def delegation_script(candidate):
     # A real Claude Bash tool executes this script. The candidate follows the
     # shipped skill's explicit first-task return parameter. The baseline follows
@@ -134,11 +175,13 @@ def verify(ctx, candidate, server, result):
     ctx.prepare()
     settings = ctx.config_dir / 'pebrel_settings.txt'
     settings.write_text(settings.read_text(encoding='utf-8').replace('ai_hooks=0', 'ai_hooks=1')
-                        + 'ai_hooks_claude=1\nai_hooks_codex=1\n', encoding='utf-8')
+                        + 'ai_hooks_claude=1\nai_hooks_codex=1\nshell=pwsh\n', encoding='utf-8')
     subprocess.run(['git', 'init', '--quiet', str(ctx.work_dir)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (ctx.work_dir / 'delegate.py').write_text(delegation_script(candidate), encoding='utf-8')
     configure_clients(ctx, server)
+    result['stage'] = 'standalone_interactive_calibration'
+    verify_standalone(ctx, server, result)
     python = Path(sys.executable).as_posix()
     task = (ctx.work_dir / 'delegate.py').as_posix()
     server.command = f'"{python}" "{task}"'
@@ -154,16 +197,13 @@ def verify(ctx, candidate, server, result):
     def get_parent(): return ctx.api('agent.get', {'agent':selector})
     result['stage'] = 'parent_hook_readiness'
     ready = wait_for(get_parent, lambda item:
-        (item.get('pane') or {}).get('task_state') in ('idle','finished')
-        and ((item.get('pane') or {}).get('agent') or {}).get('hook_seen') is True,
+        ((item.get('pane') or {}).get('agent') or {}).get('hook_seen') is True,
         'The real Claude CLI did not reach hook-confirmed readiness', 75)
     result['parent_official_hook_seen'] = True
     result['stage'] = 'first_task_dispatch'
-    ctx.api('window.focus', {'window_id':ctx.window_id, 'pane_id':ctx.pane_id})
-    submit_parent_request(ctx.snapshot()['process_id'], PARENT_TASK)
     wait_for(server.snapshot, lambda counts:counts['parent_task_seen'] > 0,
-             'The unique manually submitted parent request did not reach the loopback provider', 30)
-    result['parent_initial_submission'] = 'native_win32_keyboard'
+             'The unique positional parent request did not reach the loopback provider', 30)
+    result['parent_initial_submission'] = 'interactive_cli_positional_prompt'
     result['parent_initial_request_observed'] = True
     wait_for(server.snapshot, lambda counts:counts['worker_started'] > 0,
              'The real Codex CLI did not receive the submitted first task', 120)
@@ -201,7 +241,7 @@ def main():
     parser.add_argument('--source',required=True)
     args=parser.parse_args()
     result={'passed':False,'mode':args.mode,'source':args.source,'cli_versions':versions()}
-    server=FixtureServer(command='python delegate.py')
+    server=FixtureServer()
     threading.Thread(target=server.serve_forever,daemon=True).start()
     app=ResolvedApp(args.app)
     try:

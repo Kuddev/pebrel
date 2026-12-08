@@ -21,6 +21,9 @@ class FixtureServer(ThreadingHTTPServer):
         with self.lock:
             self.counts[key] += 1
             return self.counts[key]
+    def reset(self):
+        with self.lock:
+            self.counts = dict.fromkeys(self.counts, 0)
     def snapshot(self):
         with self.lock: return dict(self.counts)
 

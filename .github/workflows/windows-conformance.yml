@@ -47,7 +47,7 @@ jobs:
           Copy-Item scripts/conformance "$env:RUNNER_TEMP/issue83/scripts/conformance" -Recurse
       - name: Install the pinned real CLI executables
         run: |
-          npm install --global --prefix "$env:RUNNER_TEMP/issue83-clis" --no-audit --no-fund @openai/codex@0.170.0 @anthropic-ai/claude-code@2.1.310
+          npm install --global --prefix "$env:RUNNER_TEMP/issue83-clis" --no-audit --no-fund @openai/codex@0.170.0 @anthropic-ai/claude-code@2.1.310 node-pty@1.1.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item (Get-Command node).Source "$env:RUNNER_TEMP/issue83-clis/node.exe"
           "$env:RUNNER_TEMP/issue83-clis" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
@@ -126,6 +126,7 @@ jobs:
         env:
           ACCEPTANCE_MODE: ${{ matrix.mode }}
           CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
+          PEBREL_ISSUE83_NODE_PTY: ${{ runner.temp }}/issue83-clis/node_modules/node-pty
         run: |
           $harness = "$env:RUNNER_TEMP/issue83/scripts/conformance"
           $app = if ($env:ACCEPTANCE_MODE -eq 'baseline') { 'input-package/Pebrel-v2.6.6-windows-x64.zip' } else { 'target/ci/pebrel.exe' }

@@ -53,6 +53,18 @@ class RealCliLoopbackProtocolTests(unittest.TestCase):
         self.assertTrue(all(isinstance(value,int) for value in counts.values()))
         self.assertNotIn('private',json.dumps(counts))
         self.assertNotIn('api-key',json.dumps(counts))
+    def test_standalone_calibration_is_reset_before_product_measurements(self):
+        self.server.command = None
+        body = {'tools':[{'name':'Bash'}], 'messages':[{'role':'user','content':PARENT_TASK}]}
+        first = json.loads(self.post('/v1/messages',body))
+        self.assertEqual(first['content'][0]['text'],'PEBREL_CLAUDE_WAITING')
+        self.assertEqual(self.server.snapshot()['parent_task_seen'],1)
+        self.server.reset()
+        self.assertTrue(all(value == 0 for value in self.server.snapshot().values()))
+        self.server.command = 'python delegate.py'
+        second = json.loads(self.post('/v1/messages',body))
+        self.assertEqual(second['stop_reason'],'tool_use')
+        self.assertEqual(self.server.snapshot()['tool_requests'],1)
 
 if __name__=='__main__':
     unittest.main()
