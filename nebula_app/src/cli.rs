@@ -371,6 +371,10 @@ pub struct EnvOptions {
     #[clap(flatten)]
     pub output: ShortOutput,
 
+    /// Show caller identity and runtime availability without the command catalog.
+    #[clap(long)]
+    pub brief: bool,
+
     /// Maximum time to wait for the runtime probe. The environment half of the
     /// answer is reported regardless.
     #[clap(long, default_value_t = SHORT_TIMEOUT_MS)]

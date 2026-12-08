@@ -2644,7 +2644,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__env)
-            opts="-h --pretty --timeout-ms --help"
+            opts="-h --pretty --brief --timeout-ms --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

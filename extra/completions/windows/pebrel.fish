@@ -346,6 +346,7 @@ complete -c pebrel -n "__fish_pebrel_using_subcommand ctl; and __fish_seen_subco
 complete -c pebrel -n "__fish_pebrel_using_subcommand ctl; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c pebrel -n "__fish_pebrel_using_subcommand env" -l timeout-ms -d 'Maximum time to wait for the runtime probe. The environment half of the answer is reported regardless' -r
 complete -c pebrel -n "__fish_pebrel_using_subcommand env" -l pretty -d 'Pretty-print the JSON response. Output is JSON either way'
+complete -c pebrel -n "__fish_pebrel_using_subcommand env" -l brief -d 'Show caller identity and runtime availability without the command catalog'
 complete -c pebrel -n "__fish_pebrel_using_subcommand env" -s h -l help -d 'Print help'
 complete -c pebrel -n "__fish_pebrel_using_subcommand window; and not __fish_seen_subcommand_from close help" -s h -l help -d 'Print help'
 complete -c pebrel -n "__fish_pebrel_using_subcommand window; and not __fish_seen_subcommand_from close help" -f -a "close" -d 'Close an idle window. Busy panes require confirmation in the GUI instead'
