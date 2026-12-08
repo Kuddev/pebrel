@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import threading
@@ -45,6 +46,19 @@ def configure_clients(ctx, server):
     # developer's provider profile or copy an authentication file into the job.
     require(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true',
             'This fixture requires an ephemeral Windows Actions runner')
+    # Pebrel intentionally refreshes Windows pane PATH from the registry.
+    # Actions' process-only GITHUB_PATH is therefore not a CLI installation path.
+    import winreg
+    launcher = shutil.which('claude.cmd')
+    require(launcher is not None, 'The pinned Claude launcher is missing')
+    fixture_bin = str(Path(launcher).parent)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+        try:
+            previous, kind = winreg.QueryValueEx(key, 'Path')
+        except FileNotFoundError:
+            previous, kind = '', winreg.REG_EXPAND_SZ
+        require(isinstance(previous, str), 'The CI user PATH is not a string')
+        winreg.SetValueEx(key, 'Path', 0, kind, previous.rstrip(';') + ';' + fixture_bin)
     home = Path.home()
     claude = home / '.claude' / 'settings.json'
     state = home / '.claude.json'

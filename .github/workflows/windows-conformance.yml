@@ -39,6 +39,7 @@ jobs:
         run: |
           npm install --global --prefix "$env:RUNNER_TEMP/issue83-clis" --no-audit --no-fund @openai/codex@0.170.0 @anthropic-ai/claude-code@2.1.310
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Get-Command node).Source "$env:RUNNER_TEMP/issue83-clis/node.exe"
           "$env:RUNNER_TEMP/issue83-clis" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: actions/checkout@v4
         if: matrix.mode == 'candidate'
