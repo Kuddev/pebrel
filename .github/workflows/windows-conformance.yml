@@ -7,6 +7,10 @@ on:
         required: true
         type: string
         default: e50ce886d6bd4f268807604692eaf50de6a63971
+      candidate_runtime_run:
+        description: Earlier Issue 83 run containing the exact candidate program artifact
+        type: string
+        default: ''
       acceptance_mode:
         description: Which isolated side of the comparison to run
         type: choice
@@ -14,6 +18,7 @@ on:
         default: both
 permissions:
   contents: read
+  actions: read
 jobs:
   delegation:
     name: Real CLI delegation (${{ matrix.mode }})
@@ -52,11 +57,11 @@ jobs:
           ref: ${{ inputs.candidate_commit }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.mode == 'candidate'
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
         with:
           toolchain: '1.97.1'
       - uses: ./.github/actions/rust-cache
-        if: matrix.mode == 'candidate'
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
         with:
           key: native
           extra-key: '-release-check-v2'
@@ -64,7 +69,7 @@ jobs:
           revision: dependencies-v1
           save-if: 'false'
       - name: Build the candidate product and its real hook bridge
-        if: matrix.mode == 'candidate'
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
         run: |
           $actual = git rev-parse HEAD
           if ($actual -ne '${{ inputs.candidate_commit }}') { throw 'Candidate source differs from the requested commit' }
@@ -73,6 +78,43 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory target/ci/runtime -Force | Out-Null
           Copy-Item assets/windows/conhost/conpty.dll,assets/windows/conhost/OpenConsole.exe target/ci/runtime
+      - name: Record the candidate program provenance
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        run: |
+          $files = @('pebrel.exe', 'pebrel-cli.exe', 'pebrel-hook.exe', 'runtime/conpty.dll', 'runtime/OpenConsole.exe')
+          $hashes = @{}
+          foreach ($file in $files) { $hashes[$file] = (Get-FileHash "target/ci/$file").Hash }
+          @{ source = (git rev-parse HEAD); hashes = $hashes } | ConvertTo-Json | Set-Content target/ci/issue83-source.json -Encoding utf8
+      - name: Retain only the exact candidate programs
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue83-runtime
+          path: |
+            target/ci/pebrel.exe
+            target/ci/pebrel-cli.exe
+            target/ci/pebrel-hook.exe
+            target/ci/runtime/conpty.dll
+            target/ci/runtime/OpenConsole.exe
+            target/ci/issue83-source.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != ''
+        with:
+          name: issue83-runtime
+          run-id: ${{ inputs.candidate_runtime_run }}
+          github-token: ${{ github.token }}
+          path: target/ci
+      - name: Verify the reused candidate programs
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != ''
+        run: |
+          $metadata = Get-Content target/ci/issue83-source.json -Raw | ConvertFrom-Json
+          if ($metadata.source -ne '${{ inputs.candidate_commit }}') { throw 'Reused runtime source differs' }
+          foreach ($file in $metadata.hashes.PSObject.Properties) {
+            if ((Get-FileHash "target/ci/$($file.Name)").Hash -ne $file.Value) { throw 'Reused runtime program hash differs' }
+          }
       - name: Fetch the exact public baseline product
         if: matrix.mode == 'baseline'
         run: |
