@@ -2,7 +2,7 @@
 //!
 //! 标签多到超出侧栏剩余高度时，只画一个连续窗口，右侧贴覆盖式 thumb
 //! （`overlay_scrollbar`）：不占行宽、不压状态徽章。滚轮按整行步进；thumb
-//! 仅在列表悬停或拖拽时绘制；连续滚动按实际距离累计，不放大惯性尾段。
+//! 仅在列表悬停或拖拽时绘制。
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -85,114 +85,19 @@ pub(super) fn reveal_index(ix: usize, scroll: usize, show: usize) -> usize {
     }
 }
 
-#[derive(Default)]
-pub(super) struct TabsScrollGesture {
-    pub(super) grab: Option<f32>,
-    wheel: TabsWheel,
-}
-
-/// A phased pixel gesture belongs to the region where it began. Keep its owner
-/// through Ended: macOS can follow the finger release with unphased momentum.
-/// Phase-less wheels acquire ownership after two consecutive same-direction
-/// events in one region; isolated events remain position-routed.
-#[derive(Default)]
-struct TabsWheel {
-    owner: Option<bool>,
-    explicit_phase: bool,
-    previous_region: Option<bool>,
-    direction: i8,
-    last_event: Option<std::time::Instant>,
-    remainder: f32,
-}
-
-impl TabsWheel {
-    fn accepts(
-        &mut self,
-        delta: gpui::ScrollDelta,
-        phase: gpui::TouchPhase,
-        over_tabs: bool,
-    ) -> bool {
-        self.accepts_at(delta, phase, over_tabs, std::time::Instant::now())
-    }
-
-    fn accepts_at(
-        &mut self,
-        delta: gpui::ScrollDelta,
-        phase: gpui::TouchPhase,
-        over_tabs: bool,
-        now: std::time::Instant,
-    ) -> bool {
-        use gpui::{ScrollDelta, TouchPhase};
-        let delta_y = match delta {
-            ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
-        };
-        if phase == TouchPhase::Cancelled || !delta_y.is_finite() {
-            *self = Self::default();
-            return false;
-        }
-        // No device identity is supplied. A quiet interval separates independent
-        // streams; frequent momentum keeps the previous region's ownership.
-        if self.last_event.is_some_and(|last| {
-            now.saturating_duration_since(last) > std::time::Duration::from_millis(250)
-        }) {
-            *self = Self::default();
-        }
-        self.last_event = Some(now);
-        let direction = if delta_y > 0.0 {
-            1
-        } else if delta_y < 0.0 {
-            -1
-        } else {
-            0
-        };
-        if phase == TouchPhase::Started {
-            self.owner = Some(over_tabs);
-            self.explicit_phase = true;
-        } else if !self.explicit_phase && direction != 0 {
-            if self.direction != 0 && direction != self.direction {
-                self.owner = None;
-                self.previous_region = None;
-                self.remainder = 0.0;
-            }
-            // One event may be an isolated notch. Two events in the same region
-            // establish a burst before a later event can cross the boundary.
-            if self.owner.is_none()
-                && self.previous_region == Some(over_tabs)
-                && self.direction == direction
-            {
-                self.owner = Some(over_tabs);
-            }
-            self.previous_region = Some(over_tabs);
-        }
-        if direction != 0 {
-            self.direction = direction;
-        }
-        if matches!(phase, TouchPhase::Started | TouchPhase::Ended) {
-            self.remainder = 0.0;
-        }
-        self.owner.is_none_or(|owner| owner == over_tabs)
-    }
-
-    fn line_rows(&mut self, lines: f32) -> i32 {
-        // Preserve the sidebar's one-step notch behavior, while high-resolution
-        // fractional line events accumulate instead of each advancing a row.
-        self.rows(lines.clamp(-1.0, 1.0), 1.0)
-    }
-
-    fn rows(&mut self, delta_y: f32, pitch: f32) -> i32 {
-        if !delta_y.is_finite() {
-            return 0;
-        }
-        self.remainder += delta_y / pitch.max(1.0);
-        let rows = self.remainder.trunc() as i32;
-        self.remainder -= rows as f32;
-        rows.saturating_neg()
+/// 旧壳 `sidebar_wheel`：一次手势一行，符号与 winit 的 `-signum` 一致。
+pub(super) fn wheel_rows(delta_y: f32) -> i32 {
+    if delta_y > 0.0 {
+        -1
+    } else if delta_y < 0.0 {
+        1
+    } else {
+        0
     }
 }
 
 pub(super) fn apply_wheel(scroll: usize, max: usize, rows: i32) -> usize {
-    scroll.saturating_add_signed(rows as isize).min(max)
+    (scroll as i32 + rows).clamp(0, max as i32) as usize
 }
 
 fn point_in_rect((rx, ry, rw, rh): (f32, f32, f32, f32), x: f32, y: f32) -> bool {
@@ -289,13 +194,13 @@ impl NebulaWorkspace {
             return false;
         }
         let grab = if point_in_rect(bar.thumb, x, y) { y - bar.thumb.1 } else { bar.thumb.3 * 0.5 };
-        self.tabs_scroll_gesture.grab = Some(grab);
+        self.tabs_scroll_grab = Some(grab);
         self.tabs_scroll = bar.target_offset(y, grab, self.tabs_window(want).max);
         true
     }
 
     fn drag_tabs_scrollbar_to(&mut self, position: Point<Pixels>, cx: &gpui::App) -> bool {
-        let Some(grab) = self.tabs_scroll_gesture.grab else { return false };
+        let Some(grab) = self.tabs_scroll_grab else { return false };
         let want = self.sidebar_tab_rows(cx).len();
         let Some(bar) = self.tabs_overlay_bar(want) else { return false };
         let (_, y) = self.local_tabs_point(position);
@@ -308,7 +213,7 @@ impl NebulaWorkspace {
     }
 
     fn end_tabs_scrollbar_drag(&mut self) -> bool {
-        self.tabs_scroll_gesture.grab.take().is_some()
+        self.tabs_scroll_grab.take().is_some()
     }
 
     fn on_tabs_wheel(
@@ -318,12 +223,7 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) {
         let delta_y = f32::from(event.delta.pixel_delta(px(self.tab_row_pitch())).y);
-        let rows = match event.delta {
-            gpui::ScrollDelta::Lines(lines) => self.tabs_scroll_gesture.wheel.line_rows(lines.y),
-            gpui::ScrollDelta::Pixels(_) => {
-                self.tabs_scroll_gesture.wheel.rows(delta_y, self.tab_row_pitch())
-            },
-        };
+        let rows = wheel_rows(delta_y);
         if rows == 0 {
             return;
         }
@@ -344,10 +244,9 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let bar = self.tabs_overlay_bar(want);
-        let dragging = self.tabs_scroll_gesture.grab.is_some();
+        let dragging = self.tabs_scroll_grab.is_some();
         let show_thumb = bar.is_some() && (self.tabs_list_hot || dragging);
         let workspace = cx.entity().downgrade();
-        let wheel_workspace = workspace.clone();
         let thumb_color = {
             let theme = cx.theme();
             let alpha = if dragging {
@@ -372,7 +271,6 @@ impl NebulaWorkspace {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.tabs_list_hot != *hovered {
                     this.tabs_list_hot = *hovered;
-                    this.tabs_scroll_gesture.wheel.remainder = 0.0;
                     cx.notify();
                 }
             }))
@@ -383,23 +281,7 @@ impl NebulaWorkspace {
                             this.remember_tabs_list_bounds(bounds, cx);
                         });
                     },
-                    move |bounds, _, window, _| {
-                        let workspace = wheel_workspace.clone();
-                        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
-                            if phase != gpui::DispatchPhase::Capture {
-                                return;
-                            }
-                            let _ = workspace.update(cx, |this, cx| {
-                                if !this.tabs_scroll_gesture.wheel.accepts(
-                                    event.delta,
-                                    event.touch_phase,
-                                    bounds.contains(&event.position),
-                                ) {
-                                    cx.stop_propagation();
-                                }
-                            });
-                        });
-                    },
+                    |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full(),
@@ -452,7 +334,7 @@ impl NebulaWorkspace {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.tabs_scroll_gesture.grab.is_none() {
+        if self.tabs_scroll_grab.is_none() {
             return None;
         }
         Some(
@@ -481,8 +363,8 @@ impl NebulaWorkspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        TabsWheel, apply_wheel, clamp_scroll, index_visible, max_scroll, reveal_index, rows_h,
-        visible_count,
+        apply_wheel, clamp_scroll, index_visible, max_scroll, reveal_index, rows_h, visible_count,
+        wheel_rows,
     };
 
     #[test]
@@ -544,156 +426,12 @@ mod tests {
 
     #[test]
     fn wheel_steps_one_row_and_clamps() {
-        let mut wheel = TabsWheel::default();
-        assert_eq!(wheel.rows(12.0, 12.0), -1);
-        assert_eq!(wheel.rows(-36.0, 12.0), 3);
-        assert_eq!(wheel.rows(0.0, 12.0), 0);
+        assert_eq!(wheel_rows(12.0), -1);
+        assert_eq!(wheel_rows(-3.0), 1);
+        assert_eq!(wheel_rows(0.0), 0);
         assert_eq!(apply_wheel(0, 5, -1), 0);
         assert_eq!(apply_wheel(5, 5, 1), 5);
         assert_eq!(apply_wheel(2, 5, 1), 3);
-    }
-
-    #[test]
-    fn tiny_pixel_tail_does_not_become_one_row_per_event() {
-        let mut wheel = TabsWheel::default();
-        let rows: i32 = (0..100).map(|_| wheel.rows(-0.125, 40.0)).sum();
-        assert_eq!(rows, 0);
-        assert_eq!(wheel.rows(-27.5, 40.0), 1);
-        assert_eq!(wheel.rows(f32::NAN, 40.0), 0);
-    }
-
-    #[test]
-    fn phased_gesture_cannot_cross_into_or_out_of_tabs() {
-        use gpui::{ScrollDelta, TouchPhase, point, px};
-        let pixels = ScrollDelta::Pixels(point(px(0.0), px(-800.0)));
-        let mut wheel = TabsWheel::default();
-        for starts_over_tabs in [false, true] {
-            assert!(wheel.accepts(pixels, TouchPhase::Started, starts_over_tabs));
-            assert!(!wheel.accepts(pixels, TouchPhase::Moved, !starts_over_tabs));
-            assert!(!wheel.accepts(pixels, TouchPhase::Ended, !starts_over_tabs));
-            assert!(!wheel.accepts(pixels, TouchPhase::Moved, !starts_over_tabs));
-            assert!(wheel.accepts(pixels, TouchPhase::Moved, starts_over_tabs));
-        }
-    }
-
-    #[test]
-    fn phase_less_wheels_remain_position_routed() {
-        use gpui::{ScrollDelta, TouchPhase, point, px};
-        let pixels = ScrollDelta::Pixels(point(px(0.0), px(-40.0)));
-        let lines = ScrollDelta::Lines(point(0.0, -1.0));
-        let mut wheel = TabsWheel::default();
-        assert!(wheel.accepts(pixels, TouchPhase::Moved, true));
-        assert!(wheel.accepts(pixels, TouchPhase::Moved, false));
-        assert!(wheel.accepts(pixels, TouchPhase::Started, false));
-        assert!(wheel.accepts_at(
-            lines,
-            TouchPhase::Moved,
-            true,
-            std::time::Instant::now() + std::time::Duration::from_millis(251),
-        ));
-        assert_eq!(wheel.rows(-40.0, 40.0), 1);
-        assert!(wheel.accepts(pixels, TouchPhase::Started, true));
-        assert_eq!(wheel.remainder, 0.0);
-    }
-
-    #[test]
-    fn immediate_momentum_stays_owned_but_a_quiet_interval_releases_it() {
-        use gpui::{ScrollDelta, TouchPhase, point, px};
-        use std::time::{Duration, Instant};
-        let pixels = ScrollDelta::Pixels(point(px(0.0), px(-800.0)));
-        let mut wheel = TabsWheel::default();
-        let start = Instant::now();
-        assert!(wheel.accepts_at(pixels, TouchPhase::Started, false, start));
-        assert!(wheel.accepts_at(
-            pixels,
-            TouchPhase::Ended,
-            false,
-            start + Duration::from_millis(10)
-        ));
-        for elapsed in [20, 120, 240, 360] {
-            assert!(!wheel.accepts_at(
-                pixels,
-                TouchPhase::Moved,
-                true,
-                start + Duration::from_millis(elapsed)
-            ));
-        }
-        // Even a long momentum stream stays owned while events keep arriving;
-        // the next independent phase-less device works after the stream is quiet.
-        assert!(wheel.accepts_at(
-            pixels,
-            TouchPhase::Moved,
-            true,
-            start + Duration::from_millis(611)
-        ));
-    }
-
-    #[test]
-    fn line_notches_stay_one_row_and_fractional_lines_accumulate() {
-        let mut wheel = TabsWheel::default();
-        assert_eq!(wheel.line_rows(3.0), -1);
-        assert_eq!(wheel.line_rows(-3.0), 1);
-        assert_eq!(wheel.line_rows(-0.25), 0);
-        assert_eq!(wheel.line_rows(-0.25), 0);
-        assert_eq!(wheel.line_rows(-0.5), 1);
-        assert_eq!(wheel.rows(-120.0, 40.0), 3);
-    }
-
-    #[test]
-    fn rapid_phase_less_bursts_do_not_transfer_between_content_and_tabs() {
-        use gpui::{ScrollDelta, TouchPhase, point, px};
-        use std::time::{Duration, Instant};
-        for delta in
-            [ScrollDelta::Lines(point(0.0, -3.0)), ScrollDelta::Pixels(point(px(0.0), px(-120.0)))]
-        {
-            for origin in [false, true] {
-                let mut wheel = TabsWheel::default();
-                let now = Instant::now();
-                assert!(wheel.accepts_at(delta, TouchPhase::Moved, origin, now));
-                assert!(wheel.accepts_at(
-                    delta,
-                    TouchPhase::Moved,
-                    origin,
-                    now + Duration::from_millis(10)
-                ));
-                assert!(!wheel.accepts_at(
-                    delta,
-                    TouchPhase::Moved,
-                    !origin,
-                    now + Duration::from_millis(20)
-                ));
-                assert!(!wheel.accepts_at(
-                    delta,
-                    TouchPhase::Moved,
-                    !origin,
-                    now + Duration::from_millis(30)
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn isolated_wheels_reverse_direction_idle_and_new_start_can_scroll_here() {
-        use gpui::{ScrollDelta, TouchPhase, point};
-        use std::time::{Duration, Instant};
-        let down = ScrollDelta::Lines(point(0.0, -3.0));
-        let up = ScrollDelta::Lines(point(0.0, 3.0));
-        let now = Instant::now();
-        let mut wheel = TabsWheel::default();
-        assert!(wheel.accepts_at(down, TouchPhase::Moved, false, now));
-        // A single preceding event in another region is not a captured burst.
-        assert!(wheel.accepts_at(down, TouchPhase::Moved, true, now + Duration::from_millis(10)));
-        assert!(wheel.accepts_at(down, TouchPhase::Moved, true, now + Duration::from_millis(20)));
-        assert!(!wheel.accepts_at(down, TouchPhase::Moved, false, now + Duration::from_millis(30)));
-        assert!(wheel.accepts_at(up, TouchPhase::Moved, false, now + Duration::from_millis(40)));
-        assert!(wheel.accepts_at(up, TouchPhase::Moved, false, now + Duration::from_millis(50)));
-        assert!(wheel.accepts_at(up, TouchPhase::Moved, true, now + Duration::from_millis(301)));
-        assert!(wheel.accepts_at(
-            down,
-            TouchPhase::Started,
-            false,
-            now + Duration::from_millis(310)
-        ));
     }
 
     #[cfg(feature = "gpui-test-support")]

@@ -994,26 +994,14 @@ impl TerminalView {
             session.term.lock().cancel_redraw_anchor();
         }
         let delta_y = event.delta.pixel_delta(self.line_height).y.as_f32();
-        // Keep the initial scroll owner across modifier changes and accumulate
-        // high-resolution input before changing a whole logical font pixel.
-        let zoom_delta = match event.delta {
-            gpui::ScrollDelta::Lines(delta) => delta.y,
-            gpui::ScrollDelta::Pixels(delta) => {
-                delta.y.as_f32() / (self.line_height.as_f32().max(1.0) * 3.0)
-            },
-        };
-        self.wheel_zoom.control_changed(event.modifiers.control);
-        let zoom_step = self.wheel_zoom.observe(
-            zoom_delta,
-            event.modifiers.control && !event.modifiers.alt,
-            event.touch_phase == gpui::TouchPhase::Started,
-            event.touch_phase == gpui::TouchPhase::Cancelled,
-            std::time::Instant::now(),
-        );
-        // A disabled Ctrl+wheel is consumed rather than becoming terminal scroll.
+        // 旧壳 `mouse_wheel_input`：Ctrl+滚轮先于一切滚动消费者，一步 1
+        // 逻辑像素，钳在 4–64。设置页步进会写盘；这里同样写 `font_size=`，
+        // 让下次启动跟上（旧壳只在其它设置落盘时顺便带走当前字号）。
+        // 开关关闭时手势仍被整体消费：既不缩放，也不回落给下面的滚动逻辑。
         if event.modifiers.control && !event.modifiers.alt && delta_y != 0.0 {
-            if crate::gpui_shell::config::ctrl_wheel_font_zoom(cx) && zoom_step != 0.0 {
-                self.zoom_font_size(zoom_step, cx);
+            if crate::gpui_shell::config::ctrl_wheel_font_zoom(cx) {
+                let step = if delta_y > 0.0 { 1.0 } else { -1.0 };
+                self.zoom_font_size(step, cx);
             }
             cx.stop_propagation();
             return;

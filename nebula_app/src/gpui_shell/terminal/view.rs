@@ -39,7 +39,6 @@ mod startup_command;
 pub(super) mod startup_tests;
 mod tab_identity;
 mod typography;
-mod wheel_zoom;
 
 pub use broadcast::TerminalInput;
 pub use runtime::InputOrigin;
@@ -497,7 +496,6 @@ pub struct TerminalView {
     /// Invalidates older settle timers when a newer layout observation wins.
     resize_epoch: u64,
     scroll_px: f32,
-    wheel_zoom: wheel_zoom::WheelZoom,
     selecting: bool,
     /// 拖选越界后的自动回滚 tick 世代：停止或重开一轮就 +1，让在途的旧
     /// 定时器链自行失效（同 `cursor_blink_epoch` 的模式）。
@@ -1423,16 +1421,6 @@ impl TerminalView {
         }
         let ks = &event.keystroke;
         let mods = &ks.modifiers;
-        self.wheel_zoom.control_changed(mods.control);
-        if mods.control
-            && !mods.shift
-            && !mods.alt
-            && !mods.platform
-            && !mods.function
-            && ks.key.as_str() == "o"
-        {
-            self.wheel_zoom.block_control_hold();
-        }
 
         if self.handle_ssh_reconnect_key(event, cx) {
             cx.stop_propagation();
@@ -1764,9 +1752,6 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::on_terminal_tab))
             .on_action(cx.listener(Self::on_terminal_back_tab))
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
-                this.wheel_zoom.control_changed(event.modifiers.control);
-            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
