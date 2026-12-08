@@ -760,7 +760,15 @@ fn ctrl_wheel_font_zoom_toggle_gates_zoom_and_terminal_scroll(cx: &mut TestAppCo
     });
 
     // 开启（默认）：Ctrl+滚轮仍然放大字号，且不移动终端回滚位置。
-    wheel_over_terminal(&mut cx, 60.0, true);
+    terminal.update(&mut cx, |view, cx| view.apply_settings(cx));
+    let notch = terminal.read_with(&cx, |view, _| view.line_height.as_f32() * 3.0);
+    for _ in 0..11 {
+        wheel_over_terminal(&mut cx, -notch * 0.01, true);
+    }
+    assert_eq!(terminal.read_with(&cx, |view, _| view.font_size), px(15.0));
+    // Reverse direction starts a fresh gesture, independent of the small tail.
+    terminal.update(&mut cx, |view, _| view.wheel_zoom = Default::default());
+    wheel_over_terminal(&mut cx, notch, true);
     let zoomed = terminal.read_with(&cx, |view, _| view.font_size);
     assert!(zoomed > px(15.0), "Ctrl+滚轮应放大字号，实际 {zoomed:?}");
     assert_eq!(terminal.read_with(&cx, |view, _| view.scroll_state().0), 0);
@@ -944,4 +952,74 @@ fn compaction_gap_before_fixed_sidebar_does_not_hover_or_open_shifted_link(
     window.simulate_mouse_down(shifted_pos, MouseButton::Left, link_modifiers());
     window.simulate_mouse_up(shifted_pos, MouseButton::Left, Modifiers::default());
     assert_eq!(clipboard(&mut window).as_deref(), Some("https://example.com/sidebar-edge"));
+}
+
+#[gpui::test]
+fn repeated_ctrl_letter_o_does_not_resize_local_or_ssh_terminal(cx: &mut TestAppContext) {
+    use pebrel_terminal::event_loop::Msg;
+
+    let (terminal, mut window) = terminal_with_history(cx);
+    let key = gpui::Keystroke::parse("ctrl-o").unwrap();
+    for remote in [false, true] {
+        let receiver = window.update(|window, cx| {
+            terminal.update(cx, |view, cx| {
+                let receiver = if remote {
+                    view.install_remote_files_test_session("fixture@remote", cx)
+                } else {
+                    view.install_completion_test_session()
+                };
+                if !remote
+                    && crate::platform::Platform::current() == crate::platform::Platform::Windows
+                {
+                    super::super::startup_tests::feed(view, b"\x1b[?9001h");
+                }
+                view.focus_handle.focus(window, cx);
+                receiver
+            })
+        });
+        draw(&mut window);
+        let before = terminal.read_with(&window, |view, _| (view.font_size, view.cols, view.rows));
+        window.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: Modifiers { control: true, ..Default::default() },
+            capslock: Default::default(),
+        });
+        for _ in 0..2 {
+            for held in [false, true] {
+                window.simulate_event(gpui::KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: held,
+                    prefer_character_input: false,
+                });
+            }
+            // Ctrl remains held when the letter is released.
+            window.simulate_event(gpui::KeyUpEvent { keystroke: key.clone() });
+        }
+        window.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: Default::default(),
+            capslock: Default::default(),
+        });
+        window.run_until_parked();
+        assert_eq!(
+            terminal.read_with(&window, |view, _| (view.font_size, view.cols, view.rows)),
+            before
+        );
+        let input: Vec<_> = receiver
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Msg::Input(bytes) => Some(bytes.into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(input.len(), 4, "local/SSH={remote}");
+        if remote || crate::platform::Platform::current() != crate::platform::Platform::Windows {
+            assert!(input.iter().all(|bytes| bytes == &[0x0f]));
+        } else {
+            assert!(input.iter().all(|bytes| {
+                let records = String::from_utf8_lossy(bytes);
+                records.starts_with("\x1b[79;")
+                    && records.contains(";15;1;8;1_")
+                    && records.contains(";15;0;8;1_")
+            }));
+        }
+    }
 }

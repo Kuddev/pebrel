@@ -38,6 +38,7 @@ mod startup_command;
 pub(super) mod startup_tests;
 mod tab_identity;
 mod typography;
+mod wheel_zoom;
 
 pub use broadcast::TerminalInput;
 pub use runtime::InputOrigin;
@@ -472,6 +473,7 @@ pub struct TerminalView {
     /// Invalidates older settle timers when a newer layout observation wins.
     resize_epoch: u64,
     scroll_px: f32,
+    wheel_zoom: wheel_zoom::WheelZoom,
     selecting: bool,
     /// 拖选越界后的自动回滚 tick 世代：停止或重开一轮就 +1，让在途的旧
     /// 定时器链自行失效（同 `cursor_blink_epoch` 的模式）。
