@@ -45,16 +45,28 @@ fn application_cursor_remains_visible_on_dark_light_and_custom_surfaces() {
 }
 
 #[test]
-fn application_cursor_preserves_a_visible_theme_blend() {
+fn application_cursor_corrects_a_faint_blend_and_keeps_visible_colors() {
     use crate::display::color::Rgb;
     use crate::display::content::{application_cursor_color, composite_overlay};
-    use crate::display::ui::tokens::terminal_feedback::BLOCK_CURSOR_ALPHA_DARK;
+    use crate::display::terminal_color::ensure_contrast;
+    use crate::display::ui::tokens::terminal_feedback::{
+        APPLICATION_CURSOR_MIN_CONTRAST, BLOCK_CURSOR_ALPHA_DARK,
+    };
 
     let anchor = Rgb::new(255, 255, 255);
     let background = Rgb::new(0, 0, 0);
-    let (expected, _) = composite_overlay(anchor, BLOCK_CURSOR_ALPHA_DARK, background, 1.0);
-    assert!(expected.contrast(*background) >= 3.0);
-    assert_eq!(application_cursor_color(anchor, anchor, background, false), expected);
+    let (faint, _) = composite_overlay(anchor, BLOCK_CURSOR_ALPHA_DARK, background, 1.0);
+    assert!(faint.contrast(*background) < APPLICATION_CURSOR_MIN_CONTRAST);
+    let corrected = application_cursor_color(anchor, anchor, background, false);
+    assert!(corrected.contrast(*background) >= APPLICATION_CURSOR_MIN_CONTRAST);
+    assert_ne!(corrected, anchor);
+
+    let (visible, _) = composite_overlay(anchor, 0.5, background, 1.0);
+    assert!(visible.contrast(*background) >= APPLICATION_CURSOR_MIN_CONTRAST);
+    assert_eq!(
+        ensure_contrast(visible, background, anchor, background, APPLICATION_CURSOR_MIN_CONTRAST),
+        visible
+    );
 }
 
 fn capture(palette: &Palette) -> (RenderSnapshot, Rgb) {
