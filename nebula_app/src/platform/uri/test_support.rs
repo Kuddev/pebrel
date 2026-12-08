@@ -51,6 +51,11 @@ pub(super) fn select_private_association(
 
 #[cfg(windows)]
 pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
+    capture_protocol(|_| action())
+}
+
+#[cfg(windows)]
+fn capture_protocol(action: impl FnOnce(&str)) -> Vec<String> {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -74,11 +79,12 @@ pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
     }
     let temp = tempfile::tempdir().unwrap();
     let output = temp.path().join("captured-uri.json");
-    let path = wide(&format!(
-        "Software\\PebrelUriFixture-{}-{}",
+    let protocol = format!(
+        "pebrel-uri-fixture-{}-{}",
         std::process::id(),
-        temp.path().file_name().unwrap().to_string_lossy()
-    ));
+        temp.path().file_name().unwrap().to_string_lossy().trim_start_matches('.')
+    );
+    let path = wide(&format!("Software\\Classes\\{protocol}"));
     let mut key = std::ptr::null_mut();
     assert_eq!(
         unsafe {
@@ -97,6 +103,21 @@ pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
         0
     );
     let guard = Guard { key, path };
+    let protocol_marker = wide("URL Protocol");
+    let empty = wide("");
+    assert_eq!(
+        unsafe {
+            RegSetKeyValueW(
+                key,
+                std::ptr::null(),
+                protocol_marker.as_ptr(),
+                REG_SZ,
+                empty.as_ptr().cast(),
+                (empty.len() * 2) as u32,
+            )
+        },
+        0
+    );
     let executable = std::env::current_exe().unwrap();
     let command = wide(&format!(
         "\"{}\" --ignored --exact platform::uri::test_support::record_uri_handler --test-threads=1 \"uri-output={}\" \"%1\"",
@@ -118,7 +139,7 @@ pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
         0
     );
     ASSOCIATION.with(|slot| slot.set(key as isize));
-    action();
+    action(&protocol);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Ok(bytes) = std::fs::read(&output) {
@@ -137,8 +158,27 @@ pub(crate) fn capture(action: impl FnOnce()) -> Vec<String> {
 fn record_uri_handler() {
     let arguments: Vec<_> = std::env::args().collect();
     let output = arguments.iter().find_map(|arg| arg.strip_prefix("uri-output=")).unwrap();
-    let uris: Vec<_> = arguments.iter().filter(|arg| arg.starts_with("https://")).collect();
+    let uris: Vec<_> = arguments
+        .iter()
+        .filter(|arg| arg.starts_with("https://") || arg.starts_with("pebrel-uri-fixture-"))
+        .collect();
     let pending = std::path::Path::new(output).with_extension("pending");
     std::fs::write(&pending, serde_json::to_vec(&uris).unwrap()).unwrap();
     std::fs::rename(pending, output).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn normal_query_old_default_truncates_while_native_handler_receives_all_parameters() {
+    let mut uri = String::new();
+    let old = capture_protocol(|protocol| {
+        uri = format!("{protocol}://example.invalid/a?x=1&y=2");
+        let command = crate::config::ui_config::default_hint_command();
+        let mut args = command.args().to_vec();
+        args.push(uri.clone());
+        crate::daemon::spawn_detached(command.program(), &args).unwrap();
+    });
+    assert_eq!(old, [uri.strip_suffix("&y=2").unwrap()]);
+    let new = capture(|| super::open(&uri).unwrap());
+    assert_eq!(new, [uri]);
 }
