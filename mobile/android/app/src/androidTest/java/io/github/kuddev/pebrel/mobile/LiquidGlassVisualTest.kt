@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,12 @@ class LiquidGlassVisualTest {
         }
         compose.runOnIdle { scale.floatValue = 2f }
         compose.onNodeWithText(compose.activity.getString(R.string.workspace)).assertIsDisplayed().performClick().assertIsSelected()
+        for (destination in MainDestination.entries) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithTag("dock-label-${destination.name}", useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertFalse("${destination.name} label must fit at 2× font size", layouts.single().hasVisualOverflow)
+        }
         capture("dock-large-text")
         compose.runOnIdle { assertEquals(4, count.intValue) }
     }

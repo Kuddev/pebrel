@@ -16,12 +16,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.kuddev.pebrel.mobile.R
@@ -35,35 +35,38 @@ internal enum class MainDestination(val route: String, val label: Int, val icon:
 @Composable
 internal fun FloatingDock(selected: MainDestination, onSelect: (MainDestination) -> Unit, onNew: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val height = maxOf(58.dp, with(LocalDensity.current) { 28.dp + (if (fontScale > 1.3f) 32.sp else 24.sp).toDp() })
     Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        BoxWithConstraints(Modifier.weight(1f).height(height).testTag("main-dock").liquidGlass().padding(5.dp)) {
+        BoxWithConstraints(Modifier.weight(1f).testTag("main-dock").liquidGlass().padding(5.dp)) {
             val tabWidth = maxWidth / 3
             val offset by animateDpAsState(tabWidth * selected.ordinal, rememberPebrelMotion().tweenOrSnap(280), label = "dock-selection")
-            Box(Modifier.offset(x = offset).width(tabWidth).fillMaxHeight().clip(CircleShape)
-                .background(colors.primary.copy(alpha = .16f)))
-            Row(Modifier.fillMaxSize().selectableGroup()) {
+            Box(Modifier.matchParentSize()) {
+                Box(Modifier.offset(x = offset).width(tabWidth).fillMaxHeight().clip(RoundedCornerShape(24.dp))
+                    .background(colors.primary.copy(alpha = .16f)))
+            }
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
                 MainDestination.entries.forEach { destination ->
                     val active = selected == destination
                     val interactions = remember { MutableInteractionSource() }
                     val focused by interactions.collectIsFocusedAsState()
-                    val shape = RoundedCornerShape(50)
-                    Column(Modifier.weight(1f).fillMaxHeight().clip(shape)
+                    val shape = RoundedCornerShape(24.dp)
+                    Column(Modifier.weight(1f).fillMaxHeight().testTag("dock-tab-${destination.name}").clip(shape)
                         .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
-                        .selectable(active, interactions, ripple(), role = Role.Tab, onClick = { if (!active) onSelect(destination) }),
+                        .selectable(active, interactions, ripple(), role = Role.Tab, onClick = { if (!active) onSelect(destination) })
+                        .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Icon(painterResource(destination.icon), null, Modifier.size(20.dp),
                             tint = if (active) colors.primary else colors.onSurfaceVariant)
-                        Text(stringResource(destination.label), fontSize = 11.sp, lineHeight = 14.sp,
+                        Text(stringResource(destination.label), Modifier.fillMaxWidth().testTag("dock-label-${destination.name}"),
+                            fontSize = 11.sp, lineHeight = 14.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) colors.primary else colors.onSurfaceVariant, maxLines = 2,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
             }
         }
-        IconButton(onNew, modifier = Modifier.size(height).liquidGlass().clip(CircleShape)) {
+        IconButton(onNew, modifier = Modifier.size(58.dp).liquidGlass().clip(CircleShape)) {
             Icon(painterResource(R.drawable.ic_plus), stringResource(R.string.new_connection), Modifier.size(25.dp), tint = colors.primary)
         }
     }

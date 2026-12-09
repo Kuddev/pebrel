@@ -11,6 +11,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.semantics.SemanticsActions
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,6 +41,16 @@ class FloatingDockTest {
             .performTouchInput { click(Offset(2f, center.y)) }
         compose.onNodeWithText("Devices").assertIsSelected().performClick()
         compose.onNodeWithText("Workspace").assertIsNotSelected()
+        for (destination in MainDestination.entries) {
+            val tab = compose.onNodeWithTag("dock-tab-${destination.name}").fetchSemanticsNode()
+            val node = compose.onNodeWithTag("dock-label-${destination.name}", useUnmergedTree = true)
+            val label = node.fetchSemanticsNode()
+            assertTrue(label.boundsInRoot.left >= tab.boundsInRoot.left)
+            assertTrue(label.boundsInRoot.right <= tab.boundsInRoot.right)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertFalse("${destination.name} must fit at 2× font size", layouts.single().hasVisualOverflow)
+        }
         compose.onNodeWithContentDescription("New").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
         compose.runOnIdle { assertEquals(listOf(MainDestination.Devices), selections); assertEquals(1, created) }
     }
