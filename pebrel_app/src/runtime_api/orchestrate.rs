@@ -87,6 +87,8 @@ enum OrchestrateStep {
         #[serde(default)]
         resume_session_id: Option<String>,
         initial_prompt: String,
+        #[serde(default)]
+        origin_pane_id: Option<u64>,
         #[serde(default = "default_ready_timeout_ms")]
         ready_timeout_ms: u64,
     },
@@ -215,6 +217,7 @@ struct PendingAgentLaunch {
     agent_id: String,
     generation: u64,
     initial_prompt: String,
+    origin: Option<(u64, RuntimeAgent)>,
     action: Value,
 }
 
@@ -349,9 +352,13 @@ fn validate_step_contract(step: &OrchestrateStep) -> Result<(), ApiError> {
             kind,
             resume_session_id,
             initial_prompt,
+            origin_pane_id,
             ready_timeout_ms,
             ..
         } => {
+            if *origin_pane_id == Some(0) {
+                return Err(ApiError::invalid_params("origin_pane_id must be positive"));
+            }
             validate_prompt(initial_prompt)?;
             validate_timeout(*ready_timeout_ms, "ready_timeout_ms")?;
             agent_start_command(None, 1, name.clone(), kind.clone(), resume_session_id.clone())?;
@@ -607,10 +614,33 @@ fn execute_step(
         kind,
         resume_session_id,
         initial_prompt,
+        origin_pane_id,
         ready_timeout_ms,
     } = step
     {
         let (window_id, pane_id) = resolve_target(id, target, actions)?;
+        let origin = origin_pane_id
+            .map(|origin| {
+                if origin == pane_id {
+                    return Err(ApiError::invalid_params(
+                        "an Agent cannot delegate a task to itself",
+                    ));
+                }
+                let snapshot = hub.current().ok_or_else(|| {
+                    ApiError::new("runtime_unavailable", "the runtime has no workspace snapshot")
+                })?;
+                let agent = snapshot.pane(None, origin)?.agent.clone().ok_or_else(|| {
+                    ApiError::new("origin_not_agent", "the calling pane is not running an Agent")
+                })?;
+                if agent.agent_id.is_none() && agent.session_id.is_none() {
+                    return Err(ApiError::new(
+                        "origin_identity_unavailable",
+                        "the calling Agent has no session or managed identity",
+                    ));
+                }
+                Ok((origin, agent))
+            })
+            .transpose()?;
         let command = agent_start_command(
             window_id,
             pane_id,
@@ -638,6 +668,7 @@ fn execute_step(
             agent_id,
             generation,
             initial_prompt: initial_prompt.clone(),
+            origin,
             action,
         }));
     }
@@ -967,17 +998,24 @@ fn finalize_agent(
 ) -> AgentFinalization {
     let outcome = wait_agent_ready(hub, &pending.agent_id, pending.generation, pending.deadline)
         .and_then(|(agent, ready_state)| {
-            dispatch_runtime_command(
-                RuntimeCommand::AgentPrompt {
-                    agent: agent.agent_id,
-                    generation: Some(agent.generation),
-                    text: pending.initial_prompt.clone(),
-                    submit: true,
-                },
-                sink,
-                hub,
-            )?;
+            let submitted = if let Some((pane, origin)) = &pending.origin {
+                super::agent_api::delegate_task(*pane, Some(origin), &agent, pending.initial_prompt.clone(), sink, hub)?
+            } else {
+                dispatch_runtime_command(
+                    RuntimeCommand::AgentPrompt {
+                        agent: agent.agent_id,
+                        generation: Some(agent.generation),
+                        text: pending.initial_prompt.clone(),
+                        submit: true,
+                    },
+                    sink,
+                    hub,
+                )?
+            };
             let mut action = pending.action.as_object().cloned().unwrap_or_default();
+            if let Some(delegation) = submitted.get("delegation") {
+                action.insert("delegation".into(), delegation.clone());
+            }
             action.insert(
                 "ready_state".to_owned(),
                 serde_json::to_value(ready_state).unwrap_or(Value::Null),
