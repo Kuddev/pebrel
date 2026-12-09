@@ -28,12 +28,16 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Poll;
+use std::time::Instant;
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::limits::{MIN_SEGMENTED_DOWNLOAD, TRANSFER_CHUNK, plan_segments};
+
+#[path = "transfer/upload_window.rs"]
+mod upload_window;
 
 type TransferError = Box<dyn std::error::Error + Send + Sync>;
 type TransferResult<T> = Result<T, TransferError>;
@@ -221,9 +225,8 @@ pub(crate) struct DownloadOutcome {
 
 /// 上传一个本地文件到远端路径。
 ///
-/// 写方向的并发由会话参数（`max_concurrent_writes`）承担，这里只要把分块
-/// 喂给它并在每个网络分块边界检查取消。本地读取预取多个分块，减少阻塞
-/// 文件 I/O 与异步运行时之间的切换；网络请求大小与在途窗口保持独立。
+/// 写请求使用会话的并发窗口。初始分块较小，随后根据应答速度调整，避免
+/// 上传字节在共享 SSH 连接上长期排在终端输入前。本地读取仍按较大的缓冲预取。
 pub(crate) async fn upload_stream(
     sftp: &SftpSession,
     local: &Path,
@@ -232,20 +235,23 @@ pub(crate) async fn upload_stream(
 ) -> TransferResult<()> {
     let mut source =
         tokio::io::BufReader::with_capacity(LOCAL_IO_BUFFER, tokio::fs::File::open(local).await?);
+    let opening = Instant::now();
     let mut target = sftp
         .open_with_flags(
             remote.to_owned(),
             OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
         )
         .await?;
+    let mut window = upload_window::UploadWindow::new(opening.elapsed());
     let mut buffer = vec![0u8; TRANSFER_CHUNK];
     loop {
         guard(observer)?;
-        let count = source.read(&mut buffer).await?;
+        let count = source.read(&mut buffer[..window.chunk_size()]).await?;
         if count == 0 {
             break;
         }
         target.write_all(&buffer[..count]).await?;
+        window.queued(count);
         observer.advance(count as u64);
     }
     // `shutdown` 先把在途的 WRITE 应答排空再关句柄。少了这一步，最后一个
