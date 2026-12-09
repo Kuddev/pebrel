@@ -104,7 +104,8 @@ def configure_clients(ctx, server):
         f'base_url = "{server.base_url}/v1"', 'env_key = "PEBREL_ISSUE83_CODEX_KEY"',
         'wire_api = "responses"', 'requires_openai_auth = false',
         'supports_websockets = false',
-        '[projects.' + json.dumps(ctx.work_dir.as_posix()) + ']', 'trust_level = "trusted"', ''
+        # Codex 0.170 matches native Windows path spellings without folding slashes.
+        '[projects.' + json.dumps(str(ctx.work_dir.resolve())) + ']', 'trust_level = "trusted"', ''
     ]), encoding='utf-8')
 
 
