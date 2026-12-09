@@ -171,7 +171,11 @@ try:
     response=json.loads(p.stdout)
     result=response.get('result') or {}
     actions=[item.get('action') or {} for item in result.get('steps',[])]
-    measurements['dispatch_ok'] = p.returncode==0 and response.get('ok') is True
+    measurements['dispatch_ok'] = p.returncode==0 and response.get('ok') is True and result.get('ok') is True
+    measurements['workflow_ok'] = result.get('ok') is True
+    measurements['workflow_partial'] = result.get('partial') is True
+    measurements['steps'] = [{'id':item.get('id'), 'ok':item.get('ok'),
+        'error_code':(item.get('error') or {}).get('code')} for item in result.get('steps',[])]
     measurements['return_registered'] = any('delegation' in item for item in actions)
 except (ValueError,TypeError):
     pass
@@ -281,6 +285,28 @@ def main():
                 if measurements.exists():
                     result['delegation_measurements']=json.loads(measurements.read_text(encoding='utf-8'))
                 if ctx.client is not None:
+                    try:
+                        worker = ctx.api('agent.get', {'agent':'issue83-worker'})
+                        pane = worker.get('pane') or {}
+                        result['worker_diagnostics'] = {
+                            'task_state': pane.get('task_state'),
+                            'hook_seen': (pane.get('agent') or {}).get('hook_seen') is True,
+                            'state_source': (pane.get('agent') or {}).get('state_source'),
+                        }
+                        read = ctx.api('agent.read', {'agent':'issue83-worker', 'lines':50})
+                        text = json.dumps(read).lower()
+                        result['worker_diagnostics'].update({
+                            'worker_task_visible': WORKER_TASK.lower() in text,
+                            'trust_prompt': 'trust' in text,
+                            'login_prompt': 'sign in' in text or 'log in' in text,
+                            'auth_error': 'authentication' in text or 'api key' in text,
+                            'update_prompt': 'update available' in text,
+                            'sandbox_prompt': 'sandbox' in text or 'approvals' in text,
+                            'missing_cli': 'not recognized' in text or 'not found' in text,
+                            'connection_error': 'connection error' in text or 'unable to connect' in text,
+                        })
+                    except Exception:
+                        result['worker_diagnostics_unavailable'] = True
                     try:
                         read=ctx.api('pane.read',{'window_id':ctx.window_id,
                             'pane_id':ctx.pane_id,'lines':30,'screen':True,'screen_viewport':True})
