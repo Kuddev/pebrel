@@ -68,6 +68,7 @@ pub mod startup;
 #[cfg(unix)]
 pub(crate) mod tray_native;
 pub(crate) mod update_installation;
+pub(crate) mod uri;
 #[cfg(feature = "gpui-shell")]
 pub(crate) mod video_underlay;
 #[cfg(feature = "gpui-shell")]
