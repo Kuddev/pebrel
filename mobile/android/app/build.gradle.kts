@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "io.github.kuddev.pebrel.mobile"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "io.github.kuddev.pebrel.mobile"
@@ -71,11 +71,11 @@ dependencies {
     implementation(project(":ghostty"))
     implementation(project(":ssh"))
     implementation(project(":voice"))
-    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    implementation(platform("androidx.compose:compose-bom:2025.11.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
+    implementation("io.github.kyant0:backdrop:1.0.1")
     implementation("androidx.compose.material:material-icons-core")
-    // 1.7+ requires Compose 1.9 and Kotlin 2.2; see architecture/notes before upgrading.
     implementation("dev.chrisbanes.haze:haze:1.6.10")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
@@ -89,6 +89,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.11.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:rules:1.6.1")

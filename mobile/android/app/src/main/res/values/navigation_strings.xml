@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace">Workspace</string>
+    <string name="devices">Devices</string>
+    <string name="sessions_local_group">SSH and local terminals</string>
+    <string name="sessions_current">Current</string>
+    <string name="sessions_connect_ssh">Connect another SSH</string>
+    <string name="sessions_count">%1$d sessions</string>
+    <string name="sessions_hosts_count">%1$d hosts</string>
+</resources>

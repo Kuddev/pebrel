@@ -21,8 +21,8 @@ import io.github.kuddev.pebrel.mobile.R
 /** A settings category owns its outer surface; rows own only their input state. */
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 10.dp)) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)) {
         Text(title, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
         Column(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
@@ -32,14 +32,14 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 
 @Composable
 internal fun SettingDivider() {
-    HorizontalDivider(Modifier.padding(start = 48.dp), thickness = GlassHairline, color = glassPalette().hairline)
+    HorizontalDivider(Modifier, thickness = GlassHairline, color = glassPalette().hairline)
 }
 
 @Composable
 internal fun SettingsRow(@DrawableRes icon: Int, title: String, detail: String = "", onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().pressClickable(onClick = onClick).heightIn(min = 60.dp)
-        .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().pressClickable(onClick = onClick).heightIn(min = 54.dp)
+        .padding(horizontal = 18.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp)) {
         Glyph(icon)
         Text(title, fontSize = 14.sp, modifier = Modifier.weight(1f))
         if (detail.isNotEmpty()) Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -60,7 +60,7 @@ internal fun SettingsChoice(title: String, selected: Boolean, onClick: () -> Uni
 @Composable
 internal fun TogglePreference(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-        .heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).padding(end = 12.dp), fontSize = 14.sp)
         Switch(checked, onCheckedChange = null, enabled = enabled)
     }

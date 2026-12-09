@@ -34,7 +34,7 @@ internal fun Modifier.pressFeedbackFrame(onClick: () -> Unit): Modifier {
 /** One outlined surface treatment for hosts, devices and terminal workspaces. */
 @Composable
 fun Modifier.workspaceFrame(): Modifier {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(20.dp)
     val colors = MaterialTheme.colorScheme
     return clip(shape).background(colors.surface).border(GlassHairline, glassPalette().hairline, shape)
 }
