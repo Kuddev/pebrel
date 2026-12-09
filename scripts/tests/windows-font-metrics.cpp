@@ -54,7 +54,9 @@ int wmain(int argc,wchar_t** argv) {
     ComPtr<IDWriteFontCollection1> collection; check(factory->CreateFontCollectionFromFontSet(set.Get(),&collection));
     std::printf("families=%u faces=%u bytes=%zu\n",collection->GetFontFamilyCount(),set->GetFontCount(),bytes.size());
     ComPtr<Renderer> renderer; renderer.Attach(new Renderer);
-    for(auto family:{L"Geist",L"Segoe UI"}) for(int weight:{400,500,600,700}) for(auto text:{L"Pebrel",L"Agents",L"GitHub \u4ed3\u5e93",L"\u8bbe\u7f6e"}) {
+    float font_size=14;
+    if(auto value=_wgetenv(L"FONT_PROBE_SIZE")) font_size=static_cast<float>(_wtof(value));
+    for(auto family:{L"Geist",L"Segoe UI"}) for(int weight:{100,200,300,400,500,600,700,800,900}) for(auto text:{L"Pebrel",L"Agents",L"GitHub \u4ed3\u5e93",L"\u8bbe\u7f6e"}) {
         bool system=wcscmp(family,L"Geist")!=0;
         ComPtr<IDWriteFontCollection1> current=collection;
         if(system) check(factory->GetSystemFontCollection(FALSE,&current,TRUE));
@@ -68,7 +70,7 @@ int wmain(int argc,wchar_t** argv) {
         for(auto p=text;*p;++p) std::printf("%04x",*p);
         std::printf(" face asc=%u desc=%u gap=%d upem=%u\n",m.ascent,m.descent,m.lineGap,m.designUnitsPerEm);
         ComPtr<IDWriteTextFormat> format;
-        check(factory->CreateTextFormat(family,current.Get(),face->GetWeight(),face->GetStyle(),DWRITE_FONT_STRETCH_NORMAL,14,L"zh-CN",&format));
+        check(factory->CreateTextFormat(family,current.Get(),face->GetWeight(),face->GetStyle(),DWRITE_FONT_STRETCH_NORMAL,font_size,L"zh-CN",&format));
         ComPtr<IDWriteTextLayout> layout;
         check(factory->CreateTextLayout(text,static_cast<UINT32>(wcslen(text)),format.Get(),10000,10000,&layout));
         DWRITE_LINE_METRICS lines[4]{};UINT32 count=0;check(layout->GetLineMetrics(lines,4,&count));

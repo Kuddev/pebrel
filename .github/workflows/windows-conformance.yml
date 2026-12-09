@@ -31,12 +31,20 @@ jobs:
           Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber | ConvertTo-Json | Set-Content evidence/os.json -Encoding utf8
           $system = "$env:WINDIR/System32/dwrite.dll"
           (Get-Item $system).VersionInfo | Format-List | Out-File evidence/host-version.txt
-          $fonts = @(Get-Item assets/fonts/GeistVF.ttf) + @(Get-ChildItem scripts/tests/fixtures/font-metrics/*.ttf)
-          foreach ($font in $fonts) {
-            .\font-metrics.exe $system $font.FullName | Tee-Object "evidence/host-$($font.BaseName).txt"
-            if ($LASTEXITCODE -ne 0) { throw "Host probe failed: $font" }
-            .\font-metrics.exe (Resolve-Path evidence/dwrite-1809.dll) $font.FullName | Tee-Object "evidence/1809-$($font.BaseName).txt"
-            if ($LASTEXITCODE -ne 0) { throw "1809 probe failed: $font" }
+          $fonts = @(Get-Item assets/fonts/GeistVF.ttf) + @(Get-Item scripts/tests/fixtures/font-metrics/production.ttf)
+          foreach ($size in @(10, 14, 24, 36)) {
+            $env:FONT_PROBE_SIZE = "$size"
+            foreach ($font in $fonts) {
+              .\font-metrics.exe $system $font.FullName | Tee-Object "evidence/host-$($font.BaseName)-$size.txt"
+              if ($LASTEXITCODE -ne 0) { throw "Host probe failed: $font" }
+              .\font-metrics.exe (Resolve-Path evidence/dwrite-1809.dll) $font.FullName | Tee-Object "evidence/1809-$($font.BaseName)-$size.txt"
+              if ($LASTEXITCODE -ne 0) { throw "1809 probe failed: $font" }
+            }
+            $original = @(Get-Content "evidence/host-GeistVF-$size.txt" | Select-Object -Skip 1)
+            foreach ($runtime in @('host', '1809')) {
+              $fixed = @(Get-Content "evidence/$runtime-production-$size.txt" | Select-Object -Skip 1)
+              if (Compare-Object $original $fixed -SyncWindow 0) { throw "$runtime changed layout at $size px" }
+            }
           }
       - uses: actions/upload-artifact@v4
         if: always()
