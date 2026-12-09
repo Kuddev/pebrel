@@ -1661,6 +1661,11 @@
     "new_terminal_ctrl_k": "新建终端 (Ctrl+K)"
   },
   "workspace": {
+    "project": {
+      "open": "打开项目文件夹…",
+      "picking": "正在选择项目文件夹…",
+      "open_failed": "无法打开项目文件夹。请检查目录是否存在且可访问，然后重试。"
+    },
     "pane": {
       "drag_hint": "拖动移动 · 双击重命名 · 右键打开分屏菜单",
       "rename_hint": "双击重命名；Enter 或点击外部保存，Esc 取消。清空恢复自动标题，重新编辑可撤销已保存的名称。",

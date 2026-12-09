@@ -953,6 +953,7 @@ impl NebulaWorkspace {
                             })),
                     ),
             )
+            .child(self.render_open_project_button(cx))
             .when(!settings_active, |row| row.child(self.render_active_pane_title(cx)))
             .when(settings_active, |row| row.child(div().flex_1()))
             .child(

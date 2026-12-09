@@ -1,4 +1,15 @@
 use super::*;
+
+/// 标题栏里的文件树 / Git 工具必须同时挡住原生拖窗命中和父级拖拽起手。
+/// `occlude` 只屏蔽后方 hitbox，不会阻止 MouseDown 向 `TitleBar` 冒泡。
+pub(super) fn title_bar_panel_controls() -> gpui::Div {
+    h_flex()
+        .h_full()
+        .items_center()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 use crate::gpui_shell::wallpaper::workspace_strip::WorkspaceStrip;
 use crate::{
     gpui_shell::widgets::toolbar_button, i18n::Message, platform::window_chrome::TitleBarLayout,
