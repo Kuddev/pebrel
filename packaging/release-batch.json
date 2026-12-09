@@ -2,24 +2,14 @@
   "base": "v2.6.6",
   "fixes": [
     {
-      "id": "issue-931",
-      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Prior issue acceptance verified the tab Open folder action for local and explicitly identified WSL paths; included in the post-v2.6.6 stable source."
-    },
-    {
       "id": "issue-985",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Prior native Windows acceptance verified that opaque windows without wallpaper or transparent tab surfaces honor the subpixel text preference."
-    },
-    {
-      "id": "issue-1101",
-      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Antigravity payload, title fallback, static/native priority and three presence-switch regressions passed."
+      "verification": "An opaque light-theme Windows window still used grayscale with subpixel text selected because its surface was declared transparent. In a native window with the correction, subpixel mode had 552 RGB text-edge pixels and the grayscale control had zero. https://github.com/Kuddev/pebrel/pull/1161"
     },
     {
       "id": "issue-1143",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
-      "verification": "Image-mode Window/Card shader path verified with all three built-ins on the native Windows GPU."
+      "verification": "Image-mode backgrounds bypassed the shader preparation and draw entry. The three reported presets (Neon Vortex, Aurora Ribbons and Liquid Silk) each reached the native Windows GPU presentation path with image mode selected. https://github.com/Kuddev/pebrel/pull/1161"
     },
     {
       "id": "issue-574",
@@ -30,9 +20,44 @@
       "id": "issue-1178",
       "commit": "23a3f4829ec8e5f4b97460c5a5c4fc4d38528cfc",
       "verification": "Native Windows x64 and ARM64 acceptance passed at 29e1339e: eight settings captures show identical top-edge pixel profiles for short Cursor and tall Interface cards in both Nord and NordLight. Evidence: https://github.com/Kuddev/pebrel/actions/runs/47816284767 (settings-card-edges artifacts)."
+    },
+    {
+      "id": "issue-1179",
+      "commit": "b25273a0ef18705cb238b47aad9448376ffaa897",
+      "verification": "An empty native toolbar covered the fullscreen window. The same fixture verified two full enter/exit cycles, native controls and four captures under light and dark appearances on Apple Silicon and Intel. https://github.com/Kuddev/pebrel/actions/runs/48064996269 and https://github.com/Kuddev/pebrel/actions/runs/48070238709"
+    },
+    {
+      "id": "issue-1176",
+      "commit": "1001c45eb765e7a084b1956302bdcc64b54cc126",
+      "verification": "Windows ConPTY shell and MCP process titles displaced the existing Antigravity task fallback. Both native Windows architectures passed the tab event regression using the reported process names and retaining a genuine provider title; saved-name discovery is part of the same Issue. https://github.com/Kuddev/pebrel/actions/runs/48062494922"
+    },
+    {
+      "id": "issue-1181",
+      "commit": "425dde1d62fd51d2ac71c3031104caa321263e2a",
+      "verification": "v2.6.6 printed the Pebrel arrow with Powerline off in real Windows PowerShell 5.1 and pwsh panes (https://github.com/Kuddev/pebrel/actions/runs/48076920342). The corrected production script matches the original prompt across off/on/off and retains profile output, editor layout and shell command boundaries on both native Windows architectures: https://github.com/Kuddev/pebrel/actions/runs/48075980759 The final portable package built from 8950bf83 also passed same-session off/on/off and custom prompt checks in Windows PowerShell 5.1 and pwsh: https://github.com/Kuddev/pebrel/actions/runs/48204640531"
+    },
+    {
+      "id": "issue-1189",
+      "commit": "d8613d18ac05b6dbb12f4bed0b9c34e0fcc15532",
+      "verification": "Antigravity 1.5.26 submitted the first line on Shift+Enter in the real Windows ConPTY with the v2.6.6 input encoder (A,0D,B). The stable encoder delivered A,0A,B and the CLI kept both lines in its editor. Native old/new and 35 updated encoder regressions: https://github.com/Kuddev/pebrel/actions/runs/48080095509 and https://github.com/Kuddev/pebrel/actions/runs/48080422198"
+    },
+    {
+      "id": "issue-1187",
+      "commit": "053de990828bd522973eea7b03fc8880c1acc98a",
+      "verification": "On Windows x64 and ARM64, the v2.6.6 cmd /c start default truncated the URI after ?x=1. The native default passed both query fields for plain HTTPS and OSC 8 links, and a configured opener kept one unchanged argument. The final main integration passed all five native platforms at bbbf3a22, and stable source 8950bf83 passed all five platforms. Evidence: https://github.com/Kuddev/pebrel/actions/runs/48083912290 and https://github.com/Kuddev/pebrel/actions/runs/48082427147"
     }
   ],
   "additional_fixes": [
+    {
+      "id": "issue-931",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Prior issue acceptance verified the tab Open folder action for local and explicitly identified WSL paths; included in the post-v2.6.6 stable source."
+    },
+    {
+      "id": "issue-1101",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "Antigravity payload, title fallback, static/native priority and three presence-switch regressions passed."
+    },
     {
       "id": "codex-async-question-attention",
       "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
@@ -149,5 +174,5 @@
       "verification": "Linux ARM64 stable-source app-core regression managed_files: 6 passed, 0 failed; format and architecture checks passed. Full application and platform CI are required before publication."
     }
   ],
-  "counting_rule": "Ten distinct fully accepted Issues since v2.6.6. Additional code defects and incomplete issue acceptance do not advance the release threshold."
+  "counting_rule": "Ten distinct Issues with a reproduced fault, an identified cause and a verified fix since v2.6.6. Feature requests and additional code defects do not advance the threshold."
 }
