@@ -1,10 +1,18 @@
 name: Windows font metrics diagnostics
 on:
   workflow_dispatch:
+    inputs:
+      package_run:
+        description: Windows test package run to validate instead of probing font metrics
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 jobs:
   metrics:
+    if: ${{ inputs.package_run == '' || inputs.package_run == null }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,3 +63,50 @@ jobs:
             evidence/*.json
           if-no-files-found: error
           retention-days: 7
+  package:
+    if: ${{ inputs.package_run != '' }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ui-tone-test-x64
+          run-id: ${{ inputs.package_run }}
+          github-token: ${{ github.token }}
+          path: package
+      - name: Verify and run the packaged application
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, subprocess, sys
+          root = pathlib.Path('package')
+          metadata = json.loads((root / 'build-metadata.json').read_text(encoding='utf-8-sig'))
+          assert metadata['commit'] == 'e60a7ce61615b158fd1982f43a0fcf675f64df6a'
+          for asset in metadata['assets']:
+              path = root / asset['name']
+              assert path.stat().st_size == asset['bytes']
+              with path.open('rb') as stream:
+                  assert hashlib.file_digest(stream, 'sha256').hexdigest() == asset['sha256']
+          archive, = root.glob('*windows-x64.zip')
+          output = pathlib.Path('evidence')
+          output.mkdir()
+          (output / 'build-metadata.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
+          env = dict(os.environ, GITHUB_SHA=metadata['commit'])
+          subprocess.run([sys.executable, 'scripts/conformance/windows_standard_user.py',
+                          'scripts/conformance/run.py', '--app', str(archive),
+                          '--platform', 'windows-x86_64', '--output', 'evidence/windows-report.json'],
+                         env=env, check=True, timeout=600)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: packaged-font-fix-conformance
+          path: evidence
+          if-no-files-found: error
+          retention-days: 14
