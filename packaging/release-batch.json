@@ -45,6 +45,11 @@
       "id": "issue-1187",
       "commit": "053de990828bd522973eea7b03fc8880c1acc98a",
       "verification": "On Windows x64 and ARM64, the v2.6.6 cmd /c start default truncated the URI after ?x=1. The native default passed both query fields for plain HTTPS and OSC 8 links, and a configured opener kept one unchanged argument. The final main integration passed all five native platforms at bbbf3a22, and stable source 8950bf83 passed all five platforms. Evidence: https://github.com/Kuddev/pebrel/actions/runs/48083912290 and https://github.com/Kuddev/pebrel/actions/runs/48082427147"
+    },
+    {
+      "id": "issue-905",
+      "commit": "f9c64af40d283a5f216134bab46f591df8eec2a2",
+      "verification": "The v2.6.6 macOS product omitted normal native chrome configuration when Control+` created a Quick Terminal from Finder. On macOS 15.7.9 with SDK 26.2, native AX controls had different ordinary/Quick Terminal offsets: close (18,18)/(8,9), minimize (38,18)/(28,9), zoom (58,18)/(48,9). With the existing 51ecc3ba fix, both window types had identical offsets (11,11), (31,11), (51,11), and captured tab bars had equal heights. The stable source contains the same chrome configuration and startup options. Acceptance covers the reported window-height fault; the later Dock color/size report was not exercised. Evidence: https://github.com/Kuddev/pebrel/actions/runs/48208580598"
     }
   ],
   "additional_fixes": [
