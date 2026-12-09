@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalAnimationApi::class)
     @Composable
     private fun Workspace(repository: SessionRepository, target: Intent?) {
+        LaunchedEffect(Unit) { (application as PebrelApplication).updates.check() }
         val sessions by repository.sessions.collectAsStateWithLifecycle()
         val sftpTabs by repository.sftpTabs.collectAsStateWithLifecycle()
         val desktops by repository.desktops.collectAsStateWithLifecycle()
@@ -340,10 +341,11 @@ class MainActivity : ComponentActivity() {
                     else -> HomeScreen(sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
                         { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
                         ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
-                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, header = {
+                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, header = { Column {
                             HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
                                 showNotices = !isHomeEmpty(sessions, hosts, desktops, relays))
-                        })
+                            AppUpdateNotice()
+                        } })
                 }
                 }
                 }

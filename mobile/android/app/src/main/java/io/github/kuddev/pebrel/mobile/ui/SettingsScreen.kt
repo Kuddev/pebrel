@@ -197,6 +197,7 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                         HelperText(stringResource(R.string.notice_boundary))
                     }
                     "about" -> {
+                        AppUpdateNotice(manual = true)
                         Text("Pebrel", fontSize = 24.sp, modifier = Modifier.padding(vertical = 20.dp))
                         HelperText(stringResource(R.string.ui_preview_engine))
                         HelperText(stringResource(R.string.connection_boundary), Modifier.padding(vertical = 20.dp))
