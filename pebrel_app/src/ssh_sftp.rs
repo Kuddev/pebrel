@@ -1,3 +1,6 @@
+#[cfg(feature = "gpui-shell")]
+#[path = "ssh_sftp/deletion.rs"]
+mod deletion;
 #[path = "ssh_sftp/document.rs"]
 pub(crate) mod document;
 #[path = "ssh_sftp/export.rs"]
@@ -30,6 +33,9 @@ use tokio::io::AsyncWriteExt;
 
 use transaction::FileStamp;
 use transfer::TransferObserver;
+
+#[cfg(feature = "gpui-shell")]
+pub(crate) use deletion::SftpDeleteError;
 
 type SftpError = Box<dyn std::error::Error + Send + Sync>;
 type SftpResult<T> = Result<T, SftpError>;
@@ -73,6 +79,16 @@ pub enum SftpEntryKind {
     Directory,
     File,
     Symlink,
+}
+
+impl SftpEntryKind {
+    fn from_file_type(file_type: FileType) -> Self {
+        match file_type {
+            FileType::Dir => Self::Directory,
+            FileType::Symlink => Self::Symlink,
+            FileType::File | FileType::Other => Self::File,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,15 +154,23 @@ pub struct SftpController {
     upload_debounce_active: Arc<AtomicBool>,
 }
 
-/// Long-lived SFTP channel used only by interactive directory browsing.
+/// Per-pane SFTP channel for directory listings and interactive mutations.
 ///
 /// Each browser session owns a stable channel, separate from bulk transfers.
-/// This handle is cheap to clone into UI jobs, serializes directory requests
+/// This handle is cheap to clone into UI jobs, serializes requests
 /// on one SFTP subsystem, and is never shared with upload/download workers.
 #[derive(Clone)]
 pub(crate) struct SftpBrowseSession {
     destination: Arc<str>,
     session: Arc<tokio::sync::Mutex<Option<SftpSession>>>,
+    #[cfg(test)]
+    test_sessions: Option<Arc<Mutex<std::collections::VecDeque<SftpSession>>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SftpBrowseMode {
+    Exact,
+    RecoverMissing,
 }
 
 #[derive(Clone)]
@@ -450,11 +474,16 @@ impl SftpController {
 }
 
 impl SftpBrowseSession {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn from_test_session(destination: String, session: SftpSession) -> Self {
+    #[cfg(test)]
+    pub(crate) fn from_test_sessions(
+        destination: String,
+        sessions: impl IntoIterator<Item = SftpSession>,
+    ) -> Self {
+        let mut sessions: std::collections::VecDeque<_> = sessions.into_iter().collect();
         Self {
             destination: Arc::from(destination),
-            session: Arc::new(tokio::sync::Mutex::new(Some(session))),
+            session: Arc::new(tokio::sync::Mutex::new(sessions.pop_front())),
+            test_sessions: Some(Arc::new(Mutex::new(sessions))),
         }
     }
 
@@ -462,6 +491,8 @@ impl SftpBrowseSession {
         Self {
             destination: Arc::from(destination.into()),
             session: Arc::new(tokio::sync::Mutex::new(None)),
+            #[cfg(test)]
+            test_sessions: None,
         }
     }
 
@@ -473,45 +504,57 @@ impl SftpBrowseSession {
     /// already come from an absolute cwd, a returned entry, or normalized `..`;
     /// calling `canonicalize` before every `readdir` adds a full network RTT
     /// without changing the result.
-    pub(crate) async fn list_dir(&self, path: &str) -> Result<Vec<SftpEntry>, String> {
-        self.list_dir_with(path, crate::ssh_session::open_sftp(&self.destination)).await
-    }
-
-    async fn list_dir_with(
+    pub(crate) async fn list_dir(
         &self,
         path: &str,
-        open: impl Future<Output = SftpResult<SftpSession>>,
-    ) -> Result<Vec<SftpEntry>, String> {
-        let path = normalize_remote_path("/", path);
+        mode: SftpBrowseMode,
+    ) -> Result<(String, Vec<SftpEntry>), String> {
+        let mut path = normalize_remote_path("/", path);
         let mut slot = self.session.lock().await;
-        // russh-sftp 的 read_dir 只在正常结束时关闭目录句柄。将会话暂时移出
-        // 缓存，使导航取消也能关闭子通道；否则句柄和未完成请求会留在复用会话里。
-        if let Some(session) = slot.take() {
+        loop {
+            let cached = slot.is_some();
+            // read_dir may leave a handle open if it fails or is cancelled.
+            // Each failed attempt retires its subsystem, including during recovery.
+            let session = match slot.take() {
+                Some(session) => session,
+                None => self.open_session().await?,
+            };
             match read_remote_dir(&session, &path).await {
                 Ok(entries) => {
                     *slot = Some(session);
-                    return Ok(entries);
+                    return Ok((path, entries));
                 },
-                Err(error) if stale_browse_session(&error) => {},
+                Err(error) if cached && stale_browse_session(&error) => continue,
+                Err(SftpClientError::Status(status))
+                    if status.status_code == StatusCode::NoSuchFile
+                        && mode == SftpBrowseMode::RecoverMissing
+                        && path != "/" =>
+                {
+                    path = normalize_remote_path(&path, "..");
+                },
                 Err(error) => return Err(format!("无法读取目录 {path}：{error}")),
             }
         }
-        let session = open.await.map_err(|err| format!("无法连接 {}：{err}", self.destination))?;
-        let entries = read_remote_dir(&session, &path)
+    }
+
+    async fn open_session(&self) -> Result<SftpSession, String> {
+        #[cfg(test)]
+        if let Some(sessions) = &self.test_sessions {
+            return lock(sessions).pop_front().ok_or_else(|| "No test SFTP session left".into());
+        }
+        crate::ssh_session::open_sftp(&self.destination)
             .await
-            .map_err(|err| format!("无法读取目录 {path}：{err}"))?;
-        *slot = Some(session);
-        Ok(entries)
+            .map_err(|error| format!("无法连接 {}：{error}", self.destination))
     }
 }
 
-fn stale_browse_session(error: &SftpError) -> bool {
-    match error.downcast_ref::<SftpClientError>() {
-        Some(SftpClientError::IO(_) | SftpClientError::Timeout) => true,
-        Some(SftpClientError::Status(status)) => {
+fn stale_browse_session(error: &SftpClientError) -> bool {
+    match error {
+        SftpClientError::IO(_) | SftpClientError::Timeout => true,
+        SftpClientError::Status(status) => {
             matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost)
         },
-        Some(SftpClientError::UnexpectedBehavior(message)) => {
+        SftpClientError::UnexpectedBehavior(message) => {
             matches!(message.as_str(), "session closed" | "sender dropped")
                 || message.starts_with("SendError:")
         },
@@ -700,15 +743,14 @@ pub fn sort_entries(entries: &mut [SftpEntry]) {
     });
 }
 
-async fn read_remote_dir(sftp: &SftpSession, path: &str) -> SftpResult<Vec<SftpEntry>> {
+async fn read_remote_dir(
+    sftp: &SftpSession,
+    path: &str,
+) -> Result<Vec<SftpEntry>, SftpClientError> {
     let mut entries = Vec::new();
     for entry in sftp.read_dir(path.to_owned()).await? {
         let metadata = entry.metadata();
-        let kind = match metadata.file_type() {
-            FileType::Dir => SftpEntryKind::Directory,
-            FileType::Symlink => SftpEntryKind::Symlink,
-            FileType::File | FileType::Other => SftpEntryKind::File,
-        };
+        let kind = SftpEntryKind::from_file_type(metadata.file_type());
         let type_prefix = match kind {
             SftpEntryKind::Directory => 'd',
             SftpEntryKind::Symlink => 'l',
@@ -1239,7 +1281,7 @@ async fn build_download_plan(
         let listings = transfer::map_bounded(
             &to_list,
             limits::DIRECTORY_LISTING_CONCURRENCY,
-            |(remote, _, _)| async move { read_remote_dir(sftp, remote).await },
+            |(remote, _, _)| async move { Ok(read_remote_dir(sftp, remote).await?) },
         )
         .await?;
         for ((_, local, root), children) in to_list.iter().zip(listings) {
@@ -1493,6 +1535,18 @@ async fn download_file_atomic(
     transaction::publish_local_file(temporary, destination, modified, context).await
 }
 
+async fn remove_remote_path(
+    sftp: &SftpSession,
+    path: String,
+    kind: SftpEntryKind,
+) -> Result<(), SftpClientError> {
+    if kind == SftpEntryKind::Directory {
+        sftp.remove_dir(path).await
+    } else {
+        sftp.remove_file(path).await
+    }
+}
+
 async fn delete_remote_entry(
     sftp: &SftpSession,
     entry: SftpEntry,
@@ -1519,8 +1573,10 @@ async fn delete_remote_entry(
                     stack.push(Step::Visit(child));
                 }
             },
-            Step::Visit(entry) => sftp.remove_file(entry.path).await?,
-            Step::RemoveDirectory(path) => sftp.remove_dir(path).await?,
+            Step::Visit(entry) => remove_remote_path(sftp, entry.path, entry.kind).await?,
+            Step::RemoveDirectory(path) => {
+                remove_remote_path(sftp, path, SftpEntryKind::Directory).await?
+            },
         }
     }
     Ok(())
@@ -1535,9 +1591,8 @@ mod tests {
 
     #[test]
     fn cancelled_browser_listing_retires_the_subsystem() {
-        use super::SftpBrowseSession;
+        use super::{SftpBrowseMode, SftpBrowseSession};
         use russh_sftp::protocol::{Handle, Name, Status, StatusCode};
-        use std::sync::Arc;
         use std::time::Duration;
         use tokio::sync::oneshot;
 
@@ -1594,17 +1649,17 @@ mod tests {
                 )
                 .await;
                 let session = russh_sftp::client::SftpSession::new(client).await.unwrap();
-                let browser = SftpBrowseSession {
-                    destination: Arc::from("fixture@unused.invalid"),
-                    session: Arc::new(tokio::sync::Mutex::new(Some(session))),
-                };
-                browser.list_dir("/ready").await.unwrap();
+                let browser = SftpBrowseSession::new("fixture@unused.invalid");
+                *browser.session.lock().await = Some(session);
+                browser.list_dir("/ready", SftpBrowseMode::Exact).await.unwrap();
                 assert!(
                     browser.session.lock().await.is_some(),
                     "successful reads reuse the channel"
                 );
                 let reader = browser.clone();
-                let listing = tokio::spawn(async move { reader.list_dir("/blocked").await });
+                let listing = tokio::spawn(async move {
+                    reader.list_dir("/blocked", SftpBrowseMode::Exact).await
+                });
                 tokio::time::timeout(Duration::from_secs(2), waiting).await.unwrap().unwrap();
                 listing.abort();
                 assert!(listing.await.unwrap_err().is_cancelled());
@@ -1643,18 +1698,18 @@ mod tests {
             SftpSession::new(client).await.unwrap()
         }
 
-        let browser = SftpBrowseSession::new("fixture");
-        *browser.session.lock().await = Some(session(StatusCode::ConnectionLost).await);
-        let error = browser
-            .list_dir_with("/saved", async { Ok(session(StatusCode::PermissionDenied).await) })
-            .await
-            .unwrap_err();
-        assert!(error.contains(&StatusCode::PermissionDenied.to_string()), "{error}");
-
-        *browser.session.lock().await = Some(session(StatusCode::PermissionDenied).await);
-        assert!(
-            browser.list_dir_with("/saved", async { panic!("permission is final") }).await.is_err()
+        let browser = SftpBrowseSession::from_test_sessions(
+            "fixture".into(),
+            [
+                session(StatusCode::ConnectionLost).await,
+                session(StatusCode::PermissionDenied).await,
+                session(StatusCode::PermissionDenied).await,
+            ],
         );
+        let error =
+            browser.list_dir("/saved", super::SftpBrowseMode::RecoverMissing).await.unwrap_err();
+        assert!(error.contains(&StatusCode::PermissionDenied.to_string()), "{error}");
+        assert_eq!(super::lock(browser.test_sessions.as_ref().unwrap()).len(), 1);
     }
 
     #[test]
