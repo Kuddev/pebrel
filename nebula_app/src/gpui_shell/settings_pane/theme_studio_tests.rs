@@ -1262,7 +1262,7 @@ fn native_theme_picker_visual_review() {
                             // Show the undo action without letting the host theme pick the palette.
                             settings.runtime.follow_system_theme =
                                 !SettingsPane::factory_defaults().follow_system_theme;
-                        } else {
+                        } else if mode != "sidebar" {
                             settings.open_appearance_picker(true, window, cx);
                         }
                     });
@@ -1300,6 +1300,10 @@ fn native_theme_picker_visual_review() {
                         "settings-content-column",
                         theme_card.as_str(),
                         "settings-nav-scroll",
+                        "settings-sidebar",
+                        "settings-nav-scrollbar",
+                        "settings-back",
+                        "settings-restore-defaults",
                         "settings-nav-divider",
                         "settings-nav-0",
                         "settings-nav-child-1-0",
