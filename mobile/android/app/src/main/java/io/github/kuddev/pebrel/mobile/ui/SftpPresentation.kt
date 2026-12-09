@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,6 +62,7 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
     // 跟手阶段直接绘制当前位移，不等待动画采样；仅松手时做有界回弹。
     val translation = if (dragging) offset else settledOffset
     val colors = MaterialTheme.colorScheme
+    val hairline = glassPalette().hairline
     // 选中态是连续色带；按压态仍按未选中条目的圆角裁剪，不把两种状态混为一谈。
     Box(Modifier.fillMaxWidth().clip(if (selected == true) RectangleShape else MaterialTheme.shapes.medium)
         .background(if (selected == true) colors.primary.copy(alpha = .10f) else Color.Transparent)
@@ -81,9 +84,14 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
                 }
             }
         }
-        .combinedClickable(enabled = enabled, onClick = onOpen, onLongClick = onLongClick)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).graphicsLayer { translationX = translation }
-            .padding(horizontal = 16.dp),
+        .combinedClickable(enabled = enabled, onClick = onOpen, onLongClick = onLongClick)
+        .drawWithContent {
+            drawContent()
+            if (selected != true) drawLine(hairline, Offset(18.dp.toPx(), size.height),
+                Offset(size.width - 18.dp.toPx(), size.height), strokeWidth = GlassHairline.toPx())
+        }) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).graphicsLayer { translationX = translation }
+            .padding(start = 18.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
@@ -92,8 +100,8 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
 internal fun SftpParentRow(enabled: Boolean, onOpen: () -> Unit) {
     // 与文件共用跟手和触感，唯独提交动作是返回上级，永远没有多选语义。
     SftpSwipeRow(null, enabled, onOpen, null, onOpen) {
-        FileSymbol("..", directory = true, modifier = Modifier.padding(end = 12.dp).size(22.dp))
-        Text("..", fontSize = 14.sp)
+        FileSymbol("..", directory = true, modifier = Modifier.padding(end = 13.dp).size(20.dp))
+        Text("..", fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp)
     }
 }
 
@@ -104,18 +112,22 @@ internal fun SftpEntryRow(entry: SftpEntry, selected: Boolean, enabled: Boolean,
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     SftpSwipeRow(selected, enabled, onOpen, { onMenu(true) }, onSwipe) {
-        FileSymbol(entry.path, entry.directory, Modifier.padding(end = 12.dp).size(22.dp))
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(entry.name, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.padding(end = 13.dp).size(20.dp), contentAlignment = Alignment.Center) {
+            if (selected) Glyph(R.drawable.ic_check, Modifier.size(20.dp), color = colors.primary)
+            else FileSymbol(entry.path, entry.directory, Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(entry.name, fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
             val updated = remember(entry.modified) {
                 entry.modified?.let { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
                     .format(java.util.Date(it * 1000)) } ?: "—"
             }
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(updated, Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant,
-                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!entry.directory && entry.size != null) Text(Formatter.formatShortFileSize(context, entry.size),
-                    color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+                    color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1)
             }
         }
         Box {
@@ -136,13 +148,16 @@ internal fun SftpEntryRow(entry: SftpEntry, selected: Boolean, enabled: Boolean,
 @Composable
 internal fun SftpTabRow(tab: SftpTab, host: String, selected: Boolean, onOpen: () -> Unit, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-        .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min = 56.dp).clickable(onClick = onOpen).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .11f) else Color.Transparent),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 60.dp).semantics { this.selected = selected }.clickable(onClick = onOpen).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             FileSymbol(tab.file.path, modifier = Modifier.size(20.dp))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(tab.file.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("SFTP · $host", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(tab.file.name, fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("SFTP · $host", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (selected) Glyph(R.drawable.ic_check, Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary)
         }
         GlyphButton(R.drawable.ic_close, stringResource(R.string.tab_close_named, tab.file.name), onClose)
     }
