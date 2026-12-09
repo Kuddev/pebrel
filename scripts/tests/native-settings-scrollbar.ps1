@@ -14,6 +14,7 @@ using System.Runtime.InteropServices;
 public static class ScrollbarPointer {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }
 '@
@@ -95,12 +96,12 @@ foreach ($theme in @('Nord', 'NordLight')) {
         $x = $track.x + 2
         $y = $track.y + 6
         Move-Pointer $x $y
-        $down = [IntPtr](([int]($y * $scale) -shl 16) -bor [int]($x * $scale))
-        [void][ScrollbarPointer]::SendMessage($handle, 0x0201, [IntPtr]1, $down)
+        [ScrollbarPointer]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 100
         Move-Pointer ($sidebar.width + 60) ($track.y + $track.height - 10) $true
         $drag = Capture-Track 'drag-outside'
         if (($outside -join ',') -eq ($drag -join ',')) { throw 'Dragging outside hid the scrollbar.' }
-        [void][ScrollbarPointer]::SendMessage($handle, 0x0202, [IntPtr]0, $down)
+        [ScrollbarPointer]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
         Move-Pointer ($sidebar.width + 60) $middle
         $released = Capture-Track 'released'
         if (($outside -join ',') -ne ($released -join ',')) { throw 'Released scrollbar remained visible outside.' }
@@ -108,6 +109,7 @@ foreach ($theme in @('Nord', 'NordLight')) {
         Set-Content (Join-Path $directory 'capture-complete') 'captured' -Encoding utf8
         if (!$process.WaitForExit(10000) -or $process.ExitCode -ne 0) { throw 'Native fixture failed to exit successfully.' }
     } finally {
+        [ScrollbarPointer]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
         [IO.File]::WriteAllText((Join-Path $directory 'stdout.log'), $stdout.GetAwaiter().GetResult())
         [IO.File]::WriteAllText((Join-Path $directory 'stderr.log'), $stderr.GetAwaiter().GetResult())
