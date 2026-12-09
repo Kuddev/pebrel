@@ -23,3 +23,12 @@ replaced. See `licenses/LICENSE-PEBREL-SYMBOLS` and `THIRD-PARTY-NOTICES`.
 The complete face is 20,563,672 bytes; the generated symbol face is 1,941,408 bytes
 with the fontTools version used for this revision. These are font-file sizes,
 not a claim about process RSS or native font-cache allocations.
+
+`GeistVF.ttf` is the original Geist UI font. Windows uses
+`GeistVF-Windows.ttf`, which removes only the `MVAR` table. DirectWrite
+10.0.17763.6780 reads the original table as an extra 1005-unit line gap,
+shifting 14 px labels downward by 7.035 px. Variable glyph outlines, advances,
+weights, font names and license metadata are byte-identical. Windows uses the
+base x-height and strikeout position instead of those two variable metrics;
+macOS and Linux keep the original font. Regenerate the compatibility face with
+`python3 scripts/build_windows_ui_font.py`; no external package is required.

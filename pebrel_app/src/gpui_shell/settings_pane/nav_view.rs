@@ -22,6 +22,7 @@ impl SettingsPane {
         let glass = crate::gpui_shell::theme::selection_glass(cx);
         // 返回入口和分类共用紧凑菜单尺寸；字号与搜索框一致，不继承终端配置字号。
         let nav = v_flex()
+            .group("settings-sidebar")
             .debug_selector(|| "settings-sidebar".to_owned())
             .w(px(SETTINGS_NAV_WIDTH))
             .h_full()
@@ -38,6 +39,7 @@ impl SettingsPane {
             .child(
                 div()
                     .id("settings-back")
+                    .debug_selector(|| "settings-back".into())
                     .mx_1()
                     .mb(px(10.0))
                     .h(px(SETTINGS_NAV_ROW_HEIGHT))
@@ -117,6 +119,7 @@ impl SettingsPane {
         )
             .child(
                 Button::new("settings-restore-defaults")
+                    .debug_selector(|| "settings-restore-defaults".into())
                     .icon(IconName::Undo2)
                     .label(language.pick("恢复默认设置", "Restore defaults"))
                     .ghost()
