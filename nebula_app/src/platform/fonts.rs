@@ -93,19 +93,34 @@ mod tests {
     fn windows_ui_font_keeps_line_metrics_across_sizes_and_weights() {
         use gpui::{FontRun, FontWeight, PlatformTextSystem as _, font, px};
 
-        let text = gpui_platform::current_platform(true).text_system();
+        // Windows headless mode uses NoopTextSystem and never loads DirectWrite.
+        let platform = gpui_platform::current_platform(false);
+        let text = platform.text_system();
         text.add_fonts(vec![std::borrow::Cow::Borrowed(super::UI_FONT_BYTES)]).unwrap();
         for weight in [100., 200., 300., 400., 500., 600., 700., 800., 900.] {
             let mut font = font("Geist");
             font.weight = FontWeight(weight);
             let id = text.font_id(&font).unwrap();
-            assert_eq!(text.font_metrics(id).line_gap, 0.0);
+            let metrics = text.font_metrics(id);
+            assert_eq!(metrics.units_per_em, 1000);
+            assert_eq!(metrics.ascent, 1005.0);
+            assert_eq!(metrics.descent, -295.0);
+            assert_eq!(metrics.line_gap, 0.0);
             for size in [10., 14., 24., 36.] {
                 let label = "Pebrel Agents";
                 let line =
                     text.layout_line(label, px(size), &[FontRun { len: label.len(), font_id: id }]);
-                assert!((f32::from(line.ascent) - 1.005 * size).abs() < 0.01);
-                assert!((f32::from(line.descent) - 0.295 * size).abs() < 0.01);
+                assert!(!line.runs.is_empty(), "DirectWrite must shape the label");
+                assert!(
+                    (f32::from(line.ascent) - 1.005 * size).abs() < 0.01,
+                    "weight {weight}, size {size}: ascent {:?}",
+                    line.ascent,
+                );
+                assert!(
+                    (f32::from(line.descent) - 0.295 * size).abs() < 0.01,
+                    "weight {weight}, size {size}: descent {:?}",
+                    line.descent,
+                );
             }
         }
     }
