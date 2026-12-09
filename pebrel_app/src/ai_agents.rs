@@ -229,10 +229,8 @@ impl AgentKind {
                 _ => None,
             };
         }
-        let mut tokens = command
-            .split_whitespace()
-            .map(|token| token.trim_matches(['"', '\'']))
-            .filter(|token| !token.is_empty());
+        let words = crate::shell_command::words(command)?;
+        let mut tokens = words.iter().map(String::as_str);
         let mut launcher = tokens.next()?;
         if launcher == "&" {
             launcher = tokens.next()?;
@@ -242,9 +240,14 @@ impl AgentKind {
         }
 
         if launcher_stem(launcher) == "env" {
-            launcher = tokens
-                .by_ref()
-                .find(|token| !token.starts_with('-') && !is_env_assignment(token))?;
+            loop {
+                launcher = tokens.next()?;
+                if matches!(launcher, "-u" | "--unset" | "-C" | "--chdir") {
+                    tokens.next()?;
+                } else if !launcher.starts_with('-') && !is_env_assignment(launcher) {
+                    break;
+                }
+            }
         }
         if let Some(agent) = Self::parse(launcher) {
             return Some(agent);
@@ -252,20 +255,59 @@ impl AgentKind {
         if !is_agent_interpreter(launcher) {
             return None;
         }
-
-        tokens
-            .filter(|token| !token.starts_with('-'))
-            // The prewarm helper also lives inside the codebuddy-code package;
-            // its parent directory alone must not identify it as a live CLI.
-            .filter(|token| launcher_stem(token) != "cbc-prewarm")
-            .find_map(|token| {
-                // npm 的版本后缀不属于可执行文件名，只在已知包入口上解析。
-                if token.strip_prefix("@deepseek-ai/dsh@").is_some_and(|version| !version.is_empty()) {
-                    Some(Self::Dsh)
-                } else {
-                    token.split(['/', '\\']).find_map(Self::parse)
-                }
-            })
+        let interpreter = launcher_stem(launcher);
+        let entry = loop {
+            let token = tokens.next()?;
+            if matches!(token, "-e" | "--eval" | "-c" | "--command" | "--print")
+                || matches!(interpreter.as_str(), "npm" | "pnpm" | "yarn")
+                    && matches!(token, "run" | "run-script")
+            {
+                return None;
+            }
+            if matches!(
+                token,
+                "-r" | "--require"
+                    | "--import"
+                    | "--loader"
+                    | "--package"
+                    | "-p"
+                    | "--prefix"
+                    | "--cwd"
+                    | "-W"
+                    | "-X"
+            ) {
+                tokens.next()?;
+            } else if !token.starts_with('-')
+                && !(matches!(
+                    interpreter.as_str(),
+                    "npm" | "pnpm" | "yarn" | "bun" | "uv" | "pipx" | "deno"
+                ) && matches!(token, "exec" | "x" | "dlx" | "run" | "tool"))
+            {
+                break token;
+            }
+        };
+        if launcher_stem(entry) == "cbc-prewarm" {
+            return None;
+        }
+        if let Some(agent) = Self::parse(entry) {
+            return Some(agent);
+        }
+        if entry.strip_prefix("@deepseek-ai/dsh@").is_some_and(|version| !version.is_empty()) {
+            return Some(Self::Dsh);
+        }
+        let components = entry.split(['/', '\\']).collect::<Vec<_>>();
+        components.windows(2).find_map(|pair| {
+            let package = matches!(
+                pair[0],
+                "node_modules"
+                    | "@openai"
+                    | "@anthropic-ai"
+                    | "@google"
+                    | "@tencent-ai"
+                    | "@deepseek-ai"
+            );
+            package.then(|| Self::parse(pair[1])).flatten()
+        })
     }
 
     /// Shell-safe resume command. Session ids are untrusted hook/file input,
@@ -1195,6 +1237,37 @@ mod tests {
         assert_eq!(AgentKind::parse_command("uvx aider-chat"), Some(AgentKind::Aider));
         assert_eq!(AgentKind::parse_command("cat codex.md"), None);
         assert_eq!(AgentKind::parse_command("node server.js"), None);
+    }
+
+    #[test]
+    fn interpreter_arguments_do_not_become_foreground_agents() {
+        for command in [
+            "node server.js --output /work/codex/results.json",
+            "python3 report.py claude",
+            "node --eval 'codex'",
+            "python3 -c 'claude'",
+            "npm run codex",
+            "node /home/codex/server.js",
+        ] {
+            assert_eq!(AgentKind::parse_command(command), None, "{command}");
+        }
+        for command in ["node --require codex server.js", "node --import claude server.js"] {
+            assert_eq!(AgentKind::parse_command(command), None, "{command}");
+        }
+        assert_eq!(AgentKind::parse_command("env -u DEBUG codex"), Some(AgentKind::Codex));
+    }
+
+    #[test]
+    fn quoted_agent_launches_preserve_paths_and_empty_arguments() {
+        for command in [
+            r#""C:\Program Files\Claude\claude.exe" --resume thread"#,
+            r#"& 'C:\Program Files\nodejs\node.exe' 'C:\npm packages\@anthropic-ai\claude-code\cli.js'"#,
+            r#"node '/opt/My Tools/@anthropic-ai/claude-code/cli.js'"#,
+        ] {
+            assert_eq!(AgentKind::parse_command(command), Some(AgentKind::Claude), "{command}");
+        }
+        assert_eq!(AgentKind::parse_command("node '' codex"), None);
+        assert_eq!(AgentKind::parse_command("codex && echo done"), None);
     }
 
     #[test]
