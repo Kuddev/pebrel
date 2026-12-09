@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 #[path = "ssh_profiles/connection.rs"]
 mod connection;
+pub(crate) use crate::platform::ssh_key_path::identity as key_path_identity;
 pub(crate) mod duplication;
 #[path = "ssh_profiles/exchange.rs"]
 pub(crate) mod exchange;
@@ -320,9 +321,9 @@ fn normalize_usernames(usernames: &mut Vec<String>) {
 }
 
 fn deduplicate_key_paths(paths: &mut Vec<PathBuf>) {
-    let mut seen = Vec::<String>::new();
+    let mut seen = Vec::<std::ffi::OsString>::new();
     paths.retain(|path| {
-        let normalized = path.to_string_lossy().to_lowercase();
+        let normalized = key_path_identity(path);
         if seen.contains(&normalized) {
             false
         } else {
