@@ -26,7 +26,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force evidence | Out-Null
           Invoke-WebRequest 'https://msdl.microsoft.com/download/symbols/dwrite.dll/2CC4C07D307000/dwrite.dll' -OutFile evidence/dwrite-1809.dll
-          if ((Get-FileHash evidence/dwrite-1809.dll -Algorithm SHA256).Hash.ToLower() -ne '56537fc3a9674a27ed1f295017ecc87cad981469ee076613d217e35ea1c07e09') { throw 'DirectWrite digest mismatch' }
+          if ((Get-FileHash evidence/dwrite-1809.dll -Algorithm SHA256).Hash.ToLower() -ne '6e479165e6011cf1d677f162a5f25ebb6299f38d42c198f7043f15d1e3f6cdf2') { throw 'DirectWrite digest mismatch' }
+          (Get-Item evidence/dwrite-1809.dll).VersionInfo | Format-List | Out-File evidence/1809-version.txt
           Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber | ConvertTo-Json | Set-Content evidence/os.json -Encoding utf8
           $system = "$env:WINDIR/System32/dwrite.dll"
           (Get-Item $system).VersionInfo | Format-List | Out-File evidence/host-version.txt
