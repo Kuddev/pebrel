@@ -1,56 +1,45 @@
-name: Windows conformance diagnostics
-
+name: Windows font metrics diagnostics
 on:
-  workflow_call:
-    inputs:
-      runtime_run:
-        description: Release run whose Windows runtime artifact should be diagnosed
-        required: true
-        type: string
-
+  workflow_dispatch:
 permissions:
   contents: read
-  actions: read
-
 jobs:
-  diagnose:
-    runs-on: windows-2022
+  metrics:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
-    env:
-      PYTHONUTF8: "1"
-      NEBULA_RESIZE_TRACE: "1"
-      NEBULA_BOOT_TRACE: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@v4
-        with:
-          name: stable-runtime-windows-x64
-          run-id: ${{ inputs.runtime_run }}
-          github-token: ${{ github.token }}
-          path: diagnostic-runtime
-      - name: Test native permission helpers
-        run: python -m unittest scripts.conformance.tests.test_windows_standard_user -v
-      - name: Read runtime file permissions
-        if: always()
+          persist-credentials: false
+      - name: Build native DirectWrite probe
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /EHsc /W4 scripts\tests\windows-font-metrics.cpp /Fe:font-metrics.exe
+      - name: Compare host and Windows 1809 DirectWrite
         shell: pwsh
         run: |
-          Get-Acl diagnostic-runtime/pebrel.exe | Format-List
-          Get-Acl $env:pythonLocation/python.exe | Format-List
-      - name: Test containment with an ordinary token
-        if: always()
-        run: python scripts/conformance/windows_standard_user.py -m unittest scripts.conformance.tests.test_lifecycle -v
-      - name: Diagnose the previously built runtime
-        if: always()
-        shell: pwsh
-        run: |
-          python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app diagnostic-runtime/pebrel.exe --platform windows-x86_64 --output diagnostic-output/windows-report.json
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          Invoke-WebRequest 'https://msdl.microsoft.com/download/symbols/dwrite.dll/2CC4C07D307000/dwrite.dll' -OutFile evidence/dwrite-1809.dll
+          if ((Get-FileHash evidence/dwrite-1809.dll -Algorithm SHA256).Hash.ToLower() -ne '56537fc3a9674a27ed1f295017ecc87cad981469ee076613d217e35ea1c07e09') { throw 'DirectWrite digest mismatch' }
+          Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber | ConvertTo-Json | Set-Content evidence/os.json -Encoding utf8
+          $system = "$env:WINDIR/System32/dwrite.dll"
+          (Get-Item $system).VersionInfo | Format-List | Out-File evidence/host-version.txt
+          .\font-metrics.exe $system assets/fonts/GeistVF.ttf | Tee-Object evidence/host.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Host probe failed' }
+          .\font-metrics.exe (Resolve-Path evidence/dwrite-1809.dll) assets/fonts/GeistVF.ttf | Tee-Object evidence/1809.txt
+          if ($LASTEXITCODE -ne 0) { throw '1809 probe failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-conformance-diagnostics
-          path: diagnostic-output
-          if-no-files-found: warn
+          name: font-metrics-${{ matrix.os }}
+          path: |
+            evidence/*.txt
+            evidence/*.json
+          if-no-files-found: error
           retention-days: 7
