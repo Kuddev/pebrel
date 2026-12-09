@@ -33,13 +33,23 @@ internal enum class MainDestination(val route: String, val label: Int, val icon:
 }
 
 @Composable
-internal fun FloatingDock(selected: MainDestination, onSelect: (MainDestination) -> Unit, onNew: () -> Unit) {
+internal fun FloatingDock(
+    selected: MainDestination,
+    onSelect: (MainDestination) -> Unit,
+    onNew: () -> Unit,
+    pageOffset: Float? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         BoxWithConstraints(Modifier.weight(1f).testTag("main-dock").liquidGlass().padding(5.dp)) {
             val tabWidth = maxWidth / 3
-            val offset by animateDpAsState(tabWidth * selected.ordinal, rememberPebrelMotion().tweenOrSnap(280), label = "dock-selection")
+            val animatedOffset by animateDpAsState(tabWidth * selected.ordinal, rememberPebrelMotion().tweenOrSnap(280), label = "dock-selection")
+            val offset = if (pageOffset != null) {
+                tabWidth * pageOffset.coerceIn(0f, (MainDestination.entries.size - 1).toFloat())
+            } else {
+                animatedOffset
+            }
             Box(Modifier.matchParentSize()) {
                 Box(Modifier.offset(x = offset).width(tabWidth).fillMaxHeight().clip(RoundedCornerShape(24.dp))
                     .background(colors.primary.copy(alpha = .16f)))

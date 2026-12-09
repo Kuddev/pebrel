@@ -26,15 +26,83 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.connection.SftpTab
 import io.github.kuddev.pebrel.mobile.connection.SftpEntry
 import io.github.kuddev.pebrel.ssh.NativeSshException
 import kotlin.math.abs
+
+internal fun sftpBreadcrumbSegments(location: String): List<Pair<String, String>> {
+    val trimmed = location
+    if (trimmed.isEmpty() || trimmed == ".") return listOf("." to ".")
+    if (trimmed == "/") return listOf("/" to "/")
+    val absolute = trimmed.startsWith('/')
+    val parts = trimmed.split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return listOf((if (absolute) "/" else ".") to (if (absolute) "/" else "."))
+    val segments = mutableListOf<Pair<String, String>>()
+    if (absolute) segments += "/" to "/"
+    val acc = StringBuilder()
+    for (part in parts) {
+        if (absolute || acc.isNotEmpty()) acc.append('/')
+        acc.append(part)
+        segments += part to acc.toString()
+    }
+    return segments
+}
+
+@Composable
+internal fun SftpBreadcrumbs(location: String, enabled: Boolean, onNavigate: (String) -> Unit) {
+    val pathLabel = stringResource(R.string.sftp_breadcrumbs)
+    val segments = remember(location) { sftpBreadcrumbSegments(location) }
+    val scroll = rememberScrollState()
+    val colors = MaterialTheme.colorScheme
+    val hairline = glassPalette().hairline
+    LaunchedEffect(location, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    Row(
+        Modifier.fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val stroke = GlassHairline.toPx()
+                drawLine(hairline, Offset(0f, size.height - stroke / 2f),
+                    Offset(size.width, size.height - stroke / 2f), strokeWidth = stroke)
+            }
+            .semantics { contentDescription = pathLabel }
+            .horizontalScroll(scroll)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segments.forEachIndexed { index, (label, path) ->
+            val current = index == segments.lastIndex
+            if (index > 0 && !(index == 1 && segments[0].first == "/")) {
+                Text("/", color = colors.onSurfaceVariant.copy(alpha = .5f),
+                    fontFamily = LocalTerminalFont.current, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp))
+            }
+            Box(
+                Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled && !current) { onNavigate(path) }
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, fontFamily = LocalTerminalFont.current, fontSize = 12.5.sp, lineHeight = 16.sp,
+                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (current) colors.onSurface else colors.onSurfaceVariant,
+                    maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
 
 internal fun sftpSelectionRange(visiblePaths: List<String>, anchor: String?, target: String): Set<String> {
     val end = visiblePaths.indexOf(target)
@@ -48,6 +116,7 @@ internal fun sftpSelectionRange(visiblePaths: List<String>, anchor: String?, tar
 @Composable
 private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Unit,
                          onLongClick: (() -> Unit)?, onSwipe: () -> Unit,
+                         minHeight: Dp = 58.dp,
                          content: @Composable RowScope.() -> Unit) {
     val motion = rememberPebrelMotion()
     val haptic = LocalHapticFeedback.current
@@ -63,8 +132,8 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
     val translation = if (dragging) offset else settledOffset
     val colors = MaterialTheme.colorScheme
     val hairline = glassPalette().hairline
-    // 选中态是连续色带；按压态仍按未选中条目的圆角裁剪，不把两种状态混为一谈。
-    Box(Modifier.fillMaxWidth().clip(if (selected == true) RectangleShape else MaterialTheme.shapes.medium)
+    // 全宽通栏列表，选中态为连续色带，未选中态使用底部分割线。
+    Box(Modifier.fillMaxWidth().clip(RectangleShape)
         .background(if (selected == true) colors.primary.copy(alpha = .10f) else Color.Transparent)
         .semantics { if (selected != null) this.selected = selected }
         .pointerInput(enabled) {
@@ -87,11 +156,11 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
         .combinedClickable(enabled = enabled, onClick = onOpen, onLongClick = onLongClick)
         .drawWithContent {
             drawContent()
-            if (selected != true) drawLine(hairline, Offset(18.dp.toPx(), size.height),
-                Offset(size.width - 18.dp.toPx(), size.height), strokeWidth = GlassHairline.toPx())
+            if (selected != true) drawLine(hairline, Offset(16.dp.toPx(), size.height),
+                Offset(size.width - 16.dp.toPx(), size.height), strokeWidth = GlassHairline.toPx())
         }) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).graphicsLayer { translationX = translation }
-            .padding(start = 18.dp, end = 6.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = minHeight).graphicsLayer { translationX = translation }
+            .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
@@ -99,9 +168,13 @@ private fun SftpSwipeRow(selected: Boolean?, enabled: Boolean, onOpen: () -> Uni
 @Composable
 internal fun SftpParentRow(enabled: Boolean, onOpen: () -> Unit) {
     // 与文件共用跟手和触感，唯独提交动作是返回上级，永远没有多选语义。
-    SftpSwipeRow(null, enabled, onOpen, null, onOpen) {
-        FileSymbol("..", directory = true, modifier = Modifier.padding(end = 13.dp).size(20.dp))
-        Text("..", fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp)
+    SftpSwipeRow(null, enabled, onOpen, null, onOpen, minHeight = 52.dp) {
+        FileSymbol("..", directory = true, modifier = Modifier.padding(end = 12.dp).size(20.dp))
+        Text("..", fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp,
+            fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(10.dp))
+        Text(stringResource(R.string.sftp_parent), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -112,26 +185,30 @@ internal fun SftpEntryRow(entry: SftpEntry, selected: Boolean, enabled: Boolean,
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     SftpSwipeRow(selected, enabled, onOpen, { onMenu(true) }, onSwipe) {
-        Box(Modifier.padding(end = 13.dp).size(20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(end = 12.dp).size(20.dp), contentAlignment = Alignment.Center) {
             if (selected) Glyph(R.drawable.ic_check, Modifier.size(20.dp), color = colors.primary)
             else FileSymbol(entry.path, entry.directory, Modifier.size(20.dp))
         }
-        Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(entry.name, fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp,
+        Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(entry.name, fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 19.sp,
+                fontWeight = if (entry.directory) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             val updated = remember(entry.modified) {
                 entry.modified?.let { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
                     .format(java.util.Date(it * 1000)) } ?: "—"
             }
-            Row(Modifier.fillMaxWidth().padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(end = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(updated, Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant,
-                    fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!entry.directory && entry.size != null) Text(Formatter.formatShortFileSize(context, entry.size),
-                    color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1)
+                    color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1)
             }
         }
         Box {
-            GlyphButton(R.drawable.ic_more, stringResource(R.string.sftp_file_actions, entry.name), { onMenu(true) }, enabled)
+            IconButton({ onMenu(true) }, enabled = enabled, modifier = Modifier.size(48.dp)) {
+                Icon(painterResource(R.drawable.ic_more), stringResource(R.string.sftp_file_actions, entry.name),
+                    modifier = Modifier.size(18.dp), tint = colors.onSurfaceVariant.copy(alpha = .72f))
+            }
             DropdownMenu(menuOpen, { onMenu(false) }, Modifier.widthIn(min = 180.dp, max = 280.dp)) {
                 Text(entry.name, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,

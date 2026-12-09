@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -157,16 +156,19 @@ fun SftpFileScreen(session: LocalSession, tab: SftpTab, onBack: () -> Unit, onTa
                 }
             }
         }
-        if (markdown) TabRow(if (preview) 0 else 1, containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            indicator = { positions ->
-                TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[if (preview) 0 else 1]),
-                    height = 2.dp, color = MaterialTheme.colorScheme.onSurface)
-            }) {
-            Tab(preview, { preview = true }, modifier = Modifier.heightIn(min = 48.dp),
-                text = { Text(stringResource(R.string.reader_preview), fontSize = 14.sp) })
-            Tab(!preview, { preview = false }, modifier = Modifier.heightIn(min = 48.dp),
-                text = { Text(stringResource(R.string.reader_source), fontSize = 14.sp) })
+        if (markdown) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConnectionSegments(
+                    options = listOf("preview" to stringResource(R.string.reader_preview),
+                        "source" to stringResource(R.string.reader_source)),
+                    value = if (preview) "preview" else "source",
+                    onSelect = { preview = it == "preview" },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         if (!ready) HelperText(stringResource(R.string.sftp_disconnected), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         if (clipboard.copied == -1) HelperText(copiedLabel, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -174,8 +176,7 @@ fun SftpFileScreen(session: LocalSession, tab: SftpTab, onBack: () -> Unit, onTa
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (download != null) SftpTransferProgress(transferred, transferTotal, cancelling, waitingForConnection) { cancelling = true; download?.cancel() }
         failure?.let { code -> SftpFailureRow(code, if (ready && !loading) ({ refresh++ }) else null) }
-        Box(Modifier.weight(1f).fillMaxWidth()
-            .then(if (image) Modifier else Modifier.padding(horizontal = 20.dp, vertical = 14.dp).workspaceFrame())) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             val prepared = document
             val loadedImage = bitmap
             when {
