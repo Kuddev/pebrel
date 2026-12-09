@@ -275,15 +275,18 @@ private fun SessionThumbnail(session: LocalSession, modifier: Modifier, onClick:
 }
 
 @Composable
-fun HostRow(host: HostProfile, onLogin: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+fun HostRow(host: HostProfile, onLogin: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, grouped: Boolean = false) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).workspaceFrame().heightIn(min = 83.dp).padding(start = 13.dp, end = 4.dp),
+    Row(Modifier.fillMaxWidth()
+        .then(if (grouped) Modifier else Modifier.padding(bottom = 10.dp).workspaceFrame())
+        .heightIn(min = if (grouped) 68.dp else 83.dp).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).pressClickable(onClick = onLogin).padding(vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            WorkspaceSymbol { HostSymbol(host.icon, Modifier.size(23.dp)) }
+            if (grouped) HostSymbol(host.icon, Modifier.size(22.dp))
+            else WorkspaceSymbol { HostSymbol(host.icon, Modifier.size(23.dp)) }
             Column(Modifier.weight(1f)) {
-                Text(host.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(host.name, fontSize = if (grouped) 14.sp else 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(host.endpointLabel, fontFamily = LocalTerminalFont.current, fontSize = 12.sp, lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             }
@@ -392,7 +395,7 @@ fun HostsScreen(hosts: List<HostProfile>, onLogin: (HostProfile) -> Unit, onEdit
     var query by remember { mutableStateOf("") }
     var group by remember { mutableStateOf("all") }
     val found = hosts.filter { (group == "all" || it.group == group) && "${it.name} ${it.address} ${it.user}".contains(query, ignoreCase = true) }
-    LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 12.dp, bottom = 12.dp)) {
+    LazyColumn(modifier, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = top + 12.dp, bottom = LocalBottomClearance.current + 20.dp)) {
         item {
             ConnectionSearchField(query, { query = it }, Modifier.fillMaxWidth().padding(bottom = 10.dp))
         }
@@ -400,7 +403,21 @@ fun HostsScreen(hosts: List<HostProfile>, onLogin: (HostProfile) -> Unit, onEdit
             ConnectionSegments(listOf("all" to stringResource(R.string.all), "production" to stringResource(R.string.group_production),
                 "development" to stringResource(R.string.group_development)), group, { group = it }, Modifier.fillMaxWidth().padding(bottom = 14.dp))
         }
-        items(found, key = { it.id }) { host -> HostRow(host, { onLogin(host) }, { onEdit(host) }, { onDelete(host) }) }
+        found.groupBy { it.group }.forEach { (groupId, members) ->
+            item(key = "host-group-$groupId") {
+                val title = when (groupId) {
+                    "production" -> stringResource(R.string.group_production)
+                    "development" -> stringResource(R.string.group_development)
+                    else -> groupId.ifBlank { stringResource(R.string.ssh_hosts) }
+                }
+                SettingsGroup(title) {
+                    members.forEachIndexed { index, host ->
+                        if (index > 0) SettingDivider()
+                        key(host.id) { HostRow(host, { onLogin(host) }, { onEdit(host) }, { onDelete(host) }, grouped = true) }
+                    }
+                }
+            }
+        }
         item { HelperText(stringResource(if (found.isEmpty() && query.isNotBlank()) R.string.no_search_results else R.string.host_hint), Modifier.padding(top = 20.dp)) }
     }
 }

@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -38,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.git.*
 import io.github.kuddev.pebrel.mobile.session.SessionRepository
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
@@ -66,12 +70,22 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
                               onDraft: (String) -> Unit, controller: DesktopGit, onBack: () -> Unit) {
     val canRead = unavailable == null && !state.busy
     val canWrite = canRead && allowInput && !state.needsRefresh
-    var history by rememberSaveable(target) { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = 0) { 2 }
+    val pagerScope = rememberCoroutineScope()
+    val history = pagerState.currentPage == 1
     var details by remember(target) { mutableStateOf(false) }
     var collapsed by rememberSaveable(target, state.snapshot?.root) { mutableStateOf(emptyList<String>()) }
     // 列表位置归页面所有，打开 diff 或切换历史不应把用户送回文件树顶部。
     val changesScroll = rememberLazyListState()
     val historyScroll = rememberLazyListState()
+    var historyRequested by remember(target) { mutableStateOf(false) }
+    LaunchedEffect(pagerState.settledPage, unavailable, state.busy) {
+        if (pagerState.settledPage != 1) historyRequested = false
+        else if (!historyRequested && unavailable == null && !state.busy) {
+            historyRequested = true
+            controller.history()
+        }
+    }
     BackHandler(state.diff != null) { controller.closeDiff() }
     val back = { if (state.diff != null) controller.closeDiff() else onBack() }
     val root = state.snapshot?.root ?: target.cwd
@@ -83,16 +97,19 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
                 state.diff?.let(controller::openDiff) ?: if (history) controller.history() else controller.refresh()
             }, canRefresh = canRead, onDetails = { details = true })
         if (diff == null) {
-            TabRow(selectedTabIndex = if (history) 1 else 0,
+            TabRow(selectedTabIndex = pagerState.currentPage,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 indicator = { positions ->
-                    TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[if (history) 1 else 0]),
+                    TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[pagerState.currentPage]),
                         height = 2.dp, color = MaterialTheme.colorScheme.onSurface)
                 }) {
-                Tab(!history, { history = false }, modifier = Modifier.heightIn(min = 48.dp),
+                Tab(!history, { pagerScope.launch { pagerState.animateScrollToPage(0) } },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     text = { Text(stringResource(R.string.git_changes), fontSize = 14.sp) })
-                Tab(history, { history = true; controller.history() }, enabled = canRead,
+                Tab(history, {
+                    pagerScope.launch { pagerState.animateScrollToPage(1) }
+                }, enabled = canRead,
                     modifier = Modifier.heightIn(min = 48.dp),
                     text = { Text(stringResource(R.string.git_history), fontSize = 14.sp) })
             }
@@ -102,11 +119,26 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
         GitFeedback(state, unavailable, !allowInput)
         if (diff != null) {
             GitDiffContent(diff, state, canWrite, controller)
-        } else if (history) {
-            GitHistoryContent(state, controller, unavailable == null, historyScroll)
         } else {
-            GitChangesContent(state.snapshot, state.busy, canRead, canWrite, draft, onDraft, controller,
-                changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key })
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                userScrollEnabled = unavailable == null,
+            ) { pageIndex ->
+                val pageModifier = if (pageIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
+                    Modifier.fillMaxSize().clearAndSetSemantics {}
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                Box(pageModifier) {
+                    if (pageIndex == 1) {
+                        GitHistoryContent(state, controller, unavailable == null, historyScroll)
+                    } else {
+                        GitChangesContent(state.snapshot, state.busy, canRead, canWrite, draft, onDraft, controller,
+                            changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key })
+                    }
+                }
+            }
         }
     }
     if (details) AlertDialog(onDismissRequest = { details = false },
