@@ -29,8 +29,10 @@ Latin navigation labels and mixed “GitHub 仓库” label.
 The font's original MVAR records vary only strikeout position and x-height.
 Removing that table restores the old runtime's metrics. Both host runtimes
 then return the same layout and glyph bounds as the original font. Comparisons
-covered regular, medium, semibold and bold, with Latin and mixed CJK samples.
-Native evidence: runs 48220264472 and 48221047658 in Kuddev/pebrel.
+covered all nine weights at 10, 14, 24 and 36 px, with Latin and mixed CJK
+samples. The shipped compatibility asset matched 576 Geist layout cases across
+the two host platforms and the old/current runtimes. Native evidence: runs
+48220264472, 48221047658 and 48222834496 in Kuddev/pebrel.
 
 ## Decision
 
