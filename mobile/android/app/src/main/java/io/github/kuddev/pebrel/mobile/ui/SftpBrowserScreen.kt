@@ -144,17 +144,18 @@ fun SftpBrowserScreen(session: LocalSession, initialPath: String, onPath: (Strin
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().glassBar().heightIn(min = 58.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(R.drawable.ic_back, stringResource(R.string.back), ::back)
+            GlyphButton(if (selectedPaths.isEmpty()) R.drawable.ic_back else R.drawable.ic_close,
+                stringResource(if (selectedPaths.isEmpty()) R.string.back else R.string.cancel), ::back)
             Column(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable { clearSelection(); naming = "path" }
                 .padding(horizontal = 8.dp, vertical = 8.dp)) {
                 Text(if (selectedPaths.isEmpty()) "SFTP · ${session.host?.name ?: session.title}"
                     else stringResource(R.string.sftp_selected_count, selectedPaths.size),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
+                    maxLines = if (selectedPaths.isEmpty()) 1 else 2,
+                    overflow = TextOverflow.Ellipsis, fontSize = 16.sp,
                     lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
                 Text(location, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = LocalTerminalFont.current,
                     fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (selectedPaths.isNotEmpty()) GlyphButton(R.drawable.ic_close, stringResource(R.string.cancel), ::clearSelection)
             Box {
                 GlyphButton(R.drawable.ic_plus, stringResource(R.string.sftp_add), { clearSelection(); addMenu = true }, ready && uploading == null)
                 DropdownMenu(addMenu, { addMenu = false }) {
