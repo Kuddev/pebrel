@@ -69,13 +69,36 @@ class CommandComposerTest {
         compose.setContent {
             MaterialTheme { HostForm(HostProfile("key-form", "Key host", "127.0.0.1", 22, "test"), {}, false, false, {}, onSave = { _, _, _, _ -> }) }
         }
-        assertTrue(compose.onNodeWithTag("ssh-session-mode").fetchSemanticsNode().boundsInRoot.width <= 240 * context.resources.displayMetrics.density)
-        assertTrue(compose.onNodeWithTag("ssh-auth-mode").fetchSemanticsNode().boundsInRoot.width <= 220 * context.resources.displayMetrics.density)
+        val groupBounds = compose.onNodeWithTag("ssh-host-group").performScrollTo().fetchSemanticsNode().boundsInRoot
+        for (tag in listOf("ssh-auth-mode", "ssh-session-mode")) {
+            val bounds = compose.onNodeWithTag(tag).performScrollTo().fetchSemanticsNode().boundsInRoot
+            assertEquals("Segments must use the form's content width", groupBounds.width, bounds.width, 1f)
+            assertEquals("Segments must share the form's left edge", groupBounds.left, bounds.left, 1f)
+            assertTrue("Segments retain a 48 dp target", bounds.height >= 48 * context.resources.displayMetrics.density)
+        }
         compose.onNodeWithText(context.getString(R.string.auth_key)).performScrollTo().assertIsEnabled().performClick()
         compose.onNodeWithText(context.getString(R.string.ssh_choose_key)).performScrollTo().assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText(context.getString(R.string.save_connect)).performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText(context.getString(R.string.save_connect)).assertIsNotEnabled()
         compose.onNodeWithText(context.getString(R.string.auth_auto)).performScrollTo().performClick()
-        compose.onNodeWithText(context.getString(R.string.save_connect)).performScrollTo().assertIsEnabled()
+        compose.onNodeWithText(context.getString(R.string.save_connect)).assertIsEnabled()
+    }
+
+    @Test fun hostFormIconPickerSheetSelectsIconAndPasswordToggleWorks() {
+        val context = ApplicationProvider.getApplicationContext<PebrelApplication>()
+        var savedHost: HostProfile? = null
+        compose.setContent {
+            MaterialTheme {
+                HostForm(HostProfile("icon-form", "Ubuntu box", "10.0.0.2", 22, "dev"), {}, false, false, {}) { host, _, _, _ ->
+                    savedHost = host
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.host_icon)).performClick()
+        compose.onNodeWithText("Ubuntu").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.ssh_show_password)).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.ssh_hide_password)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.save)).performClick()
+        compose.runOnIdle { assertEquals("ubuntu", savedHost?.icon) }
     }
 
     @Test fun savedKeyFormUsesPassphraseLabelsInsteadOfPasswordLabels() {
@@ -355,7 +378,7 @@ class CommandComposerTest {
         compose.onNodeWithText(context.getString(R.string.auth_key)).performScrollTo().performClick()
         compose.onNodeWithText(context.getString(R.string.ssh_choose_key)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.save_connect)).assertDoesNotExist()
-        compose.onAllNodesWithContentDescription(context.getString(R.string.close)).onLast().performScrollTo().performClick()
+        compose.onAllNodesWithContentDescription(context.getString(R.string.close)).onLast().performClick()
         compose.onNodeWithText("Existing relay").assertExists()
         compose.onNodeWithText(context.getString(R.string.service_install)).assertExists()
         assertEquals(1, repository.hosts.value.size)
@@ -370,7 +393,7 @@ class CommandComposerTest {
         compose.onNodeWithText(context.getString(R.string.service_add_ssh_host)).performClick()
         compose.onNodeWithContentDescription(context.getString(R.string.host_name)).performTextInput("New relay")
         compose.onNodeWithContentDescription(context.getString(R.string.host_address)).performTextInput("192.0.2.2")
-        compose.onNodeWithText(context.getString(R.string.save)).performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText(context.getString(R.string.save)).assertIsEnabled().performClick()
         compose.waitUntil(10_000) {
             // 凭据事务在 IO 完成后投递 Android 主队列，需推进它而不只推进 Compose 时钟。
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

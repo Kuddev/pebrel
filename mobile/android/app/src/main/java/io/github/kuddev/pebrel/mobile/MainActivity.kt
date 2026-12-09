@@ -15,11 +15,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kuddev.pebrel.mobile.connection.*
@@ -27,6 +31,7 @@ import io.github.kuddev.pebrel.mobile.git.DesktopGitTarget
 import io.github.kuddev.pebrel.mobile.session.*
 import io.github.kuddev.pebrel.mobile.ui.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.CancellationException
 
 /** Activity owns navigation only; transports, terminal state and drafts live in the application. */
@@ -218,22 +223,73 @@ class MainActivity : ComponentActivity() {
         val paneFrame = desktopOutput.frame.takeIf {
             page == "pane" && desktopOutput.target == "$desktopId:$windowId:$paneId"
         }
+        val mainDestinations = MainDestination.entries
+        val isMainRoute = mainDestinations.any { it.route == page }
+        val topRoute = if (isMainRoute) "main" else page
+        val mainPagerState = rememberPagerState(
+            initialPage = mainDestinations.indexOfFirst { it.route == page }.coerceAtLeast(0),
+        ) { mainDestinations.size }
+        var previousTopRoute by remember { mutableStateOf(topRoute) }
+        var requestedMainPage by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(page) {
+            val wasMainRoute = previousTopRoute == "main"
+            previousTopRoute = topRoute
+            val destination = mainDestinations.find { it.route == page } ?: return@LaunchedEffect
+            if (mainPagerState.currentPage != destination.ordinal || mainPagerState.isScrollInProgress) {
+                requestedMainPage = destination.ordinal
+                try {
+                    if (wasMainRoute && motion.animationsEnabled) {
+                        mainPagerState.animateScrollToPage(destination.ordinal)
+                    } else {
+                        mainPagerState.scrollToPage(destination.ordinal)
+                    }
+                } finally {
+                    requestedMainPage = null
+                }
+            }
+        }
+        LaunchedEffect(mainPagerState) {
+            // Initial/restored routes and dock clicks own their scroll request. Only a
+            // subsequently settled swipe should update the route in the other direction.
+            snapshotFlow { mainPagerState.settledPage }.drop(1).collect { index ->
+                if (requestedMainPage == null && mainDestinations.any { it.route == page }) {
+                    val settledRoute = mainDestinations[index].route
+                    if (page != settledRoute) {
+                        if (settledRoute != "settings") {
+                            settingsInitial = ""
+                            settingsRoot = true
+                        }
+                        page = settledRoute
+                    }
+                }
+            }
+        }
         // Sheets open in their own window; they blur this recorded window, never their own content.
         val overlay = rememberGlassOverlay()
         CompositionLocalProvider(LocalGlassOverlay provides overlay) {
         DesktopTerminalTheme(paneFrame, systemBars = true) {
         Surface(Modifier.fillMaxSize().glassOverlaySource(overlay), color = MaterialTheme.colorScheme.background) {
-            val destination = MainDestination.entries.find { it.route == page }
+            val liveDestination = mainDestinations[mainPagerState.currentPage]
+            val dockVisible = isMainRoute && (liveDestination != MainDestination.Settings || settingsRoot)
+            val pagerOffset = (mainPagerState.currentPage + mainPagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (mainDestinations.size - 1).toFloat())
             GlassOverlay(Modifier.fillMaxSize().systemBarsPadding().imePadding(),
-                enabled = destination != null && (page != "settings" || settingsRoot),
+                enabled = dockVisible,
                 bottom = {
-                    destination?.let { selected -> FloatingDock(selected, { next ->
-                        settingsInitial = ""; settingsRoot = true; showPage(next.route)
-                    }, { newConnection = true }) }
+                    if (isMainRoute) {
+                        FloatingDock(
+                            selected = liveDestination,
+                            onSelect = { next ->
+                                settingsInitial = ""; settingsRoot = true; showPage(next.route)
+                            },
+                            onNew = { newConnection = true },
+                            pageOffset = pagerOffset,
+                        )
+                    }
                 }) {
                 AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
-                    targetState = page,
+                    targetState = topRoute,
                     transitionSpec = { motion.pageTransition(if (pageDirection == "back") PebrelNavigationDirection.Backward else PebrelNavigationDirection.Forward) },
                     label = "workspace_page",
                 ) { route ->
@@ -245,10 +301,42 @@ class MainActivity : ComponentActivity() {
                         onLocal = openLocal,
                         onLater = ::finishOnboarding,
                     )
-                    "settings" -> key(settingsInitial) {
-                        SettingsScreen(repository, ::back, { showPage("computers") }, { enabled ->
-                            if (enabled) SessionService.start(this@MainActivity) else SessionService.stop(this@MainActivity)
-                        }, settingsInitial, onRootChanged = { settingsRoot = it })
+                    "main" -> HorizontalPager(
+                        state = mainPagerState,
+                        modifier = Modifier.fillMaxSize().testTag("main-pager"),
+                        userScrollEnabled = liveDestination != MainDestination.Settings || settingsRoot,
+                    ) { index ->
+                        val pageModifier = if (index != mainPagerState.currentPage && !mainPagerState.isScrollInProgress) {
+                            Modifier.fillMaxSize().clearAndSetSemantics {}
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+                        Box(pageModifier) {
+                            when (mainDestinations[index]) {
+                                MainDestination.Workspace -> HomeScreen(
+                                    sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
+                                    { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
+                                    ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
+                                    openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, showNewConnection = false, header = { Column {
+                                        HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
+                                            showNotices = !isHomeEmpty(sessions, hosts, desktops, relays), dockNavigation = true)
+                                        AppUpdateNotice()
+                                    } },
+                                )
+                                MainDestination.Devices -> DevicesScreen(
+                                    hosts, desktops, relays, { connectHost(it) },
+                                    { editHost = it; hostForm = true }, { deleteHost = it },
+                                    { editHost = null; hostForm = true }, ::openDesktop,
+                                    { openDesktop(repository.connectRelay(it)) }, { addRelay = true }, repository::forgetRelay,
+                                )
+                                MainDestination.Settings -> key(settingsInitial) {
+                                    SettingsScreen(repository, ::back, { showPage("computers") }, { enabled ->
+                                        if (enabled) SessionService.start(this@MainActivity) else SessionService.stop(this@MainActivity)
+                                    }, settingsInitial, onRootChanged = { settingsRoot = it },
+                                        active = isMainRoute && liveDestination == MainDestination.Settings)
+                                }
+                            }
+                        }
                     }
                     "hosts" -> GlassPage(topBar = {
                         PageHeader(stringResource(R.string.ssh_hosts), ::back) {
@@ -257,19 +345,6 @@ class MainActivity : ComponentActivity() {
                     }) { padding, source ->
                         HostsScreen(hosts, { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it },
                             Modifier.fillMaxSize().then(source), padding.calculateTopPadding())
-                    }
-                    "devices" -> Column(Modifier.fillMaxSize()) {
-                        PageHeader(stringResource(R.string.devices), ::back)
-                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, bottom = LocalBottomClearance.current + 20.dp)) {
-                            GroupHeading(stringResource(R.string.ssh_hosts), action = stringResource(R.string.add_ssh),
-                                onAction = { editHost = null; hostForm = true })
-                            hosts.forEach { host -> HostRow(host, { connectHost(host) },
-                                { editHost = host; hostForm = true }, { deleteHost = host }) }
-                            GroupHeading(stringResource(R.string.computers))
-                            ComputerRows(desktops, relays, ::openDesktop, { openDesktop(repository.connectRelay(it)) },
-                                onAddRelay = { addRelay = true }, onForget = repository::forgetRelay)
-                        }
                     }
                     "computers" -> GlassPage(topBar = { PageHeader(stringResource(R.string.computers), ::back) }) { padding, source ->
                         Column(Modifier.fillMaxSize().then(source).verticalScroll(rememberScrollState())
@@ -360,14 +435,7 @@ class MainActivity : ComponentActivity() {
                             onRetry = profile?.let { saved -> { openDesktop(repository.connectRelay(saved)) } },
                         ) { repository.closeDesktop(desktopId); back() }
                     }
-                    else -> HomeScreen(sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
-                        { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
-                        ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
-                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, showNewConnection = false, header = { Column {
-                            HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
-                                showNotices = !isHomeEmpty(sessions, hosts, desktops, relays), dockNavigation = true)
-                            AppUpdateNotice()
-                        } })
+                    else -> LaunchedEffect(route) { showPage("home") }
                 }
                 }
                 }
@@ -426,6 +494,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             },
+            onDelete = editHost?.let { host -> { hostForm = false; deleteHost = host } },
             onSave = { host, password, rememberPassword, connect ->
                 credentialBusy = true
                 credentialScope.launch {

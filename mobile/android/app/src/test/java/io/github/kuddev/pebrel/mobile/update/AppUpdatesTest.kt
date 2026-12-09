@@ -27,20 +27,26 @@ class AppUpdatesTest {
                 .put("browser_download_url", "https://github.com/Kuddev/pebrel/releases/download/$tag/$name")))
     }
 
+    private fun nextVersion(context: Context): String {
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        return "${installed.substringBefore('.').toLong() + 1}.0.0"
+    }
+
     @Test fun successfulChecksCacheForSixHoursAndManualChecksRefresh() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val newer = nextVersion(context)
         context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit().clear().commit()
         MockWebServer().use { server ->
             var now = 1_000_000L
             fun checker() = AppUpdates(context, OkHttpClient(), server.url("/latest").toString(), { now })
-            repeat(3) { server.enqueue(MockResponse().setBody(release(preview = false).toString())) }
+            repeat(3) { server.enqueue(MockResponse().setBody(release("v$newer", preview = false).toString())) }
             val updates = checker()
             updates.check()
-            assertEquals("2.6.6", updates.state.value.release?.version)
+            assertEquals(newer, updates.state.value.release?.version)
             updates.dismiss()
             val restored = checker()
-            assertEquals("2.6.6", restored.state.value.release?.version)
-            assertEquals("2.6.6", restored.state.value.dismissedVersion)
+            assertEquals(newer, restored.state.value.release?.version)
+            assertEquals(newer, restored.state.value.dismissedVersion)
             restored.check()
             assertEquals(1, server.requestCount)
             restored.check(force = true)
@@ -54,6 +60,7 @@ class AppUpdatesTest {
 
     @Test fun failureAndCancellationReleaseTheRequestLockAndRemainRetryable() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val newer = nextVersion(context)
         context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit().clear().commit()
         MockWebServer().use { server ->
             val updates = AppUpdates(context, OkHttpClient(), server.url("/latest").toString())
@@ -69,10 +76,10 @@ class AppUpdatesTest {
             assertEquals(2, server.requestCount)
             pending.cancelAndJoin()
             assertFalse(updates.state.value.checking)
-            server.enqueue(MockResponse().setBody(release(preview = false).toString()))
+            server.enqueue(MockResponse().setBody(release("v$newer", preview = false).toString()))
             updates.check()
             assertFalse(updates.state.value.failed)
-            assertEquals("2.6.6", updates.state.value.release?.version)
+            assertEquals(newer, updates.state.value.release?.version)
         }
     }
 
