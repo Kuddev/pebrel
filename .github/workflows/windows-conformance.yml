@@ -7,12 +7,17 @@ on:
         required: false
         type: string
         default: ''
+      settings_scrollbar_qa:
+        description: Validate the sidebar fixture with the corrected Win32 pointer stream
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 jobs:
   metrics:
-    if: ${{ inputs.package_run == '' || inputs.package_run == null }}
+    if: ${{ !inputs.settings_scrollbar_qa && (inputs.package_run == '' || inputs.package_run == null) }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +69,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   package:
-    if: ${{ inputs.package_run != '' }}
+    if: ${{ !inputs.settings_scrollbar_qa && inputs.package_run != '' }}
     runs-on: windows-2022
     timeout-minutes: 15
     env:
@@ -108,5 +113,62 @@ jobs:
         with:
           name: packaged-font-fix-conformance
           path: evidence
+          if-no-files-found: error
+          retention-days: 14
+  sidebar:
+    if: ${{ inputs.settings_scrollbar_qa }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cc8dad779d00f0c67a8c5fa2270498b02ee7f7cb
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: '-release-check-v2'
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Prepare native console runtime
+        shell: pwsh
+        run: |
+          $architecture = if ('${{ runner.arch }}' -eq 'ARM64') { 'arm64' } else { 'x64' }
+          if ('${{ runner.arch }}' -eq 'ARM64' -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected native ARM64 host' }
+          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture $architecture
+      - name: Build and exercise the native settings fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifacts = @(cargo test --config .github/ci-profile.toml --profile ci --locked --workspace --features nebula/gpui-test-support --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json })
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build the native test executable' }
+          $executables = @($artifacts | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'pebrel' -and $_.profile.test -and $_.executable
+          })
+          if ($executables.Count -ne 1) { throw 'Expected exactly one application test executable' }
+          $exe = $executables[0].executable
+          & $exe windows_ui_font_keeps_line_metrics_across_sizes_and_weights --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Native font regression failed' }
+          ./scripts/tests/native-settings-scrollbar.ps1 -TestExecutable $exe -OutputDirectory "$env:RUNNER_TEMP/settings-scrollbar"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: settings-scrollbar-${{ matrix.os }}
+          path: ${{ runner.temp }}/settings-scrollbar
           if-no-files-found: error
           retention-days: 14
