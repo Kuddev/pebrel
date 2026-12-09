@@ -59,6 +59,8 @@ func capture(_ label: String) throws -> [[String: Any]] {
     if let values = values as? [AXUIElement] {
         for window in values {
             var record: [String: Any] = [:]
+            let (titleError, titleValue) = attribute(window, kAXTitleAttribute)
+            if titleError == .success, let title = titleValue as? String { record["title"] = title }
             record["position"] = vector(window, kAXPositionAttribute)
             record["size"] = vector(window, kAXSizeAttribute)
             for (key, name) in [(kAXCloseButtonAttribute, "close"), (kAXMinimizeButtonAttribute, "minimize"), (kAXZoomButtonAttribute, "zoom")] {
@@ -90,8 +92,29 @@ for down in [true, false] {
 }
 wait(3)
 let quick = try capture("quick-from-finder")
-try preferences("violet")
-wait(3)
-_ = try capture("saved-violet")
-let summary: [String: Any] = ["pid": process.processIdentifier, "ordinary_windows": ordinary.count, "after_shortcut_windows": quick.count, "shortcut_created_window": quick.count > ordinary.count, "event_post_access": CGPreflightPostEventAccess(), "ax_trusted": AXIsProcessTrusted()]
+let ordinaryNative = try Data(contentsOf: output.appendingPathComponent("ordinary-cobalt.json"))
+let ordinaryReport = try JSONSerialization.jsonObject(with: ordinaryNative) as! [String: Any]
+let ordinaryAccessibility = ordinaryReport["native_windows"] as? [[String: Any]] ?? []
+let quickNative = try Data(contentsOf: output.appendingPathComponent("quick-from-finder.json"))
+let quickReport = try JSONSerialization.jsonObject(with: quickNative) as! [String: Any]
+let quickAccessibility = quickReport["native_windows"] as? [[String: Any]] ?? []
+let oldPositions = Set(ordinaryAccessibility.compactMap { ($0["position"] as? [Double]).map { "\($0[0]),\($0[1])" } })
+let createdWindows = quickAccessibility.filter {
+    guard let position = $0["position"] as? [Double], position.count == 2 else { return false }
+    return !oldPositions.contains("\(position[0]),\(position[1])")
+}
+guard quick.count > ordinary.count, !createdWindows.isEmpty else {
+    fatalError("Control+` did not create an accessible native window")
+}
+let summary: [String: Any] = [
+    "pid": process.processIdentifier,
+    "ordinary_windows": ordinary.count,
+    "after_shortcut_windows": quick.count,
+    "shortcut_created_window": quick.count > ordinary.count,
+    "ordinary_accessibility_windows": ordinaryAccessibility,
+    "after_shortcut_accessibility_windows": quickAccessibility,
+    "created_accessibility_windows": createdWindows,
+    "event_post_access": CGPreflightPostEventAccess(),
+    "ax_trusted": AXIsProcessTrusted()
+]
 try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("summary.json"))

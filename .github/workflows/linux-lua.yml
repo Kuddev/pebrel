@@ -6,13 +6,16 @@ permissions:
 jobs:
   macos-product:
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
       - name: Download the exact published baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -27,9 +30,14 @@ jobs:
       - name: Exercise the published product from another foreground app
         run: |
           swift scripts/issue905_native_acceptance.swift "$RUNNER_TEMP/issue905/baseline.app/Contents/MacOS/pebrel" "$RUNNER_TEMP/issue905/baseline"
+      - name: Build the fixed product from this commit
+        run: cargo build --locked --release -p pebrel --bin pebrel --features pebrel/gpui-shell
+      - name: Exercise the fixed product from another foreground app
+        run: |
+          swift scripts/issue905_native_acceptance.swift "$GITHUB_WORKSPACE/target/release/pebrel" "$RUNNER_TEMP/issue905/fixed"
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: issue905-native-baseline
+          name: issue905-native-comparison
           path: ${{ runner.temp }}/issue905
           retention-days: 14
