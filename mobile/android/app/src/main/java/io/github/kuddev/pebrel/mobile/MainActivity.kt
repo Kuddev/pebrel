@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalAnimationApi::class)
     @Composable
     private fun Workspace(repository: SessionRepository, target: Intent?) {
+        LaunchedEffect(Unit) { (application as PebrelApplication).updates.check() }
         val sessions by repository.sessions.collectAsStateWithLifecycle()
         val sftpTabs by repository.sftpTabs.collectAsStateWithLifecycle()
         val desktops by repository.desktops.collectAsStateWithLifecycle()
@@ -91,6 +92,8 @@ class MainActivity : ComponentActivity() {
         var login by remember { mutableStateOf<HostProfile?>(null) }
         var pendingAttachment by remember { mutableStateOf<RemoteAttachment?>(null) }
         var switcher by remember { mutableStateOf(false) }
+        var newConnection by remember { mutableStateOf(false) }
+        var settingsRoot by remember { mutableStateOf(true) }
         val desktop = desktops.find { it.id == desktopId }
         val pane = desktop?.panes?.find { it.id == paneId && it.window == windowId }
         val fileTab = desktop?.tabs?.find { it.id == fileTabId && it.window == windowId }
@@ -220,7 +223,14 @@ class MainActivity : ComponentActivity() {
         CompositionLocalProvider(LocalGlassOverlay provides overlay) {
         DesktopTerminalTheme(paneFrame, systemBars = true) {
         Surface(Modifier.fillMaxSize().glassOverlaySource(overlay), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+            val destination = MainDestination.entries.find { it.route == page }
+            GlassOverlay(Modifier.fillMaxSize().systemBarsPadding().imePadding(),
+                enabled = destination != null && (page != "settings" || settingsRoot),
+                bottom = {
+                    destination?.let { selected -> FloatingDock(selected, { next ->
+                        settingsInitial = ""; settingsRoot = true; showPage(next.route)
+                    }, { newConnection = true }) }
+                }) {
                 AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
                     targetState = page,
@@ -238,7 +248,7 @@ class MainActivity : ComponentActivity() {
                     "settings" -> key(settingsInitial) {
                         SettingsScreen(repository, ::back, { showPage("computers") }, { enabled ->
                             if (enabled) SessionService.start(this@MainActivity) else SessionService.stop(this@MainActivity)
-                        }, settingsInitial)
+                        }, settingsInitial, onRootChanged = { settingsRoot = it })
                     }
                     "hosts" -> GlassPage(topBar = {
                         PageHeader(stringResource(R.string.ssh_hosts), ::back) {
@@ -247,6 +257,19 @@ class MainActivity : ComponentActivity() {
                     }) { padding, source ->
                         HostsScreen(hosts, { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it },
                             Modifier.fillMaxSize().then(source), padding.calculateTopPadding())
+                    }
+                    "devices" -> Column(Modifier.fillMaxSize()) {
+                        PageHeader(stringResource(R.string.devices), ::back)
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = LocalBottomClearance.current + 20.dp)) {
+                            GroupHeading(stringResource(R.string.ssh_hosts), action = stringResource(R.string.add_ssh),
+                                onAction = { editHost = null; hostForm = true })
+                            hosts.forEach { host -> HostRow(host, { connectHost(host) },
+                                { editHost = host; hostForm = true }, { deleteHost = host }) }
+                            GroupHeading(stringResource(R.string.computers))
+                            ComputerRows(desktops, relays, ::openDesktop, { openDesktop(repository.connectRelay(it)) },
+                                onAddRelay = { addRelay = true }, onForget = repository::forgetRelay)
+                        }
                     }
                     "computers" -> GlassPage(topBar = { PageHeader(stringResource(R.string.computers), ::back) }) { padding, source ->
                         Column(Modifier.fillMaxSize().then(source).verticalScroll(rememberScrollState())
@@ -340,49 +363,56 @@ class MainActivity : ComponentActivity() {
                     else -> HomeScreen(sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
                         { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
                         ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
-                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, header = {
+                        openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, showNewConnection = false, header = { Column {
                             HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
-                                showNotices = !isHomeEmpty(sessions, hosts, desktops, relays))
-                        })
+                                showNotices = !isHomeEmpty(sessions, hosts, desktops, relays), dockNavigation = true)
+                            AppUpdateNotice()
+                        } })
                 }
                 }
                 }
             }
         }
         }
-        if (switcher) SessionSwitcherSheet({ switcher = false }) {
-            val current = sessions.find { it.id == selected }
-            if (current?.host != null) NavigationRow(R.drawable.ic_plus,
-                stringResource(R.string.tab_new_terminal), current.host.name) { newSshTab(current.id) }
-            NavigationRow(R.drawable.ic_server, stringResource(R.string.ssh_hosts),
-                stringResource(R.string.ssh_new_tab_host_hint)) { switcher = false; showPage("hosts") }
-            NavigationRow(R.drawable.ic_terminal, stringResource(R.string.local_terminal),
-                stringResource(R.string.local_device)) { switcher = false; openLocal() }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            val cards = sessionCards(sessions, desktops)
-            if (cards.isEmpty()) HelperText(stringResource(R.string.no_sessions))
-            cards.forEach { card ->
-                val local = card.local
-                if (local != null) {
-                    NavigationRow(R.drawable.ic_terminal, local.title, statusLabel(local.status)) { openSession(local.id) }
-                    sftpTabs.filter { it.session == local.id }.forEach { file ->
-                        SftpTabRow(file, local.host?.name ?: local.title, page == "sftp_file" && sftpTabId == file.id,
-                            { openSftpTab(file) }, { closeSftpTab(file) })
+        if (newConnection) NewConnectionSheet({ newConnection = false },
+            onComputer = { addRelay = true }, onSshHost = { editHost = null; hostForm = true },
+            onLocal = openLocal, onDeployRelay = { deployRelay = true })
+        if (switcher) SessionSwitcherSheet(sessions, desktops, sftpTabs,
+            selectedSession = selected.takeIf { page in setOf("terminal", "ssh_chat", "sftp", "sftp_file") },
+            selectedDesktop = desktopId.takeIf { page in setOf("pane", "desktop", "file", "conversation", "git") },
+            selectedPane = paneId.takeIf { page in setOf("pane", "conversation", "git") },
+            selectedFile = if (page == "sftp_file") sftpTabId else fileTabId.takeIf { page == "file" },
+            hostCount = hosts.size, sameTargetName = when (page) {
+                "terminal", "ssh_chat", "sftp", "sftp_file" -> sessions.find { it.id == selected }?.host?.name.orEmpty()
+                "pane", "desktop", "conversation", "git", "file" -> desktop?.host?.name.orEmpty()
+                else -> ""
+            }, onDismiss = { switcher = false },
+            onNew = {
+                switcher = false
+                val local = sessions.find { it.id == selected }?.takeIf { page in setOf("terminal", "ssh_chat", "sftp", "sftp_file") }
+                when {
+                    local?.host != null -> newSshTab(local.id)
+                    desktop != null && page in setOf("pane", "desktop", "conversation", "git", "file") -> credentialScope.launch {
+                        try {
+                            val created = repository.desktopTabs(desktop.id).newTerminal(windowId.takeIf { it >= 0 }, pane?.cwd)
+                            openTab(desktop.id, created)
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { repository.error.value = tabFailureCode(error) }
                     }
+                    else -> openLocal()
                 }
-                else card.desktop?.let { computer ->
-                    NavigationRow(card.tab?.let(::tabIcon) ?: R.drawable.ic_monitor,
-                        card.tab?.displayTitle ?: card.pane?.displayTitle ?: computer.host.name,
-                        "${computer.host.name} · ${statusLabel(computer.status)}") {
-                        card.tab?.let { openTab(computer.id, it) }
-                            ?: card.pane?.let { openPane(computer.id, it) } ?: openDesktop(computer.id)
-                    }
-                }
-            }
-            desktop?.let { computer ->
-                NavigationRow(R.drawable.ic_plus, stringResource(R.string.tab_manage), computer.host.name) { openDesktop(computer.id) }
-            }
-        }
+            },
+            onHosts = { switcher = false; showPage("hosts") }, onLocal = { switcher = false; openLocal() },
+            onSession = ::openSession, onPane = ::openPane, onTab = ::openTab, onDesktop = ::openDesktop,
+            onCloseTab = { computer, tab -> credentialScope.launch {
+                try {
+                    repository.desktopTabs(computer).close(tab)
+                    if (computer == desktopId && (tab.id == fileTabId || tab.panes.any { it.id == paneId && it.window == windowId })) openDesktop(computer)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { repository.error.value = tabFailureCode(error) }
+            } },
+            onCloseSession = { id -> repository.closeTerminal(id); if (selected == id && page in setOf("terminal", "ssh_chat", "sftp", "sftp_file")) back() },
+            onSftp = ::openSftpTab, onCloseSftp = ::closeSftpTab)
         if (hostForm) HostForm(
             initial = editHost,
             onCancel = { hostForm = false },

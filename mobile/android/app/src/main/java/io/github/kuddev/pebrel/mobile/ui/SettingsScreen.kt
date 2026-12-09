@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 @Composable
 fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputers: () -> Unit,
-                   onBackground: (Boolean) -> Unit, initial: String = "") {
+                   onBackground: (Boolean) -> Unit, initial: String = "", onRootChanged: (Boolean) -> Unit = {}) {
     var page by rememberSaveable { mutableStateOf(initial) }
     var direction by remember { mutableStateOf(PebrelNavigationDirection.Forward) }
     var editShortcuts by remember { mutableStateOf(false) }
@@ -44,6 +44,7 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
         if (page.isEmpty() || initial.isNotEmpty()) onBack()
         else { direction = PebrelNavigationDirection.Backward; page = "" }
     }
+    LaunchedEffect(page) { onRootChanged(page.isEmpty()) }
     BackHandler { back() }
     AnimatedContent(page, modifier = Modifier.fillMaxSize(),
         transitionSpec = { motion.pageTransition(direction) }, label = "settings_page") { route ->
@@ -60,9 +61,14 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
             "about" -> R.string.about
             else -> R.string.settings
         }
-        GlassPage(topBar = { PageHeader(stringResource(title), ::back) }) { padding, source ->
+        GlassPage(topBar = {
+            if (route.isEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 22.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(title), fontSize = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            } else PageHeader(stringResource(title), ::back)
+        }) { padding, source ->
             Column(Modifier.fillMaxSize().then(source).verticalScroll(rememberScrollState())
-                .padding(top = padding.calculateTopPadding()).padding(horizontal = 22.dp, vertical = 8.dp)) {
+                .padding(top = padding.calculateTopPadding()).padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = LocalBottomClearance.current + 20.dp)) {
                 when (route) {
                     "" -> {
                         SettingsGroup(stringResource(R.string.raw_terminal)) {
@@ -198,6 +204,7 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                     }
                     "about" -> {
                         Text("Pebrel", fontSize = 24.sp, modifier = Modifier.padding(vertical = 20.dp))
+                        AppUpdateNotice(manual = true)
                         HelperText(stringResource(R.string.ui_preview_engine))
                         HelperText(stringResource(R.string.connection_boundary), Modifier.padding(vertical = 20.dp))
                         HelperText(stringResource(R.string.features_pending))

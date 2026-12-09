@@ -39,13 +39,16 @@ import io.github.kuddev.pebrel.mobile.session.DesktopWorkspace
 import io.github.kuddev.pebrel.mobile.session.LocalSession
 
 @Composable
-fun HomeHeader(onSettings: () -> Unit, onNotices: () -> Unit, showNotices: Boolean = true) {
-    Row(Modifier.fillMaxWidth().glassBar().height(60.dp).padding(horizontal = 17.dp),
+fun HomeHeader(onSettings: () -> Unit, onNotices: () -> Unit, showNotices: Boolean = true, dockNavigation: Boolean = false) {
+    Row(Modifier.fillMaxWidth().height(64.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
-        Text("Pebrel", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 9.dp))
+        if (dockNavigation) Text(stringResource(R.string.workspace), fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        else {
+            Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
+            Text("Pebrel", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 9.dp))
+        }
         if (showNotices) GlyphButton(R.drawable.ic_bell, stringResource(R.string.notifications), onNotices)
-        GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
+        if (!dockNavigation) GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
     }
 }
 
@@ -59,6 +62,7 @@ fun HomeScreen(
     onPane: ((String, DesktopPane) -> Unit)? = null,
     onTab: ((String, DesktopTab) -> Unit)? = null,
     sheetOpen: Boolean = false,
+    showNewConnection: Boolean = true,
     header: @Composable () -> Unit = {},
 ) {
     val empty = isHomeEmpty(sessions, hosts, desktops, relays)
@@ -70,7 +74,7 @@ fun HomeScreen(
         label = "new_connection_button")
     val buttonGone by remember { derivedStateOf { button.value == 0f } }
     GlassPage(topBar = header, floatingActionButton = {
-        if (!empty) NewConnectionButton(Modifier.graphicsLayer {
+        if (!empty && showNewConnection) NewConnectionButton(Modifier.graphicsLayer {
             alpha = button.value.coerceIn(0f, 1f)
             scaleX = .6f + .4f * button.value
             scaleY = scaleX
@@ -117,7 +121,7 @@ private fun HomeContent(
         val thumbnailWidth = ((maxWidth - 44.dp) * .45f).coerceAtLeast(133.dp)
         // 按 fontScale 留高；大字号 sp 的非线性换算会让卡片高度不随小标签一起放大。
         val thumbnailHeight = 180.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 8.dp, bottom = 105.dp)) {
+        LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 8.dp, bottom = maxOf(105.dp, LocalBottomClearance.current + 20.dp))) {
             item {
                 GroupHeading(stringResource(R.string.sessions), cards.size, stringResource(R.string.all_sessions), onSessions)
                 Spacer(Modifier.height(8.dp))

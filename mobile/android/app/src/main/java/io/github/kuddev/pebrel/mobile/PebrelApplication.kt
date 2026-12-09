@@ -7,6 +7,7 @@ import io.github.kuddev.pebrel.mobile.session.TerminalFonts
 data class HostIconSpec(val id: String, val glyph: String, val zh: String, val en: String)
 
 class PebrelApplication : Application() {
+    internal val updates by lazy { io.github.kuddev.pebrel.mobile.update.AppUpdates(this) }
     val sessions by lazy { SessionRepository(this) }
     val terminalTypeface by lazy {
         TerminalFonts.typeface(this, "maple")
