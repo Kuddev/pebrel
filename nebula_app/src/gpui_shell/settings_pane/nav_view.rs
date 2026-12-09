@@ -33,6 +33,7 @@ impl SettingsPane {
         let guide = crate::gpui_shell::theme::settings_hairline(cx);
         // 返回入口和分类共用紧凑菜单尺寸；字号与搜索框一致，不继承终端配置字号。
         let nav = v_flex()
+            .group("settings-sidebar")
             .debug_selector(|| "settings-sidebar".into())
             .w(px(SETTINGS_NAV_WIDTH))
             .h_full()
