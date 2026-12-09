@@ -24,6 +24,15 @@ fun normalizedSnapshotZoom(value: Float): Float = value.takeIf { it.isFinite() }
 
 /** A grid mirror with optional authorized input. Gestures never resize the PC PTY. */
 class TerminalSnapshotView(context: Context) : View(context) {
+    var bottomOverlayInset: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value.coerceAtLeast(0)
+            if (followOutput || followInputCursor) revealCursor(followInputCursor)
+            constrainOffsets()
+            invalidate()
+        }
+    private val visibleHeight get() = (height - bottomOverlayInset).coerceAtLeast(1)
     private var inputGeneration = 0
     private val taps = TerminalTapTracker(context)
     private val fling = OverScroller(context)
@@ -201,12 +210,12 @@ class TerminalSnapshotView(context: Context) : View(context) {
         renderedFrame = if (source != null && columns > 0) reflowTerminal(source, columns) else source
     }
 
-    private fun maxY() = max(0f, ((selection.frame ?: renderedFrame)?.rows?.size ?: 0) * cellHeight - height)
+    private fun maxY() = max(0f, ((selection.frame ?: renderedFrame)?.rows?.size ?: 0) * cellHeight - visibleHeight)
     private fun revealCursor(horizontal: Boolean) {
         val frame = renderedFrame?.takeIf { it.cursorVisible } ?: return
         val y = frame.cursorY * cellHeight
         if (y < offsetY) offsetY = y
-        else if (y + cellHeight > offsetY + height) offsetY = y + cellHeight - height
+        else if (y + cellHeight > offsetY + visibleHeight) offsetY = y + cellHeight - visibleHeight
         if (horizontal) {
             val x = frame.cursorX * cellWidth
             if (x < offsetX) offsetX = x
