@@ -7,6 +7,10 @@ on:
         required: true
         type: string
         default: e50ce886d6bd4f268807604692eaf50de6a63971
+      candidate_package_run:
+        description: Verified stable-package-windows-x64 artifact run
+        type: string
+        default: ''
       candidate_runtime_run:
         description: Earlier Issue 83 run containing the exact candidate program artifact
         type: string
@@ -57,11 +61,11 @@ jobs:
           ref: ${{ inputs.candidate_commit }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == '' && inputs.candidate_package_run == ''
         with:
           toolchain: '1.97.1'
       - uses: ./.github/actions/rust-cache
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == '' && inputs.candidate_package_run == ''
         with:
           key: native
           extra-key: '-release-check-v2'
@@ -69,7 +73,7 @@ jobs:
           revision: dependencies-v1
           save-if: 'false'
       - name: Build the candidate product and its real hook bridge
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == '' && inputs.candidate_package_run == ''
         run: |
           $actual = git rev-parse HEAD
           if ($actual -ne '${{ inputs.candidate_commit }}') { throw 'Candidate source differs from the requested commit' }
@@ -79,14 +83,14 @@ jobs:
           New-Item -ItemType Directory target/ci/runtime -Force | Out-Null
           Copy-Item assets/windows/conhost/conpty.dll,assets/windows/conhost/OpenConsole.exe target/ci/runtime
       - name: Record the candidate program provenance
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == '' && inputs.candidate_package_run == ''
         run: |
           $files = @('pebrel.exe', 'pebrel-cli.exe', 'pebrel-hook.exe', 'runtime/conpty.dll', 'runtime/OpenConsole.exe')
           $hashes = @{}
           foreach ($file in $files) { $hashes[$file] = (Get-FileHash "target/ci/$file").Hash }
           @{ source = (git rev-parse HEAD); hashes = $hashes } | ConvertTo-Json | Set-Content target/ci/issue83-source.json -Encoding utf8
       - name: Retain only the exact candidate programs
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run == '' && inputs.candidate_package_run == ''
         uses: actions/upload-artifact@v4
         with:
           name: issue83-runtime
@@ -101,20 +105,35 @@ jobs:
           compression-level: 0
           retention-days: 7
       - uses: actions/download-artifact@v4
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != '' && inputs.candidate_package_run == ''
         with:
           name: issue83-runtime
           run-id: ${{ inputs.candidate_runtime_run }}
           github-token: ${{ github.token }}
           path: target/ci
       - name: Verify the reused candidate programs
-        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != ''
+        if: matrix.mode == 'candidate' && inputs.candidate_runtime_run != '' && inputs.candidate_package_run == ''
         run: |
           $metadata = Get-Content target/ci/issue83-source.json -Raw | ConvertFrom-Json
           if ($metadata.source -ne '${{ inputs.candidate_commit }}') { throw 'Reused runtime source differs' }
           foreach ($file in $metadata.hashes.PSObject.Properties) {
             if ((Get-FileHash "target/ci/$($file.Name)").Hash -ne $file.Value) { throw 'Reused runtime program hash differs' }
           }
+      - uses: actions/download-artifact@v4
+        if: matrix.mode == 'candidate' && inputs.candidate_package_run != ''
+        with:
+          name: stable-package-windows-x64
+          run-id: ${{ inputs.candidate_package_run }}
+          github-token: ${{ github.token }}
+          path: candidate-package
+      - name: Verify the exact optimized candidate package
+        if: matrix.mode == 'candidate' && inputs.candidate_package_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api 'repos/Kuddev/pebrel/actions/runs/${{ inputs.candidate_package_run }}' | ConvertFrom-Json
+          if ($run.head_sha -ne '${{ inputs.candidate_commit }}' -or $run.conclusion -ne 'success') { throw 'Candidate package source run differs or did not succeed' }
+          if ((Get-FileHash 'candidate-package/Pebrel-v2.6.7-windows-x64.zip').Hash -ne '95F988D5F3923216FAF2E84D44639B8F181EBFE2F1B8B55B559EFD2D21A37106') { throw 'Verified candidate package hash differs' }
       - name: Fetch the exact public baseline product
         if: matrix.mode == 'baseline'
         run: |
@@ -125,11 +144,12 @@ jobs:
       - name: Exercise the real desktop and real CLI hooks
         env:
           ACCEPTANCE_MODE: ${{ matrix.mode }}
+          CANDIDATE_PACKAGE_RUN: ${{ inputs.candidate_package_run }}
           CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
           PEBREL_ISSUE83_NODE_PTY: ${{ runner.temp }}/issue83-clis/node_modules/node-pty
         run: |
           $harness = "$env:RUNNER_TEMP/issue83/scripts/conformance"
-          $app = if ($env:ACCEPTANCE_MODE -eq 'baseline') { 'input-package/Pebrel-v2.6.6-windows-x64.zip' } else { 'target/ci/pebrel.exe' }
+          $app = if ($env:ACCEPTANCE_MODE -eq 'baseline') { 'input-package/Pebrel-v2.6.6-windows-x64.zip' } elseif ($env:CANDIDATE_PACKAGE_RUN) { 'candidate-package/Pebrel-v2.6.7-windows-x64.zip' } else { 'target/ci/pebrel.exe' }
           $source = if ($env:ACCEPTANCE_MODE -eq 'baseline') { '64d1202181f128466e185a1e9876dd9677f4b806' } else { $env:CANDIDATE_COMMIT }
           python "$harness/windows_standard_user.py" "$harness/windows_issue83.py" --app $app --mode $env:ACCEPTANCE_MODE --source $source --output "issue83-result/${env:ACCEPTANCE_MODE}.json"
           exit $LASTEXITCODE

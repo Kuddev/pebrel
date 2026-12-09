@@ -194,6 +194,7 @@ def verify(ctx, candidate, server, result):
     python = Path(sys.executable).as_posix()
     task = (ctx.work_dir / 'delegate.py').as_posix()
     server.command = f'"{python}" "{task}"'
+    result['stage'] = 'product_runtime_startup'
     ctx.start()
     ctx.refresh_targets()
     result['app_version'] = ctx.description.get('app_version')
@@ -262,6 +263,18 @@ def main():
                 result['passed']=True
             except Exception as error:
                 result['failure_type']=type(error).__name__
+                # Keep only known startup categories; never retain raw log lines.
+                logs = list(ctx.artifact_dir.glob('pebrel-*.log'))
+                diagnostic_text = '\n'.join(path.read_text(encoding='utf-8', errors='replace')[-65536:]
+                                            for path in logs).lower()
+                result['product_startup_diagnostics'] = {
+                    'runtime_port_created': ctx.port_file.exists(),
+                    'log_bytes': sum(path.stat().st_size for path in logs),
+                    'panic': 'panicked at' in diagnostic_text,
+                    'renderer_failure': any(value in diagnostic_text for value in
+                        ('failed to create device', 'failed to initialize', 'device removed', 'dxgi_error')),
+                    'startup_timeout': 'did not become ready' in str(error),
+                }
                 result['provider_counts']=server.snapshot()
                 measurements=ctx.work_dir/'delegation-measurements.json'
                 result['delegation_tool_started']=measurements.exists()
