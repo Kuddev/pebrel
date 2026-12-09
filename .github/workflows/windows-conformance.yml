@@ -31,10 +31,13 @@ jobs:
           Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber | ConvertTo-Json | Set-Content evidence/os.json -Encoding utf8
           $system = "$env:WINDIR/System32/dwrite.dll"
           (Get-Item $system).VersionInfo | Format-List | Out-File evidence/host-version.txt
-          .\font-metrics.exe $system assets/fonts/GeistVF.ttf | Tee-Object evidence/host.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Host probe failed' }
-          .\font-metrics.exe (Resolve-Path evidence/dwrite-1809.dll) assets/fonts/GeistVF.ttf | Tee-Object evidence/1809.txt
-          if ($LASTEXITCODE -ne 0) { throw '1809 probe failed' }
+          $fonts = @(Get-Item assets/fonts/GeistVF.ttf) + @(Get-ChildItem scripts/tests/fixtures/font-metrics/*.ttf)
+          foreach ($font in $fonts) {
+            .\font-metrics.exe $system $font.FullName | Tee-Object "evidence/host-$($font.BaseName).txt"
+            if ($LASTEXITCODE -ne 0) { throw "Host probe failed: $font" }
+            .\font-metrics.exe (Resolve-Path evidence/dwrite-1809.dll) $font.FullName | Tee-Object "evidence/1809-$($font.BaseName).txt"
+            if ($LASTEXITCODE -ne 0) { throw "1809 probe failed: $font" }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
