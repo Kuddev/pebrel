@@ -6,8 +6,9 @@ use gpui::{App, Font, FontFallbacks, Global, TextRenderingMode, font};
 use gpui_component::ActiveTheme as _;
 use nebula_settings::TextAntialiasing;
 
+use crate::platform::fonts::UI_FONT_BYTES;
+
 pub(super) const UI_FONT_FAMILY: &str = "Geist";
-const UI_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/GeistVF.ttf");
 
 struct UiCjkFallbacks(Option<FontFallbacks>);
 impl Global for UiCjkFallbacks {}
