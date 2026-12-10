@@ -10,6 +10,12 @@ function global:Invoke-PebrelConnection {
     [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$token$([char]7)")
     [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_connection=$payload$([char]7)")
     try {
+        if ($Program -eq 'wsl' -and $env:PEBREL_CLI -and $env:PEBREL_REMOTE_HOOK_TOKEN) {
+            try {
+                # The pipeline waits for the Windows GUI executable before the guest reads its hooks.
+                & $env:PEBREL_CLI prepare-wsl-hooks '--' @Arguments | Out-Null
+            } catch { Write-Verbose "Pebrel WSL hook preparation: $_" }
+        }
         & $application @Arguments
     } finally {
         [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$token$([char]7)")
