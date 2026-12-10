@@ -16,8 +16,9 @@
   <a href="https://github.com/Kuddev/pebrel/releases/latest"><img src="https://img.shields.io/github/v/release/Kuddev/pebrel?style=flat-square&color=2f81f7&logo=github" alt="最新版本" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/pebrel?style=flat-square&color=3fb950" alt="许可协议" /></a>
   <a href="https://github.com/Kuddev/pebrel/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" /></a>
-  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://pebrel.com/docs/"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-pebrel.com-0969da?style=flat-square&logo=readthedocs&logoColor=white" alt="官方文档" /></a>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
 </p>
 
 <p align="center">
@@ -32,15 +33,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/nebula-claude-session.png" alt="Pebrel 运行 Claude Code，配备毛玻璃背景与集成提示符" width="1040" />
+  <img src="docs/screenshots/nebula-top-tabs.png" alt="Pebrel 终端标签" width="1040" />
 </p>
 
 ## 💖 赞助商
 
 <table>
   <tr>
-    <td align="center" width="220">
-      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="180" /></a><br />
+    <td align="center" width="240">
+      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="200" /></a><br />
       <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><strong>AIAPI</strong></a>
     </td>
     <td>
@@ -52,6 +53,18 @@
 </table>
 
 商业合作或赞助，请联系：[fickleheartedkeys@163.com](mailto:fickleheartedkeys@163.com)
+
+<p align="center">
+  <strong>Pebrel 微信交流群</strong>
+</p>
+
+<p align="center">
+  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel 微信交流群二维码，2026 年 12 月 16 日前有效" width="300" /></a>
+</p>
+
+<p align="center">
+  微信扫码加入，2026 年 12 月 16 日前有效。点击图片可查看原图。
+</p>
 
 ## 核心特性
 
@@ -170,12 +183,13 @@ cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
 | 个性化与排障 | [配置指南](https://pebrel.com/docs/configuration/) · [主题外观](https://pebrel.com/docs/themes/) · [故障排除](https://pebrel.com/docs/troubleshooting/) |
 | 工程与架构 | [架构设计](docs/architecture.md) · [多语言规范](docs/internationalization.md) |
 
-## 社区
+## 联系方式
 
-- **Discord**：[discord.gg/VFn4rcxmhn](https://discord.gg/VFn4rcxmhn)
-- **官网**：[pebrel.com](https://pebrel.com)
-- **问题反馈**：[GitHub Issues](https://github.com/Kuddev/pebrel/issues)
-- **友情社区**：[linux.do](https://linux.do)（新的理想型社区）
+<p>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="加入 Pebrel Discord" /></a>
+  <a href="https://github.com/Kuddev/pebrel/issues"><img src="https://img.shields.io/badge/GitHub-Issues-24292f?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Issues" /></a>
+  <a href="https://pebrel.com"><img src="https://img.shields.io/badge/Website-pebrel.com-2f81f7?style=for-the-badge&logo=googlechrome&logoColor=white" alt="pebrel.com" /></a>
+</p>
 
 <p>
   <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
@@ -186,17 +200,9 @@ cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
   <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
 </p>
 
-<p align="center">
-  <strong>Pebrel 微信交流群</strong>
-</p>
+## 友情链接
 
-<p align="center">
-  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel 微信交流群二维码，2026 年 12 月 16 日前有效" width="280" /></a>
-</p>
-
-<p align="center">
-  微信扫码加入，2026 年 12 月 16 日前有效。点击图片可查看原图。
-</p>
+- **[linux.do](https://linux.do)** - 新的理想型社区。
 
 ## 参与贡献与安全
 

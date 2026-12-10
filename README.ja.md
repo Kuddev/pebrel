@@ -16,8 +16,9 @@
   <a href="https://github.com/Kuddev/pebrel/releases/latest"><img src="https://img.shields.io/github/v/release/Kuddev/pebrel?style=flat-square&color=2f81f7&logo=github" alt="最新リリース" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/pebrel?style=flat-square&color=3fb950" alt="ライセンス" /></a>
   <a href="https://github.com/Kuddev/pebrel/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" /></a>
-  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://pebrel.com/docs/"><img src="https://img.shields.io/badge/Docs-pebrel.com-0969da?style=flat-square&logo=readthedocs&logoColor=white" alt="ドキュメント" /></a>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
 </p>
 
 <p align="center">
@@ -32,15 +33,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/nebula-claude-session.png" alt="半透明の背景と統合プロンプトで Claude Code を実行している Pebrel" width="1040" />
+  <img src="docs/screenshots/nebula-top-tabs.png" alt="Pebrel のターミナルタブ" width="1040" />
 </p>
 
 ## 💖 スポンサー
 
 <table>
   <tr>
-    <td align="center" width="220">
-      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="180" /></a><br />
+    <td align="center" width="240">
+      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="200" /></a><br />
       <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><strong>AIAPI</strong></a>
     </td>
     <td>
@@ -52,6 +53,18 @@
 </table>
 
 ビジネス上の協力やスポンサーについてのお問い合わせ先：[fickleheartedkeys@163.com](mailto:fickleheartedkeys@163.com)
+
+<p align="center">
+  <strong>Pebrel WeChat コミュニティ</strong>
+</p>
+
+<p align="center">
+  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel の WeChat グループの QR コード（2026 年 12 月 16 日以降は無効）" width="300" /></a>
+</p>
+
+<p align="center">
+  2026 年 12 月 16 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
+</p>
 
 ## 主な特徴
 
@@ -170,12 +183,13 @@ cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
 | カスタマイズとヘルプ | [設定](https://pebrel.com/docs/configuration/) · [テーマ](https://pebrel.com/docs/themes/) · [トラブルシューティング](https://pebrel.com/docs/troubleshooting/) |
 | 開発・設計 | [アーキテクチャ](docs/architecture.md) · [国際化](docs/internationalization.md) |
 
-## コミュニティ
+## 連絡先
 
-- **Discord**：[discord.gg/VFn4rcxmhn](https://discord.gg/VFn4rcxmhn)
-- **公式サイト**：[pebrel.com](https://pebrel.com)
-- **Issue・フィードバック**：[GitHub Issues](https://github.com/Kuddev/pebrel/issues)
-- **コミュニティパートナー**：[linux.do](https://linux.do)
+<p>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Pebrel Discord に参加" /></a>
+  <a href="https://github.com/Kuddev/pebrel/issues"><img src="https://img.shields.io/badge/GitHub-Issues-24292f?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Issues" /></a>
+  <a href="https://pebrel.com"><img src="https://img.shields.io/badge/Website-pebrel.com-2f81f7?style=for-the-badge&logo=googlechrome&logoColor=white" alt="pebrel.com" /></a>
+</p>
 
 <p>
   <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
@@ -186,18 +200,9 @@ cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
   <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
 </p>
 
-<details>
-<summary>WeChat コミュニティ（中国語）</summary>
+## コミュニティ
 
-<p align="center">
-  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel WeChat グループの QR コード（2026 年 12 月 16 日まで有効）" width="280" /></a>
-</p>
-
-<p align="center">
-  2026 年 12 月 16 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
-</p>
-
-</details>
+- **[linux.do](https://linux.do)** - 活気ある開発者コミュニティです。
 
 ## コントリビュートとセキュリティ
 

@@ -16,8 +16,9 @@
   <a href="https://github.com/Kuddev/pebrel/releases/latest"><img src="https://img.shields.io/github/v/release/Kuddev/pebrel?style=flat-square&color=2f81f7&logo=github" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/pebrel?style=flat-square&color=3fb950" alt="License" /></a>
   <a href="https://github.com/Kuddev/pebrel/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" /></a>
-  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://pebrel.com/docs/"><img src="https://img.shields.io/badge/Docs-pebrel.com-0969da?style=flat-square&logo=readthedocs&logoColor=white" alt="Documentation" /></a>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
 </p>
 
 <p align="center">
@@ -32,15 +33,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/nebula-claude-session.png" alt="Pebrel running Claude Code with translucent backdrop and integrated prompt" width="1040" />
+  <img src="docs/screenshots/nebula-top-tabs.png" alt="Terminal tabs in Pebrel" width="1040" />
 </p>
 
 ## 💖 Sponsors
 
 <table>
   <tr>
-    <td align="center" width="220">
-      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="180" /></a><br />
+    <td align="center" width="240">
+      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="200" /></a><br />
       <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><strong>AIAPI</strong></a>
     </td>
     <td>
@@ -51,7 +52,19 @@
   </tr>
 </table>
 
-For business cooperation or sponsorship, contact [fickleheartedkeys@163.com](mailto:fickleheartedkeys@163.com).
+For business cooperation or sponsorship, contact: [fickleheartedkeys@163.com](mailto:fickleheartedkeys@163.com)
+
+<p align="center">
+  <strong>Pebrel WeChat Community</strong>
+</p>
+
+<p align="center">
+  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="QR code for the Pebrel WeChat group, valid before December 16, 2026" width="300" /></a>
+</p>
+
+<p align="center">
+  Scan with WeChat to join. Valid before December 16, 2026. Click the image to view full size.
+</p>
 
 ## Highlights
 
@@ -170,12 +183,13 @@ Full guides are published at **[pebrel.com/docs](https://pebrel.com/docs/)**:
 | Customization & Help | [Configuration](https://pebrel.com/docs/configuration/) · [Themes](https://pebrel.com/docs/themes/) · [Troubleshooting](https://pebrel.com/docs/troubleshooting/) |
 | Engineering | [Architecture](docs/architecture.md) · [Internationalization](docs/internationalization.md) |
 
-## Community
+## Contact & Links
 
-- **Discord**: [discord.gg/VFn4rcxmhn](https://discord.gg/VFn4rcxmhn)
-- **Website**: [pebrel.com](https://pebrel.com)
-- **Issues & Feedback**: [GitHub Issues](https://github.com/Kuddev/pebrel/issues)
-- **Community Partner**: [linux.do](https://linux.do)
+<p>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join Pebrel Discord" /></a>
+  <a href="https://github.com/Kuddev/pebrel/issues"><img src="https://img.shields.io/badge/GitHub-Issues-24292f?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Issues" /></a>
+  <a href="https://pebrel.com"><img src="https://img.shields.io/badge/Website-pebrel.com-2f81f7?style=for-the-badge&logo=googlechrome&logoColor=white" alt="pebrel.com" /></a>
+</p>
 
 <p>
   <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
@@ -186,18 +200,9 @@ Full guides are published at **[pebrel.com/docs](https://pebrel.com/docs/)**:
   <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
 </p>
 
-<details>
-<summary>WeChat Community (Chinese)</summary>
+## Community
 
-<p align="center">
-  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="QR code for the Pebrel WeChat group, valid before December 16, 2026" width="280" /></a>
-</p>
-
-<p align="center">
-  Scan with WeChat to join (valid before December 16, 2026). Click the image to view full size.
-</p>
-
-</details>
+- **[linux.do](https://linux.do)** - A thriving developer community.
 
 ## Contributing & Security
 
