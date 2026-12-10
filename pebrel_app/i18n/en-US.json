@@ -1297,7 +1297,16 @@
       "add_file": "Add to SVN",
       "resolve": "Resolve",
       "mark_resolved": "Keep the current contents and mark the conflict resolved"
-    }
+    },
+    "diff_back": "Back to changes",
+    "diff_empty": "No differences to show",
+    "diff_failed": "Could not load the diff",
+    "diff_loading": "Loading diff…",
+    "diff_refresh": "Refresh diff",
+    "diff_retry": "Retry",
+    "diff_staged": "Staged",
+    "diff_unstaged": "Unstaged",
+    "diff_untracked": "Untracked"
   },
   "launcher": {
     "open_admin": "Open as administrator",
