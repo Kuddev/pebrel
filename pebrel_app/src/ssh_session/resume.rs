@@ -146,15 +146,44 @@ pub(super) fn probe_command() -> String {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShellCapability {
+    Posix,
+    Ordinary,
+    SingleChannel,
+}
+
 pub(super) async fn supported(
     session: &SharedSession,
     size: pebrel_terminal::event::WindowSize,
-) -> bool {
+) -> std::io::Result<ShellCapability> {
     let probe = async {
         let channel = super::lifecycle::open_pty(session, size).await?;
         exec::capture_private_on_channel(channel, &probe_command(), &[], 8192).await
     };
-    matches!(tokio::time::timeout(BUDGET, probe).await, Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes())
+    let reply = tokio::time::timeout(BUDGET, probe).await;
+    if session.is_closed()
+        || matches!(&reply, Ok(Err(error)) if matches!(
+            error.downcast_ref::<russh::Error>(), Some(russh::Error::Disconnect | russh::Error::SendError)
+        ))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "SSH connection ended during the shell capability probe",
+        ));
+    }
+    Ok(match reply {
+        Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes() => ShellCapability::Posix,
+        Ok(Err(error))
+            if matches!(
+                error.downcast_ref::<russh::Error>(),
+                Some(russh::Error::ChannelOpenFailure(_))
+            ) =>
+        {
+            ShellCapability::SingleChannel
+        },
+        _ => ShellCapability::Ordinary,
+    })
 }
 
 pub(super) fn startup(
