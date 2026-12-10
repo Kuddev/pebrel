@@ -120,3 +120,17 @@ val generateAssets by tasks.registering(Exec::class) {
         "--resources", layout.buildDirectory.dir("generated/pebrelResources").get().asFile)
 }
 tasks.named("preBuild") { dependsOn(generateAssets) }
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Use Google's Maven Central mirror so Robolectric SDK downloads avoid repo1.maven.org 429 rate limits.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        providers.systemProperty("robolectric.dependency.repo.url").orNull
+            ?: "https://maven-central.storage-download.googleapis.com/maven2",
+    )
+    systemProperty(
+        "robolectric.dependency.repo.id",
+        providers.systemProperty("robolectric.dependency.repo.id").orNull
+            ?: "google-maven-central",
+    )
+}
