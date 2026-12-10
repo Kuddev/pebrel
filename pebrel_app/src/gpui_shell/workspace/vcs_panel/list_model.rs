@@ -40,6 +40,7 @@ pub(in crate::gpui_shell::workspace) struct VcsList {
     rows: Vec<VcsRow>,
     lane_layout: (f32, f32),
     pub(super) scroll: gpui::ListState,
+    pub(super) diff: DiffState,
 }
 
 impl Default for VcsList {
@@ -53,6 +54,7 @@ impl Default for VcsList {
             rows: Vec::new(),
             lane_layout: (0.0, 0.0),
             scroll: gpui::ListState::new(0, gpui::ListAlignment::Top, px(34.0)),
+            diff: DiffState::default(),
         }
     }
 }
