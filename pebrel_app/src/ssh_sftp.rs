@@ -1755,6 +1755,7 @@ mod tests {
             SftpBrowseSession {
                 destination: Arc::from("fixture@unused.invalid"),
                 session: Arc::new(tokio::sync::Mutex::new(Some(session))),
+                test_sessions: None,
             }
         }
     }
@@ -1771,7 +1772,7 @@ mod tests {
             fail_rename: false,
         }));
         let browser = rename_peer::browser(store.clone()).await;
-        let before = browser.list_dir("/work").await.unwrap();
+        let (_, before) = browser.list_dir("/work", super::SftpBrowseMode::Exact).await.unwrap();
         assert_eq!(before[0].name, "old.txt");
 
         let after = browser.rename_in_dir("/work", "/work/old.txt", "new.txt").await.unwrap();
