@@ -45,8 +45,14 @@ impl DiffState {
         self.selection.is_some()
     }
 
-    pub(super) fn location_matches(&self, location: Option<&crate::display::side_panel::GitLocation>) -> bool {
-        self.selection.as_ref().map(|selection| Some(&selection.location) == location).unwrap_or(true)
+    pub(super) fn location_matches(
+        &self,
+        location: Option<&crate::display::side_panel::GitLocation>,
+    ) -> bool {
+        self.selection
+            .as_ref()
+            .map(|selection| Some(&selection.location) == location)
+            .unwrap_or(true)
     }
 
     pub(super) fn close(&mut self) {
@@ -95,11 +101,12 @@ impl DiffState {
                     Ok((raw, patch)) => {
                         let text = fenced_diff(&raw);
                         let text = cx.new(|cx| TextViewState::markdown(&text, cx));
-                        workspace.vcs_list.diff.status = DiffStatus::Ready(Arc::new(DiffDocument {
-                            raw: raw.into(),
-                            patch,
-                            text,
-                        }));
+                        workspace.vcs_list.diff.status =
+                            DiffStatus::Ready(Arc::new(DiffDocument {
+                                raw: raw.into(),
+                                patch,
+                                text,
+                            }));
                     },
                     Err(error) => workspace.vcs_list.diff.status = DiffStatus::Error(error),
                 }
@@ -116,11 +123,7 @@ impl DiffState {
         self.selection.as_ref()
     }
 
-    pub(super) fn refresh(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<NebulaWorkspace>,
-    ) {
+    pub(super) fn refresh(&mut self, window: &mut Window, cx: &mut Context<NebulaWorkspace>) {
         let Some(selection) = self.selection.clone() else { return };
         self.open(selection, window, cx);
     }
@@ -166,7 +169,13 @@ impl DiffState {
                         .min_w_0()
                         .gap_1()
                         .child(div().truncate().text_sm().child(path))
-                        .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(source_label)),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(source_label),
+                        ),
                 )
                 .child(
                     Button::new("vcs-diff-refresh")
@@ -188,20 +197,27 @@ impl DiffState {
                 .justify_center()
                 .gap_2()
                 .child(Spinner::new().small())
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    language.text(Message::VcsDiffLoading),
-                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(language.text(Message::VcsDiffLoading)),
+                )
                 .into_any_element(),
             DiffStatus::Empty => v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    language.text(Message::VcsDiffEmpty),
-                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(language.text(Message::VcsDiffEmpty)),
+                )
                 .into_any_element(),
             DiffStatus::Error(error) => {
-                let detail = language.format(Message::VcsDiffFailed, &[("error", &error.to_string())]);
+                let detail =
+                    language.format(Message::VcsDiffFailed, &[("error", &error.to_string())]);
                 v_flex()
                     .flex_1()
                     .items_center()
@@ -250,7 +266,8 @@ fn render_document(
         let mut surface = div().rounded(px(7.0));
         let mut style = surface.style().clone();
         style.overflow.x = Some(gpui::Overflow::Scroll);
-        style.background = Some(theme.background.darken(if theme.is_dark() { 0.18 } else { 0.035 }).into());
+        style.background =
+            Some(theme.background.darken(if theme.is_dark() { 0.18 } else { 0.035 }).into());
         style
     };
     v_flex()
@@ -286,6 +303,7 @@ fn render_document(
 }
 
 fn fenced_diff(source: &str) -> String {
-    let fence = "~".repeat(source.split(|ch| ch != '~').map(str::len).max().unwrap_or(0).max(2) + 1);
+    let fence =
+        "~".repeat(source.split(|ch| ch != '~').map(str::len).max().unwrap_or(0).max(2) + 1);
     format!("{fence}diff\n{source}\n{fence}\n")
 }
