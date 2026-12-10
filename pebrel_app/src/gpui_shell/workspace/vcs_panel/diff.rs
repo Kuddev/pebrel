@@ -83,25 +83,25 @@ impl DiffState {
                 })
                 .await;
             let _ = this.update(cx, |workspace, cx| {
-                let current = workspace.vcs_diff.selection.as_ref();
-                if workspace.vcs_diff.generation != generation || current != Some(&request) {
+                let current = workspace.vcs_list.diff.selection.as_ref();
+                if workspace.vcs_list.diff.generation != generation || current != Some(&request) {
                     return;
                 }
-                workspace.vcs_diff.task = None;
+                workspace.vcs_list.diff.task = None;
                 match result {
                     Ok((raw, _)) if raw.trim().is_empty() => {
-                        workspace.vcs_diff.status = DiffStatus::Empty;
+                        workspace.vcs_list.diff.status = DiffStatus::Empty;
                     },
                     Ok((raw, patch)) => {
                         let text = fenced_diff(&raw);
                         let text = cx.new(|cx| TextViewState::markdown(&text, cx));
-                        workspace.vcs_diff.status = DiffStatus::Ready(Arc::new(DiffDocument {
+                        workspace.vcs_list.diff.status = DiffStatus::Ready(Arc::new(DiffDocument {
                             raw: raw.into(),
                             patch,
                             text,
                         }));
                     },
-                    Err(error) => workspace.vcs_diff.status = DiffStatus::Error(error),
+                    Err(error) => workspace.vcs_list.diff.status = DiffStatus::Error(error),
                 }
                 cx.notify();
             });
@@ -156,7 +156,7 @@ impl DiffState {
                         .small()
                         .tooltip(language.text(Message::VcsDiffBack))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.vcs_diff.close();
+                            this.vcs_list.diff.close();
                             cx.notify();
                         })),
                 )
@@ -176,7 +176,7 @@ impl DiffState {
                         .disabled(!refresh_enabled)
                         .tooltip(language.text(Message::VcsDiffRefresh))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.vcs_diff.refresh(window, cx);
+                            this.vcs_list.diff.refresh(window, cx);
                         })),
                 ),
         );
@@ -213,7 +213,7 @@ impl DiffState {
                             .label(language.text(Message::VcsDiffRetry))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.vcs_diff.refresh(window, cx);
+                                this.vcs_list.diff.refresh(window, cx);
                             })),
                     )
                     .into_any_element()
