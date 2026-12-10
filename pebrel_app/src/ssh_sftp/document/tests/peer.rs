@@ -37,12 +37,25 @@ impl Node {
 pub(super) struct Store {
     pub files: BTreeMap<String, Node>,
     pub aliases: BTreeMap<String, String>,
+    pub unsupported_realpath: bool,
     pub fail_writes: bool,
     pub cancel_after_write: Option<crate::ssh_sftp::TaskControl>,
     pub fail_publish_once: bool,
     pub edit_before_backup: Option<Vec<u8>>,
     pub create_after_backup: Option<Vec<u8>>,
     pub cancel_after_backup: Option<DocumentOperation>,
+}
+
+impl Store {
+    fn resolve(&self, path: &str) -> Result<String, StatusCode> {
+        let mut current = path.to_owned();
+        for _ in 0..=self.aliases.len() {
+            let Some(target) = self.aliases.get(&current) else { return Ok(current) };
+            let parent = current.rsplit_once('/').map_or("/", |(parent, _)| parent);
+            current = crate::ssh_sftp::normalize_remote_path(parent, target);
+        }
+        Err(StatusCode::Failure)
+    }
 }
 
 struct Peer {
@@ -62,8 +75,8 @@ fn success(id: u32) -> Status {
 impl Peer {
     fn attributes(&self, path: &str) -> Result<FileAttributes, StatusCode> {
         let store = self.store.lock().unwrap();
-        let path = store.aliases.get(path).map(String::as_str).unwrap_or(path);
-        store.files.get(path).map(Node::attributes).ok_or(StatusCode::NoSuchFile)
+        let path = store.resolve(path)?;
+        store.files.get(&path).map(Node::attributes).ok_or(StatusCode::NoSuchFile)
     }
 }
 
@@ -74,8 +87,50 @@ impl russh_sftp::server::Handler for Peer {
     }
 
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
-        let path = self.store.lock().unwrap().aliases.get(&path).cloned().unwrap_or(path);
+        let store = self.store.lock().unwrap();
+        if store.unsupported_realpath {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let path = store.resolve(&path)?;
         Ok(Name { id, files: vec![File::dummy(path)] })
+    }
+
+    async fn readlink(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
+        let store = self.store.lock().unwrap();
+        let target = store.aliases.get(&path).ok_or(StatusCode::NoSuchFile)?;
+        Ok(Name { id, files: vec![File::dummy(target.clone())] })
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
+        let path = self.store.lock().unwrap().resolve(&path)?;
+        if !self.attributes(&path)?.is_dir() {
+            return Err(StatusCode::Failure);
+        }
+        let handle = format!("directory-{id}");
+        self.handles.insert(handle.clone(), path);
+        Ok(Handle { id, handle })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+        let directory = self.handles.remove(&handle).ok_or(StatusCode::Eof)?;
+        let prefix = format!("{}/", directory.trim_end_matches('/'));
+        let store = self.store.lock().unwrap();
+        let mut files = Vec::new();
+        for path in store.files.keys().chain(store.aliases.keys()) {
+            let Some(name) = path.strip_prefix(&prefix) else { continue };
+            if name.is_empty() || name.contains('/') {
+                continue;
+            }
+            let attrs = if let Some(node) = store.files.get(path) {
+                node.attributes()
+            } else {
+                let mut attrs = FileAttributes::empty();
+                attrs.set_symlink(true);
+                attrs
+            };
+            files.push(File::new(name, attrs));
+        }
+        Ok(Name { id, files })
     }
 
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
@@ -99,6 +154,7 @@ impl russh_sftp::server::Handler for Peer {
         _: FileAttributes,
     ) -> Result<Handle, StatusCode> {
         let mut store = self.store.lock().unwrap();
+        let filename = store.resolve(&filename)?;
         if flags.contains(OpenFlags::CREATE) {
             if flags.contains(OpenFlags::EXCLUDE) && store.files.contains_key(&filename) {
                 return Err(StatusCode::Failure);
