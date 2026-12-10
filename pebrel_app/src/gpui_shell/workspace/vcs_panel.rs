@@ -46,8 +46,8 @@ impl NebulaWorkspace {
         let menu_target = cx.entity().downgrade();
         self.vcs_list.sync(git.clone(), git_view, root.clone());
 
-        if self.vcs_diff.is_open() {
-            return self.vcs_diff.render(window, cx);
+        if self.vcs_list.diff.is_open() {
+            return self.vcs_list.diff.render(window, cx);
         }
 
         use crate::display::side_panel::{GitPanelView, VcsKind};
