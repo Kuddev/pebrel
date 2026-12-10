@@ -44,21 +44,25 @@ internal fun GlassOverlay(
 ) {
     val backdrop = rememberLayerBackdrop()
     val rendering = LocalGlassRendering.current
-    val optical = Build.VERSION.SDK_INT >= 33 && rendering == GlassRendering.Blur
+    // Translucent mode vetoes live backdrop recording (power save, reduced motion, low-RAM, tests).
+    val recordBackdrop = enabled && rendering == GlassRendering.Blur
+    val optical = Build.VERSION.SDK_INT >= 33 && recordBackdrop
     val density = LocalDensity.current
     var bottomHeight by remember { mutableIntStateOf(0) }
     val clearance = with(density) { bottomHeight.toDp() }
     val background = MaterialTheme.colorScheme.background
     Box(modifier) {
         CompositionLocalProvider(LocalBottomClearance provides if (enabled) clearance else 0.dp) {
-            Box(Modifier.fillMaxSize().then(if (enabled) Modifier.layerBackdrop(backdrop) else Modifier)
+            Box(Modifier.fillMaxSize().then(if (recordBackdrop) Modifier.layerBackdrop(backdrop) else Modifier)
                 .background(background)) { content() }
         }
         if (enabled) {
-            if (!optical) {
+            if (recordBackdrop && !optical) {
                 LegacyGlassFade(backdrop, clearance + 28.dp, Modifier.align(Alignment.BottomCenter))
+            } else if (!recordBackdrop) {
+                TranslucentGlassFade(clearance + 28.dp, Modifier.align(Alignment.BottomCenter))
             }
-            CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
+            CompositionLocalProvider(LocalLiquidBackdrop provides if (recordBackdrop) backdrop else null) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomHeight = it.height },
                     contentAlignment = Alignment.Center) {
                     bottom()
@@ -78,10 +82,10 @@ internal fun Modifier.liquidGlass(
     val dark = colors.background.luminance() < .5f
     val optical = Build.VERSION.SDK_INT >= 33 && LocalGlassRendering.current == GlassRendering.Blur
     val tint = colors.surface.copy(alpha = if (dark) .54f else .50f)
-    if (backdrop == null) return background(colors.surfaceVariant.copy(alpha = .42f), shape)
-    // The fallback strip already contains the blurred/faded content. Re-sampling the
-    // original here would put sharp text back underneath the controls.
-    if (!optical) return background(tint, shape).border(.5.dp, colors.onSurface.copy(alpha = .08f), shape)
+    // When live blur is unavailable or vetoed, keep a crisp translucent capsule without backdrop recording.
+    if (!optical || backdrop == null) {
+        return background(tint, shape).border(.5.dp, colors.onSurface.copy(alpha = .08f), shape)
+    }
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
@@ -115,6 +119,10 @@ private fun LegacyGlassFade(backdrop: LayerBackdrop, height: Dp, modifier: Modif
         softened.clip = true
         onDrawBehind {
             val source = backdrop.graphicsLayer
+            if (source.size.width <= 0 || source.size.height <= 0 || size.width <= 0f || size.height <= 0f) {
+                drawRect(fade)
+                return@onDrawBehind
+            }
             val top = source.size.height - size.height
             softened.record(size = sampleSize) {
                 scale(scale, scale, pivot = Offset.Zero) {
@@ -127,6 +135,19 @@ private fun LegacyGlassFade(backdrop: LayerBackdrop, height: Dp, modifier: Modif
             drawContext.canvas.restore()
             drawRect(fade)
         }
+    })
+}
+
+/** Lightweight gradient scrim for reduced-effects / Translucent mode without offscreen backdrop recording. */
+@Composable
+private fun TranslucentGlassFade(height: Dp, modifier: Modifier) {
+    val background = MaterialTheme.colorScheme.background
+    Box(modifier.fillMaxWidth().height(height).drawWithCache {
+        val fade = Brush.verticalGradient(
+            0f to background.copy(alpha = 0f), .35f to background.copy(alpha = .20f),
+            .75f to background.copy(alpha = .85f), 1f to background,
+        )
+        onDrawBehind { drawRect(fade) }
     })
 }
 
