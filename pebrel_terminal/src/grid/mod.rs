@@ -47,6 +47,9 @@ pub struct Cursor<T> {
     /// Currently configured graphic character sets.
     pub charsets: Charsets,
 
+    /// Invoked GL set, saved and restored together with its designations by DECSC/DECRC.
+    pub(crate) active_charset: CharsetIndex,
+
     /// Tracks if the next call to input will need to first handle wrapping.
     ///
     /// This is true after the last column is set with the input function. Any function that
