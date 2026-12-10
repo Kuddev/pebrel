@@ -295,11 +295,16 @@ snapshot。后续步骤只引用前面成功步骤的 receipt；未来引用、�
 返回 `failed_step`、逐步 `error` 和 `partial`，调用者可从失败点续作。
 
 `agent_launch` 是“绑定既有 Pane 启动 Agent + ready 握手 + 投递首任务”的原子产品语义。
-Runtime 先启动 workflow 中的所有 Agent，再并行等待各自被 registry 观察到且离开启动中的
-`running` 状态，随后投递 `initial_prompt`。这让多个 Claude/Codex 的冷启动互相重叠，同时
+Runtime 先启动 workflow 中的所有 Agent，再并行等待各自被 registry 观察到且处于
+`idle` 状态，随后投递 `initial_prompt`；登录、提问和授权等待都不算就绪。这让多个 Claude/Codex 的冷启动互相重叠，同时
 避免启动命令尚在 submit barrier 中时第二次输入触发 `input_in_progress`。成功 receipt 只返回
 `window_id`、`pane_id`、`agent_id`、`generation`、ready 状态和 `submitted` 等必要字段，不附带
 每一步的完整 snapshot。
+
+需要首任务自动回传时，在 `agent_launch` 中提供发起方 `origin_pane_id`。
+Runtime 在启动前捕获发起 Agent 的会话身份，等待工作方就绪后再次校验，再走
+`agent.delegate` 的登记与提交路径。回执中的 `delegation.task_id` 标识该任务，
+完成结果只回到原发起会话；发起方仍忙时等待其空闲，身份已替换则不投递。
 
 ## 命名 Agent 与隔离 worktree
 
