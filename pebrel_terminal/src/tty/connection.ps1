@@ -10,6 +10,12 @@ function global:Invoke-PebrelConnection {
     [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$token$([char]7)")
     [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_connection=$payload$([char]7)")
     try {
+        if ($Program -eq 'wsl' -and $env:PEBREL_CLI -and $env:PEBREL_REMOTE_HOOK_TOKEN) {
+            try {
+                # The pipeline waits for the Windows GUI executable before the guest reads its hooks.
+                & $env:PEBREL_CLI prepare-wsl-hooks '--' @Arguments | Out-Null
+            } catch { Write-Verbose "Pebrel WSL hook preparation: $_" }
+        }
         & $application @Arguments
     } finally {
         [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$token$([char]7)")
@@ -18,15 +24,15 @@ function global:Invoke-PebrelConnection {
 
 # A user's function/alias keeps precedence. Fully qualified executable paths
 # also remain available as an explicit way to invoke the application directly.
-if ((Get-Command ssh -ErrorAction SilentlyContinue).CommandType -eq 'Application') {
+if (Get-Command ssh -ErrorAction SilentlyContinue | Where-Object CommandType -eq Application) {
     function global:ssh { Invoke-PebrelConnection 'ssh' $args }
 }
-if ((Get-Command ssh.exe -ErrorAction SilentlyContinue).CommandType -eq 'Application') {
+if (Get-Command ssh.exe -ErrorAction SilentlyContinue | Where-Object CommandType -eq Application) {
     function global:ssh.exe { Invoke-PebrelConnection 'ssh' $args }
 }
-if ((Get-Command wsl -ErrorAction SilentlyContinue).CommandType -eq 'Application') {
+if (Get-Command wsl -ErrorAction SilentlyContinue | Where-Object CommandType -eq Application) {
     function global:wsl { Invoke-PebrelConnection 'wsl' $args }
 }
-if ((Get-Command wsl.exe -ErrorAction SilentlyContinue).CommandType -eq 'Application') {
+if (Get-Command wsl.exe -ErrorAction SilentlyContinue | Where-Object CommandType -eq Application) {
     function global:wsl.exe { Invoke-PebrelConnection 'wsl' $args }
 }
