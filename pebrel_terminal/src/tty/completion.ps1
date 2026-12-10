@@ -1,4 +1,5 @@
 # Query the native editor without changing its buffer or prediction settings.
+$global:PebrelCompletionInputReady = $false
 if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
     try {
         # Legacy ConPTY does not translate xterm F24; the modified F12 sequence
@@ -10,8 +11,9 @@ if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue) {
             # Windows PowerShell's bundled PSReadLine lacks -Chord.
             Get-PSReadLineKeyHandler | Where-Object { $_.Key -in 'Ctrl+Shift+F12','Shift+Ctrl+F12' }
         }
+        $pebrelEditorOwner = $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelEditorHandlerName')
         if (-not $existing -or $existing.Function -eq 'Unbound' -or
-            ($global:PebrelEditorHandlerName -and $existing.Function -eq $global:PebrelEditorHandlerName)) {
+            ($pebrelEditorOwner -and $existing.Function -eq $pebrelEditorOwner)) {
             $global:PebrelEditorHandlerName = 'PebrelNativeEditor:' + $global:PebrelShellToken
             Set-PSReadLineKeyHandler -Chord Ctrl+Shift+F12 -ScriptBlock {
                 param($key, $arg)
