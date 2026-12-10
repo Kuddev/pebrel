@@ -107,7 +107,7 @@ impl SftpBrowseSession {
         }
     }
 
-    async fn open_session(&self) -> Result<SftpSession, String> {
+    pub(super) async fn open_session(&self) -> Result<SftpSession, String> {
         #[cfg(test)]
         if let Some(sessions) = &self.test_sessions {
             return lock(sessions).pop_front().ok_or_else(|| "No test SFTP session left".into());
