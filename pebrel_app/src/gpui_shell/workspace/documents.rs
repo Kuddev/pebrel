@@ -5,21 +5,76 @@ use super::*;
 use crate::i18n::Message;
 
 impl WorkspaceTab {
-    pub(super) fn file_editor(&self, cx: &App) -> Option<Entity<TextFileView>> {
+    pub(super) fn file_editors(&self, cx: &App) -> Vec<Entity<TextFileView>> {
         match self {
-            Self::Document { view, .. } => Some(view.clone()),
+            Self::Document { view, .. } => vec![view.clone()],
+            Self::DocumentGroup { group } => {
+                group.panes.iter().map(|pane| pane.view.clone()).collect()
+            },
+            Self::Code { view, .. } => view.read(cx).file_editor().into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn file_editor(&self, cx: &App) -> Option<Entity<TextFileView>> {
+        self.focused_document_view().cloned().map(|view| view).or_else(|| match self {
             Self::Code { view, .. } => view.read(cx).file_editor(),
             _ => None,
-        }
+        })
     }
 }
 
 impl NebulaWorkspace {
+    fn find_document_tab(
+        &self,
+        cx: &App,
+        matches: impl Fn(&TextFileView) -> bool,
+    ) -> Option<(usize, u64, Entity<TextFileView>)> {
+        self.tabs.iter().enumerate().find_map(|(index, tab)| match tab {
+            WorkspaceTab::Document { pane_id, view, .. } => {
+                matches(&view.read(cx)).then(|| (index, *pane_id, view.clone()))
+            },
+            WorkspaceTab::DocumentGroup { group } => group.panes.iter().find_map(|pane| {
+                matches(&pane.view.read(cx)).then(|| (index, pane.id, pane.view.clone()))
+            }),
+            _ => None,
+        })
+    }
+
+    fn activate_document_tab(
+        &mut self,
+        tab_ix: usize,
+        pane_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(WorkspaceTab::DocumentGroup { group }) = self.tabs.get_mut(tab_ix) {
+            group.focused = pane_id;
+        }
+        self.activate_tab(tab_ix, window, cx);
+        self.focus_active(window, cx);
+        self.sync_side_panel_to_active(true, cx);
+    }
+
     pub(super) fn sync_document_activity(&self, window: &mut Window, cx: &mut Context<Self>) {
         for (index, tab) in self.tabs.iter().enumerate() {
-            let Some(file) = tab.file_editor(cx) else { continue };
-            let active = index == self.active && !self.settings_open && !self.window_hidden;
-            file.update(cx, |file, cx| file.set_render_active(active, window, cx));
+            let visible = index == self.active && !self.settings_open && !self.window_hidden;
+            match tab {
+                WorkspaceTab::Document { view, .. } => {
+                    view.update(cx, |file, cx| file.set_render_active(visible, window, cx));
+                },
+                WorkspaceTab::DocumentGroup { group } => {
+                    for pane in &group.panes {
+                        let active = visible && pane.id == group.focused;
+                        pane.view.update(cx, |file, cx| file.set_render_active(active, window, cx));
+                    }
+                },
+                _ => {
+                    for file in tab.file_editors(cx) {
+                        file.update(cx, |file, cx| file.set_render_active(visible, window, cx));
+                    }
+                },
+            }
         }
     }
 
@@ -29,16 +84,16 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(file) = self.tabs.get(index).and_then(|tab| tab.file_editor(cx)) else {
-            return false;
-        };
-        if file.read(cx).is_saving() {
+        let Some(tab) = self.tabs.get(index) else { return false };
+        let files = tab.file_editors(cx);
+        if files.iter().any(|file| file.read(cx).is_saving()) {
             return true;
         }
-        if !file.read(cx).is_dirty() {
+        let dirty = files.into_iter().filter(|file| file.read(cx).is_dirty()).collect::<Vec<_>>();
+        if dirty.is_empty() {
             return false;
         }
-        self.confirm_files_close(vec![file], false, window, cx);
+        self.confirm_files_close(dirty, false, window, cx);
         true
     }
 
@@ -50,7 +105,7 @@ impl NebulaWorkspace {
         let files: Vec<_> = self
             .tabs
             .iter()
-            .filter_map(|tab| tab.file_editor(cx))
+            .flat_map(|tab| tab.file_editors(cx))
             .filter(|file| file.read(cx).is_dirty() || file.read(cx).is_saving())
             .collect();
         if files.is_empty() {
@@ -125,7 +180,7 @@ impl NebulaWorkspace {
                             workspace
                                 .tabs
                                 .iter()
-                                .filter_map(|tab| tab.file_editor(cx))
+                                .flat_map(|tab| tab.file_editors(cx))
                                 .collect::<Vec<_>>()
                         } else {
                             files.clone()
@@ -146,7 +201,7 @@ impl NebulaWorkspace {
                                 window.remove_window();
                             }
                         } else if let Some(index) = workspace.tabs.iter().position(|tab| {
-                            tab.file_editor(cx).is_some_and(|file| file == files[0])
+                            tab.file_editors(cx).iter().any(|file| file == &files[0])
                         }) {
                             workspace.finish_close_tab(index, window, cx);
                         }
@@ -239,16 +294,17 @@ impl NebulaWorkspace {
             cx.notify();
             return;
         }
-        if let Some(index) = self.tabs.iter().position(|tab| matches!(tab, WorkspaceTab::Document { view, .. } if view.read(cx).is_remote_location(&location))) {
-            if let WorkspaceTab::Document { view, .. } = &self.tabs[index] {
-                view.update(cx, |view, cx| view.reload(window, cx));
-            }
-            self.activate_tab(index, window, cx);
+        if let Some((index, pane_id, view)) =
+            self.find_document_tab(cx, |view| view.is_remote_location(&location))
+        {
+            view.update(cx, |view, cx| view.reload(window, cx));
+            self.activate_document_tab(index, pane_id, window, cx);
             return;
         }
         let view = cx.new(|cx| TextFileView::new_remote(location, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_document_event);
-        self.insert_new_tab(WorkspaceTab::Document { view, _subscription: subscription });
+        let pane_id = self.next_document_pane_id();
+        self.insert_new_tab(WorkspaceTab::Document { pane_id, view, _subscription: subscription });
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -259,21 +315,20 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.tabs.iter().position(
-            |tab| matches!(tab, WorkspaceTab::Document { view, .. } if view.read(cx).is_local_path(&path)),
-        ) {
-            if let Some(WorkspaceTab::Document { view, .. }) = self.tabs.get(ix) {
-                view.clone().update(cx, |view, cx| {
-                    view.reload(window, cx);
-                    cx.notify();
-                });
-            }
-            self.activate_tab(ix, window, cx);
+        if let Some((ix, pane_id, view)) =
+            self.find_document_tab(cx, |view| view.is_local_path(&path))
+        {
+            view.update(cx, |view, cx| {
+                view.reload(window, cx);
+                cx.notify();
+            });
+            self.activate_document_tab(ix, pane_id, window, cx);
             return;
         }
         let view = cx.new(|cx| crate::gpui_shell::doc_tabs::DocTabView::new(path, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_document_event);
-        self.insert_new_tab(WorkspaceTab::Document { view, _subscription: subscription });
+        let pane_id = self.next_document_pane_id();
+        self.insert_new_tab(WorkspaceTab::Document { pane_id, view, _subscription: subscription });
         self.focus_active(window, cx);
         cx.notify();
     }

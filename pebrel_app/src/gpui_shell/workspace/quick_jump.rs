@@ -53,7 +53,7 @@ fn tab_rows(
                 (language.pick("设置", "Settings"), IconName::Settings.path())
             },
             WorkspaceTab::Image { .. } => (language.pick("图片", "Image"), IconName::File.path()),
-            WorkspaceTab::Document { .. } => {
+            WorkspaceTab::Document { .. } | WorkspaceTab::DocumentGroup { .. } => {
                 (language.pick("文档", "Document"), IconName::File.path())
             },
             WorkspaceTab::Code { .. } => (language.pick("代码", "Code"), IconName::File.path()),

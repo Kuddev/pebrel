@@ -27,7 +27,11 @@ impl NebulaWorkspace {
                     None => return,
                 },
                 Some(WorkspaceTab::Settings { view, .. }) => view.read(cx).focus_handle(cx),
-                Some(WorkspaceTab::Document { view, .. }) => view.read(cx).focus_handle(cx),
+                Some(tab @ WorkspaceTab::Document { .. })
+                | Some(tab @ WorkspaceTab::DocumentGroup { .. }) => {
+                    let Some(view) = tab.focused_document_view() else { return };
+                    view.read(cx).focus_handle(cx)
+                },
                 Some(WorkspaceTab::Code { view, .. }) => view.read(cx).focus_handle(cx),
                 Some(WorkspaceTab::Image { view }) => view.read(cx).focus_handle(cx),
                 None => return,
