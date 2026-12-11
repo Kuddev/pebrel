@@ -1823,7 +1823,11 @@
     "restored": "已从备份恢复。恢复前的文件已另存一份。",
     "undo": "撤回",
     "undone": "已撤回恢复，原文件已还原。",
-    "selection_save_failed": "备份已完成，但保存内容选择失败：{error}"
+    "selection_save_failed": "备份已完成，但保存内容选择失败：{error}",
+    "auth_failed_existing": "备份密码与已有加密备份不一致。请重新输入旧密码，或勾选下方选项改用新密码继续备份。",
+    "auth_failed_unlock": "备份密码不正确，无法解开这份备份，请重新输入。",
+    "use_new_passphrase": "使用新密码继续备份（旧备份仍需原密码才能恢复）",
+    "use_new_passphrase_hint": "仅在你更换或忘记旧密码时勾选；勾选后将跳过旧备份校验并按新密码加密。"
   },
   "mobile": {
     "title": "手机远程",

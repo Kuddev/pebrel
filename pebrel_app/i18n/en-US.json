@@ -1823,7 +1823,11 @@
     "restored": "Backup restored. Your previous files were saved separately.",
     "undo": "Undo",
     "undone": "Restore undone. The original files have been restored.",
-    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}"
+    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}",
+    "auth_failed_existing": "This passphrase does not match the latest existing backup. Re-enter the previous passphrase, or confirm below to continue with a new passphrase.",
+    "auth_failed_unlock": "Incorrect backup passphrase. Re-enter the passphrase used to encrypt this backup.",
+    "use_new_passphrase": "Continue with this new passphrase (older backups will still require their original passphrase)",
+    "use_new_passphrase_hint": "Only check this if you are rotating or no longer have the previous passphrase. Skips checking the latest archive."
   },
   "mobile": {
     "title": "Phone Remote",
