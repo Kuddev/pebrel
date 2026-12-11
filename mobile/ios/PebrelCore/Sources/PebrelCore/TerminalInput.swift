@@ -47,7 +47,7 @@ public struct TerminalModifierState: Equatable, Sendable {
     }
 }
 
-public enum HostValidationError: Equatable, Sendable {
+public enum HostValidationError: Error, Equatable, Sendable {
     case emptyHost
     case invalidPort
     case emptyUsername
