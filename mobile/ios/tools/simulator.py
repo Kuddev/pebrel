@@ -27,8 +27,9 @@ def export(result, dest):
         for attachment in test["attachments"]:
             name = attachment.get("suggestedHumanReadableName", "")
             src = raw / attachment["exportedFileName"]
-            if "terminal-" in name and src.suffix.lower() == ".png":
-                name = Path(name[name.index("terminal-"):]).name
+            if ("terminal-" in name or "pebrel-" in name) and src.suffix.lower() == ".png":
+                anchor = "terminal-" if "terminal-" in name else "pebrel-"
+                name = Path(name[name.index(anchor):]).name
                 shutil.copyfile(src, dest / (name if name.endswith(".png") else name + ".png"))
                 count += 1
     if not count:

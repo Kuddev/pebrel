@@ -37,6 +37,7 @@ targets:
         embed: false
       - framework: ../../tmp/PebrelSSH.xcframework
         embed: false
+      - sdk: Network.framework
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
       - sdk: libresolv.tbd

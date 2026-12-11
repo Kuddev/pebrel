@@ -3,29 +3,98 @@ import PebrelCore
 
 @main
 struct PebrelApp: App {
+    @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
-            NavigationStack {
-                DemoTerminal()
-                    .navigationTitle("atlas")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .preferredColorScheme(.light)
+            MainShellView(model: model)
+                .onChange(of: scenePhase) { _, phase in
+                    model.handleScenePhase(phase)
+                }
         }
     }
 }
 
-struct DemoTerminal: UIViewRepresentable {
-    func makeUIView(context: Context) -> TerminalCanvas {
-        // Both resources are mandatory products of the validated asset build.
-        let palettes = try! Palette.load(Data(contentsOf: Bundle.main.url(forResource: "themes", withExtension: "json")!))
-        let grid = TerminalGrid()!
-        grid.apply(palettes["MintLight"]!)
-        let data = try! Data(contentsOf: Bundle.main.url(forResource: "Session", withExtension: "json")!)
-        for line in try! JSONDecoder().decode([String].self, from: data) {
-            _ = grid.feed(Data(line.utf8))
+struct MainShellView: View {
+    @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var systemScheme
+
+    var body: some View {
+        let activePalette = model.palette
+        Group {
+            if let session = model.activeSession {
+                TerminalSessionView(model: model, session: session) {
+                    model.activeSessionID = nil
+                }
+            } else {
+                ZStack(alignment: .bottom) {
+                    Group {
+                        switch model.destination {
+                        case .workspace:
+                            WorkspaceView(model: model)
+                        case .devices:
+                            DevicesView(model: model)
+                        case .settings:
+                            SettingsView(model: model)
+                        }
+                    }
+
+                    FloatingDockView(selected: $model.destination) {
+                        model.activeSheet = .newConnection
+                    }
+                }
+            }
         }
-        return TerminalCanvas(grid: grid)
+        .environment(\.pebrelPalette, activePalette)
+        .tint(Color(rgb: activePalette.accent))
+        .preferredColorScheme(model.settings.followSystem ? nil : (activePalette.isDark ? .dark : .light))
+        .onAppear {
+            model.updateSystemAppearance(isDark: systemScheme == .dark)
+        }
+        .onChange(of: systemScheme) { _, next in
+            model.updateSystemAppearance(isDark: next == .dark)
+        }
+        .sheet(item: $model.activeSheet, onDismiss: {
+            if let next = model.pendingSheet {
+                model.pendingSheet = nil
+                model.activeSheet = next
+            }
+        }) { sheet in
+            switch sheet {
+            case .newConnection:
+                NewConnectionSheet(
+                    onComputer: { model.pendingSheet = .connectComputer },
+                    onSshHost: { model.pendingSheet = .addHost },
+                    onDeployRelay: { model.pendingSheet = .deployRelay }
+                )
+                .environment(\.pebrelPalette, activePalette)
+                .tint(Color(rgb: activePalette.accent))
+            case .addHost:
+                HostFormSheet { host, secret, connectNow in
+                    model.upsertHost(host, secret: secret)
+                    if connectNow { model.connectHost(host, overrideSecret: secret) }
+                }
+                .environment(\.pebrelPalette, activePalette)
+                .tint(Color(rgb: activePalette.accent))
+            case .editHost(let existing):
+                HostFormSheet(existing: existing) { host, secret, connectNow in
+                    model.upsertHost(host, secret: secret)
+                    if connectNow { model.connectHost(host, overrideSecret: secret) }
+                }
+                .environment(\.pebrelPalette, activePalette)
+                .tint(Color(rgb: activePalette.accent))
+            case .connectComputer:
+                ConnectComputerSheet()
+                    .environment(\.pebrelPalette, activePalette)
+                    .tint(Color(rgb: activePalette.accent))
+            case .deployRelay:
+                DeployRelaySheet(hosts: model.hosts) { host in
+                    model.connectHost(host)
+                }
+                .environment(\.pebrelPalette, activePalette)
+                .tint(Color(rgb: activePalette.accent))
+            }
+        }
     }
-    func updateUIView(_ uiView: TerminalCanvas, context: Context) {}
 }

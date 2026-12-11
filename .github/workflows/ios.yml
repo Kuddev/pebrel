@@ -26,7 +26,7 @@ jobs:
           python-version: '3.13'
       - name: Check architecture and package contracts
         run: |
-          python3 scripts/check_architecture.py --base 4cac5843
+          python3 scripts/check_architecture.py --base origin/main
           python3 -m unittest discover -s mobile/ios/tools
           python3 -m unittest discover -s mobile/tools -p test_build_ghostty.py
       - uses: dtolnay/rust-toolchain@stable
@@ -134,18 +134,19 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -derivedDataPath tmp/DerivedData -resultBundlePath tmp/Simulator.xcresult
           python3 mobile/ios/tools/simulator.py tmp/Simulator.xcresult tmp/screenshots
-      - name: Archive and audit the unsigned IPA
+      - name: Archive, ad-hoc sign, and audit the IPA
         run: |
           xcodebuild archive -project mobile/ios/Pebrel.xcodeproj -scheme Pebrel \
             -destination 'generic/platform=iOS' -archivePath tmp/Pebrel.xcarchive CODE_SIGNING_ALLOWED=NO
           mkdir -p tmp/ipa/Payload
           cp -R tmp/Pebrel.xcarchive/Products/Applications/Pebrel.app tmp/ipa/Payload/
-          (cd tmp/ipa && /usr/bin/zip -qry "../Pebrel-$PEBREL_VERSION-ios-unsigned.ipa" Payload)
-          python3 mobile/ios/tools/audit_ipa.py "tmp/Pebrel-$PEBREL_VERSION-ios-unsigned.ipa" "$PEBREL_VERSION"
+          codesign --force --sign - --timestamp=none tmp/ipa/Payload/Pebrel.app
+          (cd tmp/ipa && /usr/bin/zip -qry "../Pebrel-$PEBREL_VERSION-ios-adhoc.ipa" Payload)
+          python3 mobile/ios/tools/audit_ipa.py --adhoc "tmp/Pebrel-$PEBREL_VERSION-ios-adhoc.ipa" "$PEBREL_VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-unsigned
-          path: tmp/*-ios-unsigned.ipa
+          name: ios-adhoc
+          path: tmp/*-ios-adhoc.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

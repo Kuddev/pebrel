@@ -22,6 +22,7 @@ final class TerminalGrid {
     let handle: OpaquePointer
     private(set) var frame = PebrelFrame()
     private(set) var rows: [GridRow] = []
+    private var pendingDirtyRows = IndexSet()
     private var reply = [UInt8](repeating: 0, count: 65536)
 
     init?(columns: UInt16 = 48, height: UInt16 = 24, history: UInt16 = 1000) {
@@ -44,7 +45,47 @@ final class TerminalGrid {
         return n >= 0 ? Data(reply.prefix(Int(n))) : nil
     }
 
-    func snapshot() -> IndexSet {
+    func encodeKey(hid: UInt16, mods: UInt16, text: String = "", unshifted: UInt32 = 0) -> Data {
+        var out = [CChar](repeating: 0, count: 256)
+        let safeText = ((mods & 6) == 0 && InputValidation.isPrintableKeyText(text)) ? text : ""
+        let n = safeText.withCString { cstr in
+            pebrel_vt_key(handle, hid, mods, safeText.isEmpty ? nil : cstr, safeText.utf8.count, unshifted, &out, out.count)
+        }
+        guard n > 0 else { return Data() }
+        return Data(out.prefix(Int(n)).map { UInt8(bitPattern: $0) })
+    }
+
+    func encodePaste(_ text: String) -> Data {
+        var input = Array(text.utf8.map { CChar(bitPattern: $0) })
+        var out = [CChar](repeating: 0, count: max(256, input.count * 2 + 32))
+        let n = input.withUnsafeMutableBufferPointer { buf in
+            pebrel_vt_paste(handle, buf.baseAddress, buf.count, &out, out.count)
+        }
+        guard n > 0 else { return Data(text.utf8) }
+        return Data(out.prefix(Int(n)).map { UInt8(bitPattern: $0) })
+    }
+
+    func wheel(lines: Int32, cellX: UInt16, cellY: UInt16) -> Data {
+        var out = [CChar](repeating: 0, count: 256)
+        let n = pebrel_vt_wheel(handle, lines, cellX, cellY, &out, out.count)
+        guard n > 0 else { return Data() }
+        return Data(out.prefix(Int(n)).map { UInt8(bitPattern: $0) })
+    }
+
+    func scroll(lines: Int32) {
+        pebrel_vt_scroll(handle, lines)
+    }
+
+    func visiblePlainText() -> String {
+        rows.map { row in
+            row.cells.map { row.string(at: $0) }.joined().trimmingCharacters(in: .whitespaces)
+        }.joined(separator: "\n")
+    }
+
+    /// Snapshots dirty rows from PebrelVT and retains them in `pendingDirtyRows`
+    /// so background preview updates never cause `TerminalCanvas.refresh()` to miss a redraw.
+    @discardableResult
+    func snapshot(accumulateForCanvas: Bool = false) -> IndexSet {
         guard pebrel_vt_begin(handle, &frame) else { return [] }
         defer { pebrel_vt_end(handle) }
         let width = Int(frame.columns), height = Int(frame.rows)
@@ -68,29 +109,179 @@ final class TerminalGrid {
             rows[y] = row
             changed.insert(y)
         }
+        if accumulateForCanvas {
+            pendingDirtyRows.formUnion(changed)
+            return changed
+        }
+        if !pendingDirtyRows.isEmpty {
+            changed.formUnion(pendingDirtyRows)
+            pendingDirtyRows.removeAll()
+        }
         return changed
     }
 }
 
-final class TerminalCanvas: UIView {
+final class TerminalCanvas: UIView, UIKeyInput {
     let grid: TerminalGrid
-    var face = UIFont(name: "JetBrainsMono-Regular", size: 14) ?? .monospacedSystemFont(ofSize: 14, weight: .regular)
+    var face: UIFont
+    var onSendData: ((Data) -> Void)?
+    var onResizeGrid: ((UInt16, UInt16, UInt16, UInt16) -> Void)?
+    var onFontSizeChange: ((Int) -> Void)?
+    var activeModifiers: () -> UInt16 = { 0 }
+    var onConsumeModifiers: (() -> Void)?
+
     var cellWidth: CGFloat { ("M" as NSString).size(withAttributes: [.font: face]).width.rounded(.up) }
     var cellHeight: CGFloat { ceil(face.lineHeight + 2) }
     let inset: CGFloat = 12
     private var dimensions: CGSize = .zero
+    private var pinchBaseSize: CGFloat = 14
+    private var panAccumulator: CGFloat = 0
 
-    init(grid: TerminalGrid) {
+    init(grid: TerminalGrid, fontName: String = TerminalFontChoice.jetBrainsMono.rawValue, fontSize: CGFloat = 14) {
         self.grid = grid
+        self.face = UIFont(name: fontName, size: fontSize) ?? .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         super.init(frame: .zero)
         isOpaque = true
         contentMode = .redraw
         accessibilityIdentifier = "terminal.grid"
         isAccessibilityElement = true
+        setupGestures()
         refresh()
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    func updateFont(name: String, size: CGFloat) {
+        let next = UIFont(name: name, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        guard next.fontName != face.fontName || abs(next.pointSize - face.pointSize) > 0.1 else { return }
+        face = next
+        dimensions = .zero
+        setNeedsLayout()
+        setNeedsDisplay()
+    }
+
+    private func setupGestures() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        addGestureRecognizer(pinch)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+    }
+
+    @objc private func handleTap() {
+        becomeFirstResponder()
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            pinchBaseSize = face.pointSize
+        case .changed:
+            let next = AppSettings.clampFontSize(Int((pinchBaseSize * recognizer.scale).rounded()))
+            if CGFloat(next) != face.pointSize {
+                updateFont(name: face.fontName, size: CGFloat(next))
+                onFontSizeChange?(next)
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            panAccumulator = 0
+        case .changed:
+            let delta = recognizer.translation(in: self).y
+            recognizer.setTranslation(.zero, in: self)
+            panAccumulator += delta
+            let step = max(12, cellHeight)
+            let lines = Int32(panAccumulator / step)
+            if lines != 0 {
+                panAccumulator -= CGFloat(lines) * step
+                let pt = recognizer.location(in: self)
+                let cx = UInt16(max(0, min(Int(grid.frame.columns), Int(floor((pt.x - inset) / max(1, cellWidth))))))
+                let cy = UInt16(max(0, min(Int(grid.frame.rows), Int(floor((pt.y - inset) / max(1, cellHeight))))))
+                // Natural iOS scroll: dragging down (delta > 0) pulls scrollback down (negative lines in pebrel_vt_wheel).
+                let encoded = grid.wheel(lines: -lines, cellX: cx, cellY: cy)
+                if !encoded.isEmpty {
+                    onSendData?(encoded)
+                }
+                refresh()
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - UIKeyInput & Hardware Keyboard
+
+    override var canBecomeFirstResponder: Bool { true }
+    var hasText: Bool { true }
+    var autocorrectionType: UITextAutocorrectionType { get { .no } set {} }
+    var autocapitalizationType: UITextAutocapitalizationType { get { .none } set {} }
+    var smartQuotesType: UITextSmartQuotesType { get { .no } set {} }
+    var smartDashesType: UITextSmartDashesType { get { .no } set {} }
+
+    func insertText(_ text: String) {
+        let mods = activeModifiers()
+        if mods != 0, text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first,
+           let mapping = InputValidation.hidUsage(for: scalar) {
+            let finalMods = mods | (mapping.shifted ? 1 : 0)
+            let encoded = grid.encodeKey(hid: mapping.hid, mods: finalMods, text: "", unshifted: mapping.unshifted)
+            onConsumeModifiers?()
+            if !encoded.isEmpty {
+                onSendData?(encoded)
+                return
+            }
+        }
+        onConsumeModifiers?()
+        let normalized = text.replacingOccurrences(of: "\n", with: "\r")
+        onSendData?(Data(normalized.utf8))
+    }
+
+    func deleteBackward() {
+        let encoded = grid.encodeKey(hid: 0x2A, mods: activeModifiers())
+        onConsumeModifiers?()
+        onSendData?(encoded.isEmpty ? Data([0x7F]) : encoded)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            guard let key = press.key else { continue }
+            var mods = activeModifiers()
+            if key.modifierFlags.contains(.shift) { mods |= 1 }
+            if key.modifierFlags.contains(.control) { mods |= 2 }
+            if key.modifierFlags.contains(.alternate) { mods |= 4 }
+            if key.modifierFlags.contains(.command) { continue }
+            guard let hid = UInt16(exactly: key.keyCode.rawValue) else { continue }
+            let rawText = key.characters
+            let text = ((mods & 6) == 0 && InputValidation.isPrintableKeyText(rawText)) ? rawText : ""
+            let rawUnshifted = key.charactersIgnoringModifiers
+            let unshifted: UInt32
+            if rawUnshifted.unicodeScalars.count == 1, InputValidation.isPrintableKeyText(rawUnshifted),
+               let scalar = rawUnshifted.unicodeScalars.first {
+                unshifted = scalar.value
+            } else {
+                unshifted = 0
+            }
+            let encoded = grid.encodeKey(hid: hid, mods: mods, text: text, unshifted: unshifted)
+            if !encoded.isEmpty {
+                onConsumeModifiers?()
+                onSendData?(encoded)
+                handled = true
+            }
+        }
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    // MARK: - Layout & Draw
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -98,7 +289,12 @@ final class TerminalCanvas: UIView {
                           height: max(1, min(4096, floor((bounds.height - 2 * inset) / cellHeight))))
         guard bounds.width > inset * 2, bounds.height > inset * 2, size != dimensions else { return }
         dimensions = size
-        _ = pebrel_vt_resize(grid.handle, UInt16(size.width), UInt16(size.height), UInt16(ceil(cellWidth)), UInt16(ceil(cellHeight)))
+        let cw = UInt16(ceil(cellWidth)), ch = UInt16(ceil(cellHeight))
+        if let onResizeGrid {
+            onResizeGrid(UInt16(size.width), UInt16(size.height), cw, ch)
+        } else {
+            _ = pebrel_vt_resize(grid.handle, UInt16(size.width), UInt16(size.height), cw, ch)
+        }
         refresh()
     }
 
@@ -110,8 +306,7 @@ final class TerminalCanvas: UIView {
         backgroundColor = UIColor(rgb: grid.frame.background)
         for y in changed { setNeedsDisplay(CGRect(x: 0, y: inset + CGFloat(y) * cellHeight, width: bounds.width, height: cellHeight)) }
         if UIAccessibility.isVoiceOverRunning || ProcessInfo.processInfo.arguments.contains("-capture") {
-            accessibilityValue = grid.rows.map { row in row.cells.map { row.string(at: $0) }.joined()
-                .trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+            accessibilityValue = grid.visiblePlainText()
         }
     }
 
