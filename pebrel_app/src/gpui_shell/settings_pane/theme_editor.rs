@@ -1306,6 +1306,7 @@ impl SettingsPane {
                                 settings.ui_language.gpui_component_locale(),
                             );
                             cx.set_global(settings);
+                            pane.sync_appearance_controls(window, cx);
                             cx.emit(SettingsPaneEvent::Changed);
                             pane.close_theme_editor(window, cx);
                         } else {

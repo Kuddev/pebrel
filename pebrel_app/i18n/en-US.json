@@ -1450,7 +1450,12 @@
     "neutral": "Neutral",
     "blue": "Blue",
     "violet": "Violet",
-    "green": "Green"
+    "green": "Green",
+    "delete": "Delete theme",
+    "delete_title": "Delete theme",
+    "delete_body": "Delete \"{name}\" from your theme library? This removes its bundled assets and cannot be undone.",
+    "deleted": "Deleted theme \"{name}\".",
+    "delete_error": "Could not delete the theme: {error}"
   },
   "wallpaper": {
     "video_codec": "Install the GStreamer base, good and libav plugins to play H.264 video on Linux.",

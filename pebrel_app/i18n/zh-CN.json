@@ -1450,7 +1450,12 @@
     "neutral": "中性",
     "blue": "蓝色",
     "violet": "紫色",
-    "green": "青绿"
+    "green": "青绿",
+    "delete": "删除主题",
+    "delete_title": "删除主题",
+    "delete_body": "确定从主题库中删除「{name}」吗？这会一并移除其附带的背景资源，且无法撤销。",
+    "deleted": "已删除主题「{name}」。",
+    "delete_error": "无法删除主题：{error}"
   },
   "wallpaper": {
     "video_codec": "在 Linux 上播放 H.264 视频需要安装 GStreamer 的 base、good 和 libav 插件。",

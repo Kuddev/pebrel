@@ -79,6 +79,7 @@ mod status;
 mod theme_advanced;
 mod theme_community;
 mod theme_community_view;
+mod theme_delete;
 mod theme_editor;
 mod theme_foreground;
 mod theme_package;
@@ -1083,40 +1084,58 @@ impl SettingsPane {
         display: SharedString,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.row(
-            label,
-            desc,
-            h_flex()
-                .w(px(220.0))
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(
-                            state == &self.wallpaper_opacity_slider && cx.theme().is_dark(),
-                            |slider| {
-                                slider.capture_any_mouse_down(cx.listener(
-                                    |this, event: &MouseDownEvent, _, cx| {
-                                        if event.button == MouseButton::Left
-                                            && super::wallpaper::settings_wallpaper_visible(cx)
-                                        {
-                                            this.set_wallpaper_peek(true, cx);
-                                        }
-                                    },
-                                ))
-                            },
-                        )
-                        .child(Slider::new(state)),
-                )
-                .child(div()
-                        .w(px(48.0))
-                        .flex_shrink_0()
-                        // 固定数值列宽，百分比位数变化时轨道不会左右跳动。
-                        .child(display)),
-            cx,
-        )
+        self.row(label, desc, self.slider_control(state, display, cx), cx)
+    }
+
+    fn slider_row_with_reset(
+        &self,
+        label: &'static str,
+        desc: impl Into<SettingHelp>,
+        dirty: bool,
+        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        state: &Entity<SliderState>,
+        display: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let control = self.slider_control(state, display, cx);
+        self.row_with_reset(label, desc, dirty, on_reset, control, cx)
+    }
+
+    fn slider_control(
+        &self,
+        state: &Entity<SliderState>,
+        display: SharedString,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        h_flex()
+            .w(px(220.0))
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(
+                        state == &self.wallpaper_opacity_slider && cx.theme().is_dark(),
+                        |slider| {
+                            slider.capture_any_mouse_down(cx.listener(
+                                |this, event: &MouseDownEvent, _, cx| {
+                                    if event.button == MouseButton::Left
+                                        && super::wallpaper::settings_wallpaper_visible(cx)
+                                    {
+                                        this.set_wallpaper_peek(true, cx);
+                                    }
+                                },
+                            ))
+                        },
+                    )
+                    .child(Slider::new(state)),
+            )
+            .child(div()
+                    .w(px(48.0))
+                    .flex_shrink_0()
+                    // 固定数值列宽，百分比位数变化时轨道不会左右跳动。
+                    .child(display))
     }
 
     fn set_background_kind(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1257,10 +1276,8 @@ impl SettingsPane {
                 help("background_image", language)
             },
             has_image,
-            |this, _, cx| {
-                this.media_picker_generation = this.media_picker_generation.wrapping_add(1);
-                this.media_picker.take();
-                this.persist(&[("background_image", String::new())], cx);
+            |this, window, cx| {
+                this.clear_background_image(window, cx);
             },
             h_flex()
                 .items_center()
