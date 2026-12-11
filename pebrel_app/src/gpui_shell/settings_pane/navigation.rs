@@ -134,11 +134,23 @@ impl SettingsPane {
             .ghost()
             .selected(parent_selected)
             .toggled(open)
-            .label(section_label(1, language))
-            .icon(IconName::Palette)
-            .justify_start()
+            .aria_label(section_label(1, language))
+            .px(px(10.0))
             .relative()
             .text_color(if parent_selected { theme.foreground } else { theme.muted_foreground })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(Icon::new(IconName::Palette).size(px(SETTINGS_NAV_ICON_SIZE)))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-appearance-label".into())
+                            .flex_none()
+                            .line_height(gpui::relative(1.0))
+                            .child(section_label(1, language)),
+                    ),
+            )
             .child(
                 h_flex().absolute().right_2().top_0().bottom_0().items_center().child(
                     Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
@@ -168,11 +180,10 @@ impl SettingsPane {
                                 .debug_selector(move || {
                                     format!("settings-appearance-child-{index}")
                                 })
-                                .label(section.label(language))
+                                .aria_label(section.label(language))
                                 .w_full()
                                 .h(px(28.0))
                                 .small()
-                                .justify_start()
                                 .ghost()
                                 .selected(selected)
                                 .text_color(if selected {
@@ -180,6 +191,16 @@ impl SettingsPane {
                                 } else {
                                     theme.muted_foreground
                                 })
+                                .child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("settings-appearance-child-label-{index}")
+                                        })
+                                        .w_full()
+                                        .text_left()
+                                        .line_height(gpui::relative(1.0))
+                                        .child(section.label(language)),
+                                )
                                 .when_some(glass.filter(|_| selected), |button, glass| {
                                     glass.apply(button)
                                 })
