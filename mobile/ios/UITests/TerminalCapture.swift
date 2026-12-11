@@ -79,6 +79,10 @@ final class TerminalCapture: XCTestCase {
         capture(app, name: "pebrel-hosticons-\(deviceName)-MintLight-zh")
 
         ubuntuIcon.tap()
-        XCTAssertTrue(app.buttons["host.icon.trigger"].waitForExistence(timeout: 5))
+        let dismissed = NSPredicate(format: "exists == false")
+        expectation(for: dismissed, evaluatedWith: ubuntuIcon)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(iconTrigger.waitForExistence(timeout: 5))
+        XCTAssertEqual(iconTrigger.value as? String, "Ubuntu")
     }
 }

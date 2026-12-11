@@ -38,10 +38,15 @@ def generate():
         "platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}))
     brand = out / "Assets.xcassets/PebrelLogo.imageset"
     brand.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["sips", "-z", "128", "128", logo_src,
+                    "--out", str(brand/"PebrelLogo@2x.png")], check=True)
     subprocess.run(["sips", "-z", "192", "192", logo_src,
                     "--out", str(brand/"PebrelLogo@3x.png")], check=True)
     (brand/"Contents.json").write_text(json.dumps({
-        "images": [{"filename": "PebrelLogo@3x.png", "idiom": "universal", "scale": "3x"}],
+        "images": [
+            {"filename": "PebrelLogo@2x.png", "idiom": "universal", "scale": "2x"},
+            {"filename": "PebrelLogo@3x.png", "idiom": "universal", "scale": "3x"},
+        ],
         "info": {"author": "xcode", "version": 1},
     }))
 

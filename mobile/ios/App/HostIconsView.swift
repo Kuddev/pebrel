@@ -85,11 +85,6 @@ struct HostIconPickerSheet: View {
             .navigationTitle(L10n.t("选择主机图标", "Choose host icon"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text(L10n.t("\(catalog.icons.count) 个", "\(catalog.icons.count)"))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color(rgb: palette.muted))
-                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.cancel) { dismiss() }
                 }
@@ -103,10 +98,16 @@ struct HostIconPickerSheet: View {
     private func iconGroup(title: String, icons: [HostIconSpec]) -> some View {
         let resolvedSelected = catalog.resolve(selectedID).id
         return VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Color(rgb: palette.muted))
-                .padding(.leading, 2)
+            HStack {
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color(rgb: palette.muted))
+                Spacer()
+                Text(L10n.t("\(icons.count) 个", "\(icons.count)"))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Color(rgb: palette.muted))
+            }
+            .padding(.horizontal, 2)
 
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(icons) { entry in

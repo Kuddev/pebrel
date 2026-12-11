@@ -99,4 +99,22 @@ final class NativeTests: XCTestCase {
         session.handleSceneDidBecomeActive()
         XCTAssertEqual(session.state, .disconnected)
     }
+
+    @MainActor
+    func testLegacyWorkspaceUpgradeDoesNotReopenOnboardingAfterDeletingLastHost() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebrel-upgrade-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = WorkspaceStore(directory: dir)
+        let host = HostProfile(name: "atlas", host: "10.0.0.5", port: 22, username: "dev", icon: "ubuntu")
+        try store.save(PersistedWorkspace(hosts: [host], computers: [], settings: AppSettings(), connectionOnboardingCompleted: false))
+
+        let model = AppModel(store: store)
+        XCTAssertFalse(model.shouldShowOnboarding)
+        XCTAssertTrue(model.connectionOnboardingCompleted)
+
+        model.deleteHost(host)
+        XCTAssertTrue(model.hosts.isEmpty)
+        XCTAssertFalse(model.shouldShowOnboarding)
+        XCTAssertTrue(store.load().connectionOnboardingCompleted)
+    }
 }

@@ -116,6 +116,8 @@ final class AppModel {
         self.computers = persisted.computers
         self.settings = persisted.settings
         self.connectionOnboardingCompleted = persisted.connectionOnboardingCompleted
+            || !persisted.hosts.isEmpty
+            || !persisted.computers.isEmpty
 
         applyLaunchArguments()
     }
@@ -291,6 +293,7 @@ final class AppModel {
     func deleteHost(_ host: HostProfile) {
         hosts.removeAll { $0.id == host.id }
         keychain.deleteSecret(forKey: host.id.uuidString)
+        connectionOnboardingCompleted = true
         persist()
     }
 
