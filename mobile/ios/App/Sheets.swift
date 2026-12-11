@@ -120,6 +120,7 @@ struct HostFormSheet: View {
             Form {
                 Section(L10n.t("主机", "Host")) {
                     TextField(L10n.t("名称（可选）", "Name (optional)"), text: $name)
+                        .autocorrectionDisabled()
                     TextField(L10n.t("地址，例如 10.0.0.1", "Host address, e.g. 10.0.0.1"), text: $host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -207,6 +208,7 @@ struct HostFormSheet: View {
                 } label: {
                     Text(L10n.t("保存并连接", "Save & Connect"))
                         .font(.headline)
+                        .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }

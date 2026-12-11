@@ -52,6 +52,7 @@ struct WorkspaceView: View {
                     model.activeSheet = .connectComputer
                 } label: {
                     Label(L10n.connectComputer, systemImage: "desktopcomputer")
+                        .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                         .frame(minWidth: 200)
                 }
                 .buttonStyle(.borderedProminent)
