@@ -51,8 +51,11 @@ struct DevicesView: View {
             } description: {
                 Text(L10n.noHosts)
             } actions: {
-                Button(L10n.addSshHost) {
+                Button {
                     model.activeSheet = .addHost
+                } label: {
+                    Text(L10n.addSshHost)
+                        .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -94,8 +97,11 @@ struct DevicesView: View {
             } description: {
                 Text(L10n.noComputers)
             } actions: {
-                Button(L10n.connectComputer) {
+                Button {
                     model.activeSheet = .connectComputer
+                } label: {
+                    Text(L10n.connectComputer)
+                        .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                 }
                 .buttonStyle(.borderedProminent)
             }

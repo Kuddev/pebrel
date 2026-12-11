@@ -301,6 +301,7 @@ struct HostKeyVerificationSheet: View {
                 } label: {
                     Text(L10n.t("信任并连接", "Trust & Connect"))
                         .font(.headline)
+                        .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }

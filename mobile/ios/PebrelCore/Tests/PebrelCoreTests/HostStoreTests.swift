@@ -55,5 +55,12 @@ final class HostStoreTests: XCTestCase {
         XCTAssertFalse(InputValidation.isPrintableKeyText("\u{03}"))
         XCTAssertTrue(InputValidation.isPrintableKeyText("a"))
         XCTAssertEqual(AppSettings.clampScrollbackLines(99999), AppSettings.maxScrollbackLines)
+
+        for fatal in ["AUTH", "KEY", "HOST_KEY_CHANGED", "TRUST_REJECTED", "INVALID_INPUT"] {
+            XCTAssertFalse(InputValidation.allowsAutoReconnect(forSshError: fatal))
+        }
+        for transient in ["NETWORK", "TIMEOUT", "CHANNEL", "CLOSED", "UNKNOWN_HOST"] {
+            XCTAssertTrue(InputValidation.allowsAutoReconnect(forSshError: transient))
+        }
     }
 }

@@ -10,6 +10,117 @@ struct HostKeyPrompt: Identifiable, Equatable {
     let fingerprint: String
 }
 
+private final class SessionIOState: @unchecked Sendable {
+    enum EnqueueResult {
+        case scheduleDrain
+        case buffered
+        case cancelled
+    }
+
+    private static let maxPendingBytes = 262_144
+
+    private let condition = NSCondition()
+    private var handle: PebrelHandle = 0
+    private var activeGeneration: UInt64 = 0
+    private var closed = false
+    private var pendingOutput = Data()
+    private var pendingOutputGeneration: UInt64 = 0
+    private var drainScheduled = false
+
+    func beginGeneration() -> UInt64 {
+        condition.lock()
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        closed = false
+        pendingOutput.removeAll(keepingCapacity: false)
+        pendingOutputGeneration = gen
+        drainScheduled = false
+        condition.broadcast()
+        condition.unlock()
+        return gen
+    }
+
+    func installHandle(_ created: PebrelHandle, for gen: UInt64) -> Bool {
+        condition.lock()
+        let accepted = (activeGeneration == gen && !closed)
+        if accepted {
+            handle = created
+        }
+        condition.unlock()
+        return accepted
+    }
+
+    func takeHandle(for gen: UInt64? = nil) -> PebrelHandle {
+        condition.lock()
+        let current: PebrelHandle
+        if gen == nil || activeGeneration == gen {
+            current = handle
+            handle = 0
+        } else {
+            current = 0
+        }
+        condition.unlock()
+        return current
+    }
+
+    func currentHandle() -> PebrelHandle {
+        condition.lock()
+        let current = handle
+        condition.unlock()
+        return current
+    }
+
+    func markClosed() -> (handle: PebrelHandle, generation: UInt64) {
+        condition.lock()
+        activeGeneration &+= 1
+        let gen = activeGeneration
+        closed = true
+        let current = handle
+        handle = 0
+        pendingOutput.removeAll(keepingCapacity: false)
+        drainScheduled = false
+        condition.broadcast()
+        condition.unlock()
+        return (current, gen)
+    }
+
+    func enqueueOutput(_ bytes: UnsafeBufferPointer<UInt8>, generation gen: UInt64) -> EnqueueResult {
+        condition.lock()
+        while activeGeneration == gen && !closed && pendingOutput.count >= Self.maxPendingBytes {
+            condition.wait()
+        }
+        guard activeGeneration == gen && !closed else {
+            condition.unlock()
+            return .cancelled
+        }
+        if pendingOutputGeneration != gen {
+            pendingOutput.removeAll(keepingCapacity: true)
+            pendingOutputGeneration = gen
+        }
+        pendingOutput.append(bytes)
+        let shouldSchedule = !drainScheduled
+        drainScheduled = true
+        condition.unlock()
+        return shouldSchedule ? .scheduleDrain : .buffered
+    }
+
+    func drainOutput(for gen: UInt64) -> Data {
+        condition.lock()
+        drainScheduled = false
+        guard activeGeneration == gen && !closed && pendingOutputGeneration == gen else {
+            pendingOutput.removeAll(keepingCapacity: false)
+            condition.broadcast()
+            condition.unlock()
+            return Data()
+        }
+        let data = pendingOutput
+        pendingOutput = Data()
+        condition.broadcast()
+        condition.unlock()
+        return data
+    }
+}
+
 @MainActor
 @Observable
 final class LiveTerminalSession: Identifiable {
@@ -28,9 +139,10 @@ final class LiveTerminalSession: Identifiable {
     let grid: TerminalGrid
     private let ioQueue = DispatchQueue(label: "io.github.kuddev.pebrel.ssh.io", qos: .userInitiated, attributes: .concurrent)
     private let writeQueue = DispatchQueue(label: "io.github.kuddev.pebrel.ssh.write", qos: .userInitiated)
-    private var handle: PebrelHandle = 0
+    private let ioState = SessionIOState()
     private var generation: UInt64 = 0
     private var closed = false
+    private(set) var shouldAutoReconnect = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var cachedSecret: Data = Data()
     private var viewportGeometry: (columns: UInt16, rows: UInt16, cellW: UInt16, cellH: UInt16) = (48, 24, 8, 16)
@@ -62,6 +174,15 @@ final class LiveTerminalSession: Identifiable {
         self.grid.apply(palette)
     }
 
+    deinit {
+        let stale = ioState.markClosed().handle
+        if stale > 0 {
+            DispatchQueue.global(qos: .utility).async {
+                pebrel_string_free(pebrel_ssh_close(stale))
+            }
+        }
+    }
+
     func feedTranscript(_ lines: [String]) {
         for line in lines {
             _ = grid.feed(Data(line.utf8))
@@ -76,15 +197,17 @@ final class LiveTerminalSession: Identifiable {
         onGridUpdated?()
     }
 
-    func connect(secret: Data, onTrustFingerprint: @escaping (String) -> Void) {
+    func connect(secret: Data, isReconnect: Bool = false, onTrustFingerprint: @escaping (String) -> Void) {
         guard let host = hostProfile else { return }
-        generation &+= 1
-        let gen = generation
+        closeNativeHandle()
+        let gen = ioState.beginGeneration()
+        self.generation = gen
         self.cachedSecret = secret
         self.onTrustFingerprint = onTrustFingerprint
         self.closed = false
-        self.state = .connecting
-        self.statusMessage = L10n.connecting
+        self.shouldAutoReconnect = isReconnect
+        self.state = isReconnect ? .reconnecting : .connecting
+        self.statusMessage = isReconnect ? L10n.reconnecting : L10n.connecting
         self.lastError = nil
 
         let hostName = host.host
@@ -109,32 +232,55 @@ final class LiveTerminalSession: Identifiable {
                 return err.map { String(cString: $0) }
             }
             if let createErr {
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .disconnected
-                    self.lastError = InputValidation.sshErrorSummary(createErr, chinese: L10n.isChinese)
-                    self.statusMessage = self.lastError
+                self.dispatchMain(generation: gen) { session in
+                    session.applyDisconnect(code: createErr)
                 }
                 return
             }
 
-            let accepted = DispatchSemaphore(value: 0)
-            var keepRunning = false
-            Task { @MainActor in
-                if self.generation == gen && !self.closed {
-                    self.handle = created
-                    keepRunning = true
-                }
-                accepted.signal()
-            }
-            accepted.wait()
-            if !keepRunning {
+            guard self.ioState.installHandle(created, for: gen) else {
                 pebrel_string_free(pebrel_ssh_close(created))
                 return
             }
 
             self.runEventLoop(handle: created, generation: gen, host: host, initialGeom: initialGeom, mode: sessionMode)
         }
+    }
+
+    nonisolated private func dispatchMain(generation gen: UInt64, _ body: @escaping @MainActor (LiveTerminalSession) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == gen, !self.closed else { return }
+                body(self)
+            }
+        }
+    }
+
+    nonisolated private func releaseHandle(for generation: UInt64) {
+        let stale = ioState.takeHandle(for: generation)
+        if stale > 0 {
+            pebrel_string_free(pebrel_ssh_close(stale))
+        }
+    }
+
+    private func applyDisconnect(code: String) {
+        state = .disconnected
+        if !InputValidation.allowsAutoReconnect(forSshError: code) {
+            shouldAutoReconnect = false
+        }
+        lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
+        statusMessage = lastError
+    }
+
+    private func drainPendingOutput(generation gen: UInt64) {
+        let chunk = ioState.drainOutput(for: gen)
+        guard generation == gen, !closed, !chunk.isEmpty else { return }
+        if let reply = grid.feed(chunk), !reply.isEmpty {
+            send(reply)
+        }
+        _ = grid.snapshot(accumulateForCanvas: true)
+        updatePreviewLines()
+        onGridUpdated?()
     }
 
     nonisolated private func runEventLoop(
@@ -150,37 +296,39 @@ final class LiveTerminalSession: Identifiable {
             if let err {
                 let code = String(cString: err)
                 pebrel_string_free(err)
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .disconnected
-                    self.lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
-                    self.statusMessage = self.lastError
+                releaseHandle(for: gen)
+                dispatchMain(generation: gen) { session in
+                    session.applyDisconnect(code: code)
                 }
                 return
             }
-            guard let rawEvent else { return }
+            guard let rawEvent else {
+                releaseHandle(for: gen)
+                dispatchMain(generation: gen) { session in
+                    session.state = .disconnected
+                    session.statusMessage = L10n.disconnected
+                }
+                return
+            }
             let event = String(cString: rawEvent)
             pebrel_string_free(rawEvent)
             if event == "stage:NETWORK" {
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.statusMessage = L10n.t("正在连接主机…", "Connecting to host…")
+                dispatchMain(generation: gen) { session in
+                    session.statusMessage = L10n.t("正在连接主机…", "Connecting to host…")
                 }
                 continue
             }
             if event == "stage:AUTHENTICATING" {
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.statusMessage = L10n.t("正在验证身份…", "Authenticating…")
+                dispatchMain(generation: gen) { session in
+                    session.statusMessage = L10n.t("正在验证身份…", "Authenticating…")
                 }
                 continue
             }
             if event.hasPrefix("verify:") {
                 let fp = String(event.dropFirst("verify:".count))
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .awaitingHostKey
-                    self.pendingHostKey = HostKeyPrompt(hostTitle: host.displayTitle, endpoint: host.endpointLabel, fingerprint: fp)
+                dispatchMain(generation: gen) { session in
+                    session.state = .awaitingHostKey
+                    session.pendingHostKey = HostKeyPrompt(hostTitle: host.displayTitle, endpoint: host.endpointLabel, fingerprint: fp)
                 }
                 continue
             }
@@ -200,33 +348,32 @@ final class LiveTerminalSession: Identifiable {
                 if let openErr {
                     let code = String(cString: openErr)
                     pebrel_string_free(openErr)
-                    Task { @MainActor in
-                        guard self.generation == gen, !self.closed else { return }
-                        self.state = .disconnected
-                        self.lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
-                        self.statusMessage = self.lastError
+                    releaseHandle(for: gen)
+                    dispatchMain(generation: gen) { session in
+                        session.applyDisconnect(code: code)
                     }
                     return
                 }
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .connected
-                    self.statusMessage = nil
-                    self.pendingHostKey = nil
-                    // Sync the actual measured viewport size after handshake completes.
-                    let g = self.viewportGeometry
-                    self.sendRemoteResize(handle: handle, columns: g.columns, rows: g.rows, cellW: g.cellW, cellH: g.cellH)
+                // Strict FIFO on main queue guarantees .connected runs before any readLoop chunk.
+                dispatchMain(generation: gen) { session in
+                    session.state = .connected
+                    session.shouldAutoReconnect = true
+                    session.statusMessage = nil
+                    session.pendingHostKey = nil
+                    let current = session.ioState.currentHandle()
+                    if current == handle {
+                        let g = session.viewportGeometry
+                        session.sendRemoteResize(handle: current, columns: g.columns, rows: g.rows, cellW: g.cellW, cellH: g.cellH)
+                    }
                 }
                 self.readLoop(handle: handle, generation: gen)
                 return
             }
             if event.hasPrefix("error:") {
                 let code = String(event.dropFirst("error:".count))
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .disconnected
-                    self.lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
-                    self.statusMessage = self.lastError
+                releaseHandle(for: gen)
+                dispatchMain(generation: gen) { session in
+                    session.applyDisconnect(code: code)
                 }
                 return
             }
@@ -241,42 +388,49 @@ final class LiveTerminalSession: Identifiable {
             if let err {
                 let code = String(cString: err)
                 pebrel_string_free(err)
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .disconnected
-                    self.lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
-                    self.statusMessage = self.lastError
+                releaseHandle(for: gen)
+                dispatchMain(generation: gen) { session in
+                    session.drainPendingOutput(generation: gen)
+                    session.applyDisconnect(code: code)
                 }
                 return
             }
             if count == 0 {
-                Task { @MainActor in
-                    guard self.generation == gen, !self.closed else { return }
-                    self.state = .disconnected
-                    self.statusMessage = L10n.disconnected
+                releaseHandle(for: gen)
+                dispatchMain(generation: gen) { session in
+                    session.drainPendingOutput(generation: gen)
+                    session.state = .disconnected
+                    session.statusMessage = L10n.disconnected
                 }
                 return
             }
-            let chunk = Data(buffer.prefix(count))
-            Task { @MainActor in
-                guard self.generation == gen, !self.closed else { return }
-                if let reply = self.grid.feed(chunk), !reply.isEmpty {
-                    self.send(reply)
+            let enqueueResult: SessionIOState.EnqueueResult = buffer.withUnsafeBufferPointer { raw in
+                let slice = UnsafeBufferPointer(start: raw.baseAddress, count: count)
+                return ioState.enqueueOutput(slice, generation: gen)
+            }
+            switch enqueueResult {
+            case .scheduleDrain:
+                dispatchMain(generation: gen) { session in
+                    session.drainPendingOutput(generation: gen)
                 }
-                _ = self.grid.snapshot(accumulateForCanvas: true)
-                self.updatePreviewLines()
-                self.onGridUpdated?()
+            case .buffered:
+                break
+            case .cancelled:
+                releaseHandle(for: gen)
+                return
             }
         }
     }
 
     func answerHostKey(accept: Bool) {
-        let current = handle
+        let current = ioState.currentHandle()
         let fp = pendingHostKey?.fingerprint
         pendingHostKey = nil
         if accept, let fp {
             hostProfile?.fingerprint = fp
             onTrustFingerprint?(fp)
+        } else if !accept {
+            shouldAutoReconnect = false
         }
         guard current > 0 else { return }
         writeQueue.async {
@@ -297,7 +451,7 @@ final class LiveTerminalSession: Identifiable {
             }
             return
         }
-        let current = handle
+        let current = ioState.currentHandle()
         guard current > 0, state == .connected else { return }
         writeQueue.async {
             data.withUnsafeBytes { raw in
@@ -317,7 +471,7 @@ final class LiveTerminalSession: Identifiable {
     func resize(columns: UInt16, rows: UInt16, cellW: UInt16, cellH: UInt16) {
         viewportGeometry = (columns, rows, cellW, cellH)
         _ = pebrel_vt_resize(grid.handle, columns, rows, cellW, cellH)
-        let current = handle
+        let current = ioState.currentHandle()
         guard !isDemo, current > 0, state == .connected else { return }
         sendRemoteResize(handle: current, columns: columns, rows: rows, cellW: cellW, cellH: cellH)
     }
@@ -335,23 +489,23 @@ final class LiveTerminalSession: Identifiable {
     func reconnect() {
         guard !isDemo, hostProfile != nil, let onTrust = onTrustFingerprint else { return }
         closeNativeHandle()
-        connect(secret: cachedSecret, onTrustFingerprint: onTrust)
+        connect(secret: cachedSecret, isReconnect: true, onTrustFingerprint: onTrust)
     }
 
     func handleSceneDidEnterBackground() {
         guard !isDemo, state == .connected, backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "PebrelSSHGrace") { [weak self] in
-            Task { @MainActor in
-                self?.endBackgroundTask()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.endBackgroundTask()
+                }
             }
         }
     }
 
     func handleSceneDidBecomeActive() {
         endBackgroundTask()
-        if !isDemo, state == .disconnected, hostProfile != nil, !closed {
-            state = .reconnecting
-            statusMessage = L10n.reconnecting
+        if !isDemo, state == .disconnected, shouldAutoReconnect, hostProfile != nil, !closed {
             reconnect()
         }
     }
@@ -364,10 +518,17 @@ final class LiveTerminalSession: Identifiable {
     }
 
     func close() {
-        generation &+= 1
+        let closedState = ioState.markClosed()
+        generation = closedState.generation
         closed = true
+        shouldAutoReconnect = false
         endBackgroundTask()
-        closeNativeHandle()
+        if closedState.handle > 0 {
+            ioQueue.async {
+                let err = pebrel_ssh_close(closedState.handle)
+                pebrel_string_free(err)
+            }
+        }
         if !cachedSecret.isEmpty {
             cachedSecret.resetBytes(in: 0..<cachedSecret.count)
             cachedSecret.removeAll()
@@ -376,8 +537,7 @@ final class LiveTerminalSession: Identifiable {
     }
 
     private func closeNativeHandle() {
-        let current = handle
-        handle = 0
+        let current = ioState.takeHandle()
         guard current > 0 else { return }
         ioQueue.async {
             let err = pebrel_ssh_close(current)

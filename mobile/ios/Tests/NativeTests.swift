@@ -1,4 +1,5 @@
 import XCTest
+import PebrelCore
 @testable import Pebrel
 
 final class NativeTests: XCTestCase {
@@ -42,5 +43,44 @@ final class NativeTests: XCTestCase {
         XCTAssertNil(error)
         XCTAssertGreaterThan(id, 0)
         XCTAssertNil(pebrel_ssh_close(id))
+    }
+
+    @MainActor
+    func testReconnectPreservesStateAndFatalDisconnectBlocksAutoReconnect() {
+        let host = HostProfile(name: "Local", host: "127.0.0.1", port: 1, username: "test")
+        let rgb = RGB(packed: 0x102030)
+        let palette = Palette(
+            background: rgb,
+            foreground: RGB(packed: 0xFFFFFF),
+            muted: rgb,
+            accent: rgb,
+            selected: rgb,
+            line: rgb,
+            red: rgb,
+            ansi: Array(repeating: rgb, count: 16)
+        )
+        let session = LiveTerminalSession(
+            hostProfile: host,
+            title: host.displayTitle,
+            subtitle: host.endpointLabel,
+            state: .disconnected,
+            palette: palette
+        )
+        // Before any successful connection, foreground activation must not auto-reconnect.
+        session.handleSceneDidBecomeActive()
+        XCTAssertEqual(session.state, .disconnected)
+        XCTAssertFalse(session.shouldAutoReconnect)
+
+        // Explicit reconnect keeps .reconnecting status instead of overwriting with .connecting.
+        session.connect(secret: Data(), isReconnect: true) { _ in }
+        XCTAssertEqual(session.state, .reconnecting)
+        XCTAssertEqual(session.statusMessage, L10n.reconnecting)
+
+        // Closing cancels reconnect eligibility and returns to .disconnected.
+        session.close()
+        XCTAssertEqual(session.state, .disconnected)
+        XCTAssertFalse(session.shouldAutoReconnect)
+        session.handleSceneDidBecomeActive()
+        XCTAssertEqual(session.state, .disconnected)
     }
 }

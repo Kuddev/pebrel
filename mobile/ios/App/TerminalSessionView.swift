@@ -150,6 +150,8 @@ struct TerminalSessionView: View {
                 HostKeyVerificationSheet(prompt: prompt) { accept in
                     session.answerHostKey(accept: accept)
                 }
+                .environment(\.pebrelPalette, palette)
+                .tint(Color(rgb: palette.accent))
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("screen.terminal")

@@ -170,4 +170,15 @@ public enum InputValidation {
             return code
         }
     }
+
+    /// Returns false for authentication, key, host-trust, or parameter errors
+    /// that require explicit user action instead of silent foreground reconnect.
+    public static func allowsAutoReconnect(forSshError code: String) -> Bool {
+        switch code {
+        case "AUTH", "KEY", "HOST_KEY_CHANGED", "TRUST_REJECTED", "INVALID_INPUT":
+            return false
+        default:
+            return true
+        }
+    }
 }
