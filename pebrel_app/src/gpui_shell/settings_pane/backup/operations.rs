@@ -17,6 +17,10 @@ impl SettingsPane {
         self.backup_selection = self.backup_remote.selection;
         self.backup_ui.opened = None;
         self.backup_ui.restore_pass = None;
+        self.backup_ui.allow_new_passphrase = false;
+        if !matches!(sheet, BackupSheet::Backup | BackupSheet::Password) {
+            self.backup_ui.passphrase_mismatch = false;
+        }
         self.clear_backup_inputs(window, cx);
         if sheet == BackupSheet::Storage {
             self.backup_ui.draft = self.backup_remote.clone();
@@ -29,7 +33,11 @@ impl SettingsPane {
             }
             self.load_backup_summary(cx);
         }
-        self.backup_ui.sheet_focus.as_ref().unwrap().focus(window, cx);
+        if sheet == BackupSheet::Password {
+            self.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.backup_ui.sheet_focus.as_ref().unwrap().focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -41,6 +49,8 @@ impl SettingsPane {
         self.backup_ui.opened = None;
         self.backup_ui.restore_pass = None;
         self.backup_ui.source = None;
+        self.backup_ui.passphrase_mismatch = false;
+        self.backup_ui.allow_new_passphrase = false;
         if let Some(focus) = self.backup_ui.previous_focus.take() {
             focus.focus(window, cx);
         }
@@ -70,15 +80,18 @@ impl SettingsPane {
             return;
         };
         let selection = self.backup_selection;
-        let existing =
-            (!export).then(|| self.backup_ui.snapshots.first().map(|s| s.name.clone())).flatten();
+        let skip_existing_check =
+            export || self.backup_ui.allow_new_passphrase || self.backup_ui.rotated_passphrase;
+        let existing = (!skip_existing_check)
+            .then(|| self.backup_ui.snapshots.first().map(|s| s.name.clone()))
+            .flatten();
         let mut config = self.backup_remote.clone();
         config.selection = selection;
         // 文件选择取消时不写配置、不加密，也不改变上一次选择。
         let path = export.then(|| {
             cx.prompt_for_new_path(&crate::display::nebula_data_dir(), Some("pebrel.pebrel-backup"))
         });
-        self.backup_task(
+        self.backup_task_with_error(
             window,
             cx,
             async move {
@@ -114,6 +127,7 @@ impl SettingsPane {
                 };
                 this.backup_remote = config;
                 cx.set_global(BackupPassword(Some(pass)));
+                this.reset_backup_passphrase_override();
                 if let Some(snapshot) = snapshot {
                     this.backup_ui.known.insert(
                         snapshot.name.clone(),
@@ -131,6 +145,66 @@ impl SettingsPane {
                             .format(Message::BackupFlowSelectionSaveFailed, &[("error", &error)]),
                     ),
                 });
+            },
+            |this, error, window, cx| {
+                if archive::is_auth_failed_error(&error) {
+                    cx.set_global(BackupPassword::default());
+                    this.backup_ui.passphrase_mismatch = true;
+                    this.backup_ui.allow_new_passphrase = false;
+                    this.backup_ui.rotated_passphrase = false;
+                    this.backup_status = Some(BackupStatus::PassphraseMismatch);
+                    this.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    this.backup_status = Some(BackupStatus::Error(error));
+                }
+            },
+        );
+    }
+
+    pub(super) fn save_backup_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_busy {
+            return;
+        }
+        let Some(pass) = self.backup_passphrase(cx) else {
+            return;
+        };
+        let allow_new = self.backup_ui.allow_new_passphrase;
+        let existing = (!allow_new)
+            .then(|| self.backup_ui.snapshots.first().map(|s| s.name.clone()))
+            .flatten();
+        let Some(name) = existing else {
+            cx.set_global(BackupPassword(Some(pass)));
+            self.backup_ui.rotated_passphrase = allow_new;
+            self.close_backup_sheet(window, cx);
+            self.clear_backup_inputs(window, cx);
+            return;
+        };
+        let config = self.backup_remote.clone();
+        self.backup_task_with_error(
+            window,
+            cx,
+            async move {
+                let (_, previous) = remote::pull_from(&config, Some(&name))?;
+                archive::open(&previous, &pass)?;
+                Ok(pass)
+            },
+            |this, pass, window, cx| {
+                cx.set_global(BackupPassword(Some(pass)));
+                this.reset_backup_passphrase_override();
+                this.close_backup_sheet(window, cx);
+                this.clear_backup_inputs(window, cx);
+            },
+            |this, error, window, cx| {
+                if archive::is_auth_failed_error(&error) {
+                    cx.set_global(BackupPassword::default());
+                    this.backup_ui.passphrase_mismatch = true;
+                    this.backup_ui.allow_new_passphrase = false;
+                    this.backup_ui.rotated_passphrase = false;
+                    this.backup_status = Some(BackupStatus::PassphraseMismatch);
+                    this.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    this.backup_status = Some(BackupStatus::Error(error));
+                }
             },
         );
     }
@@ -212,7 +286,7 @@ impl SettingsPane {
             return;
         };
         let config = self.backup_remote.clone();
-        self.backup_task(
+        self.backup_task_with_error(
             window,
             cx,
             async move {
@@ -235,6 +309,15 @@ impl SettingsPane {
                 this.backup_ui.opened = Some(archive);
                 this.backup_ui.restore_pass = Some(pass);
                 this.clear_backup_inputs(window, cx);
+            },
+            |this, error, window, cx| {
+                if archive::is_auth_failed_error(&error) {
+                    cx.set_global(BackupPassword::default());
+                    this.backup_status = Some(BackupStatus::UnlockFailed);
+                    this.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    this.backup_status = Some(BackupStatus::Error(error));
+                }
             },
         );
     }

@@ -420,6 +420,7 @@ impl SettingsPane {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if ready {
                                                     cx.set_global(BackupPassword::default());
+                                                    this.reset_backup_passphrase_override();
                                                     this.clear_backup_inputs(window, cx);
                                                     cx.notify();
                                                 } else {
