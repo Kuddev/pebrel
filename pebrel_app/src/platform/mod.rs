@@ -69,6 +69,7 @@ pub mod startup;
 pub(crate) mod tcp;
 #[cfg(unix)]
 pub(crate) mod tray_native;
+pub(crate) mod trust_file;
 pub(crate) mod update_installation;
 pub(crate) mod uri;
 #[cfg(feature = "gpui-shell")]
