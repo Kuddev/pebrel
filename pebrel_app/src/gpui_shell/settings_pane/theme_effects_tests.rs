@@ -174,18 +174,25 @@ fn issue_1229_switching_from_image_theme_to_another_custom_theme_clears_old_effe
     let (pane, mut window) = open_settings(cx);
     // Switching between built-in themes when fit/alignment are unset must keep
     // normalized defaults (uniform_to_fill / center), not index 0 (fill / top_left).
-    pane.update(&mut window, |pane, cx| {
-        pane.sync_appearance_controls(window, cx);
+    window.update(|win, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.sync_appearance_controls(win, cx);
+        });
     });
     draw(&mut window);
+    let selected_value = |pane: &SettingsPane, cx: &App, key: &str| {
+        pane.selects.iter().find(|(k, _, _)| *k == key).and_then(|(_, select, values)| {
+            select.read(cx).selected_index(cx).and_then(|idx| values.get(idx.row).copied())
+        })
+    };
     let (default_fit, default_align) = pane.read_with(&window, |pane, cx| {
         (
-            pane.selects["background_image_fit"].read(cx).selected_value().cloned(),
-            pane.selects["background_image_alignment"].read(cx).selected_value().cloned(),
+            selected_value(pane, cx, "background_image_fit"),
+            selected_value(pane, cx, "background_image_alignment"),
         )
     });
-    assert_eq!(default_fit.as_deref(), Some("uniform_to_fill"));
-    assert_eq!(default_align.as_deref(), Some("center"));
+    assert_eq!(default_fit, Some("uniform_to_fill"));
+    assert_eq!(default_align, Some("center"));
 
     click("open-theme-picker", &mut window);
     pane.update(&mut window, |pane, cx| {
