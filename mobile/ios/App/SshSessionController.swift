@@ -27,17 +27,19 @@ private final class SessionIOState: @unchecked Sendable {
     private var pendingOutputGeneration: UInt64 = 0
     private var drainScheduled = false
 
-    func beginGeneration() -> UInt64 {
+    func beginGeneration() -> (handle: PebrelHandle, generation: UInt64) {
         condition.lock()
         activeGeneration &+= 1
         let gen = activeGeneration
         closed = false
+        let stale = handle
+        handle = 0
         pendingOutput.removeAll(keepingCapacity: false)
         pendingOutputGeneration = gen
         drainScheduled = false
         condition.broadcast()
         condition.unlock()
-        return gen
+        return (stale, gen)
     }
 
     func installHandle(_ created: PebrelHandle, for gen: UInt64) -> Bool {
@@ -106,8 +108,12 @@ private final class SessionIOState: @unchecked Sendable {
 
     func drainOutput(for gen: UInt64) -> Data {
         condition.lock()
+        guard activeGeneration == gen && !closed else {
+            condition.unlock()
+            return Data()
+        }
         drainScheduled = false
-        guard activeGeneration == gen && !closed && pendingOutputGeneration == gen else {
+        guard pendingOutputGeneration == gen else {
             pendingOutput.removeAll(keepingCapacity: false)
             condition.broadcast()
             condition.unlock()
@@ -199,8 +205,15 @@ final class LiveTerminalSession: Identifiable {
 
     func connect(secret: Data, isReconnect: Bool = false, onTrustFingerprint: @escaping (String) -> Void) {
         guard let host = hostProfile else { return }
-        closeNativeHandle()
-        let gen = ioState.beginGeneration()
+        let started = ioState.beginGeneration()
+        if started.handle > 0 {
+            let stale = started.handle
+            ioQueue.async {
+                let err = pebrel_ssh_close(stale)
+                pebrel_string_free(err)
+            }
+        }
+        let gen = started.generation
         self.generation = gen
         self.cachedSecret = secret
         self.onTrustFingerprint = onTrustFingerprint
@@ -263,7 +276,7 @@ final class LiveTerminalSession: Identifiable {
         }
     }
 
-    private func applyDisconnect(code: String) {
+    func applyDisconnect(code: String) {
         state = .disconnected
         if !InputValidation.allowsAutoReconnect(forSshError: code) {
             shouldAutoReconnect = false
@@ -273,8 +286,9 @@ final class LiveTerminalSession: Identifiable {
     }
 
     private func drainPendingOutput(generation gen: UInt64) {
+        guard generation == gen, !closed else { return }
         let chunk = ioState.drainOutput(for: gen)
-        guard generation == gen, !closed, !chunk.isEmpty else { return }
+        guard !chunk.isEmpty else { return }
         if let reply = grid.feed(chunk), !reply.isEmpty {
             send(reply)
         }
@@ -488,7 +502,6 @@ final class LiveTerminalSession: Identifiable {
 
     func reconnect() {
         guard !isDemo, hostProfile != nil, let onTrust = onTrustFingerprint else { return }
-        closeNativeHandle()
         connect(secret: cachedSecret, isReconnect: true, onTrustFingerprint: onTrust)
     }
 
@@ -534,15 +547,6 @@ final class LiveTerminalSession: Identifiable {
             cachedSecret.removeAll()
         }
         state = .disconnected
-    }
-
-    private func closeNativeHandle() {
-        let current = ioState.takeHandle()
-        guard current > 0 else { return }
-        ioQueue.async {
-            let err = pebrel_ssh_close(current)
-            pebrel_string_free(err)
-        }
     }
 
     private func updatePreviewLines() {

@@ -65,6 +65,7 @@ targets:
     sources: [Tests]
     dependencies:
       - target: Pebrel
+      - package: PebrelCore
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

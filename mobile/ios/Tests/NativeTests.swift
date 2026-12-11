@@ -75,6 +75,22 @@ final class NativeTests: XCTestCase {
         session.connect(secret: Data(), isReconnect: true) { _ in }
         XCTAssertEqual(session.state, .reconnecting)
         XCTAssertEqual(session.statusMessage, L10n.reconnecting)
+        XCTAssertTrue(session.shouldAutoReconnect)
+
+        // Fatal auth disconnect clears auto-reconnect eligibility and blocks foreground reconnect.
+        session.applyDisconnect(code: "AUTH")
+        XCTAssertEqual(session.state, .disconnected)
+        XCTAssertFalse(session.shouldAutoReconnect)
+        session.handleSceneDidBecomeActive()
+        XCTAssertEqual(session.state, .disconnected)
+
+        // Rejecting an unknown host key also disables auto-reconnect.
+        session.connect(secret: Data(), isReconnect: true) { _ in }
+        XCTAssertTrue(session.shouldAutoReconnect)
+        session.pendingHostKey = HostKeyPrompt(hostTitle: "Local", endpoint: "test@127.0.0.1:1", fingerprint: "SHA256:test")
+        session.answerHostKey(accept: false)
+        XCTAssertNil(session.pendingHostKey)
+        XCTAssertFalse(session.shouldAutoReconnect)
 
         // Closing cancels reconnect eligibility and returns to .disconnected.
         session.close()
