@@ -27,6 +27,13 @@ struct MainShellView: View {
                 TerminalSessionView(model: model, session: session) {
                     model.activeSessionID = nil
                 }
+            } else if model.shouldShowOnboarding {
+                OnboardingView(
+                    hostIcons: model.hostIcons,
+                    onComputer: { model.activeSheet = .connectComputer },
+                    onSshHost: { model.activeSheet = .addHost },
+                    onLater: { model.completeOnboarding() }
+                )
             } else {
                 ZStack(alignment: .bottom) {
                     Group {
@@ -71,14 +78,14 @@ struct MainShellView: View {
                 .environment(\.pebrelPalette, activePalette)
                 .tint(Color(rgb: activePalette.accent))
             case .addHost:
-                HostFormSheet { host, secret, connectNow in
+                HostFormSheet(catalog: model.hostIcons) { host, secret, connectNow in
                     model.upsertHost(host, secret: secret)
                     if connectNow { model.connectHost(host, overrideSecret: secret) }
                 }
                 .environment(\.pebrelPalette, activePalette)
                 .tint(Color(rgb: activePalette.accent))
             case .editHost(let existing):
-                HostFormSheet(existing: existing) { host, secret, connectNow in
+                HostFormSheet(existing: existing, catalog: model.hostIcons) { host, secret, connectNow in
                     model.upsertHost(host, secret: secret)
                     if connectNow { model.connectHost(host, overrideSecret: secret) }
                 }

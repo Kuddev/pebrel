@@ -57,13 +57,13 @@ struct DevicesView: View {
                     Text(L10n.addSshHost)
                         .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                 }
-                .buttonStyle(.borderedProminent)
+                .pebrelProminentActionButton(palette)
             }
             .padding(.bottom, 84)
         } else {
             List {
                 ForEach(model.hosts) { host in
-                    HostRowView(host: host) {
+                    HostRowView(host: host, catalog: model.hostIcons) {
                         model.connectHost(host)
                     }
                     .listRowBackground(Color(rgb: palette.background))
@@ -103,7 +103,7 @@ struct DevicesView: View {
                     Text(L10n.connectComputer)
                         .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                 }
-                .buttonStyle(.borderedProminent)
+                .pebrelProminentActionButton(palette)
             }
             .padding(.bottom, 84)
         } else {

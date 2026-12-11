@@ -16,11 +16,16 @@ public struct HostProfile: Codable, Identifiable, Equatable, Hashable, Sendable 
     public var host: String
     public var port: UInt16
     public var username: String
+    public var icon: String
     public var authMethod: AuthMethod
     public var fingerprint: String?
     public var sessionMode: SshSessionMode
     public var saveCredential: Bool
     public var lastConnectedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, host, port, username, icon, authMethod, fingerprint, sessionMode, saveCredential, lastConnectedAt
+    }
 
     public init(
         id: UUID = UUID(),
@@ -28,6 +33,7 @@ public struct HostProfile: Codable, Identifiable, Equatable, Hashable, Sendable 
         host: String,
         port: UInt16 = 22,
         username: String,
+        icon: String = HostIconCatalog.defaultID,
         authMethod: AuthMethod = .password,
         fingerprint: String? = nil,
         sessionMode: SshSessionMode = .persistentTmux,
@@ -39,11 +45,28 @@ public struct HostProfile: Codable, Identifiable, Equatable, Hashable, Sendable 
         self.host = host
         self.port = port
         self.username = username
+        self.icon = icon.isEmpty ? HostIconCatalog.defaultID : icon
         self.authMethod = authMethod
         self.fingerprint = fingerprint
         self.sessionMode = sessionMode
         self.saveCredential = saveCredential
         self.lastConnectedAt = lastConnectedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decode(UInt16.self, forKey: .port)
+        username = try c.decode(String.self, forKey: .username)
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .icon) ?? HostIconCatalog.defaultID
+        icon = decodedIcon.isEmpty ? HostIconCatalog.defaultID : decodedIcon
+        authMethod = try c.decode(AuthMethod.self, forKey: .authMethod)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        sessionMode = try c.decode(SshSessionMode.self, forKey: .sessionMode)
+        saveCredential = try c.decode(Bool.self, forKey: .saveCredential)
+        lastConnectedAt = try c.decodeIfPresent(Date.self, forKey: .lastConnectedAt)
     }
 
     public var displayTitle: String {
@@ -169,14 +192,29 @@ public struct PersistedWorkspace: Codable, Equatable, Sendable {
     public var hosts: [HostProfile]
     public var computers: [PairedComputer]
     public var settings: AppSettings
+    public var connectionOnboardingCompleted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case hosts, computers, settings, connectionOnboardingCompleted
+    }
 
     public init(
         hosts: [HostProfile] = [],
         computers: [PairedComputer] = [],
-        settings: AppSettings = AppSettings()
+        settings: AppSettings = AppSettings(),
+        connectionOnboardingCompleted: Bool = false
     ) {
         self.hosts = hosts
         self.computers = computers
         self.settings = settings
+        self.connectionOnboardingCompleted = connectionOnboardingCompleted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hosts = try c.decodeIfPresent([HostProfile].self, forKey: .hosts) ?? []
+        computers = try c.decodeIfPresent([PairedComputer].self, forKey: .computers) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        connectionOnboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .connectionOnboardingCompleted) ?? false
     }
 }

@@ -26,6 +26,7 @@ targets:
       - ../terminal-bridge/src
       - Resources
       - path: .generated/themes.json
+      - path: .generated/host-icons.json
       - path: .generated/Assets.xcassets
       - path: .generated/JetBrainsMono-Regular.ttf
       - path: .generated/MapleMono-NF-CN-Regular.ttf

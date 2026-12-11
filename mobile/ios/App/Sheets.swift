@@ -86,11 +86,13 @@ struct NewConnectionSheet: View {
 
 struct HostFormSheet: View {
     let existing: HostProfile?
+    let catalog: HostIconCatalog
     let onSave: (HostProfile, Data?, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pebrelPalette) private var palette
 
     @State private var name: String
+    @State private var icon: String
     @State private var host: String
     @State private var portText: String
     @State private var username: String
@@ -100,13 +102,20 @@ struct HostFormSheet: View {
     @State private var privateKeyFileName: String = ""
     @State private var saveCredential: Bool
     @State private var sessionMode: SshSessionMode
+    @State private var showingIconPicker = false
     @State private var showingKeyImporter = false
     @State private var errorMessage: String?
 
-    init(existing: HostProfile? = nil, onSave: @escaping (HostProfile, Data?, Bool) -> Void) {
+    init(
+        existing: HostProfile? = nil,
+        catalog: HostIconCatalog = .fallback,
+        onSave: @escaping (HostProfile, Data?, Bool) -> Void
+    ) {
         self.existing = existing
+        self.catalog = catalog
         self.onSave = onSave
         _name = State(initialValue: existing?.name ?? "")
+        _icon = State(initialValue: existing?.icon ?? HostIconCatalog.defaultID)
         _host = State(initialValue: existing?.host ?? "")
         _portText = State(initialValue: existing.map { String($0.port) } ?? "22")
         _username = State(initialValue: existing?.username ?? "")
@@ -116,11 +125,17 @@ struct HostFormSheet: View {
     }
 
     var body: some View {
+        let selectedIconLabel = catalog.resolve(icon).label(chinese: L10n.isChinese)
         NavigationStack {
             Form {
-                Section(L10n.t("主机", "Host")) {
-                    TextField(L10n.t("名称（可选）", "Name (optional)"), text: $name)
-                        .autocorrectionDisabled()
+                Section {
+                    HStack(spacing: 12) {
+                        HostIconTrigger(iconID: icon, catalog: catalog) {
+                            showingIconPicker = true
+                        }
+                        TextField(L10n.t("名称（可选）", "Name (optional)"), text: $name)
+                            .autocorrectionDisabled()
+                    }
                     TextField(L10n.t("地址，例如 10.0.0.1", "Host address, e.g. 10.0.0.1"), text: $host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -130,6 +145,25 @@ struct HostFormSheet: View {
                     TextField(L10n.t("用户名", "Username"), text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                } header: {
+                    HStack {
+                        Text(L10n.t("主机", "Host"))
+                        Spacer()
+                        Button {
+                            showingIconPicker = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(L10n.t("图标：\(selectedIconLabel)", "Icon: \(selectedIconLabel)"))
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color(rgb: palette.accent))
+                            .textCase(nil)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("host.icon.header.button")
+                    }
                 }
 
                 Section(L10n.t("认证", "Authentication")) {
@@ -212,10 +246,17 @@ struct HostFormSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
-                .buttonStyle(.borderedProminent)
+                .pebrelProminentActionButton(palette)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
-                .background(.ultraThinMaterial)
+                .pebrelBottomBarSurface()
+            }
+            .sheet(isPresented: $showingIconPicker) {
+                HostIconPickerSheet(selectedID: icon, catalog: catalog) { picked in
+                    icon = picked
+                }
+                .environment(\.pebrelPalette, palette)
+                .tint(Color(rgb: palette.accent))
             }
             .fileImporter(isPresented: $showingKeyImporter, allowedContentTypes: [.data, .plainText]) { result in
                 if case .success(let url) = result {
@@ -253,6 +294,7 @@ struct HostFormSheet: View {
                 host: trimmedHost,
                 port: port,
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                icon: icon,
                 authMethod: authMethod,
                 fingerprint: endpointChanged ? nil : existing?.fingerprint,
                 sessionMode: sessionMode,
@@ -305,7 +347,7 @@ struct HostKeyVerificationSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
-                .buttonStyle(.borderedProminent)
+                .pebrelProminentActionButton(palette)
             }
             .padding(22)
             .background(Color(rgb: palette.pageBackground))

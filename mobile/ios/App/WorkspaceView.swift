@@ -55,7 +55,7 @@ struct WorkspaceView: View {
                         .foregroundStyle(palette.isDark ? Color(rgb: palette.background) : Color.white)
                         .frame(minWidth: 200)
                 }
-                .buttonStyle(.borderedProminent)
+                .pebrelProminentActionButton(palette)
                 .controlSize(.large)
 
                 Button {
@@ -64,7 +64,7 @@ struct WorkspaceView: View {
                     Label(L10n.addSshHost, systemImage: "server.rack")
                         .frame(minWidth: 200)
                 }
-                .buttonStyle(.bordered)
+                .pebrelSecondaryActionButton()
                 .controlSize(.large)
 
                 Button(L10n.previewDemo) {
@@ -141,7 +141,7 @@ struct WorkspaceView: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(model.hosts.enumerated()), id: \.element.id) { index, host in
-                        HostRowView(host: host) {
+                        HostRowView(host: host, catalog: model.hostIcons) {
                             model.connectHost(host)
                         }
                         .contextMenu {
@@ -312,17 +312,21 @@ struct SessionThumbnailCard: View {
 
 struct HostRowView: View {
     let host: HostProfile
+    var catalog: HostIconCatalog = .fallback
     let onTap: () -> Void
     @Environment(\.pebrelPalette) private var palette
 
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
-                Image(systemName: host.sessionMode == .persistentTmux ? "rectangle.split.2x1" : "terminal")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color(rgb: palette.accent))
-                    .frame(width: 34, height: 34)
-                    .background(Color(rgb: palette.selected), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HostSymbolView(
+                    iconID: host.icon,
+                    catalog: catalog,
+                    size: 20,
+                    tint: Color(rgb: palette.accent)
+                )
+                .frame(width: 34, height: 34)
+                .background(Color(rgb: palette.selected), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(host.displayTitle)

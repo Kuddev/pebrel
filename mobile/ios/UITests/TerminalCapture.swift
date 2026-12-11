@@ -54,4 +54,31 @@ final class TerminalCapture: XCTestCase {
         XCTAssertTrue(app.buttons["dock.tab.workspace"].waitForExistence(timeout: 15))
         capture(app, name: "pebrel-workspace-\(deviceName)-MintDark-en")
     }
+
+    func testOnboardingAndHostIconPicker() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-screen=onboarding", "-theme=MintLight", "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+
+        let onboardingSsh = app.buttons["onboarding.ssh"]
+        XCTAssertTrue(onboardingSsh.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["onboarding.computer"].exists)
+        XCTAssertTrue(app.buttons["onboarding.later"].exists)
+        // iOS intentionally omits local phone terminal on onboarding too.
+        XCTAssertFalse(app.staticTexts["手机本地终端"].exists)
+        XCTAssertFalse(app.staticTexts["Phone terminal"].exists)
+        capture(app, name: "pebrel-onboarding-\(deviceName)-MintLight-zh")
+
+        onboardingSsh.tap()
+        let iconTrigger = app.buttons["host.icon.trigger"]
+        XCTAssertTrue(iconTrigger.waitForExistence(timeout: 5))
+        iconTrigger.tap()
+
+        let ubuntuIcon = app.buttons["host.icon.ubuntu"]
+        XCTAssertTrue(ubuntuIcon.waitForExistence(timeout: 5))
+        capture(app, name: "pebrel-hosticons-\(deviceName)-MintLight-zh")
+
+        ubuntuIcon.tap()
+        XCTAssertTrue(app.buttons["host.icon.trigger"].waitForExistence(timeout: 5))
+    }
 }

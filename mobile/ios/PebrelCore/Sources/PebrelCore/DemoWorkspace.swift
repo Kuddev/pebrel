@@ -37,6 +37,7 @@ public enum DemoWorkspace {
                 host: "10.0.4.18",
                 port: 22,
                 username: "dev",
+                icon: "ubuntu",
                 authMethod: .privateKey,
                 fingerprint: "SHA256:9xK2pLm8QvR4nT1wY6bF3cH7jD5sA0eU2gV8zN4mP1q",
                 sessionMode: .persistentTmux
@@ -47,6 +48,7 @@ public enum DemoWorkspace {
                 host: "arm1.internal",
                 port: 2222,
                 username: "ops",
+                icon: "debian",
                 authMethod: .password,
                 fingerprint: "SHA256:4mP1q9xK2pLm8QvR4nT1wY6bF3cH7jD5sA0eU2gV8zN",
                 sessionMode: .standard
@@ -56,7 +58,7 @@ public enum DemoWorkspace {
             PairedComputer(id: "mac-studio", name: "Mac Studio", address: "192.168.1.24", online: true, sessionCount: 2),
             PairedComputer(id: "dev-win", name: "Workstation", address: "Relay · Tokyo", online: false, sessionCount: 0)
         ]
-        return PersistedWorkspace(hosts: hosts, computers: computers, settings: AppSettings())
+        return PersistedWorkspace(hosts: hosts, computers: computers, settings: AppSettings(), connectionOnboardingCompleted: true)
     }
 
     public static func sampleSessions(defaultTranscript: [String]) -> [DemoSessionFixture] {

@@ -49,6 +49,7 @@ enum ActiveSheet: Identifiable {
 @Observable
 final class AppModel {
     let catalog: ThemeCatalog
+    let hostIcons: HostIconCatalog
     let store: WorkspaceStore
     let keychain: KeychainStore
 
@@ -56,6 +57,7 @@ final class AppModel {
     var hosts: [HostProfile] = []
     var computers: [PairedComputer] = []
     var settings: AppSettings = AppSettings()
+    var connectionOnboardingCompleted: Bool = false
     var sessions: [LiveTerminalSession] = []
     var activeSessionID: String?
     var activeSheet: ActiveSheet?
@@ -70,6 +72,13 @@ final class AppModel {
     ) {
         self.store = store
         self.keychain = keychain
+        if let url = Bundle.main.url(forResource: "host-icons", withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let loadedIcons = try? HostIconCatalog.load(data) {
+            self.hostIcons = loadedIcons
+        } else {
+            self.hostIcons = HostIconCatalog.fallback
+        }
         if let url = Bundle.main.url(forResource: "themes", withExtension: "json"),
            let data = try? Data(contentsOf: url),
            let palettes = try? Palette.load(data) {
@@ -106,8 +115,19 @@ final class AppModel {
         self.hosts = persisted.hosts
         self.computers = persisted.computers
         self.settings = persisted.settings
+        self.connectionOnboardingCompleted = persisted.connectionOnboardingCompleted
 
         applyLaunchArguments()
+    }
+
+    var shouldShowOnboarding: Bool {
+        !connectionOnboardingCompleted && hosts.isEmpty && computers.isEmpty && sessions.isEmpty
+    }
+
+    func completeOnboarding() {
+        guard !connectionOnboardingCompleted else { return }
+        connectionOnboardingCompleted = true
+        persist()
     }
 
     var resolvedTheme: (name: String, palette: Palette) {
@@ -138,32 +158,47 @@ final class AppModel {
                 settings.themeName = name
             }
         }
+        let screenArg = args.first(where: { $0.hasPrefix("-screen=") }).map { String($0.dropFirst("-screen=".count)) }
         let isCapture = args.contains("-capture")
-        let isDemo = args.contains("-demo") || isCapture
+        let isDemo = (args.contains("-demo") || isCapture) && screenArg != "onboarding"
         if isDemo {
             loadDemoData()
+            connectionOnboardingCompleted = true
         }
-        if let screenArg = args.first(where: { $0.hasPrefix("-screen=") }) {
-            switch String(screenArg.dropFirst("-screen=".count)) {
+        if let screenArg {
+            switch screenArg {
+            case "onboarding":
+                hosts = []
+                computers = []
+                sessions = []
+                activeSessionID = nil
+                activeSheet = nil
+                connectionOnboardingCompleted = false
             case "workspace":
                 destination = .workspace
                 activeSessionID = nil
+                connectionOnboardingCompleted = true
             case "devices":
                 destination = .devices
                 activeSessionID = nil
+                connectionOnboardingCompleted = true
             case "settings":
                 destination = .settings
                 activeSessionID = nil
+                connectionOnboardingCompleted = true
             case "new-connection":
                 destination = .workspace
                 activeSessionID = nil
+                connectionOnboardingCompleted = true
                 activeSheet = .newConnection
             case "terminal":
+                connectionOnboardingCompleted = true
                 activeSessionID = sessions.first?.id
             default:
                 break
             }
         } else if isCapture {
+            connectionOnboardingCompleted = true
             activeSessionID = sessions.first?.id
         }
     }
@@ -193,12 +228,19 @@ final class AppModel {
     }
 
     func openDemoSession() {
+        connectionOnboardingCompleted = true
         loadDemoData()
         activeSessionID = sessions.first?.id
+        persist()
     }
 
     func persist() {
-        let snapshot = PersistedWorkspace(hosts: hosts, computers: computers, settings: settings)
+        let snapshot = PersistedWorkspace(
+            hosts: hosts,
+            computers: computers,
+            settings: settings,
+            connectionOnboardingCompleted: connectionOnboardingCompleted
+        )
         try? store.save(snapshot)
     }
 
@@ -242,6 +284,7 @@ final class AppModel {
         } else if !host.saveCredential || (previousAuth != nil && previousAuth != host.authMethod) {
             keychain.deleteSecret(forKey: host.id.uuidString)
         }
+        connectionOnboardingCompleted = true
         persist()
     }
 

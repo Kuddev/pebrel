@@ -46,20 +46,58 @@ extension View {
             )
     }
 
+    @ViewBuilder
     func pebrelGlassPill(_ palette: Palette, cornerRadius: CGFloat = 28) -> some View {
-        self
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(Color(rgb: palette.background, opacity: palette.isDark ? 0.36 : 0.48))
-                    )
+        if #available(iOS 26.0, *) {
+            self.glassEffect(
+                .regular,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color(rgb: palette.line, opacity: palette.isDark ? 0.6 : 0.9), lineWidth: 0.8)
-            )
-            .shadow(color: Color.black.opacity(palette.isDark ? 0.36 : 0.10), radius: 14, x: 0, y: 6)
+        } else {
+            self
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(Color(rgb: palette.background, opacity: palette.isDark ? 0.36 : 0.48))
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color(rgb: palette.line, opacity: palette.isDark ? 0.6 : 0.9), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.36 : 0.10), radius: 14, x: 0, y: 6)
+        }
+    }
+
+    @ViewBuilder
+    func pebrelProminentActionButton(_ palette: Palette) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .buttonStyle(.glassProminent)
+                .tint(Color(rgb: palette.accent))
+        } else {
+            self
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder
+    func pebrelSecondaryActionButton() -> some View {
+        if #available(iOS 26.0, *) {
+            self.buttonStyle(.glass)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    func pebrelBottomBarSurface() -> some View {
+        if #available(iOS 26.0, *) {
+            self
+        } else {
+            self.background(.ultraThinMaterial)
+        }
     }
 }

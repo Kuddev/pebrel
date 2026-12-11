@@ -63,4 +63,44 @@ final class HostStoreTests: XCTestCase {
             XCTAssertTrue(InputValidation.allowsAutoReconnect(forSshError: transient))
         }
     }
+
+    func testHostIconsCatalogAndLegacyWorkspaceDecode() throws {
+        let catalog = HostIconCatalog.fallback
+        XCTAssertEqual(catalog.icons.count, 20)
+        XCTAssertEqual(catalog.linuxIcons.count, 13)
+        XCTAssertEqual(catalog.platformIcons.count, 7)
+        XCTAssertEqual(catalog.resolve("ubuntu").id, "ubuntu")
+        XCTAssertEqual(catalog.resolve("auto").id, "term")
+        XCTAssertEqual(catalog.resolve("unknown-icon").id, "term")
+        XCTAssertEqual(catalog.resolve(nil).id, "term")
+
+        // Legacy workspace JSON without `icon` or `connectionOnboardingCompleted` must decode cleanly.
+        let legacyJSON = """
+        {
+          "hosts": [{
+            "id": "11111111-2222-3333-4444-555555555551",
+            "name": "box",
+            "host": "10.0.0.2",
+            "port": 22,
+            "username": "dev",
+            "authMethod": "password",
+            "sessionMode": "standard",
+            "saveCredential": true
+          }],
+          "computers": [],
+          "settings": {
+            "themeName": "MintLight",
+            "followSystem": false,
+            "font": "JetBrainsMono-Regular",
+            "fontSize": 14,
+            "scrollbackLines": 2000,
+            "useCommandComposer": false,
+            "customShortcuts": []
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedWorkspace.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.hosts.first?.icon, "term")
+        XCTAssertFalse(decoded.connectionOnboardingCompleted)
+    }
 }
