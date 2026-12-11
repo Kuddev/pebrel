@@ -258,10 +258,12 @@ struct SessionThumbnailCard: View {
                             .foregroundStyle(Color(rgb: palette.foreground))
                             .lineLimit(1)
                     }
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(statusLabel)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(statusColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Text("·")
                             .font(.caption2)
                             .foregroundStyle(Color(rgb: palette.muted))
@@ -269,6 +271,7 @@ struct SessionThumbnailCard: View {
                             .font(.caption2.monospaced())
                             .foregroundStyle(Color(rgb: palette.muted))
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
                 .padding(.horizontal, 11)
