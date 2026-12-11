@@ -481,6 +481,40 @@ fn backup_provider_rows_contain_titles_and_wrapped_hints(cx: &mut gpui::TestAppC
     }
 }
 
+fn lock_backup_config() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct BackupConfigBytesGuard {
+    path: std::path::PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+impl BackupConfigBytesGuard {
+    fn capture() -> Self {
+        let path = remote::config_path();
+        let original = std::fs::read(&path).ok();
+        Self { path, original }
+    }
+}
+
+impl Drop for BackupConfigBytesGuard {
+    fn drop(&mut self) {
+        match &self.original {
+            Some(bytes) => {
+                if let Some(parent) = self.path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&self.path, bytes);
+            },
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            },
+        }
+    }
+}
+
 fn seed_folder_snapshot(folder: &std::path::Path, passphrase: &str) -> Snapshot {
     let archive = archive::collect(recommended()).unwrap();
     let packet = archive::seal(&archive, passphrase).unwrap();
@@ -493,6 +527,8 @@ fn seed_folder_snapshot(folder: &std::path::Path, passphrase: &str) -> Snapshot 
 fn issue_1230_wrong_cached_passphrase_clears_cache_shows_localized_error_and_recovers(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_reduce_motion(true);
@@ -543,6 +579,10 @@ fn issue_1230_wrong_cached_passphrase_clears_cache_shows_localized_error_and_rec
     let drawer = cx.debug_bounds("backup-drawer").unwrap();
     let status_bounds = cx.debug_bounds("backup-drawer-status").unwrap();
     assert!(
+        cx.debug_bounds("backup-dashboard-status").is_none(),
+        "dashboard must not duplicate drawer status while a drawer is open"
+    );
+    assert!(
         status_bounds.bottom() <= drawer.bottom(),
         "drawer error must remain visible in sticky footer: {status_bounds:?} vs {drawer:?}"
     );
@@ -578,6 +618,8 @@ fn issue_1230_wrong_cached_passphrase_clears_cache_shows_localized_error_and_rec
 fn issue_1230_password_sheet_verifies_existing_snapshot_and_supports_opt_in_rotation(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_reduce_motion(true);
@@ -627,6 +669,14 @@ fn issue_1230_password_sheet_verifies_existing_snapshot_and_supports_opt_in_rota
     click(cx, "backup-allow-new-passphrase");
     click(cx, "backup-confirm");
     assert!(cx.debug_bounds("backup-drawer").is_none(), "confirmed new passphrase should save");
+    assert!(
+        pane.read_with(cx, |p, _| p.backup_status.is_none()),
+        "saving confirmed new passphrase must clear stale mismatch error"
+    );
+    assert!(
+        cx.debug_bounds("backup-dashboard-status").is_none(),
+        "stale error must not leak onto dashboard after closing password drawer"
+    );
     assert_eq!(
         cx.read(|cx| cx
             .try_global::<BackupPassword>()
@@ -656,6 +706,8 @@ fn issue_1230_password_sheet_verifies_existing_snapshot_and_supports_opt_in_rota
 fn issue_1230_unlock_wrong_passphrase_clears_cache_and_shows_localized_error(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
     cx.update(|cx| {
         gpui_component::init(cx);
         cx.set_reduce_motion(true);

@@ -152,6 +152,9 @@ impl SettingsPane {
                     this.backup_ui.passphrase_mismatch = true;
                     this.backup_ui.allow_new_passphrase = false;
                     this.backup_ui.rotated_passphrase = false;
+                    if this.backup_ui.sheet.is_none() {
+                        this.open_backup_sheet(BackupSheet::Backup, window, cx);
+                    }
                     this.backup_status = Some(BackupStatus::PassphraseMismatch);
                     this.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
                 } else {
@@ -175,6 +178,7 @@ impl SettingsPane {
         let Some(name) = existing else {
             cx.set_global(BackupPassword(Some(pass)));
             self.backup_ui.rotated_passphrase = allow_new;
+            self.backup_status = None;
             self.close_backup_sheet(window, cx);
             self.clear_backup_inputs(window, cx);
             return;
@@ -306,6 +310,7 @@ impl SettingsPane {
                     );
                 }
                 cx.set_global(BackupPassword(Some(pass.clone())));
+                this.reset_backup_passphrase_override();
                 this.backup_ui.opened = Some(archive);
                 this.backup_ui.restore_pass = Some(pass);
                 this.clear_backup_inputs(window, cx);
@@ -313,6 +318,7 @@ impl SettingsPane {
             |this, error, window, cx| {
                 if archive::is_auth_failed_error(&error) {
                     cx.set_global(BackupPassword::default());
+                    this.reset_backup_passphrase_override();
                     this.backup_status = Some(BackupStatus::UnlockFailed);
                     this.backup_pass_input.update(cx, |input, cx| input.focus(window, cx));
                 } else {
