@@ -323,12 +323,7 @@ impl ThemeLibraryStore {
                 actual: Some(document.revision()),
             });
         }
-        let resource_dir = package_resource_dir(&self.root, &document);
-        fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
-        if let Some(dir) = resource_dir {
-            let _ = fs::remove_dir_all(dir);
-        }
-        Ok(())
+        fs::remove_file(&path).map_err(|error| io_error(&path, error))
     }
 
     fn acquire_global_lock(&self) -> Result<crate::atomic_file::LifetimeFileLock, StoreError> {
@@ -388,28 +383,6 @@ impl ThemeLibraryStore {
         }
         Err(StoreError::Limit { limit: MAX_CUSTOM_THEMES })
     }
-}
-
-fn package_resource_dir(root: &Path, document: &ThemeDocument) -> Option<PathBuf> {
-    let value = document.to_value();
-    let name = value
-        .get("metadata")
-        .and_then(|meta| meta.get("package"))
-        .and_then(|pkg| pkg.get("resource_directory"))
-        .and_then(|dir| dir.as_str())?;
-    let mut components = Path::new(name).components();
-    let std::path::Component::Normal(_) = components.next()? else {
-        return None;
-    };
-    if components.next().is_some() {
-        return None;
-    }
-    let dir = root.join("packages").join(name);
-    let metadata = fs::symlink_metadata(&dir).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return None;
-    }
-    Some(dir)
 }
 
 fn read_document(path: &Path, expected_id: &str) -> Result<Option<ThemeDocument>, StoreError> {

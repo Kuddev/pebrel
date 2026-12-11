@@ -627,35 +627,6 @@ impl SettingsPane {
                     } else {
                         language.text(Message::ThemePickerPreviewHint)
                     }),
-            )
-            .when_some(
-                match draft {
-                    AppearanceSelection::Custom(index)
-                        if picker.custom_themes.get(index).is_some_and(|doc| !doc.is_builtin()) =>
-                    {
-                        Some(index)
-                    },
-                    _ => None,
-                },
-                |column, index| {
-                    column.child(
-                        Button::new("delete-custom-theme")
-                            .debug_selector(|| "delete-custom-theme".to_owned())
-                            .mt(px(if compact_preview { 8.0 } else { 14.0 }))
-                            .icon(IconName::Delete)
-                            .label(language.text(Message::ThemePickerDelete))
-                            .ghost()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .text_size(px(11.0))
-                            .rounded(px(6.0))
-                            .text_color(cx.theme().danger)
-                            .disabled(picker.apply_busy || picker.custom_loading)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_delete_custom_theme(index, window, cx);
-                            })),
-                    )
-                },
             );
         if compact {
             v_flex().w(px(width)).gap(px(20.0)).child(preview).child(grid_column)

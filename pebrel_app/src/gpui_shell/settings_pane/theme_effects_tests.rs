@@ -1,5 +1,5 @@
-//! Regression coverage for issue #1229: image theme opacity synchronization,
-//! opaque restoration on background removal/theme switch, and theme deletion.
+//! Regression coverage for issue #1229: image theme opacity synchronization and
+//! opaque restoration on background removal or switching back to built-in themes.
 use super::super::appearance_picker::AppearanceSelection;
 use super::*;
 use crate::theme_library::package::{Author, CheckedPackage, export_package};
@@ -143,25 +143,50 @@ fn issue_1229_switching_from_image_theme_to_builtin_restores_opaque_surface(
     assert_eq!(after.background_image, None);
     assert!((after.opacity - 1.0).abs() < 1e-3);
     assert_eq!(after.blur, pebrel_settings::BlurModeName::None);
+    let synced_slider =
+        pane.read_with(&window, |pane, cx| pane.opacity_slider.read(cx).value().start());
+    assert!((synced_slider - 1.0).abs() < 1e-3);
 }
 
 #[gpui::test]
-fn issue_1229_deleting_active_custom_theme_removes_assets_and_restores_opaque_builtin(
+fn issue_1229_switching_from_image_theme_to_another_custom_theme_clears_old_effects(
     cx: &mut TestAppContext,
 ) {
     let _fixture_guard = lock_theme_studio();
     let _settings_guard = SettingsBytesGuard::capture();
     std::fs::create_dir_all(pebrel_settings::settings_dir()).unwrap();
     std::fs::write(pebrel_settings::settings_path(), TEST_SETTINGS).unwrap();
+    let mut cleanup = CustomThemeCleanup::default();
     let dir = tempfile::tempdir().unwrap();
-    let installed = install_image_theme(dir.path(), &format!("Deletable {}", std::process::id()));
-    let id = installed.id().unwrap().to_owned();
-    let image_path =
-        std::path::PathBuf::from(installed.definition().unwrap().effects.background_image.unwrap());
-    let package_dir = image_path.parent().unwrap().parent().unwrap().to_path_buf();
-    assert!(package_dir.is_dir());
+    let image_theme =
+        install_image_theme(dir.path(), &format!("Image source {}", std::process::id()));
+    cleanup.track(&image_theme);
+    let image_id = image_theme.id().unwrap().to_owned();
+
+    let mut plain_def = ThemeDefinition::from_builtin(ThemeName::Paper);
+    plain_def.name = format!("Plain target {}", std::process::id());
+    let plain_doc = crate::theme_library::from_definition(&plain_def).unwrap();
+    let plain_stored =
+        ThemeLibraryStore::default().import(&plain_doc, Some(&plain_def.name)).unwrap();
+    cleanup.track(&plain_stored);
+    let plain_id = plain_stored.id().unwrap().to_owned();
 
     let (pane, mut window) = open_settings(cx);
+    // Switching between built-in themes when fit/alignment are unset must keep
+    // normalized defaults (uniform_to_fill / center), not index 0 (fill / top_left).
+    pane.update(&mut window, |pane, cx| {
+        pane.sync_appearance_controls(window, cx);
+    });
+    draw(&mut window);
+    let (default_fit, default_align) = pane.read_with(&window, |pane, cx| {
+        (
+            pane.selects["background_image_fit"].read(cx).selected_value().cloned(),
+            pane.selects["background_image_alignment"].read(cx).selected_value().cloned(),
+        )
+    });
+    assert_eq!(default_fit.as_deref(), Some("uniform_to_fill"));
+    assert_eq!(default_align.as_deref(), Some("center"));
+
     click("open-theme-picker", &mut window);
     pane.update(&mut window, |pane, cx| {
         let index = pane
@@ -170,36 +195,35 @@ fn issue_1229_deleting_active_custom_theme_removes_assets_and_restores_opaque_bu
             .unwrap()
             .custom_themes
             .iter()
-            .position(|doc| doc.id() == Some(id.as_str()))
-            .expect("installed theme in picker");
+            .position(|doc| doc.id() == Some(image_id.as_str()))
+            .expect("image theme in picker");
         pane.appearance_picker.as_mut().unwrap().draft = AppearanceSelection::Custom(index);
         cx.notify();
     });
     draw(&mut window);
     click("apply-appearance-picker", &mut window);
-    assert_eq!(RuntimeSettings::load().custom_theme.as_deref(), Some(id.as_str()));
+    assert!((RuntimeSettings::load().opacity - 0.45).abs() < 1e-3);
 
-    // Reopen picker: active custom theme is preselected and exposes Delete theme.
     click("open-theme-picker", &mut window);
-    assert!(window.debug_bounds("delete-custom-theme").is_some());
-    // Cancel leaves the theme untouched.
-    click("delete-custom-theme", &mut window);
-    click("confirm-dialog-cancel", &mut window);
-    assert!(ThemeLibraryStore::default().load(&id).is_ok());
-    assert!(package_dir.is_dir());
+    pane.update(&mut window, |pane, cx| {
+        let index = pane
+            .appearance_picker
+            .as_ref()
+            .unwrap()
+            .custom_themes
+            .iter()
+            .position(|doc| doc.id() == Some(plain_id.as_str()))
+            .expect("plain custom theme in picker");
+        pane.appearance_picker.as_mut().unwrap().draft = AppearanceSelection::Custom(index);
+        cx.notify();
+    });
+    draw(&mut window);
+    click("apply-appearance-picker", &mut window);
 
-    // Confirm removes the theme JSON, its bundled assets, and restores opaque built-in.
-    click("delete-custom-theme", &mut window);
-    click("confirm-dialog-ok", &mut window);
-
-    assert!(ThemeLibraryStore::default().load(&id).is_err(), "deleted theme must be gone");
-    assert!(!package_dir.exists(), "bundled package assets must be removed on delete");
     let after = RuntimeSettings::load();
-    assert_eq!(after.custom_theme, None);
+    assert_eq!(after.custom_theme.as_deref(), Some(plain_id.as_str()));
     assert_eq!(after.background_image, None);
     assert!((after.opacity - 1.0).abs() < 1e-3);
+    assert!(!after.background_image_cover_chrome);
     assert_eq!(after.blur, pebrel_settings::BlurModeName::None);
-    let synced_slider =
-        pane.read_with(&window, |pane, cx| pane.opacity_slider.read(cx).value().start());
-    assert!((synced_slider - 1.0).abs() < 1e-3);
 }

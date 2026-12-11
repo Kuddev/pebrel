@@ -1190,6 +1190,11 @@ impl SettingsPane {
         editor.save_busy = true;
         editor.error = None;
         let name = draft.name.clone();
+        let outgoing_effect_resets = if apply {
+            self.active_custom_theme_effect_reset_updates(true, cx)
+        } else {
+            Vec::new()
+        };
         let task = cx.background_executor().spawn(async move {
             let store = ThemeLibraryStore::default();
             let candidate = if let Some(source) = source_document.as_ref() {
@@ -1213,9 +1218,13 @@ impl SettingsPane {
             };
 
             let (preference_error, preference_revision) = if apply {
-                let updates =
+                let target_updates =
                     crate::theme_library::preferences::custom_theme_updates(&stored, None)
                         .map_err(|error| error.to_string())?;
+                let updates = super::theme_effects::merge_preference_updates(
+                    outgoing_effect_resets,
+                    target_updates,
+                );
                 match preference_revision {
                     Ok(revision) => {
                         match crate::theme_library::preferences::save(&revision, &updates) {
@@ -1299,6 +1308,7 @@ impl SettingsPane {
                         }
                         pane.refresh_theme_font_select(window, cx);
                         if apply_now && draft_stayed_current {
+                            pane.slider_persist = None;
                             let (runtime, settings) =
                                 crate::gpui_shell::config::Settings::load_current_snapshot(cx);
                             pane.runtime = runtime;
@@ -1307,6 +1317,7 @@ impl SettingsPane {
                             );
                             cx.set_global(settings);
                             pane.sync_appearance_controls(window, cx);
+                            pane.sync_background_color_picker(window, cx);
                             cx.emit(SettingsPaneEvent::Changed);
                             pane.close_theme_editor(window, cx);
                         } else {

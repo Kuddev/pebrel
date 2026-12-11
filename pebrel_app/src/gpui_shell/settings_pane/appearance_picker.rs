@@ -71,9 +71,8 @@ pub(super) struct AppearancePicker {
     pub(super) custom_loading: bool,
     pub(super) custom_load_error: Option<String>,
     pub(super) apply_busy: bool,
-    pub(super) custom_load_seq: u64,
-    pub(super) preference_revision:
-        Result<crate::theme_library::preferences::PreferenceRevision, String>,
+    custom_load_seq: u64,
+    preference_revision: Result<crate::theme_library::preferences::PreferenceRevision, String>,
     draft_touched: bool,
     pub(super) error: Option<String>,
     /// A picker-only terminal foreground override. `None` means use the
@@ -104,39 +103,6 @@ impl AppearancePicker {
         self.custom_definitions.push(definition);
         self.options.push((AppearanceSelection::Custom(index), focus));
         index
-    }
-
-    pub(super) fn remove_custom_theme(
-        &mut self,
-        index: usize,
-        fallback_base: ThemeName,
-        cx: &mut Context<SettingsPane>,
-    ) {
-        if index >= self.custom_themes.len() {
-            return;
-        }
-        self.custom_themes.remove(index);
-        if index < self.custom_definitions.len() {
-            self.custom_definitions.remove(index);
-        }
-        let remap = |choice: AppearanceSelection| match choice {
-            AppearanceSelection::Custom(i) if i == index => {
-                AppearanceSelection::Theme(fallback_base)
-            },
-            AppearanceSelection::Custom(i) if i > index => AppearanceSelection::Custom(i - 1),
-            other => other,
-        };
-        let deleted_selected = self.draft == AppearanceSelection::Custom(index);
-        self.draft = remap(self.draft);
-        self.initial_draft = remap(self.initial_draft);
-        if deleted_selected {
-            self.foreground_override = None;
-            self.initial_foreground_override = None;
-        }
-        let mut choices: Vec<AppearanceSelection> =
-            super::theme_picker::THEME_ORDER.into_iter().map(AppearanceSelection::Theme).collect();
-        choices.extend((0..self.custom_themes.len()).map(AppearanceSelection::Custom));
-        self.options = choices.into_iter().map(|choice| (choice, cx.focus_handle())).collect();
     }
 
     pub(super) fn choices(&self) -> Vec<AppearanceSelection> {
@@ -461,7 +427,7 @@ impl SettingsPane {
                 else {
                     return;
                 };
-                match crate::theme_library::preferences::custom_theme_updates(
+                let target_updates = match crate::theme_library::preferences::custom_theme_updates(
                     &document,
                     foreground_override,
                 ) {
@@ -473,29 +439,22 @@ impl SettingsPane {
                         cx.notify();
                         return;
                     },
-                }
+                };
+                let outgoing_resets = self.active_custom_theme_effect_reset_updates(true, cx);
+                super::theme_effects::merge_preference_updates(outgoing_resets, target_updates)
             },
             AppearanceSelection::Theme(theme) => {
-                let mut updates = AppearanceSelection::Theme(theme).updates();
+                let mut target_updates = AppearanceSelection::Theme(theme).updates();
                 // Selecting a built-in theme leaves the custom library
                 // namespace; otherwise the stale custom_theme reference would
                 // win during the next runtime snapshot.
-                updates.push(("custom_theme", String::new()));
-                updates.push((
+                target_updates.push(("custom_theme", String::new()));
+                target_updates.push((
                     "theme_foreground",
                     foreground_override.map(pebrel_settings::format_hex_rgb).unwrap_or_default(),
                 ));
-                if self.runtime.custom_theme.as_deref().is_some_and(|id| !id.trim().is_empty()) {
-                    let resolved = crate::gpui_shell::theme::resolved_theme(cx);
-                    if let Some(effects) = resolved.effects() {
-                        updates.extend(super::theme_delete::custom_theme_effect_reset_updates(
-                            &self.runtime,
-                            effects,
-                            true,
-                        ));
-                    }
-                }
-                updates
+                let outgoing_resets = self.active_custom_theme_effect_reset_updates(true, cx);
+                super::theme_effects::merge_preference_updates(outgoing_resets, target_updates)
             },
             AppearanceSelection::Icon(icon) => AppearanceSelection::Icon(icon).updates(),
         };
@@ -556,6 +515,9 @@ impl SettingsPane {
         }
         match result {
             Ok(_) => {
+                if draft.is_theme() {
+                    self.slider_persist = None;
+                }
                 self.apply_persisted_runtime(&updates, cx);
                 if draft.is_theme() {
                     self.sync_appearance_controls(window, cx);
