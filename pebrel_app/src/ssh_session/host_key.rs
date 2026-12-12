@@ -7,15 +7,18 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use russh::keys::ssh_key::{PublicKey, known_hosts::HostPatterns};
 use russh::keys::{Error, parse_public_key_base64};
 
-fn matches_host(field: &str, endpoint: &str) -> bool {
+fn matches_host(field: &str, endpoint: &str, lowercase: Option<&str>) -> bool {
     if !field.contains([',', '*', '?', '!', '|']) {
         return field.eq_ignore_ascii_case(endpoint);
     }
     match field.parse::<HostPatterns>() {
         Ok(HostPatterns::HashedName { salt, hash }) => {
-            let Ok(mut mac) = Hmac::<sha1::Sha1>::new_from_slice(&salt) else { return false };
-            mac.update(endpoint.as_bytes());
-            mac.verify_slice(&hash).is_ok()
+            let matches = |name: &str| {
+                let Ok(mut mac) = Hmac::<sha1::Sha1>::new_from_slice(&salt) else { return false };
+                mac.update(name.as_bytes());
+                mac.verify_slice(&hash).is_ok()
+            };
+            matches(endpoint) || lowercase.is_some_and(matches)
         },
         Ok(HostPatterns::Patterns(patterns)) => {
             super::config::matches_host_patterns(&patterns, endpoint)
@@ -31,6 +34,10 @@ fn record_field(bytes: Option<&[u8]>) -> io::Result<&str> {
 }
 
 fn inspect(mut reader: impl BufRead, endpoint: &str, key: &PublicKey) -> Result<bool, Error> {
+    // OpenSSH lowercases hostnames, but native config expansion can preserve
+    // their spelling. Match either hash without changing the port or pool key.
+    let lowercase =
+        endpoint.bytes().any(|b| b.is_ascii_uppercase()).then(|| endpoint.to_ascii_lowercase());
     let mut trusted = false;
     let mut line = Vec::new();
     for number in 1.. {
@@ -47,7 +54,7 @@ fn inspect(mut reader: impl BufRead, endpoint: &str, key: &PublicKey) -> Result<
         }
         let marked = first.starts_with(b"@");
         let hosts = record_field(if marked { fields.next() } else { Some(first) })?;
-        if !matches_host(hosts, endpoint) {
+        if !matches_host(hosts, endpoint, lowercase.as_deref()) {
             continue;
         }
         // A CA entry cannot authorize a bare key. Never reduce a protected
@@ -229,14 +236,24 @@ mod tests {
     fn hashed_endpoints_match_only_their_original_port() {
         let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         let salt = [7_u8; 20];
-        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&salt).unwrap();
-        mac.update(b"[fixture]:2222");
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let hosts = format!("|1|{}|{}", b64.encode(salt), b64.encode(mac.finalize().into_bytes()));
-        let entry = format!("{hosts} {}", key.public_key().to_openssh().unwrap());
-        assert!(inspect(entry.as_bytes(), "[fixture]:2222", key.public_key()).unwrap());
-        assert!(!inspect(entry.as_bytes(), "fixture", key.public_key()).unwrap());
-        let revoked = format!("@revoked {entry}");
-        assert!(inspect(revoked.as_bytes(), "[fixture]:2222", key.public_key()).is_err());
+        let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        for (name, endpoint) in [
+            ("[fixture]:2222", "[fixture]:2222"),
+            ("[fixture]:2222", "[Fixture]:2222"),
+            ("[Fixture]:2222", "[Fixture]:2222"),
+        ] {
+            let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&salt).unwrap();
+            mac.update(name.as_bytes());
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let hosts =
+                format!("|1|{}|{}", b64.encode(salt), b64.encode(mac.finalize().into_bytes()));
+            let entry = format!("{hosts} {}", key.public_key().to_openssh().unwrap());
+            let revoked = format!("@revoked {entry}");
+            assert!(inspect(entry.as_bytes(), endpoint, key.public_key()).unwrap());
+            assert!(inspect(entry.as_bytes(), endpoint, other.public_key()).is_err());
+            assert!(inspect(revoked.as_bytes(), endpoint, key.public_key()).is_err());
+            assert!(!inspect(entry.as_bytes(), "fixture", key.public_key()).unwrap());
+            assert!(!inspect(entry.as_bytes(), "[Fixture]:2223", key.public_key()).unwrap());
+        }
     }
 }
