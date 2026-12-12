@@ -315,11 +315,6 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        // Update display offset when not pinned to active area.
-        if self.display_offset != 0 {
-            self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
-        }
-
         // Only rotate the entire history if the active region starts at the top.
         if region.start == 0 {
             // Rotated-away lines beyond the remaining scrollback capacity are
@@ -329,6 +324,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
+
+            // Keep the same history row in view only when the history actually moves.
+            if self.display_offset != 0 {
+                self.display_offset = min(self.display_offset + positions, self.history_size());
+            }
 
             // Swap the lines fixed at the top to their target positions after rotation.
             //

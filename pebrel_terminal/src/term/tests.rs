@@ -106,6 +106,30 @@ fn cursor_reports_follow_origin_changes_and_reset_to_page_home() {
 }
 
 #[test]
+fn only_scrolling_from_the_top_advances_the_history_viewport() {
+    for (sequence, history, rows) in [
+        ("\x1b[2;4r\x1b[S", 1, "ACD "),
+        ("\x1b[2;4r\x1b[4;1H\n", 1, "ACD "),
+        ("\x1b[2;1H\x1b[M", 1, "ACD "),
+        ("\x1b[S", 2, "BCD "),
+        ("\x1b[1;3r\x1b[S", 2, "BC D"),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nD");
+        term.scroll_display(Scroll::Top);
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.history_size(), history, "{sequence:?}");
+        assert_eq!(term.grid().display_offset(), history, "{sequence:?}");
+        assert_eq!(term.grid()[term.topmost_line()][Column(0)].c, 'H');
+        let screen: String = (0..4).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+        assert_eq!(screen, rows, "{sequence:?}");
+    }
+}
+
+#[test]
 fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
     for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
         let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
