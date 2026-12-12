@@ -256,6 +256,7 @@ impl AgentKind {
             return None;
         }
         let interpreter = launcher_stem(launcher);
+        let mut package_runner = matches!(interpreter.as_str(), "bunx" | "npx" | "pnpx");
         let entry = loop {
             let token = tokens.next()?;
             if matches!(token, "-e" | "--eval" | "-c" | "--command" | "--print")
@@ -277,12 +278,16 @@ impl AgentKind {
                     | "-X"
             ) {
                 tokens.next()?;
-            } else if !token.starts_with('-')
-                && !(matches!(
-                    interpreter.as_str(),
-                    "npm" | "pnpm" | "yarn" | "bun" | "uv" | "pipx" | "deno"
-                ) && matches!(token, "exec" | "x" | "dlx" | "run" | "tool"))
+            } else if matches!(
+                interpreter.as_str(),
+                "npm" | "pnpm" | "yarn" | "bun" | "uv" | "pipx" | "deno"
+            ) && matches!(token, "exec" | "x" | "dlx" | "run" | "tool")
             {
+                package_runner = matches!(
+                    (interpreter.as_str(), token),
+                    ("bun", "x") | ("npm", "exec") | ("pnpm" | "yarn", "dlx")
+                );
+            } else if !token.starts_with('-') {
                 break token;
             }
         };
@@ -295,7 +300,21 @@ impl AgentKind {
         if entry.strip_prefix("@deepseek-ai/dsh@").is_some_and(|version| !version.is_empty()) {
             return Some(Self::Dsh);
         }
+        // OMP and Pi share the package basename, but not the scope or executable.
+        if package_runner && is_omp_package(entry) {
+            return Some(Self::OhMyPi);
+        }
         let components = entry.split(['/', '\\']).collect::<Vec<_>>();
+        // The published bin is bundled; source installs use the TypeScript entry.
+        if interpreter == "bun"
+            && matches!(
+                components.as_slice(),
+                [.., "node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js"]
+                    | [.., "node_modules", "@oh-my-pi", "pi-coding-agent", "src", "cli.ts"]
+            )
+        {
+            return Some(Self::OhMyPi);
+        }
         components.windows(2).find_map(|pair| {
             let package = matches!(
                 pair[0],
@@ -433,6 +452,17 @@ fn launcher_stem(token: &str) -> String {
         .into_iter()
         .find_map(|suffix| lower.strip_suffix(suffix).map(str::to_owned))
         .unwrap_or(lower)
+}
+
+fn is_omp_package(entry: &str) -> bool {
+    let Some(suffix) = entry.strip_prefix("@oh-my-pi/pi-coding-agent") else {
+        return false;
+    };
+    suffix.is_empty()
+        || suffix.strip_prefix('@').is_some_and(|version| {
+            !version.is_empty()
+                && version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+        })
 }
 
 fn is_agent_interpreter(token: &str) -> bool {
@@ -1098,6 +1128,38 @@ mod tests {
         assert_eq!(AgentKind::Trae.start_command(), None);
         assert_eq!(AgentKind::Trae.resume_command("session-1"), None);
         assert_eq!(AgentKind::Trae.fork_command("session-1"), None);
+    }
+
+    #[test]
+    fn omp_package_launches_do_not_claim_pi_or_package_management() {
+        for command in [
+            "bunx @oh-my-pi/pi-coding-agent",
+            "bun x @oh-my-pi/pi-coding-agent@latest --continue",
+            "npx --yes @oh-my-pi/pi-coding-agent@19.5.1",
+            "npm exec -- @oh-my-pi/pi-coding-agent",
+            "pnpm dlx @oh-my-pi/pi-coding-agent",
+            "yarn dlx @oh-my-pi/pi-coding-agent",
+            "bun /opt/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts",
+            r#"bun.exe "C:\My Tools\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js""#,
+        ] {
+            assert_eq!(AgentKind::parse_command(command), Some(AgentKind::OhMyPi), "{command}");
+        }
+        assert_ne!(
+            AgentKind::parse_command("bunx @earendil-works/pi-coding-agent"),
+            Some(AgentKind::OhMyPi)
+        );
+        for command in [
+            "bun install -g @oh-my-pi/pi-coding-agent",
+            "bun run @oh-my-pi/pi-coding-agent",
+            "bunx @oh-my-pi/pi-coding-agent-helper",
+            "bunx @oh-my-pi/pi-coding-agent@",
+            "bunx @oh-my-pi/pi-coding-agent@latest/helper",
+            "bun node_modules/@oh-my-pi/pi-coding-agent/src/index.ts",
+            "node server.js @oh-my-pi/pi-coding-agent",
+            "python @oh-my-pi/pi-coding-agent",
+        ] {
+            assert_eq!(AgentKind::parse_command(command), None, "{command}");
+        }
     }
 
     #[test]
