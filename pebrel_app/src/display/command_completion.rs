@@ -4,6 +4,7 @@
 //! GPUI product use the same process-wide command snapshot and matching rules.
 
 use std::path::Path;
+use std::sync::{Once, OnceLock};
 
 /// Cap on ghost-text length so a deeply nested path cannot spill across the
 /// whole row and cover surrounding UI.
@@ -153,22 +154,15 @@ fn nebula_powershell_commands() -> Vec<String> {
 
 /// Process-wide command list populated on a background thread, so discovery
 /// never blocks window startup.
-pub(crate) fn nebula_commands_handle() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-    static COMMANDS: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<String>>>> =
-        std::sync::OnceLock::new();
-    COMMANDS
-        .get_or_init(|| {
-            let shared = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let bg = shared.clone();
-            std::thread::spawn(move || {
-                let commands = nebula_collect_commands();
-                if let Ok(mut guard) = bg.lock() {
-                    *guard = commands;
-                }
-            });
-            shared
-        })
-        .clone()
+pub(crate) fn nebula_commands_handle() -> &'static OnceLock<Vec<String>> {
+    static START: Once = Once::new();
+    static COMMANDS: OnceLock<Vec<String>> = OnceLock::new();
+    START.call_once(|| {
+        std::thread::spawn(|| {
+            let _ = COMMANDS.set(nebula_collect_commands());
+        });
+    });
+    &COMMANDS
 }
 
 pub(crate) fn nebula_command_hint<'a>(commands: &'a [String], prefix: &str) -> Option<&'a str> {
