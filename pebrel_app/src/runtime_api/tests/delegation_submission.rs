@@ -80,6 +80,52 @@ fn delegation_completion_with_unicode_controls_can_be_submitted_to_the_caller() 
 }
 
 #[test]
+fn deferred_callbacks_keep_order_while_other_callers_receive_results() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Running);
+    let mut snapshot = delegation_snapshot(
+        RuntimeTaskState::Running,
+        RuntimeTaskState::Finished,
+        Some("claude-session-1"),
+    );
+    let callers = &mut snapshot.windows[0].tabs[0].panes;
+    let mut other = callers[0].clone();
+    other.id = 5;
+    other.task_state = RuntimeTaskState::Idle;
+    other.agent = Some(detected_agent("claude", Some("claude-session-2")));
+    callers.push(other);
+    hub.publish(snapshot.clone());
+
+    let tasks = [3, 5, 3].map(|caller| {
+        let task = submitted_delegation(&hub, caller, &target);
+        hub.complete_delegations_for_turn(&codex_turn_done("result"));
+        task.task_id
+    });
+    let ready = hub.take_ready_delegation_callbacks();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].task_id, tasks[1]);
+    assert!(hub.take_ready_delegation_callbacks().is_empty());
+
+    snapshot.windows[0].tabs[0].panes[0].task_state = RuntimeTaskState::Finished;
+    hub.publish(snapshot);
+    let ready = hub.take_ready_delegation_callbacks();
+    assert_eq!(ready.len(), 2);
+    assert_eq!(ready[0].task_id, tasks[0]);
+    assert_eq!(ready[1].task_id, tasks[2]);
+    assert!(!hub.has_delegation_work());
+}
+
+#[test]
+fn a_window_local_pane_id_must_not_resolve_to_an_arbitrary_caller() {
+    let mut snapshot = snapshot(RuntimeTaskState::Finished);
+    let mut other = snapshot.windows[0].clone();
+    other.id = 8;
+    snapshot.windows.push(other);
+    assert_eq!(snapshot.pane_target(None, 3).unwrap_err().code, "ambiguous_target");
+    assert_eq!(snapshot.pane_target(Some(8), 3).unwrap().0, 8);
+    assert_eq!(snapshot.pane_target(Some(9), 3).unwrap_err().code, "target_not_found");
+}
+
+#[test]
 fn queued_completion_is_retired_when_the_origin_closes_or_changes_conversation() {
     for closed in [false, true] {
         let (hub, target) = delegation_hub(RuntimeTaskState::Running);

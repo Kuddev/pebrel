@@ -416,7 +416,7 @@ impl RuntimeSnapshot {
         window_id: Option<u64>,
         pane_id: u64,
     ) -> Result<(u64, &RuntimePane), ApiError> {
-        let matches: Vec<_> = self
+        let mut matches = self
             .windows
             .iter()
             .filter(|window| window_id.is_none_or(|id| window.id == id))
@@ -426,11 +426,10 @@ impl RuntimeSnapshot {
                     .iter()
                     .flat_map(move |tab| tab.panes.iter().map(move |pane| (window.id, pane)))
             })
-            .filter(|(_, pane)| pane.id == pane_id)
-            .collect();
-        match matches.as_slice() {
-            [target] => Ok(*target),
-            [] => Err(ApiError::new(
+            .filter(|(_, pane)| pane.id == pane_id);
+        match (matches.next(), matches.next()) {
+            (Some(target), None) => Ok(target),
+            (None, _) => Err(ApiError::new(
                 "target_not_found",
                 format!("pane {pane_id} was not found in the requested window"),
             )),
@@ -912,8 +911,12 @@ impl RuntimeHub {
     /// revisions or flood subscribers with identical snapshots.
     pub(crate) fn publish(&self, mut snapshot: RuntimeSnapshot) -> RuntimeSnapshot {
         let mut state = self.lock();
-        let relocations = resolve_pane_relocations(&mut state, &snapshot);
-        observe_removed_panes(&mut state, &snapshot, &relocations);
+        let relocations = {
+            let live = snapshot_pane_identities(&snapshot);
+            let resolved = resolve_pane_relocations(&mut state, &live);
+            observe_removed_panes(&mut state, &live, &resolved);
+            resolved
+        };
         snapshot.pane_lifecycles = state.pane_lifecycles.iter().cloned().collect();
         let agent_lifecycle_changed = project_managed_agents(&mut state, &mut snapshot);
         delegation_identity::reconcile(&mut state, &snapshot);
@@ -922,13 +925,13 @@ impl RuntimeHub {
         // otherwise-identical projection still compares equal here.
         stamp_state_change_seq(state.current.as_ref(), &mut snapshot, &relocations);
         observe_run_lifecycle(&mut state, &snapshot, &relocations);
-        if let Some(current) = state.current.clone() {
+        if let Some(current) = state.current.as_ref() {
             snapshot.revision = current.revision;
-            if current == snapshot {
+            if current == &snapshot {
                 if agent_lifecycle_changed {
-                    notify_snapshot_subscribers(&mut state, &current);
+                    notify_snapshot_subscribers(&mut state, &snapshot);
                 }
-                return current;
+                return snapshot;
             }
             snapshot.revision = current.revision.saturating_add(1);
         } else {
@@ -1344,7 +1347,7 @@ impl RuntimeHub {
         let mut state = self.lock();
         let Some(snapshot) = state.current.as_ref() else { return };
         let Ok((_, target_pane)) = snapshot.pane_target(None, target_pane_id) else { return };
-        let Some(target_agent) = target_pane.agent.clone() else { return };
+        let Some(target_agent) = target_pane.agent.as_ref() else { return };
         let target_task_state = target_pane.task_state;
         let task_id = state.pending_delegations.iter().find_map(|(task_id, pending)| {
             let target = &pending.receipt.target;
@@ -1394,10 +1397,12 @@ impl RuntimeHub {
 
     pub(crate) fn take_ready_delegation_callbacks(&self) -> Vec<RuntimeDelegationCallback> {
         let mut state = self.lock();
-        let Some(snapshot) = state.current.clone() else { return Vec::new() };
+        let HubState { current, pending_delegation_callbacks: callbacks, .. } = &mut *state;
+        let Some(snapshot) = current.as_ref() else { return Vec::new() };
         let mut ready = Vec::new();
-        let mut waiting = std::collections::VecDeque::new();
-        while let Some(callback) = state.pending_delegation_callbacks.pop_front() {
+        // Visit each original entry once. Deferred callbacks keep their relative order.
+        for _ in 0..callbacks.len() {
+            let callback = callbacks.pop_front().expect("initial callback count");
             let endpoint = &callback.origin;
             let Ok((_, pane)) = snapshot.pane_target(None, endpoint.pane_id) else {
                 log::warn!(
@@ -1424,7 +1429,7 @@ impl RuntimeHub {
                 RuntimeTaskState::Idle | RuntimeTaskState::Finished => ready.push(callback),
                 RuntimeTaskState::Running
                 | RuntimeTaskState::WaitingInput
-                | RuntimeTaskState::Attention => waiting.push_back(callback),
+                | RuntimeTaskState::Attention => callbacks.push_back(callback),
                 RuntimeTaskState::Failed => {
                     log::warn!(
                         "delegation callback dropped task_id={} reason=origin_failed",
@@ -1433,7 +1438,6 @@ impl RuntimeHub {
                 },
             }
         }
-        state.pending_delegation_callbacks = waiting;
         ready
     }
 
@@ -1528,9 +1532,8 @@ const PANE_LIFECYCLE_CACHE: usize = 256;
 
 fn resolve_pane_relocations(
     state: &mut HubState,
-    snapshot: &RuntimeSnapshot,
+    live: &std::collections::HashSet<PaneIdentity>,
 ) -> ResolvedPaneRelocations {
-    let live = snapshot_pane_identities(snapshot);
     // 迁移登记只对紧随其后的聚合快照有效，避免过期记录误匹配后来复用的 pane id。
     let pending = std::mem::take(&mut state.pending_pane_relocations);
     let mut resolved = ResolvedPaneRelocations::default();
@@ -1558,11 +1561,10 @@ fn snapshot_pane_identities(snapshot: &RuntimeSnapshot) -> std::collections::Has
 
 fn observe_removed_panes(
     state: &mut HubState,
-    snapshot: &RuntimeSnapshot,
+    live: &std::collections::HashSet<PaneIdentity>,
     relocations: &ResolvedPaneRelocations,
 ) {
     let Some(current) = state.current.as_ref() else { return };
-    let live = snapshot_pane_identities(snapshot);
     let removed: Vec<_> = current
         .windows
         .iter()
@@ -1704,7 +1706,7 @@ fn observe_run_lifecycle(
                 if let Some(active) = pane.active_run {
                     observed.insert((window.id, pane.id, active.run_id), active.phase);
                 }
-                let Some(outcome) = pane.last_run.clone() else {
+                let Some(outcome) = pane.last_run.as_ref() else {
                     continue;
                 };
                 let already_cached = state.completed_runs.iter().any(|result| {
@@ -1715,7 +1717,11 @@ fn observe_run_lifecycle(
                 if !already_cached {
                     complete_run(
                         state,
-                        RuntimeRunResult { window_id: window.id, pane_id: pane.id, outcome },
+                        RuntimeRunResult {
+                            window_id: window.id,
+                            pane_id: pane.id,
+                            outcome: outcome.clone(),
+                        },
                     );
                 }
             }
