@@ -170,29 +170,36 @@ pub fn keybind_pairs() -> Vec<(String, String)> {
 
 /// [`persist_keys`] 的纯文本变换，单测锁定行为。
 pub fn apply_updates(text: &str, updates: &[(&str, String)]) -> String {
-    let mut pending: Vec<(usize, &(&str, String))> = updates.iter().enumerate().collect();
+    let mut written = vec![false; updates.len()];
     let mut out = String::with_capacity(text.len() + 64);
 
     for line in text.lines() {
-        let key = line.split_once('=').map(|(key, _)| key.trim().to_ascii_lowercase());
-        let hit = key
-            .as_deref()
-            .and_then(|key| pending.iter().position(|(_, (k, _))| k.eq_ignore_ascii_case(key)));
-        match hit {
-            Some(ix) => {
-                let (_, (key, value)) = pending.remove(ix);
-                out.push_str(key);
-                out.push('=');
-                out.push_str(value);
-            },
-            None => out.push_str(line),
+        let hit = line.split_once('=').and_then(|(key, _)| {
+            let key = key.trim();
+            updates.iter().rposition(|(name, _)| name.eq_ignore_ascii_case(key))
+        });
+        if let Some(index) = hit {
+            // Some shell readers take the first entry, RawSettings takes the last.
+            // Keep a single value at the original position for each updated scalar.
+            if written[index] {
+                continue;
+            }
+            written[index] = true;
+            let (key, value) = &updates[index];
+            out.push_str(key);
+            out.push('=');
+            out.push_str(value);
+        } else {
+            out.push_str(line);
         }
         out.push('\n');
     }
 
     // 追加缺失键，保持调用方给出的次序。
-    pending.sort_by_key(|(order, _)| *order);
-    for (_, (key, value)) in pending {
+    for (index, (key, value)) in updates.iter().enumerate() {
+        if written[index] || updates[index + 1..].iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            continue;
+        }
         out.push_str(key);
         out.push('=');
         out.push_str(value);
@@ -1783,6 +1790,31 @@ mod tests {
         let raw = RawSettings::from_text("  Theme = SilverLight \nFONT_SIZE=12\n");
         assert_eq!(raw.value("theme"), Some("SilverLight"));
         assert_eq!(raw.f32("font_size"), Some(12.0));
+    }
+
+    #[test]
+    fn saving_scalars_cannot_leave_a_later_override_in_effect() {
+        let text = "tab_sleep_minutes=0\nkeybind=ctrl+x:Copy\n# keep\n TAB_SLEEP_MINUTES = 0\n\
+                    command_history_persist=1\nkeybind=ctrl+y:Paste\nCOMMAND_HISTORY_PERSIST=on\n\
+                    custom=first\nCUSTOM=second\n";
+        let updates = [("tab_sleep_minutes", "15".into()), ("command_history_persist", "0".into())];
+        let saved = apply_updates(text, &updates);
+        assert_eq!(
+            saved,
+            "tab_sleep_minutes=15\nkeybind=ctrl+x:Copy\n# keep\n\
+             command_history_persist=0\nkeybind=ctrl+y:Paste\ncustom=first\nCUSTOM=second\n"
+        );
+        let loaded = RuntimeSettings::from_raw(&RawSettings::from_text(&saved));
+        assert_eq!(loaded.tab_sleep, TabSleep::FifteenMinutes);
+        assert!(!loaded.command_history_persist);
+        assert_eq!(apply_updates(&saved, &updates), saved);
+    }
+
+    #[test]
+    fn last_requested_value_wins_for_both_existing_and_missing_keys() {
+        let updates = [("RESUME_AI", "1".into()), ("tray", "0".into()), ("resume_ai", "0".into())];
+        assert_eq!(apply_updates("resume_ai=1\n", &updates), "resume_ai=0\ntray=0\n");
+        assert_eq!(apply_updates("", &updates), "tray=0\nresume_ai=0\n");
     }
 
     #[test]
