@@ -45,6 +45,16 @@ impl CommandQuery {
         self.score_fields(&[text])
     }
 
+    /// History ranks by use, so it needs only fuzzy admission, not the
+    /// case-folded strings and prefix tiers used by scored results.
+    pub fn matches(&mut self, text: &str) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let text = Utf32Str::new(text, &mut self.buffer);
+        self.words.iter().all(|(_, atom)| atom.score(text, &mut self.matcher).is_some())
+    }
+
     /// Earlier fields have priority (for example, a saved name before its body).
     pub fn score_fields(&mut self, fields: &[&str]) -> Option<u32> {
         if !self.valid {
@@ -97,6 +107,16 @@ mod tests {
         assert!(CommandQuery::new("docker missing").score("docker compose").is_none());
         assert!(CommandQuery::new("-xyz").score("docker compose").is_none());
         assert!(CommandQuery::new(&"a".repeat(2049)).score("anything").is_none());
+    }
+
+    #[test]
+    fn filtering_agrees_with_single_field_scores() {
+        for input in ["", "DCK cmp", "环境 -n", "foo!", "naive", &"x".repeat(2049)] {
+            let mut query = CommandQuery::new(input);
+            for text in ["Docker Compose", "创建环境 -n demo", "foo", "foo!", "naïve", ""] {
+                assert_eq!(query.matches(text), query.score(text).is_some(), "{input:?} {text:?}");
+            }
+        }
     }
 
     #[test]

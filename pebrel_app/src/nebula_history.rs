@@ -4,9 +4,12 @@
 //! and SSH commands by destination, so a valid command on one machine never
 //! becomes a misleading suggestion on another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::io::Write;
+use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const HISTORY_MAX: usize = 5_000;
 pub(crate) const LOCAL_HISTORY_FILE: &str = "pebrel_history.jsonl";
@@ -60,15 +63,34 @@ fn normalize_ssh_identity(destination: &str) -> String {
 
 #[derive(Debug, Default)]
 struct HistoryIndex {
-    entries: Vec<String>,
-    index: BTreeMap<String, HistoryRank>,
+    // A stable submission sequence lets repeated commands move without
+    // rewriting the positions of every other entry in the pool.
+    entries: BTreeMap<u64, Arc<str>>,
+    index: BTreeMap<Arc<str>, HistoryRank>,
 }
 
 /// Accepted submissions rank by frequency first; the latest use breaks ties.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct HistoryRank {
     uses: u64,
-    position: usize,
+    position: u64,
+}
+
+fn ranked_commands<'a>(
+    candidates: impl Iterator<Item = (HistoryRank, &'a str)>,
+    limit: usize,
+) -> impl Iterator<Item = &'a str> {
+    let mut best = BinaryHeap::new();
+    for candidate in candidates {
+        if best.len() < limit {
+            best.push(Reverse(candidate));
+        } else if let Some(mut worst) = best.peek_mut()
+            && candidate > worst.0
+        {
+            *worst = Reverse(candidate);
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|Reverse((_, command))| command)
 }
 
 impl HistoryIndex {
@@ -81,7 +103,7 @@ impl HistoryIndex {
             return None;
         }
         let mut best: Option<(HistoryRank, &str)> = None;
-        for (cmd, &rank) in self.index.range(prefix.to_owned()..) {
+        for (cmd, &rank) in self.index.range::<str, _>((Included(prefix), Unbounded)) {
             if cancelled() {
                 return None;
             }
@@ -102,41 +124,32 @@ impl HistoryIndex {
         if prefix.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let mut matches: Vec<(HistoryRank, &str)> = Vec::new();
-        for (cmd, &rank) in self.index.range(prefix.to_owned()..) {
-            if !cmd.starts_with(prefix) {
-                break;
-            }
-            if cmd.len() != prefix.len() {
-                matches.push((rank, cmd.as_str()));
-            }
-        }
-        matches.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        matches.into_iter().take(limit).map(|(_, cmd)| (cmd, &cmd[prefix.len()..])).collect()
+        let matches = self
+            .index
+            .range::<str, _>((Included(prefix), Unbounded))
+            .take_while(|(cmd, _)| cmd.starts_with(prefix))
+            .filter(|(cmd, _)| cmd.len() != prefix.len())
+            .map(|(cmd, &rank)| (rank, cmd.as_ref()));
+        ranked_commands(matches, limit).map(|cmd| (cmd, &cmd[prefix.len()..])).collect()
     }
 
-    fn insert(&mut self, cmd: String) {
-        if let Some(rank) = self.index.get_mut(&cmd) {
+    fn insert(&mut self, cmd: &str) {
+        let position = self.entries.last_key_value().map_or(0, |(last, _)| last + 1);
+        if let Some(rank) = self.index.get_mut(cmd) {
+            let existing =
+                self.entries.remove(&rank.position).expect("indexed command has a position");
             rank.uses = rank.uses.saturating_add(1);
-            self.entries.remove(rank.position);
-            self.entries.push(cmd);
-            self.reindex();
+            rank.position = position;
+            self.entries.insert(position, existing);
             return;
         }
-        self.entries.push(cmd.clone());
-        self.index.insert(cmd, HistoryRank { uses: 1, position: self.entries.len() - 1 });
-        if self.entries.len() > HISTORY_MAX {
-            let drop = self.entries.len() - HISTORY_MAX;
-            for removed in self.entries.drain(0..drop) {
-                self.index.remove(&removed);
-            }
-            self.reindex();
-        }
-    }
 
-    fn reindex(&mut self) {
-        for (position, command) in self.entries.iter().enumerate() {
-            self.index.get_mut(command).expect("history entry is indexed").position = position;
+        let command: Arc<str> = cmd.into();
+        self.entries.insert(position, command.clone());
+        self.index.insert(command, HistoryRank { uses: 1, position });
+        if self.entries.len() > HISTORY_MAX {
+            let (_, oldest) = self.entries.pop_first().expect("overfull history");
+            self.index.remove(&oldest);
         }
     }
 }
@@ -191,7 +204,7 @@ impl NebulaHistory {
             return;
         }
         let pool = self.pools.entry(scope.clone()).or_default();
-        pool.insert(cmd.to_owned());
+        pool.insert(cmd);
         if let Some(directory) = &self.append_directory {
             append(directory, &scope, cmd, cwd);
             history_debug_log(
@@ -222,22 +235,16 @@ impl NebulaHistory {
         }
         let Some(pool) = self.pools.get(&scope.clone().normalized()) else { return Vec::new() };
         let mut query = pebrel_completions::command_search::CommandQuery::new(text);
-        let mut matches: Vec<_> = pool
-            .entries
-            .iter()
-            .take_while(|_| !cancelled())
-            .filter_map(|command| {
-                (command != text)
-                    .then(|| query.score(command))
-                    .flatten()
-                    .map(|_| (pool.index[command], command.as_str()))
-            })
-            .collect();
+        let matches =
+            pool.index.iter().take_while(|_| !cancelled()).filter_map(|(command, &rank)| {
+                let command = command.as_ref();
+                (command != text && query.matches(command)).then_some((rank, command))
+            });
+        let ranked = ranked_commands(matches, limit);
         if cancelled() {
             return Vec::new();
         }
-        matches.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        matches.into_iter().take(limit).map(|(_, command)| command).collect()
+        ranked.collect()
     }
 
     pub fn hint(&self, scope: &HistoryScope, prefix: &str) -> Option<&str> {
@@ -279,7 +286,7 @@ impl NebulaHistory {
         let Ok(data) = std::fs::read_to_string(path) else { return };
         for line in data.lines() {
             let Some((scope, cmd)) = parse_record(category, line) else { continue };
-            self.pools.entry(scope).or_default().insert(cmd);
+            self.pools.entry(scope).or_default().insert(&cmd);
         }
     }
 }
@@ -346,7 +353,12 @@ fn parse_record(category: &HistoryScope, line: &str) -> Option<(HistoryScope, St
     if cmd.is_empty() {
         return None;
     }
-    let record_scope = value.get("scope").and_then(serde_json::Value::as_str);
+    // Only a missing scope denotes a legacy local record. A malformed scope
+    // must not turn a rejected remote entry into a local suggestion.
+    let record_scope = match value.get("scope") {
+        Some(scope) => Some(scope.as_str()?),
+        None => None,
+    };
     let target = value.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
     let scope = match category {
         HistoryScope::Local if record_scope.is_none() => HistoryScope::Local,
@@ -415,7 +427,7 @@ mod tests {
             .pools
             .entry(super::HistoryScope::Wsl("ubuntu".into()))
             .or_default()
-            .insert("docker remote-only".into());
+            .insert("docker remote-only");
         assert_eq!(
             history.search(&local, "COMPOSE DOCKER", 8),
             vec!["docker compose logs", "Docker compose up"]
@@ -436,7 +448,7 @@ mod tests {
         let mut history = super::NebulaHistory::default();
         let pool = history.pools.entry(scope.clone()).or_default();
         for index in 0..5000 {
-            pool.insert(format!("docker compose -p service-{index} logs --tail 100"));
+            pool.insert(&format!("docker compose -p service-{index} logs --tail 100"));
         }
         let started = std::time::Instant::now();
         for _ in 0..100 {
@@ -450,7 +462,7 @@ mod tests {
         let mut history = NebulaHistory::default();
         let pool = history.pools.entry(scope.normalized()).or_default();
         for command in cmds {
-            pool.insert((*command).to_owned());
+            pool.insert(command);
         }
         history
     }
@@ -537,7 +549,7 @@ mod tests {
         assert_eq!(history.hints(&scope, "git ", 1), vec![("git status", "status")]);
         assert!(history.search(&HistoryScope::Local, "git", 3).is_empty());
         let mut history = history;
-        history.pools.get_mut(&scope).unwrap().insert("git pull".into());
+        history.pools.get_mut(&scope).unwrap().insert("git pull");
         assert_eq!(history.search(&scope, "git", 3), vec!["git pull", "git status", "git push"]);
     }
 
@@ -567,16 +579,55 @@ mod tests {
     fn eviction_removes_frequency_and_recency_together() {
         let mut pool = HistoryIndex::default();
         for _ in 0..10 {
-            pool.insert("stale".into());
+            pool.insert("stale");
         }
         for i in 0..HISTORY_MAX {
-            pool.insert(format!("command {i}"));
+            pool.insert(&format!("command {i}"));
         }
         assert!(!pool.index.contains_key("stale"));
-        pool.insert("stale".into());
+        pool.insert("stale");
         assert_eq!(pool.index["stale"].uses, 1);
         assert_eq!(pool.entries.len(), HISTORY_MAX);
         assert_eq!(pool.index.len(), HISTORY_MAX);
+    }
+
+    #[test]
+    fn bounded_prefix_and_fuzzy_results_agree_with_full_history_order() {
+        let scope = HistoryScope::Local;
+        let mut history = NebulaHistory::default();
+        let pool = history.pools.entry(scope.clone()).or_default();
+        for i in 0..64 {
+            for _ in 0..(i % 5 + 1) {
+                pool.insert(&format!("git branch {i}"));
+            }
+        }
+        let mut ordered: Vec<_> = history.pools[&scope].index.iter().collect();
+        ordered.sort_unstable_by_key(|(_, rank)| Reverse(**rank));
+        for limit in [0, 1, 8, 64, usize::MAX] {
+            let expected: Vec<_> =
+                ordered.iter().take(limit).map(|(cmd, _)| cmd.as_ref()).collect();
+            let prefix: Vec<_> =
+                history.hints(&scope, "git ", limit).into_iter().map(|p| p.0).collect();
+            assert_eq!(prefix, expected);
+            assert_eq!(history.search(&scope, "GT BR", limit), expected);
+        }
+    }
+
+    #[test]
+    fn resubmitting_the_oldest_command_protects_it_from_the_next_eviction() {
+        let mut pool = HistoryIndex::default();
+        for i in 0..HISTORY_MAX {
+            pool.insert(&format!("git switch topic-{i}"));
+        }
+        pool.insert("git switch topic-0");
+        pool.insert("git switch new");
+        assert_eq!(pool.hint("git switch "), Some("topic-0"));
+        assert!(!pool.index.contains_key("git switch topic-1"));
+        assert_eq!(pool.entries.len(), HISTORY_MAX);
+        assert_eq!(pool.index.len(), HISTORY_MAX);
+        for (command, rank) in &pool.index {
+            assert!(Arc::ptr_eq(command, &pool.entries[&rank.position]));
+        }
     }
 
     #[test]
@@ -592,21 +643,9 @@ mod tests {
         let wsl = HistoryScope::Wsl("Ubuntu".to_owned());
         let ssh = HistoryScope::Ssh("root@example.com".to_owned());
         let mut history = NebulaHistory::default();
-        history
-            .pools
-            .entry(local.clone().normalized())
-            .or_default()
-            .insert("dir windows".to_owned());
-        history
-            .pools
-            .entry(wsl.clone().normalized())
-            .or_default()
-            .insert("sudo apt update".to_owned());
-        history
-            .pools
-            .entry(ssh.clone().normalized())
-            .or_default()
-            .insert("systemctl restart api".to_owned());
+        history.pools.entry(local.clone().normalized()).or_default().insert("dir windows");
+        history.pools.entry(wsl.clone().normalized()).or_default().insert("sudo apt update");
+        history.pools.entry(ssh.clone().normalized()).or_default().insert("systemctl restart api");
 
         assert_eq!(history.hint(&local, "dir "), Some("windows"));
         assert_eq!(history.hint(&wsl, "sudo "), Some("apt update"));
@@ -667,6 +706,15 @@ mod tests {
         let wsl_file = HistoryScope::Wsl(String::new());
         let ssh_record = r#"{"scope":"ssh","target":"me@box","cmd":"pwd"}"#;
         assert_eq!(parse_record(&wsl_file, ssh_record), None);
+
+        for malformed in [
+            r#"{"scope":null,"target":"me@box","cmd":"pwd"}"#,
+            r#"{"scope":false,"target":"me@box","cmd":"pwd"}"#,
+            r#"{"scope":["ssh"],"target":"me@box","cmd":"pwd"}"#,
+        ] {
+            assert_eq!(record_category_file(malformed), None);
+            assert_eq!(parse_record(&HistoryScope::Local, malformed), None);
+        }
 
         let local_record = r#"{"cmd":"dir"}"#;
         assert_eq!(

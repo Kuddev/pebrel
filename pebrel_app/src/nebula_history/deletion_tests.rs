@@ -37,7 +37,7 @@ fn command_history_clear_removes_all_categories_and_survives_reload() {
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "saved fixture");
     assert_eq!(std::fs::read_to_string(shell_history).unwrap(), "shell fixture");
     // A missing file is already cleared, including an in-memory-only category.
-    reloaded.pools.entry(HistoryScope::Local).or_default().insert("echo memory".into());
+    reloaded.pools.entry(HistoryScope::Local).or_default().insert("echo memory");
     reloaded.clear_at(directory.path()).unwrap();
     assert!(reloaded.pools.is_empty());
 }
