@@ -446,17 +446,20 @@ fn merge_list(newer: &str, older: &str) -> String {
     seen.join(",")
 }
 
+fn history_timestamp(line: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|value| value["ts"].as_u64())
+        .unwrap_or(0)
+}
+
 /// 历史整行去重并集，按 ts 升序（保 load 的 newest-last 语义），cap 取最新。
 fn merge_history(a: &[String], b: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut merged: Vec<(u64, String)> = Vec::new();
     for line in a.iter().chain(b.iter()) {
-        if seen.insert(line.clone()) {
-            let ts = serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|v| v["ts"].as_u64())
-                .unwrap_or(0);
-            merged.push((ts, line.clone()));
+        if seen.insert(line) {
+            merged.push((history_timestamp(line), line.clone()));
         }
     }
     merged.sort_by_key(|(ts, _)| *ts);
@@ -542,46 +545,61 @@ fn read_local_text(path: &std::path::Path) -> Result<String, String> {
     }
 }
 
-/// 本地历史尾部（最近 [`HISTORY_SYNC_CAP`] 行）。
-fn history_tail() -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    for file_name in crate::nebula_history::history_file_names() {
-        let text = read_local_text(&history_file_path(file_name))?;
-        lines.extend(
-            text.lines()
-                .filter(|line| crate::nebula_history::record_category_file(line).is_some())
-                .map(str::to_owned),
-        );
-    }
-    // Cache the parsed timestamp once per line. Equal timestamps retain file order.
-    lines.sort_by_cached_key(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()
-            .and_then(|value| value["ts"].as_u64())
-            .unwrap_or(0)
-    });
-    if lines.len() > HISTORY_SYNC_CAP {
-        Ok(lines.split_off(lines.len() - HISTORY_SYNC_CAP))
-    } else {
-        Ok(lines)
-    }
+fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
+    crate::nebula_history::history_file_names()
+        .into_iter()
+        .map(|name| Ok((name, read_local_text(&history_file_path(name))?)))
+        .collect()
 }
 
-fn write_history(lines: &[String]) -> Result<(), String> {
+/// Only the transport payload is capped. Local files also own older uses.
+fn history_tail(files: &[(&str, String)]) -> Vec<String> {
+    let mut lines: Vec<_> = files
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .filter(|line| crate::nebula_history::record_category_file(line).is_some())
+        .collect();
+    lines.sort_by_cached_key(|line| history_timestamp(line));
+    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
+    lines[start..].iter().map(|line| (*line).to_owned()).collect()
+}
+
+fn history_with_imports(current: &str, incoming: Vec<&str>) -> Option<String> {
+    // Track only the bounded sync side. Identical local records can be distinct
+    // submissions in the same second and contribute separately to ranking.
+    let mut missing: HashSet<_> = incoming.iter().copied().collect();
+    for line in current.lines() {
+        missing.remove(line);
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let additions = incoming.into_iter().filter(|line| missing.remove(line));
+    let mut records: Vec<_> = current.lines().chain(additions).collect();
+    records.sort_by_cached_key(|line| history_timestamp(line));
+    let mut text = records.join("\n");
+    text.push('\n');
+    Some(text)
+}
+
+fn write_history(files: &[(&str, String)], lines: &[String]) -> Result<bool, String> {
     let mut categories: HashMap<&'static str, Vec<&str>> = HashMap::new();
     for line in lines {
         let Some(file_name) = crate::nebula_history::record_category_file(line) else { continue };
         categories.entry(file_name).or_default().push(line);
     }
-    for file_name in crate::nebula_history::history_file_names() {
-        let mut text = categories.remove(file_name).unwrap_or_default().join("\n");
-        if !text.is_empty() {
-            text.push('\n');
+    let mut changed = false;
+    for (name, current) in files {
+        let Some(incoming) = categories.remove(*name) else { continue };
+        let Some(text) = history_with_imports(current, incoming) else { continue };
+        let path = history_file_path(name);
+        if read_local_text(&path)? != *current {
+            return Err("同步期间本地历史已更改，请重试".into());
         }
-        std::fs::write(history_file_path(file_name), text)
-            .map_err(|err| format!("写入历史失败：{err}"))?;
+        std::fs::write(path, text).map_err(|err| format!("写入历史失败：{err}"))?;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 // ---- 网络 ----
@@ -676,7 +694,7 @@ pub struct SyncOutcome {
 
 fn local_payload() -> Result<(SyncPayload, String), String> {
     let text = read_local_text(&settings_file_path())?;
-    let payload = payload_from_settings_text(&text, history_tail()?);
+    let payload = payload_from_settings_text(&text, history_tail(&read_history_files()?));
     Ok((payload, text))
 }
 
@@ -687,7 +705,8 @@ fn apply_local(
     current_history: &[String],
 ) -> Result<bool, String> {
     // 先核对合并依据，避免把网络等待期间的新命令删掉或把已清空的历史写回。
-    if history_tail()? != current_history {
+    let files = read_history_files()?;
+    if history_tail(&files) != current_history {
         return Err("同步期间本地历史已更改，请重试".into());
     }
     let path = settings_file_path();
@@ -699,8 +718,7 @@ fn apply_local(
         std::fs::write(path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
     }
     if merged.history != current_history {
-        write_history(&merged.history)?;
-        return Ok(true);
+        return write_history(&files, &merged.history);
     }
     Ok(false)
 }
@@ -940,7 +958,7 @@ mod tests {
         std::fs::write(&history, appended).unwrap();
         assert!(apply_local(&merged, &text, &[]).is_err());
         assert_eq!(std::fs::read_to_string(&history).unwrap(), appended);
-        let before_clear = history_tail().unwrap();
+        let before_clear = history_tail(&read_history_files().unwrap());
         std::fs::remove_file(&history).unwrap();
         assert!(apply_local(&merged, &text, &before_clear).is_err());
         assert!(!history.exists() && !settings.exists());
@@ -954,7 +972,34 @@ mod tests {
         let latest = r#"{"ts":2,"cmd":"echo latest"}"#.to_owned();
         std::fs::write(&history, format!("{latest}\n{}", records.join("\n"))).unwrap();
         records.push(latest);
-        assert_eq!(history_tail().unwrap(), records[2..]);
+        assert_eq!(history_tail(&read_history_files().unwrap()), records[2..]);
+
+        let wsl = history_file_path(crate::nebula_history::WSL_HISTORY_FILE);
+        let older = "{\"ts\":0,\"scope\":\"wsl\",\"target\":\"dev\",\"cmd\":\"pwd\"}\n";
+        std::fs::write(&wsl, older).unwrap();
+        let (local, text) = local_payload().unwrap();
+        let new_record = r#"{"ts":3,"cmd":"echo remote"}"#.to_owned();
+        let remote = payload_from_settings_text("", vec![new_record.clone()]);
+        let combined = merge(&local, &remote);
+        assert_eq!(combined.history.len(), HISTORY_SYNC_CAP);
+        assert!(apply_local(&combined, &text, &local.history).unwrap());
+        records.push(new_record);
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), records.join("\n") + "\n");
+        assert_eq!(std::fs::read_to_string(wsl).unwrap(), older);
+        let (local, text) = local_payload().unwrap();
+        assert_eq!(local.history, records[3..]);
+        assert!(!apply_local(&merge(&local, &remote), &text, &local.history).unwrap());
+    }
+
+    #[test]
+    fn imported_history_preserves_local_frequency_and_deduplicates_only_additions() {
+        let first = r#"{"ts":1,"cmd":"one"}"#;
+        let second = r#"{"ts":2,"cmd":"two"}"#;
+        let last = r#"{"ts":3,"cmd":"three"}"#;
+        let local = format!("{first}\n{first}\n{last}\n");
+        let imported = history_with_imports(&local, vec![second, first, second]).unwrap();
+        assert_eq!(imported, format!("{first}\n{first}\n{second}\n{last}\n"));
+        assert!(history_with_imports(&imported, vec![second, last]).is_none());
     }
 
     #[test]
