@@ -1,4 +1,4 @@
-"""Open an empty patch batch from a published stable tag in a detached CI checkout."""
+"""Open the next patch batch from complete main after a verified stable release."""
 
 import argparse
 import json
@@ -7,8 +7,10 @@ import subprocess
 
 if __package__:
     from .stable_release import validate_version
+    from .release_source import validate_main_source
 else:
     from stable_release import validate_version
+    from release_source import validate_main_source
 
 
 def start_next_batch(repo: Path, version: str) -> str:
@@ -29,15 +31,25 @@ def start_next_batch(repo: Path, version: str) -> str:
         if not git("ls-remote", "--heads", "origin", ref):
             return False
         git("fetch", "--quiet", "--no-tags", "origin", ref)
-        git("merge-base", "--is-ancestor", published, "FETCH_HEAD")
+        candidate = git("rev-parse", "FETCH_HEAD")
+        existing = json.loads(git("show", candidate + ":packaging/release-batch.json"))
+        if existing.get("base") != tag:
+            raise ValueError("existing batch belongs to a different published baseline")
+        git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+        validate_main_source(repo, existing, candidate=candidate)
+        # Preserve already reviewed work; never move an existing remote branch.
         return True
 
     if already_open():
         return branch
     if git("status", "--porcelain") or git("branch", "--show-current"):
         raise ValueError("creating a batch requires a clean detached checkout")
+    git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+    main = git("rev-parse", "FETCH_HEAD")
+    git("checkout", "--quiet", "--detach", main)
     manifest = Path("packaging/release-batch.json")
-    (repo / manifest).write_text(json.dumps({"base": tag, "fixes": []}, indent=2) + "\n",
+    (repo / manifest).parent.mkdir(parents=True, exist_ok=True)
+    (repo / manifest).write_text(json.dumps({"base": tag, "main": main, "fixes": []}, indent=2) + "\n",
                                  encoding="utf-8")
     git("add", "--", str(manifest))
     git("commit", "-m", f"Start the verified patch batch after {tag}", "--", str(manifest))

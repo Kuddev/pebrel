@@ -5,6 +5,19 @@ use crate::index::{Column, Line};
 use crate::term::cell::Cell;
 
 impl Grid<Cell> {
+    pub(crate) fn compact_history_batch(&mut self, offset: usize) -> Option<usize> {
+        let rows = (4096 / self.columns().max(1)).clamp(1, 128);
+        let end = self.history_size().min(offset.saturating_add(rows));
+        let visible =
+            self.display_offset().saturating_sub(self.screen_lines())..self.display_offset();
+        for i in offset..end {
+            if !visible.contains(&i) {
+                self.raw[Line(-1 - i as i32)].compact();
+            }
+        }
+        (end < self.history_size()).then_some(end)
+    }
+
     /// Seed only history; the fresh PTY owns all live-screen coordinates and modes.
     pub(crate) fn seed_scrollback(&mut self, columns: usize, rows: Vec<Vec<Cell>>) {
         let existing = self.history_size();

@@ -348,6 +348,29 @@ class RemoteHooksTests(unittest.TestCase):
                     else:
                         self.assertNotIn(key, body)
 
+    def test_oversized_failure_keeps_turn_identity_and_bounds_only_the_diagnostic(self):
+        bridge = module("remote_bridge")
+        for source, native in [("claude", False), ("codex", True)]:
+            for text, path, expected in [
+                ("short", "log", "short"),
+                ("中" * 30000, "log", "中" * 512 + " [truncated]"),
+                ("x" * 70000, "p" * 65200, None),
+            ]:
+                with self.subTest(source=source, size=len(text)):
+                    identity = {"hook_event_name": "StopFailure", "session_id": "session",
+                                "turn_id": "turn", "transcript_path": path}
+                    payload = {**identity, "error": text, "unused": "x" * 70000}
+                    with patch.object(bridge, "write_terminal") as write:
+                        bridge.send(source, native, "--hooks=full", payload, TOKEN, owner="42:1")
+                    write.assert_called_once()
+                    envelope = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+                    self.assertLessEqual(len(envelope), bridge.MAX_ENVELOPE)
+                    body = json.loads(envelope.split(b"\n", 1)[1])
+                    for key, value in identity.items():
+                        self.assertEqual(body[key], value)
+                    self.assertEqual(body.get("error"), expected)
+                    self.assertEqual(body["bridge_sequence"], payload["bridge_sequence"])
+
     def test_large_pi_events_keep_the_native_file_and_bridge_lifetime(self):
         bridge = module("remote_bridge")
         payload = {"kind": "done", "session_id": "pi-native", "session_file": "/sessions/pi.jsonl",
