@@ -864,6 +864,7 @@ impl SettingsPane {
             "cell_width_mode" => pick!(cell_width_mode),
             "ligatures" => pick!(ligatures),
             "scrollbar_visibility" => pick!(scrollbar_visibility),
+            "runtime_api_exposure" => pick!(runtime_api_exposure),
             "scrollback_lines" => Some((
                 cur.scrollback_lines != def.scrollback_lines,
                 def.scrollback_lines.to_string(),
@@ -1594,7 +1595,16 @@ impl SettingsPane {
                     cx,
                 ))
             });
-        v_flex().w_full().child(lifecycle)
+        v_flex().w_full().gap(px(GROUP_GAP)).child(lifecycle).child(
+            self.group(language.text(crate::i18n::Message::SettingsRuntimeApiTitle), cx).child(
+                self.select_row(
+                    "runtime_api_exposure",
+                    language.text(crate::i18n::Message::SettingsRuntimeApiExposure),
+                    language.text(crate::i18n::Message::SettingsRuntimeApiDescription),
+                    cx,
+                ),
+            ),
+        )
     }
 
     fn section_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
