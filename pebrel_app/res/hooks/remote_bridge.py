@@ -171,6 +171,15 @@ def send(source, native, mode, payload, token, owner=None, route=None, deadline=
             if source == "opencode" and payload.get("outcome") in ("succeeded", "failed", "cancelled"):
                 compact["outcome"] = payload["outcome"]
             envelope = encode_envelope(header, compact)
+            if len(envelope) > MAX_ENVELOPE and compact.get("hook_event_name") == "StopFailure":
+                # StopFailure alone signals failure. Never lose the turn boundary
+                # because the optional provider diagnostic filled the frame.
+                error = compact.pop("error", None)
+                envelope = encode_envelope(header, compact)
+                if isinstance(error, str) and len(error) > 512:
+                    preview = encode_envelope(header, {**compact, "error": error[:512] + " [truncated]"})
+                    if len(preview) <= MAX_ENVELOPE:
+                        envelope = preview
             field = completion_field(source, native, payload)
             answer = payload.get(field)
             if field and isinstance(answer, str) and len(answer) <= MAX_ENVELOPE - len(envelope):
