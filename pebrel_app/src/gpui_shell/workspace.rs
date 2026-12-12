@@ -1275,7 +1275,7 @@ impl NebulaWorkspace {
         };
         let (cols, rows, launch) = {
             let view = anchor.view.read(cx);
-            let launch = tab_duplication::split_launch(view, cx);
+            let launch = tab_duplication::split_launch(view, &self.remote_browser, focused, cx);
             (view.grid_cols() as u16, view.grid_rows() as u16, launch)
         };
         let grid = match direction {

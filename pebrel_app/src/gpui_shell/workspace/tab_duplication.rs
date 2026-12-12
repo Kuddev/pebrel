@@ -117,10 +117,34 @@ impl<'a> PaneOrigin<'a> {
     }
 }
 
+fn ssh_split_launch(
+    destination: &str,
+    remote_cwd: Option<String>,
+    remote_browser_path: Option<&str>,
+) -> crate::gpui_shell::terminal::view::TerminalLaunch {
+    let cwd = remote_cwd
+        .filter(|dir| !dir.trim().is_empty())
+        .or_else(|| remote_browser_path.filter(|dir| !dir.trim().is_empty()).map(str::to_owned));
+    crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
+        destination: destination.to_owned(),
+        cwd,
+        resume_target: None,
+    }
+}
+
 pub(super) fn split_launch(
     view: &crate::gpui_shell::terminal::view::TerminalView,
+    remote_browser: &super::remote_files::RemoteFileBrowser,
+    pane_id: u64,
     cx: &gpui::App,
 ) -> crate::gpui_shell::terminal::view::TerminalLaunch {
+    if let Some(destination) = &view.ssh_destination {
+        return ssh_split_launch(
+            destination,
+            view.remote_cwd(),
+            remote_browser.path_for(pane_id, destination),
+        );
+    }
     let (launch, cwd) =
         copy_launch(view.session_launch.clone(), CopyKind::Split, PaneOrigin::of(view));
     let launch = match launch {
@@ -506,6 +530,40 @@ mod tests {
         let own = shell("work", "wsl.exe", &["-d", "Ubuntu", "--cd", "~/work"]);
         assert_eq!(split(own, guest("Ubuntu"), "").1.unwrap(), ["-d", "Ubuntu", "--cd", "~/work"]);
         assert_eq!(split(shell("pwsh", "pwsh.exe", &[]), None, "/x"), (Some(host.clone()), None));
+    }
+
+    #[test]
+    fn ssh_split_inherits_destination_and_remote_directory_precedence() {
+        use crate::gpui_shell::terminal::view::TerminalLaunch;
+
+        let TerminalLaunch::Ssh { destination, cwd, resume_target } =
+            ssh_split_launch("ops@prod", Some("/srv/app".into()), Some("/home/ops"))
+        else {
+            panic!("expected SSH split launch");
+        };
+        assert_eq!(destination, "ops@prod");
+        assert_eq!(cwd.as_deref(), Some("/srv/app"));
+        assert!(resume_target.is_none());
+
+        let TerminalLaunch::Ssh { cwd, .. } = ssh_split_launch("ops@prod", None, Some("/var/log"))
+        else {
+            panic!("expected SSH split launch");
+        };
+        assert_eq!(cwd.as_deref(), Some("/var/log"));
+
+        let TerminalLaunch::Ssh { cwd, .. } =
+            ssh_split_launch("ops@prod", Some(String::new()), Some("/var/log"))
+        else {
+            panic!("expected SSH split launch");
+        };
+        assert_eq!(cwd.as_deref(), Some("/var/log"));
+
+        let TerminalLaunch::Ssh { cwd, .. } =
+            ssh_split_launch("ops@prod", Some(String::new()), None)
+        else {
+            panic!("expected SSH split launch");
+        };
+        assert_eq!(cwd, None);
     }
 }
 
