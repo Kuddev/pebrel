@@ -296,7 +296,7 @@ fn read_repository(
     ])?);
     let text = read(&[
         "for-each-ref",
-        "--format=%(refname)%00%(refname:short)%00%(symref)%00%(worktreepath)%00%(objecttype)%00%(*objecttype)%00%(HEAD)",
+        "--format=%(refname)%00%(refname:short)%00%(symref)%00%(worktreepath)%00%(objecttype)%00%(*objecttype)%00%(*type)%00%(HEAD)",
     ])?;
     let references: Vec<_> = text
         .lines()
@@ -309,6 +309,7 @@ fn read_repository(
                 Some(worktree),
                 Some(object_type),
                 Some(peeled_type),
+                Some(inner_target),
                 Some(head),
             ] = std::array::from_fn(|_| fields.next())
             else {
@@ -325,7 +326,10 @@ fn read_repository(
                 short_name: short_name.to_owned(),
                 busy: !worktree.is_empty(),
                 current: head == "*",
-                commit: object_type == "commit" || peeled_type == "commit",
+                // Git 2.43 peels only one layer. A remaining tag can target a tree.
+                commit: object_type == "commit"
+                    || peeled_type == "commit"
+                    || (peeled_type == "tag" && inner_target == "commit"),
                 symbolic: !symref.is_empty(),
                 direct_tracking: config.can_track(full_name, cancelled),
             })
@@ -407,6 +411,27 @@ pub(crate) mod tests {
             command.extend_from_slice(args);
             Some(git_output(root, &command))
         })
+    }
+
+    #[test]
+    fn nested_tag_targets_must_resolve_to_commits_with_single_step_peeling() {
+        let context = Context::parse("git merge re", 12, ShellSyntax::Posix).unwrap();
+        let mut rows = String::new();
+        for target in ["commit", "tree", "blob", "tag"] {
+            rows.push_str(&format!(
+                "refs/tags/re-{target}\0re-{target}\0\0\0tag\0tag\0{target}\0 \n"
+            ));
+        }
+        let repository = read_repository(&context, &|| false, &mut |args| match args[0] {
+            "config" => Some(String::new()),
+            "for-each-ref" => Some(std::mem::take(&mut rows)),
+            _ => panic!("unexpected Git command"),
+        })
+        .unwrap();
+        assert_eq!(repository.references.len(), 4);
+        for reference in repository.references {
+            assert_eq!(reference.commit, reference.short_name == "re-commit");
+        }
     }
 
     #[test]
@@ -786,9 +811,12 @@ pub(crate) mod tests {
         );
 
         git(repository.path(), &["tag", "release/light"]);
-        for (name, target) in
-            [("release/annotated", "HEAD"), ("release/nested", "release/annotated")]
-        {
+        for (name, target) in [
+            ("release/annotated", "HEAD"),
+            ("release/nested", "release/annotated"),
+            ("release/annotated-tree", "HEAD^{tree}"),
+            ("release/nested-tree", "release/annotated-tree"),
+        ] {
             git(
                 repository.path(),
                 &[
