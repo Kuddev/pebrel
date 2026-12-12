@@ -227,12 +227,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
 
             // Check if reflowing should be performed.
-            let last_row = match reversed.last_mut() {
-                Some(last_row) if should_reflow(last_row) => last_row,
-                _ => {
-                    reversed.push(row);
-                    continue;
-                },
+            let last_row = if let Some(last_row) = reversed.last_mut()
+                && !last_row.resize_cold_padding(columns)
+                && should_reflow(last_row)
+            {
+                last_row
+            } else {
+                reversed.push(row);
+                continue;
             };
 
             // Remove wrap flag before appending additional cells.
@@ -349,7 +351,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Reverse iterator and fill all rows that are still too short.
         let mut new_raw = Vec::with_capacity(reversed.len());
         for mut row in reversed.drain(..).rev() {
-            if row.len() < columns {
+            if !row.resize_cold_padding(columns) {
                 row.grow(columns);
             }
             new_raw.push(row);
@@ -382,6 +384,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     tail.len() + 1 == columns && row[Column(0)].flags().contains(Flags::WIDE_CHAR)
                 });
                 reflowed_top = Some(new_raw.len() + usize::from(wraps_first_cell));
+            }
+
+            // A pending continuation needs real cells even if this row fits.
+            if buffered.is_none() && i >= self.lines && row.resize_cold_padding(columns) {
+                new_raw.push(row);
+                continue;
             }
 
             // Append lines left over from the previous row.
