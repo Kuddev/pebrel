@@ -181,14 +181,13 @@ impl NebulaHistory {
         ] {
             history.load_file(&scope, &directory.join(scope.file_name()));
         }
-        history_debug_log(
-            directory,
+        history_debug_log(directory, || {
             format!(
                 "history_load scopes={} entries={}",
                 history.pools.len(),
                 history.pools.values().map(|pool| pool.entries.len()).sum::<usize>()
-            ),
-        );
+            )
+        });
         history
     }
 
@@ -207,13 +206,12 @@ impl NebulaHistory {
         pool.insert(cmd);
         if let Some(directory) = &self.append_directory {
             append(directory, &scope, cmd, cwd);
-            history_debug_log(
-                directory,
+            history_debug_log(directory, || {
                 format!(
                     "history_record scope={scope:?} cmd={cmd:?} cwd={cwd:?} entries={}",
                     pool.entries.len()
-                ),
-            );
+                )
+            });
         }
     }
 
@@ -305,7 +303,7 @@ pub(crate) fn history_file_names() -> [&'static str; 3] {
     [LOCAL_HISTORY_FILE, WSL_HISTORY_FILE, SSH_HISTORY_FILE]
 }
 
-fn history_debug_log(directory: &Path, message: impl AsRef<str>) {
+fn history_debug_log(directory: &Path, message: impl FnOnce() -> String) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var("PEBREL_DEBUG_LOG").or_else(|_| std::env::var("NEBULA_DEBUG_LOG")).is_ok_and(
@@ -323,7 +321,7 @@ fn history_debug_log(directory: &Path, message: impl AsRef<str>) {
         .unwrap_or_else(|_| "0.000".to_owned());
     let path = directory.join("pebrel_debug.log");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "[{ts}] {}", message.as_ref());
+        let _ = writeln!(file, "[{ts}] {}", message());
     }
 }
 
