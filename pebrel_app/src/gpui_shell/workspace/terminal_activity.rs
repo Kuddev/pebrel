@@ -178,10 +178,23 @@ impl NebulaWorkspace {
         }
     }
 
+    pub(super) fn set_window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.window_hidden = hidden;
+        // A hidden native window may never get another frame. On reveal, render
+        // chooses the final tab and panes after the caller has restored focus.
+        if hidden {
+            self.sync_terminal_activity(cx);
+        }
+    }
+
     pub(super) fn sync_terminal_activity(&self, cx: &mut Context<Self>) {
+        let hidden = match self.window_role {
+            windowing::WindowRole::Regular => self.window_hidden,
+            windowing::WindowRole::QuickTerminal => windowing::quick_terminal_hidden(self, cx),
+        };
         for (index, tab) in self.tabs.iter().enumerate() {
             let WorkspaceTab::Terminal { panes, tree, zoomed, .. } = tab else { continue };
-            let active = index == self.active && !self.settings_open && !self.window_hidden;
+            let active = index == self.active && !self.settings_open && !hidden;
             let primary = tab.primary_terminal_pane().map(|pane| pane.id);
             for pane in panes {
                 let visible = active && (!*zoomed && !tree.is_leaf() || primary == Some(pane.id));
@@ -773,9 +786,17 @@ mod tests {
             workspace.update(&mut window, |workspace, cx| {
                 workspace.active = active;
                 workspace.settings_open = settings_open;
-                workspace.window_hidden = hidden;
                 if let WorkspaceTab::Terminal { zoomed: value, .. } = &mut workspace.tabs[0] {
                     *value = zoomed;
+                }
+                workspace.set_window_hidden(hidden, cx);
+                if hidden {
+                    // Deliver before notifying the workspace or drawing a frame.
+                    for terminal in &terminals {
+                        terminal.update(cx, |view, cx| {
+                            view.remote_files_test_event(Event::MouseCursorDirty, cx);
+                        });
+                    }
                 }
                 cx.notify();
             });
@@ -790,5 +811,7 @@ mod tests {
         check(0, false, false, false, [1, 1, 0]);
         check(0, false, false, true, [0, 0, 0]);
         check(0, false, false, false, [1, 1, 0]);
+        check(0, false, false, true, [0, 0, 0]);
+        check(1, false, false, false, [0, 0, 1]);
     }
 }
