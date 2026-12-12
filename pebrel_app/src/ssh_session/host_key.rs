@@ -1,6 +1,6 @@
 //! Verification shared by the handshake and the post-confirmation trust check.
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -92,11 +92,71 @@ pub(super) fn verify(path: &Path, host: &str, port: u16, key: &PublicKey) -> Res
     inspect(BufReader::new(File::open(path)?), &endpoint(host, port), key)
 }
 
+pub(super) fn remember(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<(), Error> {
+    if host.is_empty()
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || host.contains([',', '*', '?', '!', '#', '@', '|'])
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid SSH hostname").into());
+    }
+    let endpoint = endpoint(host, port);
+    let _lock = crate::atomic_file::try_lock(path)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "known_hosts is busy"))?;
+    let mut file = crate::platform::regular_file::open_regular_append(path)?;
+    // Another connection may have filled in the pin while the user was deciding.
+    let length = file.metadata()?.len();
+    if inspect(BufReader::new(&file), &endpoint, key)? {
+        return Ok(());
+    }
+    let mut separator = "";
+    if length != 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            separator = "\n";
+        }
+    }
+    let record = format!("{separator}{endpoint} {}\n", key.to_openssh()?);
+    if file.metadata()?.len() != length {
+        return Err(io::Error::other("known_hosts changed during verification").into());
+    }
+    file.write_all(record.as_bytes())?;
+    file.sync_data()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::Engine as _;
     use russh::keys::ssh_key::{Algorithm, PrivateKey};
+
+    #[test]
+    fn remembering_is_idempotent_preserves_unrelated_bytes_and_refuses_contention() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("known_hosts");
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let key = key.public_key();
+        for invalid in ["", "*", "host,new", "host\nother", "host other"] {
+            assert!(remember(&path, invalid, 22, key).is_err());
+        }
+        assert!(!path.exists());
+        let guard = crate::atomic_file::try_lock(&path).unwrap().unwrap();
+        assert!(remember(&path, "fixture", 22, key).is_err());
+        drop(guard);
+        let original = "# first\r\n# no trailing newline";
+        std::fs::write(&path, original).unwrap();
+        remember(&path, "fixture", 2222, key).unwrap();
+        remember(&path, "fixture", 2222, key).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{original}\n[fixture]:2222 {}\n", key.to_openssh().unwrap())
+        );
+        assert!(
+            russh::keys::known_hosts::check_known_hosts_path("fixture", 2222, key, &path).unwrap()
+        );
+    }
 
     #[test]
     fn shared_tab_separated_pins_ignore_unrelated_invalid_records_and_key_comments() {

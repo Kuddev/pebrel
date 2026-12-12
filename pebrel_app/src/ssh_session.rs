@@ -539,21 +539,14 @@ impl ClientHandler {
         if !self.allow_prompt || !self.handshake.confirm(confirmation).await {
             return false;
         }
-        let result = self.remember_host_key(key);
+        let result = self
+            .trust_path()
+            .and_then(|path| host_key::remember(&path, &self.host, self.port, key));
         if let Err(error) = result {
             warn!("Could not save trusted SSH host key: {error}");
+            return false;
         }
         true
-    }
-
-    fn remember_host_key(&self, key: &ssh_key::PublicKey) -> Result<(), russh::keys::Error> {
-        #[cfg(test)]
-        if let Some(path) = &self.known_hosts_path {
-            return russh::keys::known_hosts::learn_known_hosts_path(
-                &self.host, self.port, key, path,
-            );
-        }
-        russh::keys::known_hosts::learn_known_hosts(&self.host, self.port, key)
     }
 }
 

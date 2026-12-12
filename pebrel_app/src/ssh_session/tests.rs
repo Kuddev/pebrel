@@ -64,6 +64,40 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
 }
 
 #[test]
+fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
+    use russh::keys::ssh_key::{Algorithm, PrivateKey};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let handler = super::ClientHandler {
+        host: "fixture.example".into(),
+        port: 22,
+        allow_prompt: true,
+        handshake: super::lifecycle::Handshake::default(),
+        known_hosts_path: Some(path.clone()),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for (marker, saved, accepted) in [
+            ("", key.public_key(), true),
+            ("", other.public_key(), false),
+            ("@revoked ", key.public_key(), false),
+        ] {
+            std::fs::write(&path, "").unwrap();
+            assert!(!handler.verify_host_key(key.public_key()).unwrap());
+            let record = format!("{marker}fixture.example {}\n", saved.to_openssh().unwrap());
+            let confirm = async {
+                std::fs::write(&path, &record).unwrap();
+                true
+            };
+            assert_eq!(handler.confirm_unknown_key(key.public_key(), confirm).await, accepted);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+        }
+    });
+}
+
+#[test]
 fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
     use russh::client::Handler as _;
     use russh::keys::ssh_key::{Algorithm, PrivateKey};
@@ -92,6 +126,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
         assert!(!handler.confirm_unknown_key(key.public_key(), async { false }).await);
         assert!(!path.exists(), "Cancel must not record trust");
         assert!(handler.confirm_unknown_key(key.public_key(), async { true }).await);
+        crate::platform::private_file::assert_private(&path);
         assert!(handler.check_server_key(key.public_key()).await.unwrap());
         let trusted = std::fs::read(&path).unwrap();
         assert!(handler.verify_host_key(changed.public_key()).is_err());
