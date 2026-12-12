@@ -827,6 +827,7 @@ impl SettingsPane {
             "settings_follow_opacity" => flag!(settings_follow_opacity),
             "multiline_paste_confirm" => flag!(multiline_paste_confirm),
             "tab_close_visible" => flag!(tab_close_visible),
+            "show_tab_status" => flag!(show_tab_status),
             "static_tab_titles" => flag!(static_tab_titles),
             "terminal_proxy" => flag!(terminal_proxy),
             "refresh_environment" => flag!(refresh_environment),
