@@ -1354,10 +1354,16 @@ impl RuntimeHub {
             let same_managed_agent = target_agent.agent_id == target.agent_id
                 && target_agent.generation == target.generation;
             let same_provider = target.kind == event.source;
-            let same_session = target
-                .session_id
-                .as_deref()
-                .is_none_or(|expected| event.session_id.as_deref() == Some(expected));
+            // A freshly launched worker can acquire its session ID after submission.
+            // Reject a conflicting result without requiring IDs from legacy hooks.
+            let same_session = match target.session_id.as_deref() {
+                Some(expected) => event.session_id.as_deref() == Some(expected),
+                None => target_agent
+                    .session_id
+                    .as_deref()
+                    .zip(event.session_id.as_deref())
+                    .is_none_or(|(current, incoming)| current == incoming),
+            };
             (pending.first_hook_sequence.is_some_and(|first| event.received_sequence >= first)
                 && target.pane_id == target_pane_id
                 && same_managed_agent
