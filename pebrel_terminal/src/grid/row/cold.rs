@@ -1,13 +1,21 @@
 //! Cold rows keep cell attributes as runs. Reading a row restores only that
-//! row; the initializer and its compact backing buffers are then dropped.
+//! row and releases its compact backing buffers.
 use std::ops::{Deref, DerefMut};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
+
+use parking_lot::Mutex;
 
 use super::Row;
 use crate::term::cell::Cell;
 
-type Thaw<T> = Box<dyn FnOnce() -> Vec<T> + Send + Sync>;
-type Cold<T> = LazyLock<Vec<T>, Thaw<T>>;
+#[derive(Debug)]
+pub(super) struct Cold<T> {
+    cells: OnceLock<Vec<T>>,
+    // Only the first shared read needs the mutex to take ownership. A resize
+    // already has exclusive access and can edit the packed width directly.
+    packed: Mutex<Option<Packed<T>>>,
+    expand: fn(Packed<T>) -> Vec<T>,
+}
 
 #[derive(Debug)]
 pub(super) enum Cells<T> {
@@ -40,7 +48,10 @@ impl<T> Deref for Cells<T> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Live(cells) => cells,
-            Self::Cold(row) => LazyLock::force(row),
+            Self::Cold(row) => row.cells.get_or_init(|| {
+                let packed = row.packed.lock().take().expect("unexpanded row has a backing");
+                (row.expand)(packed)
+            }),
         }
     }
 }
@@ -49,7 +60,11 @@ impl<T> DerefMut for Cells<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         if let Self::Cold(row) = self {
-            *self = Self::Live(std::mem::take(LazyLock::force_mut(row)));
+            let cells = row.cells.take().unwrap_or_else(|| {
+                let packed = row.packed.get_mut().take().expect("unexpanded row has a backing");
+                (row.expand)(packed)
+            });
+            *self = Self::Live(cells);
         }
         let Self::Live(cells) = self else { unreachable!() };
         cells
@@ -70,13 +85,22 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Cells<T> {
     }
 }
 
-struct Packed {
+#[derive(Debug)]
+struct Packed<T> {
     width: usize,
     text: Vec<char>,
-    styles: Vec<(usize, Cell)>,
+    styles: Vec<(usize, T)>,
 }
 
-impl Packed {
+impl<T> Packed<T> {
+    fn bytes(&self) -> usize {
+        size_of::<Cold<T>>()
+            + self.text.capacity() * size_of::<char>()
+            + self.styles.capacity() * size_of::<(usize, T)>()
+    }
+}
+
+impl Packed<Cell> {
     fn encode(row: &[Cell]) -> Option<Self> {
         let blank = Cell::default();
         let used = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
@@ -110,13 +134,6 @@ impl Packed {
         (packed.bytes() <= limit).then_some(packed)
     }
 
-    fn bytes(&self) -> usize {
-        size_of::<Cold<Cell>>()
-            + size_of::<Self>()
-            + self.text.capacity() * size_of::<char>()
-            + self.styles.capacity() * size_of::<(usize, Cell)>()
-    }
-
     fn expand(self) -> Vec<Cell> {
         let mut cells = Vec::with_capacity(self.width);
         let mut style = Cell::default();
@@ -133,15 +150,36 @@ impl Packed {
     }
 }
 
+impl<T> Row<T> {
+    pub(in crate::grid) fn resize_cold_padding(&mut self, columns: usize) -> bool {
+        let Cells::Cold(row) = &mut self.inner else { return false };
+        let Some(packed) = row.packed.get_mut() else { return false };
+        // Only exact default cells were omitted. Keep a default last cell on
+        // both sides of the resize so no wrap flag or wide glyph can move.
+        if packed.text.len() >= columns.min(packed.width)
+            || packed.bytes() > columns.saturating_mul(size_of::<T>()) / 2
+        {
+            return false;
+        }
+        packed.width = columns;
+        self.occ = self.occ.min(columns);
+        true
+    }
+}
+
 impl Row<Cell> {
     pub(in crate::grid) fn compact(&mut self) {
         if let Cells::Cold(row) = &self.inner
-            && LazyLock::get(row).is_none()
+            && row.cells.get().is_none()
         {
             return;
         }
         if let Some(packed) = Packed::encode(&self.inner) {
-            self.inner = Cells::Cold(Box::new(LazyLock::new(Box::new(move || packed.expand()))));
+            self.inner = Cells::Cold(Box::new(Cold {
+                cells: OnceLock::new(),
+                packed: Mutex::new(Some(packed)),
+                expand: Packed::expand,
+            }));
         }
     }
 }
@@ -166,13 +204,98 @@ mod tests {
         }
         assert_eq!(grid.display_offset(), 10);
         let cold =
-            |n| matches!(&grid[Line(n)].inner, Cells::Cold(row) if LazyLock::get(row).is_none());
+            |n| matches!(&grid[Line(n)].inner, Cells::Cold(row) if row.cells.get().is_none());
         for n in -50..4 {
             assert_eq!(cold(n), n < 0 && !(-10..-6).contains(&n), "line {n}");
         }
         assert_eq!(grid[Line(-11)][Column(0)], Cell::default());
         assert!(!cold(-11));
         assert!(cold(-12));
+    }
+
+    #[test]
+    fn resizing_default_padding_keeps_short_history_cold_until_read() {
+        use crate::grid::Grid;
+        use crate::index::Line;
+
+        let mut grid = Grid::<Cell>::new(4, 120, 100);
+        grid.increase_scroll_limit(60);
+        for n in -60..0 {
+            let row = &mut grid[Line(n)];
+            row[Column(1)].c = 'x';
+            row[Column(3)].flags.insert(Flags::BOLD);
+            row[Column(119)].c = ' ';
+            row.compact();
+        }
+        for columns in [150, 80, 92, 50] {
+            grid.resize(true, 4, columns);
+            let row = &grid[Line(-30)];
+            let Cells::Cold(cold) = &row.inner else { panic!("padding must stay compact") };
+            assert!(cold.cells.get().is_none());
+            assert!(row.occ <= columns);
+        }
+        let row = &grid[Line(-30)];
+        assert_eq!(row.len(), 50);
+        assert_eq!(row[Column(1)].c, 'x');
+        assert!(row[Column(3)].flags.contains(Flags::BOLD));
+        assert_eq!(row[Column(49)], Cell::default());
+        grid.resize(true, 4, 82);
+        assert_eq!(grid[Line(-30)].len(), 82, "an already expanded row grows normally");
+        let untouched = &mut grid[Line(-31)];
+        untouched[Column(81)].c = 'y';
+        assert_eq!(untouched[Column(1)].c, 'x');
+    }
+
+    #[test]
+    fn concurrent_reads_share_one_expansion_and_release_the_packed_buffers() {
+        use std::sync::Barrier;
+
+        let mut row = Row::<Cell>::new(120);
+        row[Column(2)].c = 'x';
+        row.compact();
+        assert!(row.resize_cold_padding(80));
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let read = || {
+                start.wait();
+                assert_eq!(row.len(), 80);
+                &row[Column(2)]
+            };
+            let other = scope.spawn(read);
+            let cell = read();
+            assert_eq!(cell.c, 'x');
+            assert!(std::ptr::eq(cell, other.join().unwrap()));
+        });
+        let Cells::Cold(cold) = &mut row.inner else { panic!("expected shared expansion") };
+        assert!(cold.packed.get_mut().is_none());
+    }
+
+    #[test]
+    fn cold_reflow_matches_dense_rows_at_wrapped_wide_boundaries() {
+        use crate::grid::{Dimensions as _, Grid};
+        use crate::index::Line;
+
+        let mut original = Grid::<Cell>::new(4, 120, 100);
+        original.increase_scroll_limit(16);
+        for col in 0..120 {
+            original[Line(-12)][Column(col)].c = 'x';
+        }
+        original[Line(-12)][Column(119)].flags.insert(Flags::WRAPLINE);
+        original[Line(-11)][Column(0)].c = '界';
+        original[Line(-11)][Column(0)].flags.insert(Flags::WIDE_CHAR);
+        original[Line(-11)][Column(1)].flags.insert(Flags::WIDE_CHAR_SPACER);
+        original[Line(-11)][Column(2)].c = 'z';
+        for columns in [80, 121, 122, 150] {
+            let mut dense = original.clone();
+            let mut cold = original.clone();
+            assert_eq!(cold.compact_history_batch(0), None);
+            dense.resize(true, 4, columns);
+            cold.resize(true, 4, columns);
+            assert_eq!(cold.history_size(), dense.history_size());
+            for n in dense.topmost_line().0..4 {
+                assert_eq!(cold[Line(n)], dense[Line(n)], "width {columns}, row {n}");
+            }
+        }
     }
 
     #[test]
@@ -200,12 +323,13 @@ mod tests {
         grid.update_history(63);
         assert!(pixels.upgrade().is_none(), "a reusable row cannot retain the image");
 
-        let owner = Arc::new(());
+        let owner = ImageIdentity::new();
         let released = Arc::downgrade(&owner);
-        grid[Line(-63)].inner = Cells::Cold(Box::new(LazyLock::new(Box::new(move || {
-            drop(owner);
-            panic!("truncation must drop the cold initializer without running it")
-        }))));
+        let row = &mut grid[Line(-63)];
+        row[Column(0)].set_image(ImageCell { image: owner, column: 0, row: 0, placement: None });
+        row.compact();
+        let Cells::Cold(cold) = &mut row.inner else { panic!("expected a cold image row") };
+        cold.expand = |_| panic!("truncation must drop the cold initializer without running it");
         grid.update_history(1);
         assert!(released.upgrade().is_none());
         assert_eq!(grid[Line(-1)][Column(0)].c, 'a');
@@ -221,7 +345,7 @@ mod tests {
         let before = row.clone();
         row.compact();
         row.compact();
-        assert!(matches!(&row.inner, Cells::Cold(cold) if LazyLock::get(cold).is_none()));
+        assert!(matches!(&row.inner, Cells::Cold(cold) if cold.cells.get().is_none()));
         assert_eq!(row, before);
         assert_eq!(row.occ, before.occ);
         row[Column(1)].c = 'z';
