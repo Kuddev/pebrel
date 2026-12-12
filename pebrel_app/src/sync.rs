@@ -534,11 +534,19 @@ fn history_file_path(file_name: &str) -> PathBuf {
     crate::display::nebula_data_dir().join(file_name)
 }
 
+fn read_local_text(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("读取同步文件失败：{}：{err}", path.display())),
+    }
+}
+
 /// 本地历史尾部（最近 [`HISTORY_SYNC_CAP`] 行）。
-fn history_tail() -> Vec<String> {
+fn history_tail() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for file_name in crate::nebula_history::history_file_names() {
-        let text = std::fs::read_to_string(history_file_path(file_name)).unwrap_or_default();
+        let text = read_local_text(&history_file_path(file_name))?;
         lines.extend(
             text.lines()
                 .filter(|line| crate::nebula_history::record_category_file(line).is_some())
@@ -553,7 +561,7 @@ fn history_tail() -> Vec<String> {
     });
     let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
     lines.drain(0..start);
-    lines
+    Ok(lines)
 }
 
 fn write_history(lines: &[String]) -> Result<(), String> {
@@ -663,20 +671,24 @@ pub struct SyncOutcome {
     pub history_changed: bool,
 }
 
-fn local_payload() -> (SyncPayload, String) {
-    let text = std::fs::read_to_string(settings_file_path()).unwrap_or_default();
-    let payload = payload_from_settings_text(&text, history_tail());
-    (payload, text)
+fn local_payload() -> Result<(SyncPayload, String), String> {
+    let text = read_local_text(&settings_file_path())?;
+    let payload = payload_from_settings_text(&text, history_tail()?);
+    Ok((payload, text))
 }
 
 /// 合并结果落盘（settings + 历史），返回历史是否变化。
 fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String> {
+    // 先确认所有输入仍可读，并检查网络等待期间设置原文是否已变化。
+    let local_history = history_tail()?;
+    let path = settings_file_path();
+    if read_local_text(&path)? != current_text {
+        return Err("同步期间本地设置已更改，请重试".into());
+    }
     let new_text = apply_to_settings_text(merged, current_text);
     if new_text != current_text {
-        std::fs::write(settings_file_path(), new_text)
-            .map_err(|err| format!("写入设置失败：{err}"))?;
+        std::fs::write(path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
     }
-    let local_history = history_tail();
     if merged.history != local_history {
         write_history(&merged.history)?;
         return Ok(true);
@@ -687,7 +699,7 @@ fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String>
 /// 推送：本地 → 远端（412 时先合并再重试一次）。阻塞，跑在后台线程。
 pub fn push() -> Result<SyncOutcome, String> {
     let (cfg, password, passphrase) = preflight()?;
-    let (mut local, text) = local_payload();
+    let (mut local, text) = local_payload()?;
     let remote = fetch_remote(&cfg, &password, &passphrase)?;
     let mut history_changed = false;
     if let Some(remote_payload) = &remote.payload {
@@ -713,7 +725,7 @@ pub fn push() -> Result<SyncOutcome, String> {
     let fresh = fetch_remote(&cfg, &password, &passphrase)?;
     if let Some(remote_payload) = &fresh.payload {
         local = merge(&local, remote_payload);
-        let text = std::fs::read_to_string(settings_file_path()).unwrap_or_default();
+        let text = read_local_text(&settings_file_path())?;
         history_changed = apply_local(&local, &text)? || history_changed;
     }
     let packet = seal(&payload_to_json(&local), &passphrase)?;
@@ -737,7 +749,7 @@ pub fn pull() -> Result<SyncOutcome, String> {
             history_changed: false,
         });
     };
-    let (local, text) = local_payload();
+    let (local, text) = local_payload()?;
     let merged = merge(&local, &remote_payload);
     let settings_before = apply_to_settings_text(&merged, &text) != text;
     let history_changed = apply_local(&merged, &text)?;
@@ -865,6 +877,51 @@ mod tests {
                 r#"{"ts":30,"cmd":"cargo test"}"#.to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn sync_rejects_unreadable_inputs_and_changed_settings_before_writing() {
+        const CHILD: &str = "PEBREL_TEST_SYNC_LOCAL_INPUTS";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("sync_rejects_unreadable_inputs_and_changed_settings_before_writing")
+                .env(CHILD, directory.path())
+                .env("PEBREL_CONFIG_DIR", directory.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+        let directory = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let settings = settings_file_path();
+        let history = history_file_path(crate::nebula_history::LOCAL_HISTORY_FILE);
+        assert_eq!(settings.parent(), Some(directory.as_path()));
+        assert_eq!(history.parent(), Some(directory.as_path()));
+        assert!(!settings.exists());
+        for name in crate::nebula_history::history_file_names() {
+            assert!(!history_file_path(name).exists());
+        }
+        let (mut merged, text) = local_payload().unwrap();
+        merged.settings.push(("theme".into(), "new".into()));
+        merged.history.push(r#"{"cmd":"echo synced"}"#.into());
+        for path in [&settings, &history] {
+            std::fs::write(path, b"broken\xff").unwrap();
+            assert!(local_payload().is_err());
+            assert!(apply_local(&merged, &text).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), b"broken\xff");
+            std::fs::remove_file(path).unwrap();
+            assert!(!settings.exists() && !history.exists());
+        }
+
+        std::fs::write(&settings, "shell=edited\n").unwrap();
+        assert!(apply_local(&merged, &text).is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "shell=edited\n");
+        assert!(!history.exists());
+        std::fs::remove_file(&settings).unwrap();
+        assert!(apply_local(&merged, &text).unwrap());
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), "theme=new\n");
+        assert_eq!(std::fs::read_to_string(history).unwrap(), "{\"cmd\":\"echo synced\"}\n");
     }
 
     #[test]
