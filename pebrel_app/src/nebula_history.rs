@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
+use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const HISTORY_MAX: usize = 5_000;
 pub(crate) const LOCAL_HISTORY_FILE: &str = "pebrel_history.jsonl";
@@ -60,15 +62,17 @@ fn normalize_ssh_identity(destination: &str) -> String {
 
 #[derive(Debug, Default)]
 struct HistoryIndex {
-    entries: Vec<String>,
-    index: BTreeMap<String, HistoryRank>,
+    // A stable submission sequence lets repeated commands move without
+    // rewriting the positions of every other entry in the pool.
+    entries: BTreeMap<u64, Arc<str>>,
+    index: BTreeMap<Arc<str>, HistoryRank>,
 }
 
 /// Accepted submissions rank by frequency first; the latest use breaks ties.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct HistoryRank {
     uses: u64,
-    position: usize,
+    position: u64,
 }
 
 impl HistoryIndex {
@@ -81,7 +85,7 @@ impl HistoryIndex {
             return None;
         }
         let mut best: Option<(HistoryRank, &str)> = None;
-        for (cmd, &rank) in self.index.range(prefix.to_owned()..) {
+        for (cmd, &rank) in self.index.range::<str, _>((Included(prefix), Unbounded)) {
             if cancelled() {
                 return None;
             }
@@ -103,12 +107,12 @@ impl HistoryIndex {
             return Vec::new();
         }
         let mut matches: Vec<(HistoryRank, &str)> = Vec::new();
-        for (cmd, &rank) in self.index.range(prefix.to_owned()..) {
+        for (cmd, &rank) in self.index.range::<str, _>((Included(prefix), Unbounded)) {
             if !cmd.starts_with(prefix) {
                 break;
             }
             if cmd.len() != prefix.len() {
-                matches.push((rank, cmd.as_str()));
+                matches.push((rank, cmd.as_ref()));
             }
         }
         matches.sort_unstable_by(|a, b| b.0.cmp(&a.0));
@@ -116,27 +120,22 @@ impl HistoryIndex {
     }
 
     fn insert(&mut self, cmd: String) {
-        if let Some(rank) = self.index.get_mut(&cmd) {
+        let position = self.entries.last_key_value().map_or(0, |(last, _)| last + 1);
+        if let Some(rank) = self.index.get_mut(cmd.as_str()) {
+            let existing =
+                self.entries.remove(&rank.position).expect("indexed command has a position");
             rank.uses = rank.uses.saturating_add(1);
-            self.entries.remove(rank.position);
-            self.entries.push(cmd);
-            self.reindex();
+            rank.position = position;
+            self.entries.insert(position, existing);
             return;
         }
-        self.entries.push(cmd.clone());
-        self.index.insert(cmd, HistoryRank { uses: 1, position: self.entries.len() - 1 });
-        if self.entries.len() > HISTORY_MAX {
-            let drop = self.entries.len() - HISTORY_MAX;
-            for removed in self.entries.drain(0..drop) {
-                self.index.remove(&removed);
-            }
-            self.reindex();
-        }
-    }
 
-    fn reindex(&mut self) {
-        for (position, command) in self.entries.iter().enumerate() {
-            self.index.get_mut(command).expect("history entry is indexed").position = position;
+        let command: Arc<str> = cmd.into();
+        self.entries.insert(position, command.clone());
+        self.index.insert(command, HistoryRank { uses: 1, position });
+        if self.entries.len() > HISTORY_MAX {
+            let (_, oldest) = self.entries.pop_first().expect("overfull history");
+            self.index.remove(&oldest);
         }
     }
 }
@@ -223,14 +222,12 @@ impl NebulaHistory {
         let Some(pool) = self.pools.get(&scope.clone().normalized()) else { return Vec::new() };
         let mut query = pebrel_completions::command_search::CommandQuery::new(text);
         let mut matches: Vec<_> = pool
-            .entries
+            .index
             .iter()
             .take_while(|_| !cancelled())
-            .filter_map(|command| {
-                (command != text)
-                    .then(|| query.score(command))
-                    .flatten()
-                    .map(|_| (pool.index[command], command.as_str()))
+            .filter_map(|(command, &rank)| {
+                let command = command.as_ref();
+                (command != text).then(|| query.score(command)).flatten().map(|_| (rank, command))
             })
             .collect();
         if cancelled() {
@@ -577,6 +574,23 @@ mod tests {
         assert_eq!(pool.index["stale"].uses, 1);
         assert_eq!(pool.entries.len(), HISTORY_MAX);
         assert_eq!(pool.index.len(), HISTORY_MAX);
+    }
+
+    #[test]
+    fn resubmitting_the_oldest_command_protects_it_from_the_next_eviction() {
+        let mut pool = HistoryIndex::default();
+        for i in 0..HISTORY_MAX {
+            pool.insert(format!("git switch topic-{i}"));
+        }
+        pool.insert("git switch topic-0".into());
+        pool.insert("git switch new".into());
+        assert_eq!(pool.hint("git switch "), Some("topic-0"));
+        assert!(!pool.index.contains_key("git switch topic-1"));
+        assert_eq!(pool.entries.len(), HISTORY_MAX);
+        assert_eq!(pool.index.len(), HISTORY_MAX);
+        for (command, rank) in &pool.index {
+            assert!(Arc::ptr_eq(command, &pool.entries[&rank.position]));
+        }
     }
 
     #[test]
