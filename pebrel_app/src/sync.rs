@@ -367,7 +367,7 @@ fn now_unix() -> u64 {
 }
 
 /// 从 `nebula_settings.txt` 原文筛出同步集（历史另行读取）。
-pub fn payload_from_settings_text(text: &str, history: Vec<String>) -> SyncPayload {
+fn payload_from_settings_text(text: &str, modified: u64, history: Vec<String>) -> SyncPayload {
     // Match RawSettings' last entry, including an explicit empty value.
     let mut values = HashMap::new();
     for line in text.lines() {
@@ -385,7 +385,7 @@ pub fn payload_from_settings_text(text: &str, history: Vec<String>) -> SyncPaylo
         .into_iter()
         .map(|(combo, action)| (combo.to_lowercase(), action))
         .collect();
-    SyncPayload { modified: now_unix(), device: device_name(), settings, keybinds, history }
+    SyncPayload { modified, device: device_name(), settings, keybinds, history }
 }
 
 fn payload_to_json(payload: &SyncPayload) -> Vec<u8> {
@@ -523,6 +523,20 @@ fn read_local_text(path: &std::path::Path) -> Result<String, String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(err) => Err(format!("读取同步文件失败：{}：{err}", path.display())),
     }
+}
+
+/// Reading preferences is not a local edit. Use the same open file for the
+/// timestamp and the text, even if the path is replaced during the read.
+fn read_settings_snapshot(path: &std::path::Path) -> Result<(String, u64), String> {
+    let error = |err: std::io::Error| format!("读取同步文件失败：{}：{err}", path.display());
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), 0)),
+        Err(err) => return Err(error(err)),
+    };
+    let modified = file.metadata().and_then(|meta| meta.modified()).map_err(error)?;
+    let text = std::io::read_to_string(file).map_err(error)?;
+    Ok((text, modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
 }
 
 fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
@@ -668,8 +682,8 @@ pub struct SyncOutcome {
 }
 
 fn local_payload() -> Result<(SyncPayload, String), String> {
-    let text = read_local_text(&settings_file_path())?;
-    let payload = payload_from_settings_text(&text, history_tail(&read_history_files()?));
+    let (text, modified) = read_settings_snapshot(&settings_file_path())?;
+    let payload = payload_from_settings_text(&text, modified, history_tail(&read_history_files()?));
     Ok((payload, text))
 }
 
@@ -808,7 +822,7 @@ mod tests {
     #[test]
     fn payload_respects_whitelist() {
         let text = "theme=nebula-dark\nshell=pwsh\nstartup_directory=C:\\x\nfont_family=Maple\nsaved_hosts=root@10.0.0.1\nkeybind=ctrl+shift+t:CreateNewTab\nopacity=0.95\n";
-        let payload = payload_from_settings_text(text, Vec::new());
+        let payload = payload_from_settings_text(text, 1, Vec::new());
         let keys: Vec<&str> = payload.settings.iter().map(|(k, _)| k.as_str()).collect();
         assert!(keys.contains(&"theme"));
         assert!(keys.contains(&"opacity"));
@@ -825,8 +839,7 @@ mod tests {
     fn sync_uses_the_effective_scalar_and_replaces_all_keybind_spellings_once() {
         let current = "# keep\nshell=pwsh\n\ntheme=old\n THEME = recent\nopacity=1\nOpacity=\n\
                        keybind = F1:First\n KEYBIND = F2:Second\nkeybind=:invalid\n";
-        let mut local = payload_from_settings_text(current, Vec::new());
-        local.modified = 1;
+        let local = payload_from_settings_text(current, 1, Vec::new());
         let exported = payload_from_json(&payload_to_json(&local)).unwrap();
         let effective = pebrel_settings::RawSettings::from_text(current);
         assert_eq!(exported.settings.len(), 2);
@@ -942,6 +955,30 @@ mod tests {
     }
 
     #[test]
+    fn reading_settings_does_not_make_older_preferences_win_a_merge() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.txt");
+        assert_eq!(read_settings_snapshot(&path).unwrap(), (String::new(), 0));
+        let at = 1_700_000_000;
+        let remote = payload_from_settings_text("theme=remote\nkeybind=F1:remote\n", at, vec![]);
+        for (modified, expected) in [(at - 60, "remote"), (at, "remote"), (at + 60, "local")] {
+            std::fs::write(&path, "theme=local\nkeybind=F1:local\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+            let (text, timestamp) = read_settings_snapshot(&path).unwrap();
+            assert_eq!(timestamp, modified);
+            let local = payload_from_settings_text(&text, timestamp, vec![]);
+            let merged = merge(&local, &remote);
+            assert_eq!(merged.settings[0].1, expected);
+            assert_eq!(merged.keybinds[0].1, expected);
+        }
+    }
+
+    #[test]
     fn sync_rejects_unreadable_inputs_and_changed_settings_before_writing() {
         const CHILD: &str = "PEBREL_TEST_SYNC_LOCAL_INPUTS";
         if std::env::var_os(CHILD).is_none() {
@@ -1006,7 +1043,7 @@ mod tests {
         std::fs::write(&wsl, older).unwrap();
         let (local, text) = local_payload().unwrap();
         let new_record = r#"{"ts":3,"cmd":"echo remote"}"#.to_owned();
-        let remote = payload_from_settings_text("", vec![new_record.clone()]);
+        let remote = payload_from_settings_text("", now_unix(), vec![new_record.clone()]);
         let combined = merge(&local, &remote);
         assert_eq!(combined.history.len(), HISTORY_SYNC_CAP);
         assert!(apply_local(&combined, &text, &local.history).unwrap());
