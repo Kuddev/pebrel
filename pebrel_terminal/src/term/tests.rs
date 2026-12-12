@@ -130,6 +130,33 @@ fn only_scrolling_from_the_top_advances_the_history_viewport() {
 }
 
 #[test]
+fn scroll_selection_follows_only_rows_moved_by_the_terminal() {
+    for (sequence, line, expected) in [
+        ("\x1b[T", -1, Some("H")),
+        ("\x1b[1;1H\x1b[L", -1, Some("H")),
+        ("\x1b[1;1H\x1bM", -1, Some("H")),
+        ("\x1b[T", 0, Some("A")),
+        ("\x1b[T", 3, None),
+        ("\x1b[2;4r\x1b[T", 0, Some("A")),
+        ("\x1b[2;4r\x1b[T", 3, None),
+        ("\x1b[S", -1, Some("H")),
+        ("\x1b[S", 0, Some("A")),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nD");
+        let point = Point::new(Line(line), Column(0));
+        let mut selected = Selection::new(SelectionType::Simple, point, Side::Left);
+        selected.update(point, Side::Right);
+        term.selection = Some(selected);
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.selection_to_string().as_deref(), expected, "{sequence:?} line={line}");
+    }
+}
+
+#[test]
 fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
     for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
         let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);

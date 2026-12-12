@@ -135,14 +135,37 @@ impl Selection {
     }
 
     pub fn rotate<D: Dimensions>(
-        mut self,
+        self,
         dimensions: &D,
         range: &Range<Line>,
         delta: i32,
     ) -> Option<Selection> {
-        let bottommost_line = dimensions.bottommost_line();
+        self.rotate_region(dimensions, range, delta, range.start == 0)
+    }
+
+    /// Unlike a height resize, downward scrolling inserts blank lines without
+    /// pulling anything back from history, even at a zero top margin.
+    pub(crate) fn scroll<D: Dimensions>(
+        self,
+        dimensions: &D,
+        range: &Range<Line>,
+        delta: i32,
+    ) -> Option<Selection> {
+        self.rotate_region(dimensions, range, delta, range.start == 0 && delta > 0)
+    }
+
+    fn rotate_region<D: Dimensions>(
+        mut self,
+        dimensions: &D,
+        range: &Range<Line>,
+        delta: i32,
+        move_history: bool,
+    ) -> Option<Selection> {
         let range_bottom = range.end;
         let range_top = range.start;
+        let moves = |line: Line| (move_history || line >= range_top) && line < range_bottom;
+        // Keep the exclusive boundary distinguishable from the last surviving row.
+        let limit = if move_history { dimensions.bottommost_line() } else { range_bottom };
 
         let (mut start, mut end) = (&mut self.region.start, &mut self.region.end);
         if start.point > end.point {
@@ -150,8 +173,8 @@ impl Selection {
         }
 
         // Rotate start of selection.
-        if (start.point.line >= range_top || range_top == 0) && start.point.line < range_bottom {
-            start.point.line = min(start.point.line - delta, bottommost_line);
+        if moves(start.point.line) {
+            start.point.line = min(start.point.line - delta, limit);
 
             // If end is within the same region, delete selection once start rotates out.
             if start.point.line >= range_bottom && end.point.line < range_bottom {
@@ -159,7 +182,7 @@ impl Selection {
             }
 
             // Clamp selection to start of region.
-            if start.point.line < range_top && range_top != 0 {
+            if start.point.line < range_top && !move_history {
                 if self.ty != SelectionType::Block {
                     start.point.column = Column(0);
                     start.side = Side::Left;
@@ -169,8 +192,8 @@ impl Selection {
         }
 
         // Rotate end of selection.
-        if (end.point.line >= range_top || range_top == 0) && end.point.line < range_bottom {
-            end.point.line = min(end.point.line - delta, bottommost_line);
+        if moves(end.point.line) {
+            end.point.line = min(end.point.line - delta, limit);
 
             // Delete selection if end has overtaken the start.
             if end.point.line < start.point.line {
