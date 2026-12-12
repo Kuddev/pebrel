@@ -726,7 +726,7 @@ impl<T> Term<T> {
         self.invalidate_mouse_input();
 
         // Move vi mode cursor with the content.
-        let history_size = self.history_size();
+        let history_size = if self.config.conpty_resize { 0 } else { self.history_size() };
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);

@@ -116,18 +116,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let history_size = self.history_size();
         let from_history = if conpty { 0 } else { min(history_size, lines_added) };
 
-        // Move existing lines up for every line that couldn't be pulled from history.
-        if from_history != lines_added {
-            let delta = lines_added - from_history;
-            self.scroll_up(&(Line(0)..Line(target as i32)), delta);
+        // Storage grew at the oldest end. Move only the new padding to the
+        // bottom. A normal scroll would evict real history at the scroll limit.
+        let padding = lines_added - from_history;
+        if padding != 0 {
+            self.raw.rotate(-(padding as isize));
+            self.reset_region(Line((target - padding) as i32)..);
         }
 
         // Move cursor down for every line pulled from history.
         self.saved_cursor.point.line += from_history;
         self.cursor.point.line += from_history;
 
-        self.display_offset = self.display_offset.saturating_sub(lines_added);
-        self.decrease_scroll_limit(lines_added);
+        self.display_offset = self.display_offset.saturating_sub(from_history);
+        self.decrease_scroll_limit(from_history);
     }
 
     /// Remove lines from the visible area.
