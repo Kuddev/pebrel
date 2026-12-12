@@ -507,6 +507,7 @@ pub struct TerminalView {
     cursor_pane_focused: bool,
     /// Workspace presentation is independent of keyboard/window focus.
     output_visible: bool,
+    history_compaction: Option<gpui::Task<()>>,
     /// 上一次输出驱动帧的时刻（[`Self::schedule_output_frame`] 的合并基准）。
     last_output_frame: Option<std::time::Instant>,
     /// 在途的输出尾帧定时器（间隔内批次的补帧）。
@@ -616,8 +617,10 @@ impl TerminalView {
             self.clear_output_hover(cx);
         }
         if self.output_visible != visible {
+            self.history_compaction = None;
             self.cursor_animation.reset();
             if !visible {
+                self.schedule_history_compaction(cx);
                 // 隐藏即输出帧时间线的终结：恢复可见后的第一批输出按「无上一
                 // 帧」立即渲染。不清的话，快速翻转（隐藏不足 8ms）会让恢复后
                 // 的首批输出并入隐藏前遗留的合并窗口，白等一个尾帧才上屏。
@@ -640,6 +643,36 @@ impl TerminalView {
                 });
             });
         }
+    }
+
+    fn schedule_history_compaction(&mut self, cx: &mut Context<Self>) {
+        let Some(delay) = cx.try_global::<Settings>().and_then(|s| s.tab_sleep.timeout()) else {
+            return;
+        };
+        let Some(session) = self.session.as_ref() else { return };
+        let terminal = Arc::downgrade(&session.term);
+        let executor = cx.background_executor().clone();
+        self.history_compaction = Some(cx.spawn(async move |this, cx| {
+            executor.timer(delay).await;
+            let clock = executor.clone();
+            executor
+                .spawn(async move {
+                    let mut offset = 0;
+                    loop {
+                        // A busy PTY takes precedence. Neither the lock nor the session
+                        // is retained across the cancellation point between batches.
+                        {
+                            let Some(term) = terminal.upgrade() else { break };
+                            let Some(mut term) = term.try_lock_unfair() else { break };
+                            let Some(next) = term.compact_scrollback_batch(offset) else { break };
+                            offset = next;
+                        }
+                        clock.timer(std::time::Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, _| view.history_compaction = None);
+        }));
     }
 
     pub(super) fn process_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
@@ -1068,6 +1101,9 @@ impl TerminalView {
     /// 的并发，持续输出流仍近似逐帧——这里的下限才是风暴期的节流阀。
     fn schedule_output_frame(&mut self, cx: &mut Context<Self>) {
         if !self.output_visible {
+            if self.history_compaction.is_none() {
+                self.schedule_history_compaction(cx);
+            }
             return;
         }
         match output_frame_timing(self.last_output_frame.map(|at| at.elapsed())) {
@@ -1230,6 +1266,10 @@ impl TerminalView {
         self.copy_on_select = copy_on_select;
         self.scrollbar_visibility = settings.scrollbar_visibility;
         self.default_cursor_style = default_cursor_style;
+        if !self.output_visible {
+            self.history_compaction = None;
+            self.schedule_history_compaction(cx);
+        }
         if let Some(session) = &self.session {
             let mut term = session.term.lock();
             term.set_default_cursor_style(default_cursor_style);
