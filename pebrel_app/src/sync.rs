@@ -368,19 +368,23 @@ fn now_unix() -> u64 {
 
 /// 从 `nebula_settings.txt` 原文筛出同步集（历史另行读取）。
 pub fn payload_from_settings_text(text: &str, history: Vec<String>) -> SyncPayload {
-    let mut settings = Vec::new();
-    let mut keybinds = Vec::new();
+    // Match RawSettings' last entry, including an explicit empty value.
+    let mut values = HashMap::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
-        if key == "keybind" {
-            if let Some((combo, action)) = value.split_once(':') {
-                keybinds.push((combo.trim().to_lowercase(), action.trim().to_owned()));
-            }
-        } else if SYNC_KEYS.contains(&key) {
-            settings.push((key.to_owned(), value.trim().to_owned()));
+        if let Some(&name) = SYNC_KEYS.iter().find(|name| name.eq_ignore_ascii_case(key)) {
+            values.insert(name, value.trim());
         }
     }
+    let settings = SYNC_KEYS
+        .iter()
+        .filter_map(|&key| values.get(key).map(|&value| (key.to_owned(), value.to_owned())))
+        .collect();
+    let keybinds = pebrel_settings::keybind_pairs_from_text(text)
+        .into_iter()
+        .map(|(combo, action)| (combo.to_lowercase(), action))
+        .collect();
     SyncPayload { modified: now_unix(), device: device_name(), settings, keybinds, history }
 }
 
@@ -412,18 +416,24 @@ fn payload_from_json(bytes: &[u8]) -> Result<SyncPayload, String> {
         for (key, val) in map {
             // 白名单在读取侧再过滤一次：远端旧版本或恶意包都不能借同步
             // 写进机器相关键（shell=evil.exe 这类）。
-            if SYNC_KEYS.contains(&key.as_str()) {
-                if let Some(text) = val.as_str() {
-                    settings.push((key.clone(), text.to_owned()));
-                }
+            if SYNC_KEYS.contains(&key.as_str())
+                && let Some(text) = val.as_str()
+                && !text.contains(['\r', '\n'])
+            {
+                settings.push((key.clone(), text.to_owned()));
             }
         }
     }
     let mut keybinds = Vec::new();
     if let Some(list) = value["keybinds"].as_array() {
         for entry in list {
-            if let (Some(combo), Some(action)) = (entry[0].as_str(), entry[1].as_str()) {
-                keybinds.push((combo.to_lowercase(), action.to_owned()));
+            if let (Some(combo), Some(action)) = (entry[0].as_str(), entry[1].as_str())
+                && !combo.contains(['\r', '\n', ':'])
+                && !action.contains(['\r', '\n'])
+                && !combo.trim().is_empty()
+                && !action.trim().is_empty()
+            {
+                keybinds.push((combo.trim().to_lowercase(), action.trim().to_owned()));
             }
         }
     }
@@ -491,34 +501,10 @@ pub fn merge(local: &SyncPayload, remote: &SyncPayload) -> SyncPayload {
 /// 把合并结果写回 `nebula_settings.txt` 原文：白名单键行替换、`keybind=`
 /// 行整体重写，其余（shell、目录、字体……）原样保留。
 pub fn apply_to_settings_text(payload: &SyncPayload, current: &str) -> String {
-    let values: HashMap<&str, &str> =
-        payload.settings.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut out = String::new();
-    for line in current.lines() {
-        match line.split_once('=') {
-            Some(("keybind", _)) => continue,
-            Some((key, _)) if values.contains_key(key.trim()) => {
-                out.push_str(&format!("{}={}\n", key.trim(), values[key.trim()]));
-            },
-            _ if line.trim().is_empty() => continue,
-            _ => {
-                out.push_str(line);
-                out.push('\n');
-            },
-        }
-    }
-    // 本地文件缺的白名单键（远端新增设置）追加到尾部。
-    let existing: Vec<&str> =
-        current.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.trim())).collect();
-    for (key, value) in &payload.settings {
-        if !existing.contains(&key.as_str()) {
-            out.push_str(&format!("{key}={value}\n"));
-        }
-    }
-    for (combo, action) in &payload.keybinds {
-        out.push_str(&format!("keybind={combo}:{action}\n"));
-    }
-    out
+    let updates: Vec<_> =
+        payload.settings.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    let updated = pebrel_settings::apply_updates(current, &updates);
+    pebrel_settings::apply_keybinds(&updated, &payload.keybinds)
 }
 
 // ---- 本地文件 ----
@@ -833,6 +819,58 @@ mod tests {
         assert!(!keys.contains(&"shell"));
         assert!(!keys.contains(&"startup_directory"));
         assert_eq!(payload.keybinds, vec![("ctrl+shift+t".to_owned(), "CreateNewTab".to_owned())]);
+    }
+
+    #[test]
+    fn sync_uses_the_effective_scalar_and_replaces_all_keybind_spellings_once() {
+        let current = "# keep\nshell=pwsh\n\ntheme=old\n THEME = recent\nopacity=1\nOpacity=\n\
+                       keybind = F1:First\n KEYBIND = F2:Second\nkeybind=:invalid\n";
+        let mut local = payload_from_settings_text(current, Vec::new());
+        local.modified = 1;
+        let exported = payload_from_json(&payload_to_json(&local)).unwrap();
+        let effective = pebrel_settings::RawSettings::from_text(current);
+        assert_eq!(exported.settings.len(), 2);
+        assert!(
+            exported
+                .settings
+                .contains(&("theme".into(), effective.value("theme").unwrap().to_owned()))
+        );
+        assert!(exported.settings.contains(&("opacity".into(), String::new())));
+        assert_eq!(
+            exported.keybinds,
+            [("f1".into(), "First".into()), ("f2".into(), "Second".into())]
+        );
+
+        let remote = payload_from_json(
+            br#"{"modified":2,"settings":{"theme":"merged"},"keybinds":[["F1","Latest"]]}"#,
+        )
+        .unwrap();
+        let merged = merge(&exported, &remote);
+        let applied = apply_to_settings_text(&merged, current);
+        assert_eq!(
+            applied,
+            "# keep\nshell=pwsh\n\ntheme=merged\nopacity=\nkeybind=f1:Latest\nkeybind=f2:Second\n"
+        );
+        assert_eq!(
+            pebrel_settings::RawSettings::from_text(&applied).value("theme"),
+            Some("merged")
+        );
+        assert_eq!(pebrel_settings::keybind_pairs_from_text(&applied), merged.keybinds);
+        assert_eq!(apply_to_settings_text(&merged, &applied), applied);
+    }
+
+    #[test]
+    fn remote_settings_only_accept_single_line_fields() {
+        let payload = payload_from_json(
+            br#"{
+            "settings":{"theme":"a\nb","ghost":"0","language":"c\rd"},
+            "keybinds":[["A\nB","Copy"],["C","Line\rBreak"],["D:E","Copy"],[" ","Paste"],
+                ["F4"," "],[" F5 "," Action:argument "]]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(payload.settings, [("ghost".into(), "0".into())]);
+        assert_eq!(payload.keybinds, [("f5".into(), "Action:argument".into())]);
     }
 
     #[test]
