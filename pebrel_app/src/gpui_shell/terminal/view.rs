@@ -494,6 +494,7 @@ pub struct TerminalView {
     cursor_visible: bool,
     cursor_animation: cursor::CursorAnimation,
     cursor_blink_epoch: u64,
+    cursor_blink_tick: Option<gpui::Task<()>>,
     /// 最近一次「用户可感知的活动」时刻（输入 / PTY 输出 / IME / 模式变化
     /// 都刷新）。翻转链每 tick 对照 [`CURSOR_BLINK_IDLE_PAUSE`]：静默满阈值
     /// 即停闪断链，把静止终端的渲染帧归零。
@@ -620,6 +621,9 @@ impl TerminalView {
             self.history_compaction = None;
             self.cursor_animation.reset();
             if !visible {
+                self.cursor_blink_tick = None;
+                self.cursor_visible = true;
+                self.output_trailing_frame = None;
                 self.schedule_history_compaction(cx);
                 // 隐藏即输出帧时间线的终结：恢复可见后的第一批输出按「无上一
                 // 帧」立即渲染。不清的话，快速翻转（隐藏不足 8ms）会让恢复后
@@ -638,7 +642,7 @@ impl TerminalView {
             cx.defer(move |cx| {
                 let _ = view.update(cx, |view, cx| {
                     if view.output_visible {
-                        cx.notify();
+                        view.restart_cursor_blink(cx);
                     }
                 });
             });
@@ -712,7 +716,9 @@ impl TerminalView {
                 self.schedule_output_frame(cx);
             },
             TermEvent::MouseCursorDirty => {
-                cx.notify();
+                if self.output_visible {
+                    cx.notify();
+                }
             },
             TermEvent::CursorBlinkingChange => self.restart_cursor_blink(cx),
             TermEvent::Title(title) => {
@@ -1057,6 +1063,9 @@ impl TerminalView {
     }
 
     fn restart_cursor_blink(&mut self, cx: &mut Context<Self>) {
+        if !self.output_visible {
+            return;
+        }
         self.cursor_blink_last_activity = std::time::Instant::now();
         self.cursor_blink_paused = false;
         let epoch =
@@ -1065,14 +1074,15 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn schedule_cursor_blink_tick(&self, epoch: u64, cx: &mut Context<Self>) {
+    fn schedule_cursor_blink_tick(&mut self, epoch: u64, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        self.cursor_blink_tick = Some(cx.spawn(async move |this, cx| {
             executor.timer(Self::CURSOR_BLINK_INTERVAL).await;
             let _ = this.update(cx, |view, cx| {
-                if view.cursor_blink_epoch != epoch {
+                if !view.output_visible || view.cursor_blink_epoch != epoch {
                     return;
                 }
+                view.cursor_blink_tick = None;
                 if !view.cursor_should_blink() {
                     if !view.cursor_visible {
                         view.cursor_visible = true;
@@ -1095,8 +1105,7 @@ impl TerminalView {
                 view.schedule_cursor_blink_tick(epoch, cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub fn cursor_visible(&self) -> bool {

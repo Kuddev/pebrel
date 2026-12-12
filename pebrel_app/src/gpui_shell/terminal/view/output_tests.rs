@@ -241,6 +241,49 @@ fn hidden_output_keeps_the_latest_grid_without_notifying_observers(cx: &mut Test
 }
 
 #[gpui::test]
+fn hidden_cursor_updates_do_not_schedule_ticks_or_redraws(cx: &mut TestAppContext) {
+    let (view, window, _receiver) = open(cx);
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        view.cursor_window_active = true;
+        view.cursor_pane_focused = true;
+        feed(view, b"\x1b[1 q");
+        view.process_event(TermEvent::CursorBlinkingChange, cx);
+        assert!(view.cursor_blink_tick.is_some());
+        view.set_output_visible(false, cx);
+        assert!(view.cursor_blink_tick.is_none());
+        view.cursor_blink_paused = true;
+    });
+    let notifications = Rc::new(Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let notifications = notifications.clone();
+        cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1))
+    });
+    for _ in 0..32 {
+        view.update(window, |view, cx| {
+            view.process_event(TermEvent::Wakeup, cx);
+            view.process_event(TermEvent::CursorBlinkingChange, cx);
+            view.process_event(TermEvent::MouseCursorDirty, cx);
+            assert!(view.cursor_blink_tick.is_none());
+        });
+    }
+    window.executor().advance_clock(TerminalView::CURSOR_BLINK_INTERVAL);
+    window.run_until_parked();
+    assert_eq!(notifications.get(), 0);
+    view.update(window, |view, cx| view.set_output_visible(true, cx));
+    window.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    view.update(window, |view, _| {
+        assert!(view.cursor_visible);
+        assert!(view.cursor_blink_tick.is_some());
+        assert!(!view.cursor_blink_paused);
+    });
+    window.executor().advance_clock(TerminalView::CURSOR_BLINK_INTERVAL);
+    window.run_until_parked();
+    assert!(!view.update(window, |view, _| view.cursor_visible));
+}
+
+#[gpui::test]
 fn declaring_the_same_output_visibility_does_not_start_a_redraw_loop(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     window.run_until_parked();

@@ -497,6 +497,7 @@ impl TerminalView {
             cursor_visible: true,
             cursor_animation: Default::default(),
             cursor_blink_epoch: 0,
+            cursor_blink_tick: None,
             cursor_blink_last_activity: std::time::Instant::now(),
             cursor_blink_paused: false,
             cursor_window_active,
