@@ -91,6 +91,8 @@ pub(super) enum BackupCompletion {
 pub(super) enum BackupStatus {
     Notice(crate::i18n::Message),
     PassphraseTooShort,
+    PassphraseMismatch,
+    UnlockFailed,
     SelectionRequired,
     Processing,
     RemoteConfigSaved,
@@ -106,6 +108,8 @@ impl BackupStatus {
         matches!(
             self,
             Self::PassphraseTooShort
+                | Self::PassphraseMismatch
+                | Self::UnlockFailed
                 | Self::SelectionRequired
                 | Self::CredentialEmpty
                 | Self::CredentialUnsupported
@@ -119,6 +123,12 @@ impl BackupStatus {
             Self::PassphraseTooShort => language
                 .pick("备份密码至少 8 位", "The backup password must be at least 8 characters")
                 .into(),
+            Self::PassphraseMismatch => {
+                language.text(crate::i18n::Message::BackupFlowAuthFailedExisting).into()
+            },
+            Self::UnlockFailed => {
+                language.text(crate::i18n::Message::BackupFlowAuthFailedUnlock).into()
+            },
             Self::SelectionRequired => language
                 .pick("请至少勾选一个备份类别", "Select at least one backup category")
                 .into(),

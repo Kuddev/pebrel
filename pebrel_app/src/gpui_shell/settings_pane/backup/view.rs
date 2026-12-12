@@ -108,7 +108,12 @@ impl SettingsPane {
                 )
             })
             .child(if off { self.backup_wizard(window, cx) } else { self.backup_dashboard(cx) })
-            .when(!off, |d| d.children(self.backup_status_view(cx)))
+            .when(!off && self.backup_ui.sheet.is_none(), |d| {
+                d.children(
+                    self.backup_status_view(cx)
+                        .map(|status| status.debug_selector(|| "backup-dashboard-status".into())),
+                )
+            })
             .when(!off, |d| d.child(self.backup_encryption_row(cx)))
             .when(!off, |d| d.child(self.backup_file_rows(cx)))
     }
@@ -416,10 +421,19 @@ impl SettingsPane {
                                                     button, false, cx,
                                                 )
                                             })
-                                            .disabled(self.backup_busy)
+                                            .disabled(
+                                                self.backup_busy
+                                                    || (!ready
+                                                        && (self.backup_ui.listing
+                                                            || self
+                                                                .backup_ui
+                                                                .list_error
+                                                                .is_some())),
+                                            )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if ready {
                                                     cx.set_global(BackupPassword::default());
+                                                    this.reset_backup_passphrase_override();
                                                     this.clear_backup_inputs(window, cx);
                                                     cx.notify();
                                                 } else {
