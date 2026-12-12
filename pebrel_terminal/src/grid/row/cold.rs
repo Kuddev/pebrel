@@ -80,7 +80,10 @@ impl Packed {
     fn encode(row: &[Cell]) -> Option<Self> {
         let blank = Cell::default();
         let used = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
-        let mut styles = Vec::new();
+        let limit = std::mem::size_of_val(row) / 2;
+        let mut packed = Self { width: row.len(), text: Vec::new(), styles: Vec::new() };
+        let style_bytes = limit.checked_sub(packed.bytes() + used * size_of::<char>())?;
+        let max_runs = style_bytes / size_of::<(usize, Cell)>();
         let mut last = &blank;
         for (i, cell) in row[..used].iter().enumerate() {
             // Extra data can carry unique hyperlinks, image tiles or inline markers.
@@ -90,13 +93,21 @@ impl Packed {
                 || cell.extra.is_some()
                 || last.extra.is_some()
             {
-                styles.push((i, cell.clone()));
+                // Cap the last growth at the remaining budget. A densely styled
+                // row can stop here without copying its text or remaining cells.
+                let runs = packed.styles.len();
+                if runs == max_runs {
+                    return None;
+                }
+                if runs == packed.styles.capacity() {
+                    packed.styles.reserve_exact(runs.max(4).min(max_runs - runs));
+                }
+                packed.styles.push((i, cell.clone()));
                 last = cell;
             }
         }
-        let text = row[..used].iter().map(|cell| cell.c).collect();
-        let packed = Self { width: row.len(), text, styles };
-        (packed.bytes() <= std::mem::size_of_val(row) / 2).then_some(packed)
+        packed.text = row[..used].iter().map(|cell| cell.c).collect();
+        (packed.bytes() <= limit).then_some(packed)
     }
 
     fn bytes(&self) -> usize {
@@ -217,6 +228,31 @@ mod tests {
         assert!(matches!(&row.inner, Cells::Live(_)));
         assert_eq!(row[Column(1)].c, 'z');
         assert!(row[Column(119)].flags.contains(Flags::WRAPLINE));
+    }
+
+    #[test]
+    fn style_runs_use_the_remaining_budget_without_rounding_past_it() {
+        let mut cells = vec![Cell { c: 'x', ..Cell::default() }; 120];
+        let limit = std::mem::size_of_val(&cells[..]) / 2;
+        let plain = Packed::encode(&cells).unwrap();
+        let runs = (limit - plain.bytes()) / size_of::<(usize, Cell)>();
+        assert!(runs > 0 && runs < cells.len());
+        for i in 0..runs {
+            if i % 2 == 0 {
+                cells[i].flags.insert(Flags::BOLD);
+            }
+        }
+        // Continue the last run all the way to the end.
+        let last = cells[runs - 1].flags;
+        for cell in &mut cells[runs..] {
+            cell.flags = last;
+        }
+        let packed = Packed::encode(&cells).unwrap();
+        assert_eq!(packed.styles.len(), runs);
+        assert!(packed.bytes() <= limit);
+        assert_eq!(packed.expand(), cells);
+        cells[runs].flags.toggle(Flags::BOLD);
+        assert!(Packed::encode(&cells).is_none());
     }
 
     #[test]
