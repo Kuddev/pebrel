@@ -1,7 +1,7 @@
 //! 同步重绘后的保守阅读定位；只查找新网格，不恢复被应用清掉的内容。
 use super::{Cell, EventListener, Flags, Term, TermMode};
-use crate::grid::{Dimensions, Grid, Scroll};
-use crate::index::{Column, Line};
+use crate::grid::{Dimensions, Scroll};
+use crate::index::Line;
 
 const ANCHOR_ROWS: usize = 3;
 const MAX_COLUMNS: usize = 1024;
@@ -49,7 +49,11 @@ impl<T> Term<T> {
         }
         let start = -(self.grid.display_offset() as i32);
         let rows: Option<Vec<_>> = (0..ANCHOR_ROWS)
-            .map(|offset| row_key(&self.grid, Line(start + offset as i32)))
+            .map(|offset| {
+                let mut text = String::new();
+                row_key(&self.grid[Line(start + offset as i32)][..], &mut text)?;
+                Some(text)
+            })
             .collect();
         self.redraw_anchor.rows = rows.filter(|rows| rows.iter().any(|row| !row.is_empty()));
     }
@@ -85,9 +89,12 @@ impl<T: EventListener> Term<T> {
         let start = -(self.history_size() as i32);
         let end = self.screen_lines() as i32 - ANCHOR_ROWS as i32;
         let mut matched = None;
+        // A scan may visit the entire history. Only the anchor needs owned keys.
+        let mut scratch = String::new();
         for line in start..=end {
             if rows.iter().enumerate().all(|(offset, expected)| {
-                row_key(&self.grid, Line(line + offset as i32)).as_ref() == Some(expected)
+                let cells = &self.grid[Line(line + offset as i32)][..];
+                row_key(cells, &mut scratch) == Some(expected.as_str())
             }) {
                 if matched.is_some() {
                     return;
@@ -102,11 +109,10 @@ impl<T: EventListener> Term<T> {
     }
 }
 
-fn row_key(grid: &Grid<Cell>, line: Line) -> Option<String> {
-    let mut text = String::new();
+fn row_key<'a>(cells: &[Cell], text: &'a mut String) -> Option<&'a str> {
+    text.clear();
     let mut space = false;
-    for column in 0..grid.columns() {
-        let cell = &grid[line][Column(column)];
+    for cell in cells {
         // 换行重排没有可靠的行身份，不以不完整片段猜测原位置。
         if cell.flags.contains(Flags::WRAPLINE) {
             return None;
