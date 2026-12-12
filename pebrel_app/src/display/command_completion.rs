@@ -113,7 +113,7 @@ fn nebula_collect_commands() -> Vec<String> {
     {
         windows_catalog(|add| {
             visit_path_commands(&path_env, add);
-            nebula_powershell_commands().into_iter().for_each(add);
+            visit_powershell_commands(add);
         })
     }
     #[cfg(not(windows))]
@@ -130,7 +130,7 @@ fn nebula_collect_commands() -> Vec<String> {
 /// them once without loading the user's profile; failures simply leave PATH
 /// commands as the available completion source.
 #[cfg(windows)]
-fn nebula_powershell_commands() -> Vec<String> {
+fn visit_powershell_commands(add: &mut dyn FnMut(String)) {
     let mut command = std::process::Command::new("powershell");
     command.args([
         "-NoProfile",
@@ -139,16 +139,24 @@ fn nebula_powershell_commands() -> Vec<String> {
         "Get-Command -CommandType Cmdlet,Function,Alias -ErrorAction SilentlyContinue \
          | Select-Object -ExpandProperty Name",
     ]);
-    let output = crate::platform::process::hidden_command(&mut command).output();
+    visit_shell_commands(command, std::time::Duration::from_secs(10), 2 * 1024 * 1024, add);
+}
 
-    match output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        _ => Vec::new(),
+#[cfg(any(windows, test))]
+fn visit_shell_commands(
+    command: std::process::Command,
+    timeout: std::time::Duration,
+    limit: usize,
+    add: &mut dyn FnMut(String),
+) {
+    // Publish PATH entries even if a shell stalls or a descendant inherits its output.
+    let Ok(output) =
+        crate::platform::process_output::read_cancellable(command, timeout, limit, &|| false)
+    else {
+        return;
+    };
+    for name in String::from_utf8_lossy(&output).lines().map(str::trim).filter(|s| !s.is_empty()) {
+        add(name.to_owned());
     }
 }
 
@@ -261,6 +269,32 @@ mod tests {
         visit_path_commands(bin.as_os_str(), &mut |name| names.push(name));
         names.sort();
         assert_eq!(names, ["alias", "chain"]);
+    }
+
+    #[test]
+    fn shell_probe_only_extends_path_with_complete_successful_results() {
+        use std::time::{Duration, Instant};
+
+        use crate::platform::process::test_shell_command as shell;
+
+        let catalog = |command, timeout, limit| {
+            windows_catalog(|add| {
+                add("git".into());
+                visit_shell_commands(command, timeout, limit, add);
+            })
+        };
+        let timeout = Duration::from_secs(10);
+        let success =
+            || shell("echo Get-Item& echo GIT& echo gci", "printf 'Get-Item\nGIT\ngci\n'");
+        assert_eq!(catalog(success(), timeout, 1024), ["gci", "Get-Item", "git"]);
+        assert_eq!(catalog(success(), timeout, 4), ["git"]);
+        let failed = shell("echo partial& exit /b 1", "printf partial; exit 1");
+        assert_eq!(catalog(failed, timeout, 1024), ["git"]);
+
+        let slow = shell("ping -n 30 127.0.0.1 >nul", "exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(catalog(slow, Duration::from_millis(100), 1024), ["git"]);
+        assert!(started.elapsed() < timeout);
     }
 
     #[test]
