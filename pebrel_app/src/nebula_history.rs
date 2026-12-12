@@ -4,7 +4,8 @@
 //! and SSH commands by destination, so a valid command on one machine never
 //! becomes a misleading suggestion on another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::io::Write;
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
@@ -75,6 +76,23 @@ struct HistoryRank {
     position: u64,
 }
 
+fn ranked_commands<'a>(
+    candidates: impl Iterator<Item = (HistoryRank, &'a str)>,
+    limit: usize,
+) -> impl Iterator<Item = &'a str> {
+    let mut best = BinaryHeap::new();
+    for candidate in candidates {
+        if best.len() < limit {
+            best.push(Reverse(candidate));
+        } else if let Some(mut worst) = best.peek_mut()
+            && candidate > worst.0
+        {
+            *worst = Reverse(candidate);
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|Reverse((_, command))| command)
+}
+
 impl HistoryIndex {
     fn hint(&self, prefix: &str) -> Option<&str> {
         self.hint_with_cancel(prefix, &|| false)
@@ -106,17 +124,13 @@ impl HistoryIndex {
         if prefix.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let mut matches: Vec<(HistoryRank, &str)> = Vec::new();
-        for (cmd, &rank) in self.index.range::<str, _>((Included(prefix), Unbounded)) {
-            if !cmd.starts_with(prefix) {
-                break;
-            }
-            if cmd.len() != prefix.len() {
-                matches.push((rank, cmd.as_ref()));
-            }
-        }
-        matches.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        matches.into_iter().take(limit).map(|(_, cmd)| (cmd, &cmd[prefix.len()..])).collect()
+        let matches = self
+            .index
+            .range::<str, _>((Included(prefix), Unbounded))
+            .take_while(|(cmd, _)| cmd.starts_with(prefix))
+            .filter(|(cmd, _)| cmd.len() != prefix.len())
+            .map(|(cmd, &rank)| (rank, cmd.as_ref()));
+        ranked_commands(matches, limit).map(|cmd| (cmd, &cmd[prefix.len()..])).collect()
     }
 
     fn insert(&mut self, cmd: String) {
@@ -221,20 +235,16 @@ impl NebulaHistory {
         }
         let Some(pool) = self.pools.get(&scope.clone().normalized()) else { return Vec::new() };
         let mut query = pebrel_completions::command_search::CommandQuery::new(text);
-        let mut matches: Vec<_> = pool
-            .index
-            .iter()
-            .take_while(|_| !cancelled())
-            .filter_map(|(command, &rank)| {
+        let matches =
+            pool.index.iter().take_while(|_| !cancelled()).filter_map(|(command, &rank)| {
                 let command = command.as_ref();
-                (command != text).then(|| query.score(command)).flatten().map(|_| (rank, command))
-            })
-            .collect();
+                (command != text && query.matches(command)).then_some((rank, command))
+            });
+        let ranked = ranked_commands(matches, limit);
         if cancelled() {
             return Vec::new();
         }
-        matches.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        matches.into_iter().take(limit).map(|(_, command)| command).collect()
+        ranked.collect()
     }
 
     pub fn hint(&self, scope: &HistoryScope, prefix: &str) -> Option<&str> {
@@ -574,6 +584,28 @@ mod tests {
         assert_eq!(pool.index["stale"].uses, 1);
         assert_eq!(pool.entries.len(), HISTORY_MAX);
         assert_eq!(pool.index.len(), HISTORY_MAX);
+    }
+
+    #[test]
+    fn bounded_prefix_and_fuzzy_results_agree_with_full_history_order() {
+        let scope = HistoryScope::Local;
+        let mut history = NebulaHistory::default();
+        let pool = history.pools.entry(scope.clone()).or_default();
+        for i in 0..64 {
+            for _ in 0..(i % 5 + 1) {
+                pool.insert(format!("git branch {i}"));
+            }
+        }
+        let mut ordered: Vec<_> = pool.index.iter().collect();
+        ordered.sort_unstable_by_key(|(_, rank)| Reverse(**rank));
+        for limit in [0, 1, 8, 64, usize::MAX] {
+            let expected: Vec<_> =
+                ordered.iter().take(limit).map(|(cmd, _)| cmd.as_ref()).collect();
+            let prefix: Vec<_> =
+                history.hints(&scope, "git ", limit).into_iter().map(|p| p.0).collect();
+            assert_eq!(prefix, expected);
+            assert_eq!(history.search(&scope, "GT BR", limit), expected);
+        }
     }
 
     #[test]
