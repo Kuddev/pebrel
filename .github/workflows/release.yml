@@ -17,6 +17,10 @@ on:
       publish:
         required: true
         type: boolean
+      main_commit:
+        description: Complete main commit pinned by the batch gate
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -76,11 +80,28 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       asset_version: ${{ steps.metadata.outputs.asset_version }}
       include_android: ${{ steps.metadata.outputs.include_android }}
+      main_source: ${{ steps.source.outputs.main_source }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Verify the complete pinned main source
+        id: source
+        if: ${{ !inputs.windows_only }}
+        env:
+          EXPECTED_MAIN: ${{ inputs.main_commit }}
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          args=(--output "$GITHUB_OUTPUT")
+          if [[ -n "$EXPECTED_MAIN" ]]; then
+            args+=(--expected-main "$EXPECTED_MAIN")
+          else
+            args+=(--require-current)
+          fi
+          python3 scripts/release_source.py "${args[@]}"
       - name: Resolve and validate package metadata
         id: metadata
         env:
@@ -130,6 +151,8 @@ jobs:
           python3 -m unittest \
             scripts.tests.test_stable_release \
             scripts.tests.test_release_batch \
+            scripts.tests.test_release_source \
+            scripts.tests.test_start_release_batch \
             scripts.tests.test_android_release \
             scripts.tests.test_ci_native_tests \
             scripts.tests.test_preview_release \
@@ -728,9 +751,18 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Verify the complete pinned main source
+        env:
+          EXPECTED_MAIN: ${{ needs.prepare.outputs.main_source }}
+        run: |
+          test -n "$EXPECTED_MAIN"
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          python3 scripts/release_source.py --expected-main "$EXPECTED_MAIN"
       - uses: actions/download-artifact@v4
         with:
           name: Pebrel-v${{ needs.prepare.outputs.version }}
