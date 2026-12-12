@@ -156,10 +156,8 @@ fn hidden_history_compaction_is_opt_in_cancelable_and_keeps_the_session(cx: &mut
         view.set_output_visible(true, cx);
         assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &view.session.as_ref().unwrap().term));
         view.runtime_paste("resume".into(), false, InputOrigin::Program, cx).unwrap();
-        assert!(
-            matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
-                if bytes.as_ref() == b"\x1b[200~resume\x1b[201~")
-        );
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+                if bytes.as_ref() == b"\x1b[200~resume\x1b[201~"));
     });
 }
 
