@@ -391,6 +391,37 @@ fn runtime_submission_does_not_finish_on_the_previous_idle_frame() {
 }
 
 #[test]
+fn builtins_without_model_turns_do_not_wait_for_a_completion() {
+    for (program, text) in [
+        ("codex", " /new "),
+        ("codex", "/clear"),
+        ("codex", "/model"),
+        ("codex", "/model example"),
+        ("claude", "/model example"),
+        ("claude", "/clear previous task"),
+        ("claude", "/new"),
+        ("claude", "/reset"),
+    ] {
+        let mut activity = AgentActivity::default();
+        activity.submitted_text(program, text);
+        assert!(!activity.pending_submit, "{program} {text}");
+        assert_eq!(activity.status(), AgentStatus::Unknown);
+    }
+    for (program, text) in [
+        ("codex", "/compact"),
+        ("claude", "/compact"),
+        ("claude", "/model-info"),
+        ("other", "/model"),
+        ("codex", "/new do some work"),
+        ("claude", "/clear\nnext prompt"),
+    ] {
+        let mut activity = AgentActivity::default();
+        activity.submitted_text(program, text);
+        assert!(activity.pending_submit, "{program} {text}");
+    }
+}
+
+#[test]
 fn local_mode_command_keeps_activity_and_real_prompts_keep_the_submission_barrier() {
     for native_hook in [false, true] {
         let mut activity = AgentActivity::default();

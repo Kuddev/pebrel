@@ -14,6 +14,22 @@ use super::{AiHookEvent, AiHookKind, AttentionKind};
 const UNPROVEN_STOP: [&str; 6] = ["pi", "omp", "cursor", "copilot", "antigravity", "opencode"];
 const MAX_CLAUDE_PROMPTS: usize = 64;
 
+/// Only known, single-line built-ins that do not start a model turn.
+/// Custom slash commands and /compact can produce real completions.
+pub(crate) fn is_local_command(program: &str, text: &str) -> bool {
+    let text = text.trim();
+    if !text.starts_with('/') || text.contains(['\n', '\r']) {
+        return false;
+    }
+    let command = text.split_whitespace().next().unwrap_or_default();
+    match program {
+        "codex" => matches!(text, "/plan" | "/clear" | "/new") || command == "/model",
+        "claude" => matches!(command, "/model" | "/clear" | "/new" | "/reset"),
+        "antigravity" => text == "/new",
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum HookCoverage {
     #[default]
@@ -236,11 +252,7 @@ impl AgentActivity {
     }
 
     pub fn submitted_text(&mut self, program: &str, text: &str) {
-        // Codex /plan 只切换交互模式，不触发任务 hook；若先制造 Running，
-        // 对话输入会一直等一个不存在的完成事件。Antigravity /new 同理只切新会话。
-        if (program == "codex" && text.trim() == "/plan")
-            || (program == "antigravity" && text.trim() == "/new")
-        {
+        if is_local_command(program, text) {
             self.input_sent();
         } else {
             self.submitted();

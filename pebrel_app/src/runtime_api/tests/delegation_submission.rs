@@ -108,6 +108,90 @@ fn queued_completion_is_retired_when_the_origin_closes_or_changes_conversation()
 }
 
 #[test]
+fn worker_loss_reports_one_failure_to_the_original_caller() {
+    for reason in ["pane_closed", "pane_exited", "agent_replaced", "agent_exited", "agent_closed"] {
+        let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+        let receipt = submitted_delegation(&hub, 3, &target);
+        let mut snapshot = delegation_snapshot(
+            RuntimeTaskState::Finished,
+            RuntimeTaskState::Running,
+            Some("claude-session-1"),
+        );
+        match reason {
+            "pane_exited" => hub.record_pane_exited(7, 4),
+            "agent_closed" => hub.close_agent(&target.agent_id, "untrusted\nreason"),
+            _ => {
+                match reason {
+                    "pane_closed" => {
+                        snapshot.windows[0].tabs.remove(1);
+                    },
+                    "agent_replaced" => {
+                        snapshot.windows[0].tabs[1].panes[0].agent =
+                            Some(detected_agent("codex", Some("replacement")));
+                    },
+                    _ => snapshot.windows[0].tabs[1].panes[0].agent = None,
+                }
+                hub.publish(snapshot);
+            },
+        }
+        hub.complete_delegations_for_turn(&codex_turn_done("late answer"));
+        hub.record_pane_exited(7, 4);
+        let callbacks = hub.take_ready_delegation_callbacks();
+        assert_eq!(callbacks.len(), 1, "{reason}");
+        let callback = &callbacks[0];
+        assert_eq!(callback.task_id, receipt.task_id);
+        assert_eq!(callback.origin, receipt.origin);
+        assert!(callback.prompt.contains(&format!("failed. reason={reason} ")));
+        assert!(callback.prompt.ends_with("worker_output=null"));
+        validate_prompt(&callback.prompt).unwrap();
+        assert!(!hub.has_delegation_work());
+    }
+}
+
+#[test]
+fn worker_exit_waits_for_the_caller_and_cannot_cross_a_session_change() {
+    for replaced in [true, false] {
+        let (hub, target) = delegation_hub(RuntimeTaskState::Running);
+        submitted_delegation(&hub, 3, &target);
+        hub.record_pane_exited(7, 4);
+        assert!(hub.take_ready_delegation_callbacks().is_empty());
+        assert!(hub.has_pending_delegation_callbacks());
+        let session = if replaced { "other" } else { "claude-session-1" };
+        let mut next =
+            delegation_snapshot(RuntimeTaskState::Finished, RuntimeTaskState::Idle, Some(session));
+        next.windows[0].tabs.remove(1);
+        hub.publish(next);
+        assert_eq!(hub.take_ready_delegation_callbacks().len(), usize::from(!replaced));
+        assert!(!hub.has_delegation_work());
+    }
+}
+
+#[test]
+fn worker_exit_does_not_report_an_unsubmitted_or_failed_write() {
+    for writing in [true, false] {
+        let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+        let receipt = hub.begin_delegation(3, &target).unwrap();
+        if writing {
+            let actual = detected_agent("codex", Some(TEST_CODEX_SESSION));
+            let result = hub.submit_delegation(
+                &receipt.task_id,
+                &target,
+                Some(&actual),
+                RuntimeTaskState::Finished,
+                || {
+                    hub.record_pane_exited(7, 4);
+                    Err(ApiError::new("input_failed", "worker exited"))
+                },
+            );
+            assert_eq!(result.unwrap_err().code, "input_failed");
+        } else {
+            hub.record_pane_exited(7, 4);
+        }
+        assert!(!hub.has_delegation_work());
+    }
+}
+
+#[test]
 fn queued_completion_survives_worker_close_and_origin_window_move() {
     let (hub, target) = delegation_hub(RuntimeTaskState::Running);
     let receipt = submitted_delegation(&hub, 3, &target);
@@ -223,6 +307,33 @@ fn failed_delegation_input_releases_the_worker() {
     assert!(hub.begin_delegation(3, &target).is_ok());
     hub.complete_delegations_for_turn(&codex_turn_done("prior task"));
     assert!(hub.take_ready_delegation_callbacks().is_empty());
+}
+
+#[test]
+fn local_commands_never_reserve_a_worker_or_start_a_delegated_launch() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+    let sink = EventSink::Callback(Arc::new(|_| panic!("local command was dispatched")));
+    let error =
+        super::super::agent_api::delegate_task(3, None, &target, "/model".into(), &sink, &hub)
+            .unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert!(!hub.has_delegation_work());
+    let mut launch = json!({
+        "steps": [{
+            "id": "worker", "op": "agent_launch",
+            "target": {"window_id": 7, "pane_id": 4},
+            "name": "worker", "kind": "claude", "initial_prompt": "/clear",
+            "origin_pane_id": 3
+        }]
+    });
+    let error = super::super::orchestrate::validate_params(&launch).unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert!(error.message.contains("model turn"));
+    launch["steps"][0]["initial_prompt"] = json!("/compact");
+    super::super::orchestrate::validate_params(&launch).unwrap();
+    launch["steps"][0]["initial_prompt"] = json!("/clear");
+    launch["steps"][0].as_object_mut().unwrap().remove("origin_pane_id");
+    super::super::orchestrate::validate_params(&launch).unwrap();
 }
 
 #[test]
