@@ -1,22 +1,90 @@
 //! Identity checks shared by delegation submission and result delivery.
+use std::collections::{HashMap, VecDeque};
+
 use super::{
-    PendingDelegation, RuntimeAgent, RuntimeDelegationCallback, RuntimeDelegationEndpoint,
+    HubState, MAX_PENDING_DELEGATIONS, PendingDelegation, RuntimeAgent, RuntimeDelegationCallback,
+    RuntimeDelegationEndpoint, RuntimeSnapshot,
 };
 
-pub(super) fn retain_live<'a>(
-    pending: &mut std::collections::HashMap<String, PendingDelegation>,
-    callbacks: &mut std::collections::VecDeque<RuntimeDelegationCallback>,
-    mut resolve: impl FnMut(u64) -> Option<&'a RuntimeAgent>,
+pub(super) fn enqueue(
+    callbacks: &mut VecDeque<RuntimeDelegationCallback>,
+    task: PendingDelegation,
+    prompt: String,
 ) {
-    pending.retain(|_, task| {
-        [&task.receipt.origin, &task.receipt.target]
-            .into_iter()
-            .all(|endpoint| resolve(endpoint.pane_id).is_some_and(|agent| matches(endpoint, agent)))
+    if callbacks.len() >= MAX_PENDING_DELEGATIONS
+        && let Some(dropped) = callbacks.pop_front()
+    {
+        log::warn!(
+            "delegation callback dropped task_id={} reason=callback_capacity",
+            dropped.task_id
+        );
+    }
+    callbacks.push_back(RuntimeDelegationCallback {
+        task_id: task.receipt.task_id,
+        origin: task.receipt.origin,
+        prompt,
     });
+}
+
+pub(super) fn reconcile(state: &mut HubState, snapshot: &RuntimeSnapshot) {
+    let HubState { managed_agents, pending_delegations, pending_delegation_callbacks, .. } = state;
+    // A PTY exit can republish the last live snapshot. The registry and pane
+    // lifecycle must take precedence over its now stale agent projection.
+    let resolve = |id| {
+        let (window, pane) = snapshot.pane_target(None, id).ok()?;
+        let agent = pane.agent.as_ref()?;
+        if snapshot
+            .pane_lifecycles
+            .iter()
+            .any(|exit| exit.window_id == window && exit.pane_id == id)
+            || agent.agent_id.as_ref().is_some_and(|id| {
+                !managed_agents.get(id).is_some_and(|registered| {
+                    registered.active && Some(registered.generation) == agent.generation
+                })
+            })
+        {
+            return None;
+        }
+        Some(agent)
+    };
+    retain_live(pending_delegations, pending_delegation_callbacks, resolve, |endpoint| {
+        let registered = managed_agents.get(endpoint.agent_id.as_ref()?)?;
+        if registered.active && Some(registered.generation) == endpoint.generation {
+            return None;
+        }
+        Some(match registered.closed_reason.as_deref() {
+            Some("pane_closed") => "pane_closed",
+            Some("pane_exited") => "pane_exited",
+            Some("agent_exited") => "agent_exited",
+            Some("agent_replaced") => "agent_replaced",
+            _ => "agent_closed",
+        })
+    });
+}
+
+fn retain_live<'a>(
+    pending: &mut HashMap<String, PendingDelegation>,
+    callbacks: &mut VecDeque<RuntimeDelegationCallback>,
+    mut resolve: impl FnMut(u64) -> Option<&'a RuntimeAgent>,
+    closed_reason: impl Fn(&RuntimeDelegationEndpoint) -> Option<&'static str>,
+) {
     // A completed result belongs to its caller even after the worker closes.
-    callbacks.retain(|callback| {
-        resolve(callback.origin.pane_id).is_some_and(|agent| matches(&callback.origin, agent))
-    });
+    let mut live = |endpoint: &RuntimeDelegationEndpoint| {
+        resolve(endpoint.pane_id).is_some_and(|agent| matches(endpoint, agent))
+    };
+    callbacks.retain(|callback| live(&callback.origin));
+    pending.retain(|_, task| live(&task.receipt.origin));
+    for (_, task) in pending.extract_if(|_, task| !live(&task.receipt.target)) {
+        if task.first_hook_sequence.is_none() {
+            continue;
+        }
+        let Some(reason) = closed_reason(&task.receipt.target) else { continue };
+        let prompt = format!(
+            "[nebula {}] {} failed. reason={reason} output_missing=true worker_output=null",
+            task.receipt.task_id, task.target_name
+        );
+        enqueue(callbacks, task, prompt);
+    }
 }
 
 pub(super) fn matches(endpoint: &RuntimeDelegationEndpoint, agent: &RuntimeAgent) -> bool {
@@ -73,22 +141,34 @@ mod tests {
         };
         let mut pending = std::collections::HashMap::from([("task".into(), task())]);
         let mut callbacks = std::collections::VecDeque::new();
-        retain_live(&mut pending, &mut callbacks, |pane| {
-            if pane == 1 { Some(&origin) } else { Some(&target) }
-        });
+        let no_close = |_: &RuntimeDelegationEndpoint| None;
+        retain_live(
+            &mut pending,
+            &mut callbacks,
+            |pane| {
+                if pane == 1 { Some(&origin) } else { Some(&target) }
+            },
+            no_close,
+        );
         assert_eq!(pending.len(), 1);
-        retain_live(&mut pending, &mut callbacks, |pane| (pane == 1).then_some(&origin));
+        retain_live(&mut pending, &mut callbacks, |pane| (pane == 1).then_some(&origin), no_close);
         assert!(pending.is_empty(), "closed worker must release its task slot");
         pending.insert("task".into(), task());
         let mut replacement = target.clone();
         replacement.session_id = Some("replacement".into());
-        retain_live(&mut pending, &mut callbacks, |pane| {
-            if pane == 1 { Some(&origin) } else { Some(&replacement) }
-        });
+        retain_live(
+            &mut pending,
+            &mut callbacks,
+            |pane| {
+                if pane == 1 { Some(&origin) } else { Some(&replacement) }
+            },
+            no_close,
+        );
         assert!(pending.is_empty(), "a new conversation must accept a new delegation");
         pending.insert("task".into(), task());
-        retain_live(&mut pending, &mut callbacks, |pane| (pane == 2).then_some(&target));
+        retain_live(&mut pending, &mut callbacks, |pane| (pane == 2).then_some(&target), no_close);
         assert!(pending.is_empty(), "closed caller cannot receive the result");
+        assert!(callbacks.is_empty(), "a missing projection alone is not a confirmed worker exit");
     }
 
     #[test]
