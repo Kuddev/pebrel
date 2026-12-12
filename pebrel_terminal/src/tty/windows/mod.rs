@@ -356,6 +356,7 @@ function global:Get-NebulaBoolSetting {
 
 "#,
     include_str!("proxy.ps1"),
+    include_str!("git_branch.ps1"),
     r#"
 # 用户自己的提示符（$PROFILE 里的 oh-my-posh / starship / 手写 prompt）是不是
 # 已经就位。判据只能看函数体：PowerShell 内置 prompt 固定引用
@@ -488,9 +489,8 @@ $global:NebulaPromptTemplate = {
 
         $reset = "$e[0m"
         $cwd = (Get-Location).Path
-        $branch = ''
-        $b = git rev-parse --abbrev-ref HEAD 2>$null
-        if ($LASTEXITCODE -eq 0 -and $b) { $branch = $b }
+        $fsDir = if ((Get-Location).Provider.Name -eq 'FileSystem') { (Get-Location).ProviderPath } else { '' }
+        $branch = Get-PebrelGitBranch $fsDir
 
         $title = "$e]2;NEBULA|$cwd|$branch$([char]7)"
         if ($useShellPrompt) {
@@ -1201,6 +1201,7 @@ pub fn win32_string<S: AsRef<OsStr> + ?Sized>(value: &S) -> Vec<u16> {
 #[cfg(test)]
 mod test {
     mod bash_input;
+    mod git_branch_encoding;
     mod provider_listing;
     use std::io::Write;
     use std::process::{Command, Stdio};
