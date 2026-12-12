@@ -446,17 +446,20 @@ fn merge_list(newer: &str, older: &str) -> String {
     seen.join(",")
 }
 
+fn history_timestamp(line: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|value| value["ts"].as_u64())
+        .unwrap_or(0)
+}
+
 /// 历史整行去重并集，按 ts 升序（保 load 的 newest-last 语义），cap 取最新。
 fn merge_history(a: &[String], b: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut merged: Vec<(u64, String)> = Vec::new();
     for line in a.iter().chain(b.iter()) {
-        if seen.insert(line.clone()) {
-            let ts = serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|v| v["ts"].as_u64())
-                .unwrap_or(0);
-            merged.push((ts, line.clone()));
+        if seen.insert(line) {
+            merged.push((history_timestamp(line), line.clone()));
         }
     }
     merged.sort_by_key(|(ts, _)| *ts);
@@ -534,43 +537,69 @@ fn history_file_path(file_name: &str) -> PathBuf {
     crate::display::nebula_data_dir().join(file_name)
 }
 
-/// 本地历史尾部（最近 [`HISTORY_SYNC_CAP`] 行）。
-fn history_tail() -> Vec<String> {
-    let mut lines = Vec::new();
-    for file_name in crate::nebula_history::history_file_names() {
-        let text = std::fs::read_to_string(history_file_path(file_name)).unwrap_or_default();
-        lines.extend(
-            text.lines()
-                .filter(|line| crate::nebula_history::record_category_file(line).is_some())
-                .map(str::to_owned),
-        );
+fn read_local_text(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("读取同步文件失败：{}：{err}", path.display())),
     }
-    lines.sort_by_key(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()
-            .and_then(|value| value["ts"].as_u64())
-            .unwrap_or(0)
-    });
-    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
-    lines.drain(0..start);
-    lines
 }
 
-fn write_history(lines: &[String]) -> Result<(), String> {
+fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
+    crate::nebula_history::history_file_names()
+        .into_iter()
+        .map(|name| Ok((name, read_local_text(&history_file_path(name))?)))
+        .collect()
+}
+
+/// Only the transport payload is capped. Local files also own older uses.
+fn history_tail(files: &[(&str, String)]) -> Vec<String> {
+    let mut lines: Vec<_> = files
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .filter(|line| crate::nebula_history::record_category_file(line).is_some())
+        .collect();
+    lines.sort_by_cached_key(|line| history_timestamp(line));
+    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
+    lines[start..].iter().map(|line| (*line).to_owned()).collect()
+}
+
+fn history_with_imports(current: &str, incoming: Vec<&str>) -> Option<String> {
+    // Track only the bounded sync side. Identical local records can be distinct
+    // submissions in the same second and contribute separately to ranking.
+    let mut missing: HashSet<_> = incoming.iter().copied().collect();
+    for line in current.lines() {
+        missing.remove(line);
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let additions = incoming.into_iter().filter(|line| missing.remove(line));
+    let mut records: Vec<_> = current.lines().chain(additions).collect();
+    records.sort_by_cached_key(|line| history_timestamp(line));
+    let mut text = records.join("\n");
+    text.push('\n');
+    Some(text)
+}
+
+fn write_history(files: &[(&str, String)], lines: &[String]) -> Result<bool, String> {
     let mut categories: HashMap<&'static str, Vec<&str>> = HashMap::new();
     for line in lines {
         let Some(file_name) = crate::nebula_history::record_category_file(line) else { continue };
         categories.entry(file_name).or_default().push(line);
     }
-    for file_name in crate::nebula_history::history_file_names() {
-        let mut text = categories.remove(file_name).unwrap_or_default().join("\n");
-        if !text.is_empty() {
-            text.push('\n');
+    let mut changed = false;
+    for (name, current) in files {
+        let Some(incoming) = categories.remove(*name) else { continue };
+        let Some(text) = history_with_imports(current, incoming) else { continue };
+        let path = history_file_path(name);
+        if read_local_text(&path)? != *current {
+            return Err("同步期间本地历史已更改，请重试".into());
         }
-        std::fs::write(history_file_path(file_name), text)
-            .map_err(|err| format!("写入历史失败：{err}"))?;
+        std::fs::write(path, text).map_err(|err| format!("写入历史失败：{err}"))?;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 // ---- 网络 ----
@@ -663,23 +692,33 @@ pub struct SyncOutcome {
     pub history_changed: bool,
 }
 
-fn local_payload() -> (SyncPayload, String) {
-    let text = std::fs::read_to_string(settings_file_path()).unwrap_or_default();
-    let payload = payload_from_settings_text(&text, history_tail());
-    (payload, text)
+fn local_payload() -> Result<(SyncPayload, String), String> {
+    let text = read_local_text(&settings_file_path())?;
+    let payload = payload_from_settings_text(&text, history_tail(&read_history_files()?));
+    Ok((payload, text))
 }
 
 /// 合并结果落盘（settings + 历史），返回历史是否变化。
-fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String> {
+fn apply_local(
+    merged: &SyncPayload,
+    current_text: &str,
+    current_history: &[String],
+) -> Result<bool, String> {
+    // 先核对合并依据，避免把网络等待期间的新命令删掉或把已清空的历史写回。
+    let files = read_history_files()?;
+    if history_tail(&files) != current_history {
+        return Err("同步期间本地历史已更改，请重试".into());
+    }
+    let path = settings_file_path();
+    if read_local_text(&path)? != current_text {
+        return Err("同步期间本地设置已更改，请重试".into());
+    }
     let new_text = apply_to_settings_text(merged, current_text);
     if new_text != current_text {
-        std::fs::write(settings_file_path(), new_text)
-            .map_err(|err| format!("写入设置失败：{err}"))?;
+        std::fs::write(path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
     }
-    let local_history = history_tail();
-    if merged.history != local_history {
-        write_history(&merged.history)?;
-        return Ok(true);
+    if merged.history != current_history {
+        return write_history(&files, &merged.history);
     }
     Ok(false)
 }
@@ -687,13 +726,17 @@ fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String>
 /// 推送：本地 → 远端（412 时先合并再重试一次）。阻塞，跑在后台线程。
 pub fn push() -> Result<SyncOutcome, String> {
     let (cfg, password, passphrase) = preflight()?;
-    let (mut local, text) = local_payload();
+    let (mut local, text) = local_payload()?;
     let remote = fetch_remote(&cfg, &password, &passphrase)?;
     let mut history_changed = false;
     if let Some(remote_payload) = &remote.payload {
         // 远端有别台机器的更新：先并进来，推上去的是合并结果，绝不覆盖。
-        local = merge(&local, remote_payload);
-        history_changed = apply_local(&local, &text)?;
+        let merged = merge(&local, remote_payload);
+        history_changed = apply_local(&merged, &text, &local.history)?;
+        local = merged;
+    } else {
+        // 空远端不走写回检查，首次上传也要反映等待期间追加或清空的历史。
+        local = local_payload()?.0;
     }
     local.modified = now_unix();
     local.device = device_name();
@@ -711,10 +754,14 @@ pub fn push() -> Result<SyncOutcome, String> {
     }
     // 412：拉最新、再并一次、重试一次。仍冲突就把决定权还给用户。
     let fresh = fetch_remote(&cfg, &password, &passphrase)?;
+    // 重试要使用当前磁盘内容；保留首次推送时间，不因等待而提高本地优先级。
+    let (mut current, text) = local_payload()?;
+    current.modified = local.modified;
     if let Some(remote_payload) = &fresh.payload {
-        local = merge(&local, remote_payload);
-        let text = std::fs::read_to_string(settings_file_path()).unwrap_or_default();
-        history_changed = apply_local(&local, &text)? || history_changed;
+        local = merge(&current, remote_payload);
+        history_changed = apply_local(&local, &text, &current.history)? || history_changed;
+    } else {
+        local = current;
     }
     let packet = seal(&payload_to_json(&local), &passphrase)?;
     if put_remote(&cfg, &password, &packet, fresh.etag.as_deref())? {
@@ -737,10 +784,10 @@ pub fn pull() -> Result<SyncOutcome, String> {
             history_changed: false,
         });
     };
-    let (local, text) = local_payload();
+    let (local, text) = local_payload()?;
     let merged = merge(&local, &remote_payload);
     let settings_before = apply_to_settings_text(&merged, &text) != text;
-    let history_changed = apply_local(&merged, &text)?;
+    let history_changed = apply_local(&merged, &text, &local.history)?;
     if !settings_before && !history_changed {
         return Ok(SyncOutcome {
             message: "已是最新（与远端一致）".to_owned(), history_changed
@@ -865,6 +912,94 @@ mod tests {
                 r#"{"ts":30,"cmd":"cargo test"}"#.to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn sync_rejects_unreadable_inputs_and_changed_settings_before_writing() {
+        const CHILD: &str = "PEBREL_TEST_SYNC_LOCAL_INPUTS";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("sync_rejects_unreadable_inputs_and_changed_settings_before_writing")
+                .env(CHILD, directory.path())
+                .env("PEBREL_CONFIG_DIR", directory.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+        let directory = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let settings = settings_file_path();
+        let history = history_file_path(crate::nebula_history::LOCAL_HISTORY_FILE);
+        assert_eq!(settings.parent(), Some(directory.as_path()));
+        assert_eq!(history.parent(), Some(directory.as_path()));
+        assert!(!settings.exists());
+        for name in crate::nebula_history::history_file_names() {
+            assert!(!history_file_path(name).exists());
+        }
+        let (mut merged, text) = local_payload().unwrap();
+        merged.settings.push(("theme".into(), "new".into()));
+        merged.history.push(r#"{"cmd":"echo synced"}"#.into());
+        for path in [&settings, &history] {
+            std::fs::write(path, b"broken\xff").unwrap();
+            assert!(local_payload().is_err());
+            assert!(apply_local(&merged, &text, &[]).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), b"broken\xff");
+            std::fs::remove_file(path).unwrap();
+            assert!(!settings.exists() && !history.exists());
+        }
+
+        std::fs::write(&settings, "shell=edited\n").unwrap();
+        assert!(apply_local(&merged, &text, &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "shell=edited\n");
+        assert!(!history.exists());
+        std::fs::remove_file(&settings).unwrap();
+        let appended = "{\"cmd\":\"echo added\"}\n";
+        std::fs::write(&history, appended).unwrap();
+        assert!(apply_local(&merged, &text, &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), appended);
+        let before_clear = history_tail(&read_history_files().unwrap());
+        std::fs::remove_file(&history).unwrap();
+        assert!(apply_local(&merged, &text, &before_clear).is_err());
+        assert!(!history.exists() && !settings.exists());
+
+        assert!(apply_local(&merged, &text, &[]).unwrap());
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), "theme=new\n");
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), "{\"cmd\":\"echo synced\"}\n");
+
+        let mut records: Vec<_> =
+            (0..=HISTORY_SYNC_CAP).map(|i| format!(r#"{{"ts":1,"cmd":"echo {i}"}}"#)).collect();
+        let latest = r#"{"ts":2,"cmd":"echo latest"}"#.to_owned();
+        std::fs::write(&history, format!("{latest}\n{}", records.join("\n"))).unwrap();
+        records.push(latest);
+        assert_eq!(history_tail(&read_history_files().unwrap()), records[2..]);
+
+        let wsl = history_file_path(crate::nebula_history::WSL_HISTORY_FILE);
+        let older = "{\"ts\":0,\"scope\":\"wsl\",\"target\":\"dev\",\"cmd\":\"pwd\"}\n";
+        std::fs::write(&wsl, older).unwrap();
+        let (local, text) = local_payload().unwrap();
+        let new_record = r#"{"ts":3,"cmd":"echo remote"}"#.to_owned();
+        let remote = payload_from_settings_text("", vec![new_record.clone()]);
+        let combined = merge(&local, &remote);
+        assert_eq!(combined.history.len(), HISTORY_SYNC_CAP);
+        assert!(apply_local(&combined, &text, &local.history).unwrap());
+        records.push(new_record);
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), records.join("\n") + "\n");
+        assert_eq!(std::fs::read_to_string(wsl).unwrap(), older);
+        let (local, text) = local_payload().unwrap();
+        assert_eq!(local.history, records[3..]);
+        assert!(!apply_local(&merge(&local, &remote), &text, &local.history).unwrap());
+    }
+
+    #[test]
+    fn imported_history_preserves_local_frequency_and_deduplicates_only_additions() {
+        let first = r#"{"ts":1,"cmd":"one"}"#;
+        let second = r#"{"ts":2,"cmd":"two"}"#;
+        let last = r#"{"ts":3,"cmd":"three"}"#;
+        let local = format!("{first}\n{first}\n{last}\n");
+        let imported = history_with_imports(&local, vec![second, first, second]).unwrap();
+        assert_eq!(imported, format!("{first}\n{first}\n{second}\n{last}\n"));
+        assert!(history_with_imports(&imported, vec![second, last]).is_none());
     }
 
     #[test]
