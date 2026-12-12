@@ -191,7 +191,7 @@ impl Views {
             self.sources.clear();
             // 只在重排/新增锚点时重建稀疏索引，普通滚轮不扫描历史或重建 Markdown。
             for row in term.topmost_line().0..=term.bottommost_line().0 {
-                if let Some(marker) = term.grid()[Point::new(Line(row), Column(0))].inline_marker()
+                if let Some(marker) = term.grid()[Line(row)].leading_inline_marker()
                     && marker.row == 0
                 {
                     self.sources.push((

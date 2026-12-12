@@ -20,8 +20,11 @@ use std::time::{Duration, Instant, SystemTime};
 use regex::Regex;
 use serde::Deserialize;
 
+mod detect_memo;
 pub(crate) mod native_title;
 mod screen_context;
+
+use detect_memo::DetectMemo;
 
 /// AI clients Nebula can identify as a first-class terminal workload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -204,18 +207,18 @@ impl AgentKind {
 
     /// Resolve an executable/program label to a canonical client identity.
     pub fn parse(raw: &str) -> Option<Self> {
-        let raw = raw
-            .trim()
-            .trim_matches(['"', '\''])
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(raw)
-            .to_ascii_lowercase();
-        let raw = [".exe", ".cmd", ".bat", ".ps1", ".com", ".js"]
+        let name = raw.trim().trim_matches(['"', '\'']).rsplit(['/', '\\']).next()?;
+        let stem = name
+            .rsplit_once('.')
+            .filter(|(_, ext)| {
+                ["exe", "cmd", "bat", "ps1", "com", "js"]
+                    .iter()
+                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+            })
+            .map_or(name, |(stem, _)| stem);
+        Self::ALL
             .into_iter()
-            .find_map(|suffix| raw.strip_suffix(suffix))
-            .unwrap_or(&raw);
-        Self::ALL.into_iter().find(|agent| agent.aliases().contains(&raw))
+            .find(|agent| agent.aliases().iter().any(|alias| stem.eq_ignore_ascii_case(alias)))
     }
 
     /// Resolve an agent from a submitted shell command, including common
@@ -751,36 +754,6 @@ const MEMO_SLOTS: usize = 8;
 /// 就是纯逐出）。manifest 世代一变整表作废。
 static DETECT_MEMO: LazyLock<Mutex<DetectMemo>> = LazyLock::new(Default::default);
 
-#[derive(Default)]
-struct DetectMemo {
-    generation: u64,
-    slots: HashMap<(String, String), Option<Detection>>,
-}
-
-impl DetectMemo {
-    /// `None` is a miss; the inner `Option` is the remembered detection.
-    fn lookup(
-        &mut self,
-        generation: u64,
-        program: &str,
-        screen: &str,
-    ) -> Option<Option<Detection>> {
-        if self.generation != generation {
-            self.generation = generation;
-            self.slots.clear();
-            return None;
-        }
-        self.slots.get(&(program.to_owned(), screen.to_owned())).cloned()
-    }
-
-    fn publish(&mut self, program: &str, screen: &str, result: Option<Detection>) {
-        if self.slots.len() >= MEMO_SLOTS {
-            self.slots.clear();
-        }
-        self.slots.insert((program.to_owned(), screen.to_owned()), result);
-    }
-}
-
 /// `identify` 没有 program 维度，键就是屏幕串本身。
 static IDENTIFY_MEMO: LazyLock<Mutex<(u64, HashMap<String, Option<AgentKind>>)>> =
     LazyLock::new(|| Mutex::new((0, HashMap::new())));
@@ -1079,6 +1052,17 @@ fn slice_from_line<'a>(screen: &'a str, lines: &[&str], index: usize) -> &'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_lookup_strips_one_known_suffix_and_folds_only_ascii_case() {
+        for suffix in ["EXE", "CmD", "bat", "Ps1", "COM", "Js"] {
+            let path = format!("  \"C:\\My Apps\\CoDeX-CLI.{suffix}\" ");
+            assert_eq!(AgentKind::parse(&path), Some(AgentKind::Codex));
+        }
+        for unrelated in ["codex.exe.cmd", "codex.log", "codex.", "codex/"] {
+            assert_eq!(AgentKind::parse(unrelated), None);
+        }
+    }
 
     #[test]
     fn prediction_launcher_preserves_exact_native_agent_identity() {

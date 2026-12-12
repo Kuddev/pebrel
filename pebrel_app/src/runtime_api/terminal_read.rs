@@ -1,7 +1,7 @@
 //! 终端模型的只读投影：纯文本尾部与有界彩色网格共用目标和生命周期。
 use super::{ApiError, MAX_READ_BYTES, RuntimeTaskState};
 use pebrel_terminal::event::EventListener;
-use pebrel_terminal::grid::Dimensions;
+use pebrel_terminal::grid::{Dimensions, Row};
 use pebrel_terminal::index::{Column, Line, Point};
 use pebrel_terminal::term::{Term, cell::Flags};
 use pebrel_terminal::vte::ansi::{Color, CursorShape, Rgb};
@@ -132,12 +132,16 @@ fn capture_terminal_grid<T: EventListener>(
         ));
     }
     let mut rows = Vec::with_capacity(lines);
+    let mut wrapped = Vec::with_capacity(lines);
+    let mut scratch = Row::default();
     let mut text_bytes = 0;
     for y in 0..lines {
+        let source = term.grid()[Line(first_line + y as i32)].for_text(&mut scratch);
+        wrapped.push(source[Column(columns - 1)].flags.contains(Flags::WRAPLINE));
         let mut row = Vec::with_capacity(columns);
         let mut x = 0;
         while x < columns {
-            let cell = &term.grid()[Point::new(Line(first_line + y as i32), Column(x))];
+            let cell = &source[Column(x)];
             let spacer =
                 cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
             let width = if !spacer && cell.flags.contains(Flags::WIDE_CHAR) && x + 1 < columns {
@@ -180,13 +184,7 @@ fn capture_terminal_grid<T: EventListener>(
         version: 1,
         columns,
         rows,
-        wrapped: (0..lines)
-            .map(|y| {
-                term.grid()[Point::new(Line(first_line + y as i32), Column(columns - 1))]
-                    .flags
-                    .contains(Flags::WRAPLINE)
-            })
-            .collect(),
+        wrapped,
         palette: (0..pebrel_terminal::term::color::COUNT)
             .map(|index| (index, packed_rgb(palette_color(index))))
             .collect(),
@@ -332,6 +330,22 @@ mod tests {
         assert_eq!(history.first, history.oldest);
         assert_eq!(history.end - history.first, evicted.rows.len() as u64);
         assert!(history.oldest > 0);
+    }
+
+    #[test]
+    fn compacted_history_page_preserves_styles_wraps_and_live_rows() {
+        let input = format!("{}X\r\n\x1b[1;31m中e\u{301}\x1b[0m\r\nlive\r\n", "x".repeat(120));
+        let mut term = terminal(120, 2, &input);
+        let read = |term: &Term<VoidListener>| {
+            capture_terminal_history(term, |_| Rgb { r: 0, g: 0, b: 0 }, Some(0), 5).unwrap()
+        };
+        let page = read(&term);
+        assert_eq!(page.wrapped, [true, false, false, false, false]);
+        assert_eq!(page.rows[2][0], ("中".into(), 2, -10, -258, 1));
+        assert_eq!(page.rows[2][1].0, "e\u{301}");
+        assert_eq!(page.rows[3][0].0, "l");
+        assert_eq!(term.compact_scrollback_batch(0), None);
+        assert_eq!(read(&term), page);
     }
 
     #[test]
