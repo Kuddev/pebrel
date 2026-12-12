@@ -49,7 +49,7 @@ pub(super) fn resolve_from_ssh_config_text(
             if values.is_empty() {
                 return Err(invalid("Host has no patterns"));
             }
-            active = block_matches_alias(values, &alias);
+            active = matches_host_patterns(values, &alias);
             matched |= active;
             continue;
         }
@@ -123,7 +123,7 @@ pub(super) fn resolve_from_ssh_config_text(
     }))
 }
 
-fn block_matches_alias(patterns: &[String], alias: &str) -> bool {
+pub(super) fn matches_host_patterns(patterns: &[String], alias: &str) -> bool {
     let mut positive = false;
     for pattern in patterns {
         if let Some(negative) = pattern.strip_prefix('!') {
@@ -138,6 +138,9 @@ fn block_matches_alias(patterns: &[String], alias: &str) -> bool {
 }
 
 fn glob_matches(pattern: &str, value: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern.eq_ignore_ascii_case(value);
+    }
     let pattern = pattern.to_ascii_lowercase().chars().collect::<Vec<_>>();
     let value = value.to_ascii_lowercase().chars().collect::<Vec<_>>();
     let (mut pattern_index, mut value_index) = (0, 0);

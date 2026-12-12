@@ -30,6 +30,7 @@ mod config;
 pub(crate) use config::parse_resolved_config;
 mod exec;
 mod forward;
+mod host_key;
 mod integration;
 mod lifecycle;
 mod pane_connection;
@@ -516,14 +517,18 @@ struct ClientHandler {
 }
 
 impl ClientHandler {
-    fn verify_host_key(&self, key: &ssh_key::PublicKey) -> Result<bool, russh::keys::Error> {
+    fn trust_path(&self) -> Result<PathBuf, russh::keys::Error> {
         #[cfg(test)]
-        if let Some(path) = self.known_hosts_path.as_deref() {
-            return russh::keys::known_hosts::check_known_hosts_path(
-                &self.host, self.port, key, path,
-            );
+        if let Some(path) = &self.known_hosts_path {
+            return Ok(path.clone());
         }
-        russh::keys::known_hosts::check_known_hosts(&self.host, self.port, key)
+        std::env::home_dir()
+            .map(|home| home.join(".ssh").join("known_hosts"))
+            .ok_or(russh::keys::Error::NoHomeDir)
+    }
+
+    fn verify_host_key(&self, key: &ssh_key::PublicKey) -> Result<bool, russh::keys::Error> {
+        host_key::verify(&self.trust_path()?, &self.host, self.port, key)
     }
 
     async fn confirm_unknown_key(
