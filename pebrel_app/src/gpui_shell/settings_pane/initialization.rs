@@ -77,6 +77,13 @@ impl SettingsPane {
         };
 
         add_select(
+            pebrel_settings::CredentialSettings::BACKEND_KEY,
+            pebrel_settings::CredentialBackend::VALUES,
+            runtime.credentials.backend.settings_value(),
+            window,
+            cx,
+        );
+        add_select(
             "terminal_effect_animation",
             pebrel_settings::EffectAnimation::VALUES,
             runtime.terminal_effects.animation.settings_value(),
@@ -409,6 +416,11 @@ impl SettingsPane {
                 }
             },
         ));
+        let credential_namespace_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(pebrel_settings::CredentialSettings::DEFAULT_NAMESPACE)
+                .default_value(runtime.credentials.namespace.clone())
+        });
         let proxy_url_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("127.0.0.1:7890")
@@ -816,6 +828,7 @@ impl SettingsPane {
             keymap_shortcut_task: None,
             keymap_shortcut_feedback: None,
             keymap_capture_preview: String::new(),
+            credential_namespace_input,
             keymap_binds: pebrel_settings::keybind_pairs(),
             slider_persist: None,
             _subscriptions: subscriptions,
