@@ -416,7 +416,7 @@ impl RuntimeSnapshot {
         window_id: Option<u64>,
         pane_id: u64,
     ) -> Result<(u64, &RuntimePane), ApiError> {
-        let matches: Vec<_> = self
+        let mut matches = self
             .windows
             .iter()
             .filter(|window| window_id.is_none_or(|id| window.id == id))
@@ -426,11 +426,10 @@ impl RuntimeSnapshot {
                     .iter()
                     .flat_map(move |tab| tab.panes.iter().map(move |pane| (window.id, pane)))
             })
-            .filter(|(_, pane)| pane.id == pane_id)
-            .collect();
-        match matches.as_slice() {
-            [target] => Ok(*target),
-            [] => Err(ApiError::new(
+            .filter(|(_, pane)| pane.id == pane_id);
+        match (matches.next(), matches.next()) {
+            (Some(target), None) => Ok(target),
+            (None, _) => Err(ApiError::new(
                 "target_not_found",
                 format!("pane {pane_id} was not found in the requested window"),
             )),
@@ -1348,7 +1347,7 @@ impl RuntimeHub {
         let mut state = self.lock();
         let Some(snapshot) = state.current.as_ref() else { return };
         let Ok((_, target_pane)) = snapshot.pane_target(None, target_pane_id) else { return };
-        let Some(target_agent) = target_pane.agent.clone() else { return };
+        let Some(target_agent) = target_pane.agent.as_ref() else { return };
         let target_task_state = target_pane.task_state;
         let task_id = state.pending_delegations.iter().find_map(|(task_id, pending)| {
             let target = &pending.receipt.target;
@@ -1398,10 +1397,12 @@ impl RuntimeHub {
 
     pub(crate) fn take_ready_delegation_callbacks(&self) -> Vec<RuntimeDelegationCallback> {
         let mut state = self.lock();
-        let Some(snapshot) = state.current.clone() else { return Vec::new() };
+        let HubState { current, pending_delegation_callbacks: callbacks, .. } = &mut *state;
+        let Some(snapshot) = current.as_ref() else { return Vec::new() };
         let mut ready = Vec::new();
-        let mut waiting = std::collections::VecDeque::new();
-        while let Some(callback) = state.pending_delegation_callbacks.pop_front() {
+        // Visit each original entry once. Deferred callbacks keep their relative order.
+        for _ in 0..callbacks.len() {
+            let callback = callbacks.pop_front().expect("initial callback count");
             let endpoint = &callback.origin;
             let Ok((_, pane)) = snapshot.pane_target(None, endpoint.pane_id) else {
                 log::warn!(
@@ -1428,7 +1429,7 @@ impl RuntimeHub {
                 RuntimeTaskState::Idle | RuntimeTaskState::Finished => ready.push(callback),
                 RuntimeTaskState::Running
                 | RuntimeTaskState::WaitingInput
-                | RuntimeTaskState::Attention => waiting.push_back(callback),
+                | RuntimeTaskState::Attention => callbacks.push_back(callback),
                 RuntimeTaskState::Failed => {
                     log::warn!(
                         "delegation callback dropped task_id={} reason=origin_failed",
@@ -1437,7 +1438,6 @@ impl RuntimeHub {
                 },
             }
         }
-        state.pending_delegation_callbacks = waiting;
         ready
     }
 
