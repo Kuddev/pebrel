@@ -1028,9 +1028,17 @@ __nebula_precmd() {
         branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     fi
 
-    printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$(__nebula_win_path "$cwd")"
+    # Both reports update the same cwd. Don't overwrite OSC 7 with an MSYS path.
+    local uri_cwd title_cwd="$cwd"
+    uri_cwd="$(__nebula_win_path "$cwd")"
+    [[ $uri_cwd == /[A-Za-z]: ]] && uri_cwd+=/
+    if [[ $uri_cwd == /[A-Za-z]:/* ]]; then
+        title_cwd="${uri_cwd#/}"
+        title_cwd="${title_cwd//\//\\}"
+    fi
+    printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$uri_cwd"
     printf '\033]133;A\007'
-    printf '\033]2;NEBULA|%s|%s\007' "$cwd" "$branch"
+    printf '\033]2;NEBULA|%s|%s\007' "$title_cwd" "$branch"
 
     if [[ -z ${__nebula_user_ps1-} ]]; then
         # Byte-oriented Git Bash can redraw a wrapped line starting in the
@@ -1852,6 +1860,31 @@ exit 0
             "Git Bash integration failed ({}):\n{}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn bash_cwd_reports_agree_on_drive_paths_and_leave_guest_paths_alone() {
+        run_bash_integration_case(
+            r#"
+NEBULA_BASHRC_SOURCED=1
+HOME=/__nebula_test_missing_home__
+APPDATA=
+"#,
+            r#"
+git() { printf 'fixture\n'; }
+check_cwd() {
+    local observed
+    observed="$(PWD="$1" __nebula_precmd)"
+    [[ $observed == *$'\033]7;file://'"${HOSTNAME:-localhost}$2"$'\007'* ]] || exit 51
+    [[ $observed == *$'\033]2;NEBULA|'"$3|fixture"$'\007'* ]] || exit 52
+}
+check_cwd '/d/work tree' '/D:/work tree' 'D:\work tree'
+check_cwd '/c' '/C:/' 'C:\'
+check_cwd '/mnt/e/src' '/E:/src' 'E:\src'
+check_cwd '/cygdrive/f/dir' '/F:/dir' 'F:\dir'
+check_cwd '/home/test' '/home/test' '/home/test'
+"#,
         );
     }
 
