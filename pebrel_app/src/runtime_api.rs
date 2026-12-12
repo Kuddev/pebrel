@@ -912,8 +912,12 @@ impl RuntimeHub {
     /// revisions or flood subscribers with identical snapshots.
     pub(crate) fn publish(&self, mut snapshot: RuntimeSnapshot) -> RuntimeSnapshot {
         let mut state = self.lock();
-        let relocations = resolve_pane_relocations(&mut state, &snapshot);
-        observe_removed_panes(&mut state, &snapshot, &relocations);
+        let relocations = {
+            let live = snapshot_pane_identities(&snapshot);
+            let resolved = resolve_pane_relocations(&mut state, &live);
+            observe_removed_panes(&mut state, &live, &resolved);
+            resolved
+        };
         snapshot.pane_lifecycles = state.pane_lifecycles.iter().cloned().collect();
         let agent_lifecycle_changed = project_managed_agents(&mut state, &mut snapshot);
         delegation_identity::reconcile(&mut state, &snapshot);
@@ -922,13 +926,13 @@ impl RuntimeHub {
         // otherwise-identical projection still compares equal here.
         stamp_state_change_seq(state.current.as_ref(), &mut snapshot, &relocations);
         observe_run_lifecycle(&mut state, &snapshot, &relocations);
-        if let Some(current) = state.current.clone() {
+        if let Some(current) = state.current.as_ref() {
             snapshot.revision = current.revision;
-            if current == snapshot {
+            if current == &snapshot {
                 if agent_lifecycle_changed {
-                    notify_snapshot_subscribers(&mut state, &current);
+                    notify_snapshot_subscribers(&mut state, &snapshot);
                 }
-                return current;
+                return snapshot;
             }
             snapshot.revision = current.revision.saturating_add(1);
         } else {
@@ -1528,9 +1532,8 @@ const PANE_LIFECYCLE_CACHE: usize = 256;
 
 fn resolve_pane_relocations(
     state: &mut HubState,
-    snapshot: &RuntimeSnapshot,
+    live: &std::collections::HashSet<PaneIdentity>,
 ) -> ResolvedPaneRelocations {
-    let live = snapshot_pane_identities(snapshot);
     // 迁移登记只对紧随其后的聚合快照有效，避免过期记录误匹配后来复用的 pane id。
     let pending = std::mem::take(&mut state.pending_pane_relocations);
     let mut resolved = ResolvedPaneRelocations::default();
@@ -1558,11 +1561,10 @@ fn snapshot_pane_identities(snapshot: &RuntimeSnapshot) -> std::collections::Has
 
 fn observe_removed_panes(
     state: &mut HubState,
-    snapshot: &RuntimeSnapshot,
+    live: &std::collections::HashSet<PaneIdentity>,
     relocations: &ResolvedPaneRelocations,
 ) {
     let Some(current) = state.current.as_ref() else { return };
-    let live = snapshot_pane_identities(snapshot);
     let removed: Vec<_> = current
         .windows
         .iter()
@@ -1704,7 +1706,7 @@ fn observe_run_lifecycle(
                 if let Some(active) = pane.active_run {
                     observed.insert((window.id, pane.id, active.run_id), active.phase);
                 }
-                let Some(outcome) = pane.last_run.clone() else {
+                let Some(outcome) = pane.last_run.as_ref() else {
                     continue;
                 };
                 let already_cached = state.completed_runs.iter().any(|result| {
@@ -1715,7 +1717,11 @@ fn observe_run_lifecycle(
                 if !already_cached {
                     complete_run(
                         state,
-                        RuntimeRunResult { window_id: window.id, pane_id: pane.id, outcome },
+                        RuntimeRunResult {
+                            window_id: window.id,
+                            pane_id: pane.id,
+                            outcome: outcome.clone(),
+                        },
                     );
                 }
             }
