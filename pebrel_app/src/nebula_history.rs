@@ -133,9 +133,9 @@ impl HistoryIndex {
         ranked_commands(matches, limit).map(|cmd| (cmd, &cmd[prefix.len()..])).collect()
     }
 
-    fn insert(&mut self, cmd: String) {
+    fn insert(&mut self, cmd: &str) {
         let position = self.entries.last_key_value().map_or(0, |(last, _)| last + 1);
-        if let Some(rank) = self.index.get_mut(cmd.as_str()) {
+        if let Some(rank) = self.index.get_mut(cmd) {
             let existing =
                 self.entries.remove(&rank.position).expect("indexed command has a position");
             rank.uses = rank.uses.saturating_add(1);
@@ -204,7 +204,7 @@ impl NebulaHistory {
             return;
         }
         let pool = self.pools.entry(scope.clone()).or_default();
-        pool.insert(cmd.to_owned());
+        pool.insert(cmd);
         if let Some(directory) = &self.append_directory {
             append(directory, &scope, cmd, cwd);
             history_debug_log(
@@ -286,7 +286,7 @@ impl NebulaHistory {
         let Ok(data) = std::fs::read_to_string(path) else { return };
         for line in data.lines() {
             let Some((scope, cmd)) = parse_record(category, line) else { continue };
-            self.pools.entry(scope).or_default().insert(cmd);
+            self.pools.entry(scope).or_default().insert(&cmd);
         }
     }
 }
@@ -422,7 +422,7 @@ mod tests {
             .pools
             .entry(super::HistoryScope::Wsl("ubuntu".into()))
             .or_default()
-            .insert("docker remote-only".into());
+            .insert("docker remote-only");
         assert_eq!(
             history.search(&local, "COMPOSE DOCKER", 8),
             vec!["docker compose logs", "Docker compose up"]
@@ -443,7 +443,7 @@ mod tests {
         let mut history = super::NebulaHistory::default();
         let pool = history.pools.entry(scope.clone()).or_default();
         for index in 0..5000 {
-            pool.insert(format!("docker compose -p service-{index} logs --tail 100"));
+            pool.insert(&format!("docker compose -p service-{index} logs --tail 100"));
         }
         let started = std::time::Instant::now();
         for _ in 0..100 {
@@ -457,7 +457,7 @@ mod tests {
         let mut history = NebulaHistory::default();
         let pool = history.pools.entry(scope.normalized()).or_default();
         for command in cmds {
-            pool.insert((*command).to_owned());
+            pool.insert(command);
         }
         history
     }
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(history.hints(&scope, "git ", 1), vec![("git status", "status")]);
         assert!(history.search(&HistoryScope::Local, "git", 3).is_empty());
         let mut history = history;
-        history.pools.get_mut(&scope).unwrap().insert("git pull".into());
+        history.pools.get_mut(&scope).unwrap().insert("git pull");
         assert_eq!(history.search(&scope, "git", 3), vec!["git pull", "git status", "git push"]);
     }
 
@@ -574,13 +574,13 @@ mod tests {
     fn eviction_removes_frequency_and_recency_together() {
         let mut pool = HistoryIndex::default();
         for _ in 0..10 {
-            pool.insert("stale".into());
+            pool.insert("stale");
         }
         for i in 0..HISTORY_MAX {
-            pool.insert(format!("command {i}"));
+            pool.insert(&format!("command {i}"));
         }
         assert!(!pool.index.contains_key("stale"));
-        pool.insert("stale".into());
+        pool.insert("stale");
         assert_eq!(pool.index["stale"].uses, 1);
         assert_eq!(pool.entries.len(), HISTORY_MAX);
         assert_eq!(pool.index.len(), HISTORY_MAX);
@@ -593,7 +593,7 @@ mod tests {
         let pool = history.pools.entry(scope.clone()).or_default();
         for i in 0..64 {
             for _ in 0..(i % 5 + 1) {
-                pool.insert(format!("git branch {i}"));
+                pool.insert(&format!("git branch {i}"));
             }
         }
         let mut ordered: Vec<_> = pool.index.iter().collect();
@@ -612,10 +612,10 @@ mod tests {
     fn resubmitting_the_oldest_command_protects_it_from_the_next_eviction() {
         let mut pool = HistoryIndex::default();
         for i in 0..HISTORY_MAX {
-            pool.insert(format!("git switch topic-{i}"));
+            pool.insert(&format!("git switch topic-{i}"));
         }
-        pool.insert("git switch topic-0".into());
-        pool.insert("git switch new".into());
+        pool.insert("git switch topic-0");
+        pool.insert("git switch new");
         assert_eq!(pool.hint("git switch "), Some("topic-0"));
         assert!(!pool.index.contains_key("git switch topic-1"));
         assert_eq!(pool.entries.len(), HISTORY_MAX);
@@ -638,21 +638,9 @@ mod tests {
         let wsl = HistoryScope::Wsl("Ubuntu".to_owned());
         let ssh = HistoryScope::Ssh("root@example.com".to_owned());
         let mut history = NebulaHistory::default();
-        history
-            .pools
-            .entry(local.clone().normalized())
-            .or_default()
-            .insert("dir windows".to_owned());
-        history
-            .pools
-            .entry(wsl.clone().normalized())
-            .or_default()
-            .insert("sudo apt update".to_owned());
-        history
-            .pools
-            .entry(ssh.clone().normalized())
-            .or_default()
-            .insert("systemctl restart api".to_owned());
+        history.pools.entry(local.clone().normalized()).or_default().insert("dir windows");
+        history.pools.entry(wsl.clone().normalized()).or_default().insert("sudo apt update");
+        history.pools.entry(ssh.clone().normalized()).or_default().insert("systemctl restart api");
 
         assert_eq!(history.hint(&local, "dir "), Some("windows"));
         assert_eq!(history.hint(&wsl, "sudo "), Some("apt update"));
