@@ -658,14 +658,22 @@ impl TerminalView {
             executor
                 .spawn(async move {
                     let mut offset = 0;
+                    // A brief lock collision may be the last activity of an idle pane.
+                    // Bound retries across the entire pass, not per batch.
+                    let mut retries = 3;
                     loop {
-                        // A busy PTY takes precedence. Neither the lock nor the session
-                        // is retained across the cancellation point between batches.
                         {
                             let Some(term) = terminal.upgrade() else { break };
-                            let Some(mut term) = term.try_lock_unfair() else { break };
-                            let Some(next) = term.compact_scrollback_batch(offset) else { break };
-                            offset = next;
+                            if let Some(mut term) = term.try_lock_unfair() {
+                                let Some(next) = term.compact_scrollback_batch(offset) else {
+                                    break;
+                                };
+                                offset = next;
+                            } else if retries > 0 {
+                                retries -= 1;
+                            } else {
+                                break;
+                            }
                         }
                         clock.timer(std::time::Duration::from_millis(2)).await;
                     }

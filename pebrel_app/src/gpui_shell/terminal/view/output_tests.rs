@@ -162,6 +162,41 @@ fn hidden_history_compaction_is_opt_in_cancelable_and_keeps_the_session(cx: &mut
 }
 
 #[gpui::test]
+fn hidden_compaction_retries_a_busy_terminal_without_polling_indefinitely(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, window, _receiver) = open(cx);
+    let terminal = view.update(window, |view, cx| {
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::FiveMinutes;
+        // Two batches at 80 columns, with no more output to reschedule a missed pass.
+        feed(view, &b"scrollback\r\n".repeat(80));
+        view.session.as_ref().unwrap().term.clone()
+    });
+    let pending =
+        |view: &mut TerminalView, _: &mut Context<TerminalView>| view.history_compaction.is_some();
+    for hold_lock in [false, true] {
+        view.update(window, |view, cx| view.set_output_visible(false, cx));
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(299));
+        window.run_until_parked();
+        let mut guard = Some(terminal.lock());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert!(view.update(window, pending), "one missed lock must not abandon the pass");
+        if !hold_lock {
+            drop(guard.take());
+        }
+        for retry in 1..=3 {
+            window.executor().advance_clock(Duration::from_millis(2));
+            window.run_until_parked();
+            let finished_at = if hold_lock { 3 } else { 2 };
+            assert_eq!(view.update(window, pending), retry < finished_at);
+        }
+        drop(guard);
+        view.update(window, |view, cx| view.set_output_visible(true, cx));
+    }
+}
+
+#[gpui::test]
 fn hidden_output_keeps_the_latest_grid_without_notifying_observers(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     window.run_until_parked();
