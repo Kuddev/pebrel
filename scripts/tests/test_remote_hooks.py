@@ -42,6 +42,33 @@ class RemoteHooksTests(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
+    def test_disabled_ssh_snapshot_skips_other_files_and_probes_only_for_automatic_setup(self):
+        adapter = module("remote_files")
+        root, paths = adapter.locations()
+        root.mkdir(parents=True)
+        paths["disabled"].touch()
+        paths["codex_config"].parent.mkdir()
+        paths["codex_config"].write_bytes(b"\xff")
+        with patch.object(adapter, "find_program") as find, patch.object(adapter, "capture") as capture:
+            result = adapter.snapshot(automatic=True)
+            self.assertEqual(list(result["files"]), ["disabled"])
+            self.assertEqual(result["providers"], {})
+            find.assert_not_called()
+            capture.assert_not_called()
+            with self.assertRaises(UnicodeDecodeError):
+                adapter.snapshot()
+            paths["codex_config"].unlink()
+            self.assertTrue(adapter.snapshot()["providers"]["codex"])
+            find.assert_called_once_with("codex")
+
+    def test_ssh_without_codex_configuration_skips_launcher_search(self):
+        adapter = module("remote_files")
+        with patch.object(adapter, "find_program", return_value=None) as find:
+            self.assertFalse(adapter.snapshot(automatic=True)["providers"]["codex"])
+            find.assert_not_called()
+            self.assertFalse(adapter.snapshot(detect_codex=True)["providers"]["codex"])
+            find.assert_called_once_with("codex")
+
     def test_detached_claude_hook_returns_one_authenticated_terminal_sequence(self):
         for event in ["PermissionRequest", "StopFailure"]:
             payload = {"hook_event_name": event, "session_id": "fixture", "error": "unknown"}

@@ -95,31 +95,41 @@ def locations():
     return root, paths
 
 
-def snapshot(detect_codex=False):
+def snapshot(detect_codex=False, automatic=False):
     if sys.version_info < (3, 8):
         raise ValueError("Python 3.8 or later is required")
     root, paths = locations()
     files = {}
-    for name, path in paths.items():
+    result = {
+        "version": 1, "root": str(root), "python": sys.executable,
+        "shell": os.environ.get("SHELL", "/bin/sh"), "files": files,
+        "providers": {}, "codex_version": "", "codex_features": "",
+    }
+
+    def record(name, path):
         content = read_file(path)
         files[name] = {
             "path": str(path), "sha256": digest(content),
             "content": content.decode("utf-8") if content is not None else None,
         }
-    codex = find_program("codex")
-    has_codex = paths["codex"].parent.is_dir() or (detect_codex and codex is not None)
-    return {
-        "version": 1, "root": str(root), "python": sys.executable,
-        "shell": os.environ.get("SHELL", "/bin/sh"), "files": files,
-        "providers": {
-            "claude": paths["claude"].parent.is_dir(),
-            "codex": has_codex,
-            "opencode": paths["opencode"].parent.parent.is_dir(),
-            "pi": paths["pi"].parent.parent.is_dir(),
-        },
-        "codex_version": capture(codex, "--version") if has_codex else "",
-        "codex_features": capture(codex, "features", "list") if has_codex else "",
+
+    record("disabled", paths.pop("disabled"))
+    if automatic and files["disabled"]["content"] is not None:
+        return result
+    for name, path in paths.items():
+        record(name, path)
+    configured = paths["codex"].parent.is_dir()
+    codex = find_program("codex") if configured or detect_codex else None
+    result["providers"] = {
+        "claude": paths["claude"].parent.is_dir(),
+        "codex": configured or (detect_codex and codex is not None),
+        "opencode": paths["opencode"].parent.parent.is_dir(),
+        "pi": paths["pi"].parent.parent.is_dir(),
     }
+    if codex:
+        result["codex_version"] = capture(codex, "--version")
+        result["codex_features"] = capture(codex, "features", "list")
+    return result
 
 
 def replace(path, content, executable=False):
@@ -187,7 +197,8 @@ def run(request):
     try:
         action = request.get("action", "snapshot")
         if action == "snapshot":
-            result = snapshot(request.get("detect_codex") is True)
+            result = snapshot(detect_codex=request.get("detect_codex") is True,
+                              automatic=request.get("automatic") is True)
         elif action == "apply":
             result = apply(request["files"])
         else:
