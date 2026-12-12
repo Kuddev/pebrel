@@ -56,6 +56,10 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
             ));
         }
         let mut target = field(Some(destination)).to_owned();
+        let uri = target.starts_with("ssh://");
+        if uri {
+            target = target[6..].to_owned();
+        }
         if !field(username).is_empty() && !target.contains('@') {
             target = format!("{}@{target}", field(username));
         }
@@ -71,6 +75,9 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
                 return Err(format!("Ambiguous destination and port on row {}", index + 1));
             }
             target.push_str(&format!(":{value}"));
+        }
+        if uri {
+            target.insert_str(0, "ssh://");
         }
         validate_ssh_destination(&target).map_err(|e| format!("Row {}: {e}", index + 1))?;
         if !seen.insert(target.clone()) {
@@ -249,5 +256,15 @@ mod tests {
         {
             assert!(parse_csv(csv).is_err(), "{csv}");
         }
+    }
+
+    #[test]
+    fn importing_ssh_uris_merges_separate_login_columns_inside_the_uri() {
+        let rows = parse_csv("host,username,port\nssh://office,deploy,2222\nssh://[::1],admin,2200\nssh://existing@other,ignored,\n").unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.destination.as_str()).collect::<Vec<_>>(),
+            ["ssh://deploy@office:2222", "ssh://admin@[::1]:2200", "ssh://existing@other"]
+        );
+        assert!(parse_csv("host,port\nssh://office:2222,2200\n").is_err());
     }
 }

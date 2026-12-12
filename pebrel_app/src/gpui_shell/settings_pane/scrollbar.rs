@@ -1,4 +1,4 @@
-//! 设置页的细滚动条：可见滑块和鼠标热区分别定尺寸，滚轮滚动不触发展示。
+//! 设置页的细滚动条：导航随侧栏悬停显示，可见滑块和拖拽热区分别定尺寸。
 
 use gpui::{Bounds, Pixels, ScrollHandle, canvas, fill, point, size};
 
@@ -77,6 +77,9 @@ impl SettingsPane {
             .bottom_0()
             .right(px(right))
             .w(px(16.0))
+            .when(region == Region::Navigation && !dragging, |bar| {
+                bar.invisible().group_hover("settings-sidebar", |style| style.visible())
+            })
             // 悬停只改变绘制，不广播设置状态变化，避免触发无关表单观察者。
             .on_hover(|_, window, _| window.refresh())
             .on_mouse_down(
@@ -100,27 +103,35 @@ impl SettingsPane {
                 }),
             )
             .child(
-                // 在布局之后读取 ScrollHandle，首帧和窗口缩放时都使用真实视口尺寸。
-                canvas(
-                    |_, _, _| {},
-                    move |bounds: Bounds<Pixels>, _, window, _| {
-                        if !dragging && !bounds.contains(&window.mouse_position()) {
-                            return;
-                        }
-                        let Some(geometry) = Geometry::from_handle(&handle) else { return };
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(
-                                    point(bounds.right() - px(8.0), px(geometry.thumb_top)),
-                                    size(px(4.0), px(geometry.thumb_height)),
-                                ),
-                                color,
-                            )
-                            .corner_radii(px(2.0)),
-                        );
-                    },
-                )
-                .size_full(),
+                div()
+                    .size_full()
+                    .debug_selector(move || format!("{id}-thumb"))
+                    // 在布局之后读取 ScrollHandle，首帧和窗口缩放时使用真实视口尺寸。
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds: Bounds<Pixels>, _, window, _| {
+                                if region == Region::Content
+                                    && !dragging
+                                    && !bounds.contains(&window.mouse_position())
+                                {
+                                    return;
+                                }
+                                let Some(geometry) = Geometry::from_handle(&handle) else { return };
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(bounds.right() - px(8.0), px(geometry.thumb_top)),
+                                            size(px(4.0), px(geometry.thumb_height)),
+                                        ),
+                                        color,
+                                    )
+                                    .corner_radii(px(2.0)),
+                                );
+                            },
+                        )
+                        .size_full(),
+                    ),
             )
     }
 

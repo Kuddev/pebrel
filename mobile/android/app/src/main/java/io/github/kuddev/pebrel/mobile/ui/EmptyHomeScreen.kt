@@ -27,7 +27,7 @@ internal fun EmptyHomeScreen(onComputer: () -> Unit, onSshHost: () -> Unit, onLo
         // 短屏减少留白，大字体仍可滚动；入口不依赖固定屏高才能触达。
         val topSpace = if (maxHeight < 480.dp) 40.dp else 112.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = 28.dp, end = 28.dp, top = topSpace, bottom = 28.dp)) {
+            .padding(start = 28.dp, end = 28.dp, top = topSpace, bottom = LocalBottomClearance.current + 28.dp)) {
             Text(stringResource(R.string.home_empty_title), fontSize = 17.sp, lineHeight = 26.sp,
                 fontWeight = FontWeight.Medium, modifier = Modifier.semantics { heading() })
             Text(stringResource(R.string.home_empty_hint), fontSize = 12.sp, lineHeight = 20.sp,

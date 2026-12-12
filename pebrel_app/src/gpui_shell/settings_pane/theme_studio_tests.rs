@@ -26,6 +26,43 @@ mod package_tests;
 mod terminal_effect_tests;
 
 #[gpui::test]
+fn settings_navigation_scrollbar_appears_over_the_whole_sidebar(cx: &mut TestAppContext) {
+    let _fixture_guard = lock_theme_studio();
+    let (pane, mut window) = open_settings(cx);
+    window.simulate_resize(size(px(1000.0), px(400.0)));
+    draw(&mut window);
+    assert!(pane.read_with(&window, |pane, _| pane.nav_scroll.max_offset().y) > px(0.0));
+    let sidebar = window.debug_bounds("settings-sidebar").unwrap();
+    let track = window.debug_bounds("settings-nav-scrollbar").unwrap();
+    let outside = gpui::point(sidebar.right() + px(80.0), track.center().y);
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    draw(&mut window);
+    assert!(window.debug_bounds("settings-nav-scrollbar-thumb").is_none());
+
+    let back = window.debug_bounds("settings-back").unwrap();
+    let restore = window.debug_bounds("settings-restore-defaults").unwrap();
+    let before = pane.read_with(&window, |pane, _| pane.nav_scroll.offset());
+    for point in [
+        sidebar.center(),
+        back.center(),
+        restore.center(),
+        gpui::point(sidebar.left() + px(2.0), track.center().y),
+        track.center(),
+    ] {
+        window.simulate_mouse_move(point, None, Modifiers::default());
+        draw(&mut window);
+        assert!(
+            window.debug_bounds("settings-nav-scrollbar-thumb").is_some(),
+            "sidebar hover must paint the scrollbar at {point:?}"
+        );
+        assert_eq!(pane.read_with(&window, |pane, _| pane.nav_scroll.offset()), before);
+    }
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    draw(&mut window);
+    assert!(window.debug_bounds("settings-nav-scrollbar-thumb").is_none());
+}
+
+#[gpui::test]
 fn settings_scrollbars_drag_in_the_wide_track_and_release_outside(cx: &mut TestAppContext) {
     let _fixture_guard = lock_theme_studio();
     let (pane, mut window) = open_settings(cx);

@@ -41,6 +41,20 @@ class ConversationTimelineTest {
                         complete: Boolean = true, error: Boolean = false) =
         ConversationMessage(id, role, text, name, detail, complete, false, error)
 
+    @Test fun userLinksUseBubbleInkAndRetainTheCacheAcrossUpdates() {
+        val builder = ConversationTimelineBuilder(style, style.copy(link = Color.White))
+        val user = message("same", "user", "[Pebrel](https://example.com)")
+        val first = (builder.build(listOf(user), "idle").single() as ChatItem.User).document
+        val paragraph = first.blocks.single() as ChatBlock.Paragraph
+        assertEquals(Color.White, paragraph.text.getLinkAnnotations(0, paragraph.text.length).single().item.styles?.style?.color)
+        assertSame(first, (builder.build(listOf(user), "running").single() as ChatItem.User).document)
+        val assistant = (builder.build(listOf(user.copy(role = "assistant")), "idle").single() as ChatItem.Assistant).document
+        val reply = assistant.blocks.single() as ChatBlock.Paragraph
+        assertEquals(Color.Blue, reply.text.getLinkAnnotations(0, reply.text.length).single().item.styles?.style?.color)
+        assertEquals(Color.Black, userMessageInk(Color(0xFFD97706)))
+        assertEquals(Color.White, userMessageInk(Color(0xFF2563EB)))
+    }
+
     @Test fun eachTurnClosesWithTheFilesItEdited() {
         fun edit(id: String, input: String) = toolItem(message(id, "tool", input, "Edit"), "idle")
         val user = ChatItem.User("u", "go", parseChatMarkdown("go", style), false)

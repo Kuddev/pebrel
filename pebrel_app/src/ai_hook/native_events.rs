@@ -129,6 +129,16 @@ impl ProbeWorker {
     }
 }
 
+pub(super) fn local_antigravity_title(id: &str) -> Option<String> {
+    if !crate::session::valid_uuid(id) {
+        return None;
+    }
+    let id = id.to_owned();
+    PROBE_WORKER
+        .run(SUBAGENT_PROBE_TIMEOUT, move || crate::platform::antigravity_annotations::title(&id))
+        .flatten()
+}
+
 pub(super) struct NativeEvent {
     pub kind: AiHookKind,
     pub message: Option<String>,
@@ -655,6 +665,42 @@ mod tests {
         let failed = b"nebula-hook/1 source=copilot event=error\n{\"recoverable\":false,\"sessionId\":\"failed\"}";
         assert_eq!(parse_envelope(failed).unwrap().turn_outcome, AiTurnOutcome::Failed);
         assert!(parse_envelope(b"nebula-hook/1 source=cursor event=done\n{\"hookEventName\":\"Stop\",\"sessionId\":\"grok\"}").is_none());
+    }
+
+    #[test]
+    fn local_antigravity_hooks_follow_renames_and_remote_hooks_keep_the_last_input() {
+        const TEST: &str =
+            "local_antigravity_hooks_follow_renames_and_remote_hooks_keep_the_last_input";
+        const FIXTURE: &str = "PEBREL_TEST_ANTIGRAVITY_ANNOTATIONS";
+        let Some(fixture) = std::env::var_os(FIXTURE) else {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().canonicalize().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(TEST)
+                .arg("--nocapture")
+                .envs([("HOME", &root), ("USERPROFILE", &root), (FIXTURE, &root)])
+                .status()
+                .unwrap();
+            assert!(result.success());
+            return;
+        };
+        assert_eq!(crate::platform::dirs::home_dir().unwrap(), PathBuf::from(fixture));
+        let dir = super::super::local::antigravity::directory().unwrap().join("annotations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "007a30ca-b594-4d30-9876-1afaacbd2360";
+        let annotation = dir.join(format!("{id}.pbtxt"));
+        let wire = format!(
+            "nebula-hook/1 source=antigravity pane=8 event=tool-complete\n{}",
+            serde_json::json!({"conversationId":id,"lastUserInput":"继续"})
+        );
+        let local = || parse_envelope(wire.as_bytes()).unwrap().task_title;
+        assert_eq!(local().as_deref(), Some("继续"));
+        for name in ["启动项排查", "用户重命名"] {
+            std::fs::write(&annotation, format!("title: \"{name}\"")).unwrap();
+            assert_eq!(local().as_deref(), Some(name));
+            let remote = crate::ai_hook::parse_remote_envelope(wire.as_bytes(), Some(8)).unwrap();
+            assert_eq!(remote.task_title.as_deref(), Some("继续"));
+        }
     }
 
     #[test]

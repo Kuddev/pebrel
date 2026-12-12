@@ -24,11 +24,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -73,7 +74,7 @@ internal fun ChatTimeline(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier.testTag("conversation-timeline"), state = listState, contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (hasOlder) item("older", contentType = "older") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextButton(onOlder, enabled = olderEnabled) { Text(stringResource(R.string.chat_older)) }
@@ -92,22 +93,30 @@ internal fun ChatTimeline(
     }
 }
 
+internal fun userMessageInk(background: Color): Color =
+    if (background.luminance() > .179f) Color.Black else Color.White
+
 @Composable
 private fun UserMessage(item: ChatItem.User, actions: ChatActions) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
-    Row(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalArrangement = Arrangement.End) {
-        Column(Modifier.clip(shape).background(colors.primary.copy(alpha = .13f).compositeOver(colors.background))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(Modifier.fillMaxWidth(.82f).clip(shape).background(colors.primary)
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
-            if (item.truncated) ClippedNotice()
+            val ink = userMessageInk(colors.primary)
+            MaterialTheme(colorScheme = colors.copy(background = colors.primary, primary = ink, onSurface = ink, onSurfaceVariant = ink.copy(alpha = .8f),
+                surfaceContainerHighest = colors.primary, outlineVariant = ink.copy(alpha = .2f))) {
+                SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
+                if (item.truncated) ClippedNotice()
+            }
         }
     }
 }
 
 @Composable
 private fun AssistantMessage(item: ChatItem.Assistant, agentName: String, actions: ChatActions) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surface)
+        .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (item.startsTurn) Text(agentName, style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         SelectionContainer { ChatBlocks(item.document.blocks, "${item.key}/", actions) }
@@ -128,7 +137,7 @@ private fun ClippedNotice() {
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private val ChatBody: TextStyle @Composable get() = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp)
+private val ChatBody: TextStyle @Composable get() = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp)
 
 @Composable
 internal fun ChatBlocks(blocks: List<ChatBlock>, path: String, actions: ChatActions) {

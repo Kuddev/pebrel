@@ -188,8 +188,6 @@ pub(super) fn apply(agent: AgentHook, helper: &str, enabled: bool) -> io::Result
     if !enabled && !path.exists() && !legacy.exists() {
         return Ok(());
     }
-    let _lock = crate::atomic_file::try_lock(&path)?
-        .ok_or_else(|| io::Error::other("Hook configuration is busy"))?;
     if enabled {
         if managed_files::install(&path, &legacy, &content, &[])?
             == managed_files::Install::Conflict

@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,7 +28,8 @@ import org.json.JSONObject
 
 @Composable
 fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputers: () -> Unit,
-                   onBackground: (Boolean) -> Unit, initial: String = "") {
+                   onBackground: (Boolean) -> Unit, initial: String = "", onRootChanged: (Boolean) -> Unit = {},
+                   active: Boolean = true) {
     var page by rememberSaveable { mutableStateOf(initial) }
     var direction by remember { mutableStateOf(PebrelNavigationDirection.Forward) }
     var editShortcuts by remember { mutableStateOf(false) }
@@ -44,7 +46,8 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
         if (page.isEmpty() || initial.isNotEmpty()) onBack()
         else { direction = PebrelNavigationDirection.Backward; page = "" }
     }
-    BackHandler { back() }
+    LaunchedEffect(page, active) { if (active) onRootChanged(page.isEmpty()) }
+    BackHandler(enabled = active) { back() }
     AnimatedContent(page, modifier = Modifier.fillMaxSize(),
         transitionSpec = { motion.pageTransition(direction) }, label = "settings_page") { route ->
         val title = when (route) {
@@ -60,9 +63,14 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
             "about" -> R.string.about
             else -> R.string.settings
         }
-        GlassPage(topBar = { PageHeader(stringResource(title), ::back) }) { padding, source ->
-            Column(Modifier.fillMaxSize().then(source).verticalScroll(rememberScrollState())
-                .padding(top = padding.calculateTopPadding()).padding(horizontal = 22.dp, vertical = 8.dp)) {
+        GlassPage(topBar = {
+            if (route.isEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 22.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(title), fontSize = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            } else PageHeader(stringResource(title), ::back)
+        }) { padding, source ->
+            Column(Modifier.fillMaxSize().then(source).testTag("settings-scroll").verticalScroll(rememberScrollState())
+                .padding(top = padding.calculateTopPadding()).padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = LocalBottomClearance.current + 20.dp)) {
                 when (route) {
                     "" -> {
                         SettingsGroup(stringResource(R.string.raw_terminal)) {
@@ -70,7 +78,7 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                                 if (theme == "system") stringResource(R.string.follow_system) else theme) { open("theme") }
                             SettingDivider()
                             SettingsRow(R.drawable.ic_font, stringResource(R.string.terminal_font_and_size),
-                                "${terminalFontLabel(prefs.fontFamily)} · ${prefs.fontSize}") { open("font") }
+                                "${terminalFontLabel(prefs.fontFamily, compact = true)} · ${prefs.fontSize}") { open("font") }
                             SettingDivider()
                             SettingsRow(R.drawable.ic_terminal, stringResource(R.string.terminal_cursor),
                                 cursorLabel(prefs.cursorStyle)) { open("cursor") }
@@ -198,6 +206,7 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
                     }
                     "about" -> {
                         Text("Pebrel", fontSize = 24.sp, modifier = Modifier.padding(vertical = 20.dp))
+                        AppUpdateNotice(manual = true)
                         HelperText(stringResource(R.string.ui_preview_engine))
                         HelperText(stringResource(R.string.connection_boundary), Modifier.padding(vertical = 20.dp))
                         HelperText(stringResource(R.string.features_pending))
@@ -213,10 +222,10 @@ fun SettingsScreen(repository: SessionRepository, onBack: () -> Unit, onComputer
 private fun enabledLabel(enabled: Boolean) = stringResource(if (enabled) R.string.enabled else R.string.disabled)
 
 @Composable
-private fun terminalFontLabel(family: String): String = when (family) {
+private fun terminalFontLabel(family: String, compact: Boolean = false): String = when (family) {
     "jetbrains" -> "JetBrains Mono"
     "system" -> stringResource(R.string.terminal_system_font)
-    else -> "Maple Mono NF CN"
+    else -> if (compact) "Maple Mono" else "Maple Mono NF CN"
 }
 
 @Composable

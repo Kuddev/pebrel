@@ -92,6 +92,17 @@ impl AgentActivity {
     pub(crate) fn task_title(&self) -> Option<&str> {
         self.task_title.as_deref()
     }
+    pub(crate) fn set_antigravity_annotation(&mut self, title: Option<&str>) -> bool {
+        if self.owner.as_ref().is_some_and(|owner| owner.source != "antigravity") {
+            return false;
+        }
+        let title = title.and_then(super::payload::task_title);
+        if self.task_title == title {
+            return false;
+        }
+        self.task_title = title;
+        true
+    }
     pub fn status(&self) -> AgentStatus {
         if self.pending_question.is_some() {
             AgentStatus::Blocked
