@@ -25,6 +25,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::local::helper_path;
+mod security;
 use crate::ai_hook::{
     AiHookEvent, HOOK_EXE_ENV, LEGACY_HOOK_EXE_ENV, LEGACY_PIPE_ENV, PIPE_ENV, parse_envelope,
 };
@@ -253,7 +254,13 @@ impl PipeHandle {
         wide: &[u16],
         resolve_agent: &impl Fn(u32) -> Option<u32>,
     ) -> Option<ArmOutcome> {
-        // SAFETY: `wide` is NUL-terminated; null security attributes = default same-user DACL.
+        let security_descriptor = security::pipe_security_descriptor();
+        let security_attrs =
+            security_descriptor.as_ref().map(security::PipeSecurityDescriptor::as_attributes);
+        let security_ptr =
+            security_attrs.as_ref().map_or(std::ptr::null(), |attrs| attrs as *const _);
+        // SAFETY: `wide` is NUL-terminated; `security_descriptor` and `security_attrs`
+        // outlive the `CreateNamedPipeW` call.
         let pipe = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -263,7 +270,7 @@ impl PipeHandle {
                 0,
                 64 * 1024,
                 0,
-                std::ptr::null(),
+                security_ptr,
             )
         };
         if pipe == INVALID_HANDLE_VALUE {
@@ -608,13 +615,13 @@ mod tests {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
-    fn unique_pipe_name(label: &str) -> String {
+    pub(super) fn unique_pipe_name(label: &str) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         format!(r"\\.\pipe\pebrel-test-{label}-{}-{id}", std::process::id())
     }
 
-    fn connect_and_write(pipe: &str, payload: &[u8]) -> std::io::Result<()> {
+    pub(super) fn connect_and_write(pipe: &str, payload: &[u8]) -> std::io::Result<()> {
         for _ in 0..40 {
             match std::fs::OpenOptions::new().write(true).open(pipe) {
                 Ok(mut file) => return file.write_all(payload),
