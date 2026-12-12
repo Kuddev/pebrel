@@ -422,6 +422,18 @@ impl SettingsPane {
                 this.on_proxy_address_event(event, window, cx);
             },
         ));
+        let proxy_no_proxy_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("localhost, 127.0.0.1, *.internal")
+                .default_value(runtime.ssh_proxy_no_proxy.clone())
+        });
+        subscriptions.push(cx.subscribe_in(
+            &proxy_no_proxy_input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, _, cx: &mut Context<Self>| {
+                this.on_proxy_no_proxy_event(event, cx);
+            },
+        ));
         let provider_store = crate::ai_providers::load();
         let active_provider = provider_store
             .providers
@@ -736,6 +748,7 @@ impl SettingsPane {
             scroll_speed_slider,
             scroll_speed_focus,
             proxy_url_input,
+            proxy_no_proxy_input,
             proxy_protocol_select,
             proxy_test_seq: 0,
             proxy_test_status: crate::display::ProxyTestStatus::Idle,
