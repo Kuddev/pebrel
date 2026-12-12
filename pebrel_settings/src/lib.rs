@@ -100,7 +100,10 @@ impl RawSettings {
         Self {
             values: values
                 .into_iter()
-                .map(|(key, value)| (key.to_ascii_lowercase(), value))
+                .map(|(mut key, value)| {
+                    key.make_ascii_lowercase();
+                    (key, value)
+                })
                 .collect(),
         }
     }
@@ -116,10 +119,12 @@ impl RawSettings {
     }
 
     pub fn value(&self, key: &str) -> Option<&str> {
-        self.values
-            .get(&key.to_ascii_lowercase())
-            .map(String::as_str)
-            .filter(|value| !value.is_empty())
+        let value = if key.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            self.values.get(&key.to_ascii_lowercase())
+        } else {
+            self.values.get(key)
+        }?;
+        (!value.is_empty()).then_some(value.as_str())
     }
 
     pub fn f32(&self, key: &str) -> Option<f32> {
@@ -128,10 +133,13 @@ impl RawSettings {
 
     /// `1/true/yes/on` → true；`0/false/no/off` → false；其余 `None`。
     pub fn bool_on(&self, key: &str) -> Option<bool> {
-        match self.value(key)?.to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => Some(true),
-            "0" | "false" | "no" | "off" => Some(false),
-            _ => None,
+        let value = self.value(key)?;
+        if ["1", "true", "yes", "on"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(true)
+        } else if ["0", "false", "no", "off"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(false)
+        } else {
+            None
         }
     }
 }
@@ -140,15 +148,23 @@ impl RawSettings {
 /// 未知键与原样格式），缺失键追加到尾部。全量读-改-写；与旧壳的全量覆盖
 /// 写并存时后写者胜——与旧壳多窗口的既有语义一致。
 pub fn persist_keys(updates: &[(&str, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = match std::fs::read_to_string(&path) {
+    update_settings_file(&settings_path(), |text| apply_updates(text, updates))
+}
+
+fn update_settings_file(
+    path: &std::path::Path,
+    update: impl FnOnce(&str) -> String,
+) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
-    let updated = apply_updates(&text, updates);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
+    let updated = update(&text);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, updated)
 }
 
 /// `nebula_settings.txt` 里的 `keybind=combo:Action` 行（行序即优先级，
@@ -162,29 +178,36 @@ pub fn keybind_pairs() -> Vec<(String, String)> {
 
 /// [`persist_keys`] 的纯文本变换，单测锁定行为。
 pub fn apply_updates(text: &str, updates: &[(&str, String)]) -> String {
-    let mut pending: Vec<(usize, &(&str, String))> = updates.iter().enumerate().collect();
+    let mut written = vec![false; updates.len()];
     let mut out = String::with_capacity(text.len() + 64);
 
     for line in text.lines() {
-        let key = line.split_once('=').map(|(key, _)| key.trim().to_ascii_lowercase());
-        let hit = key
-            .as_deref()
-            .and_then(|key| pending.iter().position(|(_, (k, _))| k.eq_ignore_ascii_case(key)));
-        match hit {
-            Some(ix) => {
-                let (_, (key, value)) = pending.remove(ix);
-                out.push_str(key);
-                out.push('=');
-                out.push_str(value);
-            },
-            None => out.push_str(line),
+        let hit = line.split_once('=').and_then(|(key, _)| {
+            let key = key.trim();
+            updates.iter().rposition(|(name, _)| name.eq_ignore_ascii_case(key))
+        });
+        if let Some(index) = hit {
+            // Some shell readers take the first entry, RawSettings takes the last.
+            // Keep a single value at the original position for each updated scalar.
+            if written[index] {
+                continue;
+            }
+            written[index] = true;
+            let (key, value) = &updates[index];
+            out.push_str(key);
+            out.push('=');
+            out.push_str(value);
+        } else {
+            out.push_str(line);
         }
         out.push('\n');
     }
 
     // 追加缺失键，保持调用方给出的次序。
-    pending.sort_by_key(|(order, _)| *order);
-    for (_, (key, value)) in pending {
+    for (index, (key, value)) in updates.iter().enumerate() {
+        if written[index] || updates[index + 1..].iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            continue;
+        }
         out.push_str(key);
         out.push('=');
         out.push_str(value);
@@ -1775,6 +1798,47 @@ mod tests {
         let raw = RawSettings::from_text("  Theme = SilverLight \nFONT_SIZE=12\n");
         assert_eq!(raw.value("theme"), Some("SilverLight"));
         assert_eq!(raw.f32("font_size"), Some(12.0));
+    }
+
+    #[test]
+    fn scalar_lookup_keeps_ascii_case_folding_and_boolean_aliases() {
+        for (values, expected) in [
+            (["1", "TrUe", "yES", "ON"], Some(true)),
+            (["0", "FALSE", "No", "oFF"], Some(false)),
+            (["", "2", "enabled", "on!"], None),
+        ] {
+            for value in values {
+                let raw = RawSettings::from_values([("MixedCase".into(), value.into())]);
+                assert_eq!(raw.bool_on("mixedcase"), expected);
+                assert_eq!(raw.bool_on("MIXEDCASE"), expected);
+                assert_eq!(raw.value("MixedCase"), (!value.is_empty()).then_some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn saving_scalars_cannot_leave_a_later_override_in_effect() {
+        let text = "tab_sleep_minutes=0\nkeybind=ctrl+x:Copy\n# keep\n TAB_SLEEP_MINUTES = 0\n\
+                    command_history_persist=1\nkeybind=ctrl+y:Paste\nCOMMAND_HISTORY_PERSIST=on\n\
+                    custom=first\nCUSTOM=second\n";
+        let updates = [("tab_sleep_minutes", "15".into()), ("command_history_persist", "0".into())];
+        let saved = apply_updates(text, &updates);
+        assert_eq!(
+            saved,
+            "tab_sleep_minutes=15\nkeybind=ctrl+x:Copy\n# keep\n\
+             command_history_persist=0\nkeybind=ctrl+y:Paste\ncustom=first\nCUSTOM=second\n"
+        );
+        let loaded = RuntimeSettings::from_raw(&RawSettings::from_text(&saved));
+        assert_eq!(loaded.tab_sleep, TabSleep::FifteenMinutes);
+        assert!(!loaded.command_history_persist);
+        assert_eq!(apply_updates(&saved, &updates), saved);
+    }
+
+    #[test]
+    fn last_requested_value_wins_for_both_existing_and_missing_keys() {
+        let updates = [("RESUME_AI", "1".into()), ("tray", "0".into()), ("resume_ai", "0".into())];
+        assert_eq!(apply_updates("resume_ai=1\n", &updates), "resume_ai=0\ntray=0\n");
+        assert_eq!(apply_updates("", &updates), "tray=0\nresume_ai=0\n");
     }
 
     #[test]
