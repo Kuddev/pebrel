@@ -24,37 +24,44 @@ fn matches_host(field: &str, endpoint: &str) -> bool {
     }
 }
 
+fn record_field(bytes: Option<&[u8]>) -> io::Result<&str> {
+    bytes
+        .and_then(|field| std::str::from_utf8(field).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid SSH host key record"))
+}
+
 fn inspect(mut reader: impl BufRead, endpoint: &str, key: &PublicKey) -> Result<bool, Error> {
     let mut trusted = false;
-    let mut line = String::new();
+    let mut line = Vec::new();
     for number in 1.. {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        let mut fields = line.split_ascii_whitespace();
+        // Comments can use the locale of the machine that wrote the file.
+        // Decode only the fields used for the trust decision.
+        let mut fields = line.split(u8::is_ascii_whitespace).filter(|field| !field.is_empty());
         let Some(first) = fields.next() else { continue };
-        if first.starts_with('#') {
+        if first.starts_with(b"#") {
             continue;
         }
-        let marked = first.starts_with('@');
-        let hosts = if marked { fields.next().unwrap_or_default() } else { first };
+        let marked = first.starts_with(b"@");
+        let hosts = record_field(if marked { fields.next() } else { Some(first) })?;
         if !matches_host(hosts, endpoint) {
             continue;
         }
         // A CA entry cannot authorize a bare key. Never reduce a protected
         // record to a first-use confirmation or treat it as a normal pin.
-        if marked && first != "@revoked" {
+        if marked && first != b"@revoked" {
             return Err(
                 io::Error::new(io::ErrorKind::PermissionDenied, "marked SSH host record").into()
             );
         }
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid SSH host key record");
-        let algorithm = fields.next().ok_or_else(invalid)?;
+        let algorithm = record_field(fields.next())?;
         if algorithm != key.algorithm().as_str() {
             continue;
         }
-        let recorded = parse_public_key_base64(fields.next().ok_or_else(invalid)?)?;
+        let recorded = parse_public_key_base64(record_field(fields.next())?)?;
         let same_key = recorded.key_data() == key.key_data();
         if marked {
             if same_key {
@@ -190,6 +197,32 @@ mod tests {
         let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
         let rotated = format!("{revoked}a.test {}\n", other.public_key().to_openssh().unwrap());
         assert!(inspect(rotated.as_bytes(), "a.test", other.public_key()).unwrap());
+    }
+
+    #[test]
+    fn non_utf8_comments_do_not_hide_pins_or_revocations_or_get_rewritten() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("known_hosts");
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let key = key.public_key();
+        let pin = key.to_openssh().unwrap();
+        let mut file = b"  # \xff\r\n".to_vec();
+        file.extend_from_slice(format!("fixture {pin}\t").as_bytes());
+        file.extend_from_slice(b"\x80\xff");
+        assert!(inspect(&file[..], "fixture", key).unwrap());
+        std::fs::write(&path, &file).unwrap();
+        remember(&path, "fixture", 22, key).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        remember(&path, "another", 22, key).unwrap();
+        file.extend_from_slice(format!("\nanother {pin}\n").as_bytes());
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+
+        file.extend_from_slice(format!("@revoked fixture {pin} ").as_bytes());
+        file.push(0xff);
+        assert!(inspect(&file[..], "fixture", key).is_err());
+        for bad in [b"fixture \xff bad".as_slice(), b"fixture ssh-ed25519 \xff"] {
+            assert!(inspect(bad, "fixture", key).is_err());
+        }
     }
 
     #[test]
