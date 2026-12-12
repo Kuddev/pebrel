@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_available">Pebrel %1$s 可更新</string>
+    <string name="update_installed">当前版本 %1$s</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_checking">正在检查…</string>
+    <string name="update_later">稍后更新</string>
+    <string name="update_failed">检查更新失败，请重试。</string>
+    <string name="update_no_newer">暂无适用于当前安装渠道的新版 Android 包。</string>
+</resources>

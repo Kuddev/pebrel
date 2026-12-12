@@ -5,7 +5,8 @@ use gpui::Window;
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, sel};
 use objc2_app_kit::{
     NSToolbar, NSView, NSWindow, NSWindowButton, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification, NSWindowToolbarStyle,
+    NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification, NSWindowStyleMask,
+    NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSRect, ns_string};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,23 +25,24 @@ define_class!(
     struct PebrelWindowControlsToolbar;
 
     impl PebrelWindowControlsToolbar {
-        #[unsafe(method(pebrelWindowDidEnterFullScreen:))]
-        fn did_enter_full_screen(&self, notification: &NSNotification) {
-            // AppKit draws the empty Unified toolbar in a separate full-screen
-            // overlay. Transparency on the main window alone cannot remove it.
-            self.setVisible(false);
+        #[unsafe(method(pebrelWindowGeometryChanged:))]
+        fn window_geometry_changed(&self, notification: &NSNotification) {
             if let Some(window) = notification.object().and_then(|object| object.downcast::<NSWindow>().ok()) {
-                // GPUI 4f2c269f turns transparency off before the transition.
-                window.setTitlebarAppearsTransparent(true);
+                sync_toolbar(self, &window);
             }
-        }
-
-        #[unsafe(method(pebrelWindowDidExitFullScreen:))]
-        fn did_exit_full_screen(&self, _notification: &NSNotification) {
-            self.setVisible(true);
         }
     }
 );
+
+fn sync_toolbar(toolbar: &NSToolbar, window: &NSWindow) {
+    let fullscreen = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+    if toolbar.isVisible() == fullscreen {
+        toolbar.setVisible(!fullscreen);
+    }
+    if fullscreen && !window.titlebarAppearsTransparent() {
+        window.setTitlebarAppearsTransparent(true);
+    }
+}
 
 pub(super) fn configure(window: &Window) {
     let Some(native) = native_window(window) else { return };
@@ -55,22 +57,26 @@ pub(super) fn configure(window: &Window) {
     // AppKit retains the toolbar for this window. Selector observers are weak
     // (macOS 10.11+); the observer is not kept alive after the window closes.
     let center = NSNotificationCenter::defaultCenter();
-    // SAFETY: the selectors above accept one NSNotification. The object filter
-    // limits delivery to AppKit's main-thread transitions of this exact window.
-    unsafe {
-        center.addObserver_selector_name_object(
-            &toolbar,
-            sel!(pebrelWindowDidEnterFullScreen:),
-            Some(NSWindowDidEnterFullScreenNotification),
-            Some(&native),
-        );
-        center.addObserver_selector_name_object(
-            &toolbar,
-            sel!(pebrelWindowDidExitFullScreen:),
-            Some(NSWindowDidExitFullScreenNotification),
-            Some(&native),
-        );
+    // The native frame may already be fullscreen while AppKit is still waiting
+    // to finish the transition. Reconcile the actual mask when the frame changes.
+    for name in unsafe {
+        [
+            NSWindowDidResizeNotification,
+            NSWindowDidEnterFullScreenNotification,
+            NSWindowDidExitFullScreenNotification,
+        ]
+    } {
+        // SAFETY: the selector accepts the notification of this main-thread window.
+        unsafe {
+            center.addObserver_selector_name_object(
+                &toolbar,
+                sel!(pebrelWindowGeometryChanged:),
+                Some(name),
+                Some(&native),
+            );
+        }
     }
+    sync_toolbar(&toolbar, &native);
 }
 
 pub(super) fn layout(window: &Window) -> TitleBarLayout {

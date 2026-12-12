@@ -26,6 +26,24 @@ use std::os::windows::io::{
 };
 use std::process::{Child, Command};
 
+/// Use the native command shell for process-boundary fixtures.
+#[cfg(test)]
+pub(crate) fn test_shell_command(windows: &str, unix: &str) -> Command {
+    let mut command = Command::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+    if cfg!(windows) {
+        command.args(["/D", "/C", windows]);
+    } else {
+        command.args(["-c", unix]);
+    }
+    command
+}
+
+/// Remove one native line ending from captured text without trimming its content.
+pub(crate) fn strip_output_newline(text: &str) -> &str {
+    let Some(line) = text.strip_suffix('\n') else { return text };
+    if cfg!(windows) { line.strip_suffix('\r').unwrap_or(line) } else { line }
+}
+
 /// Native status encoding belongs to the process adapter, including event fixtures.
 #[cfg(test)]
 pub(crate) fn test_exit_status(code: u32) -> std::process::ExitStatus {

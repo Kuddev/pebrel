@@ -480,3 +480,267 @@ fn backup_provider_rows_contain_titles_and_wrapped_hints(cx: &mut gpui::TestAppC
         }
     }
 }
+
+fn lock_backup_config() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct BackupConfigBytesGuard {
+    path: std::path::PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+impl BackupConfigBytesGuard {
+    fn capture() -> Self {
+        let path = remote::config_path();
+        let original = std::fs::read(&path).ok();
+        Self { path, original }
+    }
+}
+
+impl Drop for BackupConfigBytesGuard {
+    fn drop(&mut self) {
+        match &self.original {
+            Some(bytes) => {
+                if let Some(parent) = self.path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&self.path, bytes);
+            },
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            },
+        }
+    }
+}
+
+fn seed_folder_snapshot(folder: &std::path::Path, passphrase: &str) -> Snapshot {
+    let archive = archive::collect(recommended()).unwrap();
+    let packet = archive::seal(&archive, passphrase).unwrap();
+    let name = "pebrel-backup-20260101-000000.nbk".to_owned();
+    std::fs::write(folder.join(&name), &packet).unwrap();
+    Snapshot { name, bytes: Some(packet.len() as u64) }
+}
+
+#[gpui::test]
+fn issue_1230_wrong_cached_passphrase_clears_cache_shows_localized_error_and_recovers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+        let mut settings = crate::gpui_shell::config::Settings::load(ThemeName::Nord);
+        settings.ui_language = crate::display::UiLanguage::ZhCn;
+        cx.set_global(settings);
+        cx.set_global(BackupPassword(Some(Zeroizing::new("wrong-pass-5678".into()))));
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let existing = seed_folder_snapshot(folder.path(), "old-pass-1234");
+    let mut pane = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SettingsPane::new(window, cx));
+        view.update(cx, |p, cx| {
+            p.backup_remote = BackupRemoteConfig::default();
+            p.initialize_backup(window, cx);
+            p.backup_remote.protocol = BackupProtocol::Folder;
+            p.backup_remote.folder_path = folder.path().to_string_lossy().into_owned();
+            p.backup_remote.selection = recommended();
+            p.backup_ui.snapshots = vec![existing.clone()];
+            p.active_section = 9;
+        });
+        pane = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let pane = pane.unwrap();
+    cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+    draw(cx);
+
+    click(cx, "backup-now");
+    assert!(cx.debug_bounds("backup-pass-input").is_none());
+
+    click(cx, "backup-confirm");
+    assert!(
+        cx.read(|cx| cx.try_global::<BackupPassword>().and_then(|p| p.0.clone()).is_none()),
+        "failed passphrase check must clear stale cached passphrase"
+    );
+    let status = pane.read_with(cx, |p, _| p.backup_status.clone());
+    assert!(
+        matches!(status, Some(BackupStatus::PassphraseMismatch)),
+        "unexpected status: {status:?}"
+    );
+    let zh = status.as_ref().unwrap().text(crate::display::UiLanguage::ZhCn);
+    let en = status.as_ref().unwrap().text(crate::display::UiLanguage::EnUs);
+    assert!(!zh.contains("backup authentication failed"), "raw English leaked: {zh}");
+    assert!(!en.contains("backup authentication failed"), "raw English leaked: {en}");
+
+    let drawer = cx.debug_bounds("backup-drawer").unwrap();
+    let status_bounds = cx.debug_bounds("backup-drawer-status").unwrap();
+    assert!(
+        cx.debug_bounds("backup-dashboard-status").is_none(),
+        "dashboard must not duplicate drawer status while a drawer is open"
+    );
+    assert!(
+        status_bounds.bottom() <= drawer.bottom(),
+        "drawer error must remain visible in sticky footer: {status_bounds:?} vs {drawer:?}"
+    );
+    assert!(
+        cx.debug_bounds("backup-pass-input").is_some(),
+        "password input must reappear immediately after auth failure"
+    );
+    assert!(
+        cx.debug_bounds("backup-allow-new-passphrase").is_some(),
+        "opt-in new passphrase checkbox must appear after auth failure"
+    );
+
+    cx.update(|window, cx| {
+        pane.update(cx, |p, cx| {
+            p.backup_pass_input
+                .update(cx, |input, cx| input.set_value("old-pass-1234", window, cx));
+        })
+    });
+    draw(cx);
+    click(cx, "backup-confirm");
+    assert!(cx.debug_bounds("backup-drawer").is_none(), "backup should succeed and close drawer");
+    assert_eq!(
+        cx.read(|cx| cx
+            .try_global::<BackupPassword>()
+            .and_then(|p| p.0.clone())
+            .map(|s| s.to_string())),
+        Some("old-pass-1234".to_owned())
+    );
+    assert!(pane.read_with(cx, |p, _| !p.backup_ui.passphrase_mismatch));
+}
+
+#[gpui::test]
+fn issue_1230_password_sheet_verifies_existing_snapshot_and_supports_opt_in_rotation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+        cx.set_global(BackupPassword::default());
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let existing = seed_folder_snapshot(folder.path(), "old-pass-1234");
+    let mut pane = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SettingsPane::new(window, cx));
+        view.update(cx, |p, cx| {
+            p.backup_remote = BackupRemoteConfig::default();
+            p.initialize_backup(window, cx);
+            p.backup_remote.protocol = BackupProtocol::Folder;
+            p.backup_remote.folder_path = folder.path().to_string_lossy().into_owned();
+            p.backup_remote.selection = recommended();
+            p.backup_ui.snapshots = vec![existing.clone()];
+            p.active_section = 9;
+        });
+        pane = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let pane = pane.unwrap();
+    cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+    draw(cx);
+
+    click(cx, "backup-password");
+    cx.update(|window, cx| {
+        pane.update(cx, |p, cx| {
+            p.backup_pass_input
+                .update(cx, |input, cx| input.set_value("new-pass-9999", window, cx));
+        })
+    });
+    draw(cx);
+    click(cx, "backup-confirm");
+    assert!(cx.debug_bounds("backup-drawer").is_some(), "wrong password must keep drawer open");
+    assert!(
+        cx.read(|cx| cx.try_global::<BackupPassword>().and_then(|p| p.0.clone()).is_none()),
+        "wrong password must not be cached"
+    );
+    assert!(matches!(
+        pane.read_with(cx, |p, _| p.backup_status.clone()),
+        Some(BackupStatus::PassphraseMismatch)
+    ));
+
+    click(cx, "backup-allow-new-passphrase");
+    click(cx, "backup-confirm");
+    assert!(cx.debug_bounds("backup-drawer").is_none(), "confirmed new passphrase should save");
+    assert!(
+        pane.read_with(cx, |p, _| p.backup_status.is_none()),
+        "saving confirmed new passphrase must clear stale mismatch error"
+    );
+    assert!(
+        cx.debug_bounds("backup-dashboard-status").is_none(),
+        "stale error must not leak onto dashboard after closing password drawer"
+    );
+    assert_eq!(
+        cx.read(|cx| cx
+            .try_global::<BackupPassword>()
+            .and_then(|p| p.0.clone())
+            .map(|s| s.to_string())),
+        Some("new-pass-9999".to_owned())
+    );
+
+    click(cx, "backup-now");
+    click(cx, "backup-confirm");
+    assert!(
+        cx.debug_bounds("backup-drawer").is_none(),
+        "backup with rotated passphrase must succeed"
+    );
+    let entries: Vec<_> = std::fs::read_dir(folder.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    assert!(entries.len() >= 2, "new snapshot must be written: {entries:?}");
+    let newest = entries.iter().find(|p| p.file_name().unwrap() != existing.name.as_str()).unwrap();
+    let bytes = std::fs::read(newest).unwrap();
+    assert!(archive::open(&bytes, "new-pass-9999").is_ok());
+}
+
+#[gpui::test]
+fn issue_1230_unlock_wrong_passphrase_clears_cache_and_shows_localized_error(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _lock = lock_backup_config();
+    let _config_guard = BackupConfigBytesGuard::capture();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+        cx.set_global(BackupPassword(Some(Zeroizing::new("wrong-pass-5678".into()))));
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let existing = seed_folder_snapshot(folder.path(), "old-pass-1234");
+    let mut pane = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| SettingsPane::new(window, cx));
+        view.update(cx, |p, cx| {
+            p.backup_remote = BackupRemoteConfig::default();
+            p.initialize_backup(window, cx);
+            p.backup_remote.protocol = BackupProtocol::Folder;
+            p.backup_remote.folder_path = folder.path().to_string_lossy().into_owned();
+            p.backup_remote.selection = recommended();
+            p.backup_ui.snapshots = vec![existing.clone()];
+            p.active_section = 9;
+            p.open_backup_restore(RestoreSource::Remote(existing.name.clone()), window, cx);
+        });
+        pane = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let pane = pane.unwrap();
+    cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+    draw(cx);
+    assert!(
+        cx.read(|cx| cx.try_global::<BackupPassword>().and_then(|p| p.0.clone()).is_none()),
+        "failed unlock must clear stale cached passphrase"
+    );
+    let status = pane.read_with(cx, |p, _| p.backup_status.clone());
+    assert!(matches!(status, Some(BackupStatus::UnlockFailed)), "unexpected status: {status:?}");
+    let text = status.unwrap().text(crate::display::UiLanguage::ZhCn);
+    assert!(!text.contains("backup authentication failed"), "raw English leaked: {text}");
+}

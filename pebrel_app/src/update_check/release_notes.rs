@@ -43,7 +43,7 @@ fn prepare_in(
         Err(error) => return Err(error),
     };
     let newer = previous.as_ref().is_some_and(|seen| super::is_newer(version, &seen.version));
-    if !newer && !(updated && previous.as_ref().is_none_or(|seen| seen.version != version)) {
+    if !newer && !(updated && previous.is_none()) {
         // 首次安装只记录基线；降级不能覆盖已读的新版本，避免来回切换重复打开。
         if previous.is_none() {
             write_seen(&state, version)?;
@@ -92,6 +92,18 @@ mod tests {
         "# Changelog\n## Unreleased\nfuture\n## 2.0.0 - today\nEnglish\n中文\n\n## 1.0.0\nold\n";
 
     #[test]
+    fn packaged_release_notes_include_both_languages_for_the_running_version() {
+        let root = tempfile::tempdir().unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let pending = prepare_in(root.path(), version, true, CHANGELOG).unwrap().unwrap();
+        let content = std::fs::read_to_string(&pending.path).unwrap();
+        assert!(content.starts_with(&format!("## {version}")));
+        assert!(content.contains("### English\n"));
+        assert!(content.contains("### 中文\n") || content.contains("### 简体中文\n"));
+        assert_eq!(content.lines().filter(|line| line.starts_with("## ")).count(), 1);
+    }
+
+    #[test]
     fn release_notes_open_once_after_upgrade_and_retry_unaccepted_tabs() {
         let root = tempfile::tempdir().unwrap();
         assert!(prepare_in(root.path(), "1.0.0", false, LOG).unwrap().is_none());
@@ -107,6 +119,7 @@ mod tests {
         prepare_in(root.path(), "2.0.0", false, LOG).unwrap().unwrap().acknowledge().unwrap();
         assert!(prepare_in(root.path(), "2.0.0", true, LOG).unwrap().is_none());
         assert!(prepare_in(root.path(), "1.0.0", false, LOG).unwrap().is_none());
+        assert!(prepare_in(root.path(), "1.0.0", true, LOG).unwrap().is_none());
         assert!(prepare_in(root.path(), "2.0.0", false, LOG).unwrap().is_none());
     }
 

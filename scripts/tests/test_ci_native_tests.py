@@ -176,7 +176,7 @@ class NativeSuiteTests(unittest.TestCase):
         release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("run: python scripts/ci_native_tests.py\n", release)
 
-    def test_nextest_reserves_only_shared_settings_and_exact_bounded_process_fixtures(self):
+    def test_nextest_reserves_only_shared_settings_and_exact_bounded_io_fixtures(self):
         root = Path(__file__).resolve().parents[2]
         config = tomllib.loads((root / ".config/nextest.toml").read_text(encoding="utf-8"))
         self.assertEqual(config["test-groups"], {"theme-studio": {"max-threads": 1}})
@@ -228,6 +228,10 @@ class NativeSuiteTests(unittest.TestCase):
                 "filter": "test(=tty::windows::test::bash_input::"
                           "git_bash_wrapped_input_can_be_fully_erased_in_byte_and_utf8_locales)",
                 "threads-required": "num-test-threads",
+            }, {
+                "filter": "test(=ai_hook::native_events::subagent_tests::"
+                          "antigravity_in_process_subagents_never_hijack_primary_conversation_or_turn)",
+                "threads-required": "num-test-threads",
             }],
         })
 
@@ -264,6 +268,17 @@ class NativeSuiteTests(unittest.TestCase):
             "fn git_bash_wrapped_input_can_be_fully_erased_in_byte_and_utf8_locales()",
             bash_input,
         )
+
+        subagents = (root / "pebrel_app/src/ai_hook/native_events/subagent_tests.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "fn antigravity_in_process_subagents_never_hijack_primary_conversation_or_turn()",
+            subagents,
+        )
+        # 成功准入夹具独占资源；故意阻塞 worker 的 fail-closed 用例仍使用普通调度。
+        timeout_fixture = "antigravity_timeout_queue_full_and_incomplete_scan_never_replace_foreground_identity"
+        self.assertIn(f"fn {timeout_fixture}()", subagents)
+        for override in config["profile"]["default"]["overrides"]:
+            self.assertNotIn(timeout_fixture, override["filter"])
 
     def test_native_caches_are_default_branch_snapshots_not_per_pr_uploads(self):
         root = Path(__file__).resolve().parents[2]

@@ -95,7 +95,7 @@ def locations():
     return root, paths
 
 
-def snapshot():
+def snapshot(detect_codex=False):
     if sys.version_info < (3, 8):
         raise ValueError("Python 3.8 or later is required")
     root, paths = locations()
@@ -107,17 +107,18 @@ def snapshot():
             "content": content.decode("utf-8") if content is not None else None,
         }
     codex = find_program("codex")
+    has_codex = paths["codex"].parent.is_dir() or (detect_codex and codex is not None)
     return {
         "version": 1, "root": str(root), "python": sys.executable,
         "shell": os.environ.get("SHELL", "/bin/sh"), "files": files,
         "providers": {
             "claude": paths["claude"].parent.is_dir(),
-            "codex": paths["codex"].parent.is_dir(),
+            "codex": has_codex,
             "opencode": paths["opencode"].parent.parent.is_dir(),
             "pi": paths["pi"].parent.parent.is_dir(),
         },
-        "codex_version": capture(codex, "--version") if paths["codex"].parent.is_dir() else "",
-        "codex_features": capture(codex, "features", "list") if paths["codex"].parent.is_dir() else "",
+        "codex_version": capture(codex, "--version") if has_codex else "",
+        "codex_features": capture(codex, "features", "list") if has_codex else "",
     }
 
 
@@ -186,7 +187,7 @@ def run(request):
     try:
         action = request.get("action", "snapshot")
         if action == "snapshot":
-            result = snapshot()
+            result = snapshot(request.get("detect_codex") is True)
         elif action == "apply":
             result = apply(request["files"])
         else:

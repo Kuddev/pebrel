@@ -42,7 +42,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -125,7 +127,7 @@ internal fun ComposerToolbar(
     Row(
         Modifier.fillMaxWidth().testTag("composer-direct")
             .heightIn(min = 52.dp)
-            .glass(RoundedCornerShape(16.dp), GlassTier.Heavy, GlassLift.Raised)
+            .liquidGlass()
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -183,9 +185,6 @@ internal fun ComposerShortcutRow(
     var moreOpen by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    // Edges fade into the surface actually behind the keys: the glass fill, or the light tint.
-    val fadeColor = if (surface) colors.surfaceVariant.copy(alpha = .22f).compositeOver(colors.background)
-        else glassPalette().heavySolid.compositeOver(colors.background)
     Row(
         modifier.fillMaxWidth()
             .heightIn(min = if (surface) 52.dp else 48.dp)
@@ -193,28 +192,32 @@ internal fun ComposerShortcutRow(
             .then(if (surface) Modifier.clip(shape).background(colors.surfaceVariant.copy(alpha = .22f)) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f).clipToBounds().drawWithContent {
+        // Fade the keys in their own layer so the sampled glass remains continuous.
+        Box(Modifier.weight(1f).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .clipToBounds().drawWithContent {
                 drawContent()
                 val edge = 24.dp.toPx().coerceAtMost(size.width / 3f)
                 if (scroll.canScrollBackward && edge > 0f) {
                     drawRect(
                         Brush.horizontalGradient(
-                            colors = listOf(fadeColor, Color.Transparent),
+                            colors = listOf(Color.Transparent, Color.Black),
                             startX = 0f,
                             endX = edge,
                         ),
                         size = androidx.compose.ui.geometry.Size(edge, size.height),
+                        blendMode = BlendMode.DstIn,
                     )
                 }
                 if (scroll.canScrollForward && edge > 0f) {
                     drawRect(
                         Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, fadeColor),
+                            colors = listOf(Color.Black, Color.Transparent),
                             startX = size.width - edge,
                             endX = size.width,
                         ),
                         topLeft = androidx.compose.ui.geometry.Offset(size.width - edge, 0f),
                         size = androidx.compose.ui.geometry.Size(edge, size.height),
+                        blendMode = BlendMode.DstIn,
                     )
                 }
             }) {

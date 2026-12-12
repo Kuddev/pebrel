@@ -11,6 +11,169 @@ use crate::term::test::TermSize;
 use crate::vte::ansi::{self, CharsetIndex, Handler, StandardCharset};
 
 #[test]
+fn saved_cursor_restores_the_invoked_line_drawing_charset() {
+    for (sequence, expected) in [
+        (&b"\x1b)0\x0e\x1b7\x0f\x1b8q"[..], '\u{2500}'),
+        (&b"\x1b)0\x0f\x1b7\x0e\x1b8q"[..], 'q'),
+        (&b"\x1b)0\x0e\x1b7\x0f\x1bc\x1b8q"[..], 'q'),
+    ] {
+        for split in 0..=sequence.len() {
+            let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &sequence[..split]);
+            parser.advance(&mut term, &sequence[split..]);
+            assert_eq!(term.grid()[Line(0)][Column(0)].c, expected);
+        }
+    }
+}
+
+#[test]
+fn applications_can_query_the_color_subscription_before_enabling_it() {
+    let events = WriteRecorder::default();
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 4), events.clone());
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    for (sequence, expected) in [
+        ("\x1b[?2031$p", "\x1b[?2031;2$y"),
+        ("\x1b[?2031h\x1b[?2031$p", "\x1b[?2031;1$y"),
+        ("\x1b[?2031l\x1b[?2031$p", "\x1b[?2031;2$y"),
+        ("\x1b[?3045$p", "\x1b[?3045;0$y"),
+    ] {
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(events.take(), [expected]);
+    }
+}
+
+#[test]
+fn backward_tab_stops_at_column_one_after_the_last_stop() {
+    for (input, column) in [
+        ("\x1b[2;19H\x1b[Z", 16),
+        ("\x1b[2;19H\x1b[2Z", 8),
+        ("\x1b[3g\x1b[2;10H\x1b[Z", 0),
+        ("\x1b[3g\x1b[2;4H\x1bH\x1b[10G\x1b[Z", 3),
+        ("\x1b[3g\x1b[2;4H\x1bH\x1b[10G\x1b[2Z", 0),
+        ("\x1b[3g\x1b[2;1H\x1b[9Z", 0),
+    ] {
+        for split in 0..=input.len() {
+            let mut term = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &input.as_bytes()[..split]);
+            parser.advance(&mut term, &input.as_bytes()[split..]);
+            assert_eq!(term.grid().cursor.point, Point::new(Line(1), Column(column)), "{input:?}");
+        }
+    }
+}
+
+#[test]
+fn relative_cursor_movements_use_the_origin_margin_only_once() {
+    for (command, row, col) in [
+        ("\x1b[7G", 3, 6),
+        ("\x1b[A", 2, 3),
+        ("\x1b[B", 4, 3),
+        ("\x1b[E", 4, 0),
+        ("\x1b[F", 2, 0),
+        ("\x1b[20A", 2, 3),
+        ("\x1b[20B", 7, 3),
+        ("\x1b[1d", 2, 3),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(12, 10), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"\x1b[3;8r\x1b[?6h\x1b[2;4H");
+        for byte in command.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(col)), "{command:?}");
+    }
+}
+
+#[test]
+fn cursor_reports_follow_origin_changes_and_reset_to_page_home() {
+    let events = WriteRecorder::default();
+    let mut term = Term::new(Config::default(), &TermSize::new(12, 10), events.clone());
+    let mut parser: ansi::Processor = ansi::Processor::new();
+    for (sequence, row, col, reply) in [
+        ("\x1b[3;8r\x1b[?6h", 2, 0, "\x1b[1;1R"),
+        ("\x1b[2;4H", 3, 3, "\x1b[2;4R"),
+        ("\x1b[?6l", 0, 0, "\x1b[1;1R"),
+        ("\x1b[10;5H\x1b[2G", 9, 1, "\x1b[10;2R"),
+    ] {
+        parser.advance(&mut term, sequence.as_bytes());
+        parser.advance(&mut term, b"\x1b[6n");
+        assert_eq!(events.take(), [reply]);
+        assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(col)));
+    }
+}
+
+#[test]
+fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
+    for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
+        let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"A\r\nB\r\nC\r\nD\r\nE\x1b[2;4r\x1b[4;1H");
+        for byte in invalid.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        parser.advance(&mut term, b"\nX");
+        let rows: String = (0..5).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+        assert_eq!(rows, "ACDXE", "{invalid:?}");
+        parser.advance(&mut term, b"\x1b[2;40r");
+        assert_eq!(term.scroll_region, Line(1)..Line(5));
+        parser.advance(&mut term, b"\x1b[r");
+        assert_eq!(term.scroll_region, Line(0)..Line(5));
+    }
+}
+
+#[test]
+fn erase_display_above_clears_complete_rows_and_stops_at_the_cursor() {
+    let size = TermSize::new(5, 3);
+    for alternate in [false, true] {
+        for (row, expected) in [
+            (0, ["   DE", "FGHIJ", "KLMNO"]),
+            (1, ["     ", "   IJ", "KLMNO"]),
+            (2, ["     ", "     ", "   NO"]),
+        ] {
+            let mut term = Term::new(Config::default(), &size, VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            if alternate {
+                parser.advance(&mut term, b"\x1b[?1049h");
+            }
+            parser.advance(&mut term, b"ABCDE\r\nFGHIJ\r\nKLMNO");
+            parser.advance(&mut term, format!("\x1b[{};3H\x1b[1J", row + 1).as_bytes());
+            for (line, expected) in expected.iter().enumerate() {
+                let actual: String =
+                    (0..5).map(|col| term.grid()[Line(line as i32)][Column(col)].c).collect();
+                assert_eq!(actual, *expected, "row={row}, alternate={alternate}");
+            }
+            assert_eq!(term.grid().cursor.point, Point::new(Line(row), Column(2)));
+        }
+    }
+}
+
+#[test]
+fn delete_characters_at_the_right_margin_preserves_the_prefix() {
+    let size = TermSize::new(7, 2);
+    for (col, count, expected) in [
+        (0, 2, "CDEFG  "),
+        (2, 2, "ABEFG  "),
+        (2, 5, "AB     "),
+        (2, 99, "AB     "),
+        (6, 1, "ABCDEF "),
+        (6, 99, "ABCDEF "),
+    ] {
+        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"ABCDEFG\r\nMARGIN!");
+        parser.advance(&mut term, format!("\x1b[1;{}H\x1b[{count}P", col + 1).as_bytes());
+        for (row, expected) in [(0, expected), (1, "MARGIN!")] {
+            let actual: String = (0..7).map(|i| term.grid()[Line(row)][Column(i)].c).collect();
+            assert_eq!(actual, expected, "col={col}, count={count}");
+        }
+        assert_eq!(term.grid().cursor.point, Point::new(Line(0), Column(col)));
+    }
+}
+
+#[test]
 fn win32_input_mode_tracks_decset_9001() {
     let size = TermSize::new(5, 5);
     let mut term = Term::new(Config::default(), &size, VoidListener);

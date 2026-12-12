@@ -3,7 +3,7 @@
 //! Hook lifecycle IDs are not necessarily conversation IDs. In particular,
 //! Codex resumes a rollout's thread UUID, not its hook session/group UUID.
 
-fn valid_uuid(id: &str) -> bool {
+pub(crate) fn valid_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }

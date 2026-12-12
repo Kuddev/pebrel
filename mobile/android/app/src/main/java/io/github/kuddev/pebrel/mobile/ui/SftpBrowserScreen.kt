@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -141,17 +142,33 @@ fun SftpBrowserScreen(session: LocalSession, initialPath: String, onPath: (Strin
         } else onFile(entry)
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().glassBar().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(R.drawable.ic_back, stringResource(R.string.back), ::back)
-            Column(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable { clearSelection(); naming = "path" }
-                .padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Text(if (selectedPaths.isEmpty()) location.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
-                    else stringResource(R.string.sftp_selected_count, selectedPaths.size),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                Text("SFTP · ${session.host?.name ?: session.title}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
-            }
-            if (selectedPaths.isNotEmpty()) TextButton(::clearSelection) {
-                Text(stringResource(R.string.cancel))
+        Row(
+            Modifier.fillMaxWidth().glassBar()
+                .then(if (selectedPaths.isNotEmpty()) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .08f)) else Modifier)
+                .heightIn(min = 58.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlyphButton(if (selectedPaths.isEmpty()) R.drawable.ic_back else R.drawable.ic_close,
+                stringResource(if (selectedPaths.isEmpty()) R.string.back else R.string.cancel), ::back)
+            Row(
+                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable { clearSelection(); naming = "path" }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectedPaths.isEmpty()) {
+                    HostSymbol(session.host?.icon ?: "term", Modifier.padding(end = 8.dp).size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(if (selectedPaths.isEmpty()) "SFTP · ${session.host?.name ?: session.title}"
+                        else stringResource(R.string.sftp_selected_count, selectedPaths.size),
+                        color = if (selectedPaths.isEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                        maxLines = if (selectedPaths.isEmpty()) 1 else 2,
+                        overflow = TextOverflow.Ellipsis, fontSize = 15.sp,
+                        lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(location, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = LocalTerminalFont.current,
+                        fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             Box {
                 GlyphButton(R.drawable.ic_plus, stringResource(R.string.sftp_add), { clearSelection(); addMenu = true }, ready && uploading == null)
@@ -172,6 +189,7 @@ fun SftpBrowserScreen(session: LocalSession, initialPath: String, onPath: (Strin
                 }
             }
         }
+        SftpBreadcrumbs(location, enabled = ready && !loading, onNavigate = ::navigate)
         if (!ready) HelperText(stringResource(R.string.sftp_disconnected), Modifier.padding(16.dp))
         if (loading && !refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (uploading != null) SftpTransferProgress(transferred, transferTotal, cancellingUpload, waitingForConnection) {
@@ -188,7 +206,8 @@ fun SftpBrowserScreen(session: LocalSession, initialPath: String, onPath: (Strin
                 clearSelection(); actionMenu = null; notice = null; refreshing = true; refresh++
             }
         }, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize().testTag("sftp-file-list"), state = listState, contentPadding = PaddingValues(vertical = 4.dp)) {
+            LazyColumn(Modifier.fillMaxSize().testTag("sftp-file-list"), state = listState,
+                contentPadding = PaddingValues(bottom = 20.dp)) {
                 // 父目录只有导航语义，独立于 selectable entries，范围选择不会包含它。
                 if (location != "/" && location != ".") item {
                     SftpParentRow(ready && !loading) { navigate(sftpParent(location)) }

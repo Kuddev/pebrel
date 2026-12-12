@@ -472,6 +472,11 @@ pub(crate) fn nearest_ancestor<T>(
     mut inspect: impl FnMut(u32) -> Option<(u32, Option<T>)>,
 ) -> Option<T> {
     for _ in 0..MAX_ANCESTRY_DEPTH {
+        // A terminal launched by another Agent must not assign that outer
+        // process to a pane whose own CLI runs under an unnamed interpreter.
+        if pid == std::process::id() {
+            return None;
+        }
         let (parent, matched) = inspect(pid)?;
         if matched.is_some() {
             return matched;
@@ -760,6 +765,32 @@ mod tests {
         // 链上没有任何认得的 CLI：不许瞎猜。
         let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "nebula-hook.exe")]);
         assert_eq!(resolve_agent_ancestor(&plain, 200), None);
+    }
+
+    #[test]
+    fn hook_ancestor_stops_at_the_application_before_an_outer_agent() {
+        let app = std::process::id();
+        let shell = app + 1;
+        let agent = app + 2;
+        let helper = app + 3;
+        let outer = app + 4;
+        for outer_name in ["codex.exe", "claude.exe"] {
+            for executable in ["node.exe", "pi.exe"] {
+                let processes = named_table(&[
+                    (outer, 0, outer_name),
+                    (app, outer, "pebrel.exe"),
+                    (shell, app, "cmd.exe"),
+                    (agent, shell, executable),
+                    (helper, agent, "pebrel-hook.exe"),
+                ]);
+                let expected = (executable == "pi.exe").then(|| (agent, "pi".to_owned()));
+                assert_eq!(resolve_agent_ancestor(&processes, helper), expected);
+            }
+        }
+        assert_eq!(
+            super::nearest_ancestor::<u32>(app, |_| panic!("application boundary was crossed")),
+            None
+        );
     }
 
     #[test]

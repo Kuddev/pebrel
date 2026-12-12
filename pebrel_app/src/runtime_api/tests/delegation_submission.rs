@@ -19,6 +19,76 @@ pub(super) fn submitted_delegation(
 }
 
 #[test]
+fn delegation_completion_with_unicode_controls_can_be_submitted_to_the_caller() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+    submitted_delegation(&hub, 3, &target);
+    let output = "完成\u{7f}\u{85}\u{9b}原始结果：\"quoted\"\n下一行😀";
+    let mut event = codex_turn_done("done");
+    event.answer = None;
+    event.message = Some(output.into());
+    hub.complete_delegations_for_turn(&event);
+    let callbacks = hub.take_ready_delegation_callbacks();
+    assert_eq!(callbacks.len(), 1);
+    validate_prompt(&callbacks[0].prompt).expect("completion must pass the terminal input guard");
+    let encoded = callbacks[0].prompt.split_once("worker_output=").unwrap().1;
+    assert_eq!(serde_json::from_str::<String>(encoded).unwrap(), output);
+    assert!(hub.take_ready_delegation_callbacks().is_empty());
+}
+
+#[test]
+fn queued_completion_is_retired_when_the_origin_closes_or_changes_conversation() {
+    for closed in [false, true] {
+        let (hub, target) = delegation_hub(RuntimeTaskState::Running);
+        submitted_delegation(&hub, 3, &target);
+        hub.complete_delegations_for_turn(&codex_turn_done("old conversation result"));
+        assert!(hub.has_pending_delegation_callbacks());
+
+        let mut replaced = delegation_snapshot(
+            RuntimeTaskState::Running,
+            RuntimeTaskState::Finished,
+            Some("another-claude-session"),
+        );
+        if closed {
+            replaced.windows[0].tabs.remove(0);
+        }
+        hub.publish(replaced);
+        assert!(!hub.has_delegation_work(), "an invalid caller must retire its queued result");
+
+        hub.publish(delegation_snapshot(
+            RuntimeTaskState::Finished,
+            RuntimeTaskState::Finished,
+            Some("claude-session-1"),
+        ));
+        assert!(hub.take_ready_delegation_callbacks().is_empty());
+    }
+}
+
+#[test]
+fn queued_completion_survives_worker_close_and_origin_window_move() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Running);
+    let receipt = submitted_delegation(&hub, 3, &target);
+    hub.complete_delegations_for_turn(&codex_turn_done("finished before worker closed"));
+    let mut next = delegation_snapshot(
+        RuntimeTaskState::Running,
+        RuntimeTaskState::Finished,
+        Some("claude-session-1"),
+    );
+    next.windows[0].tabs.remove(1);
+    hub.move_panes_to_window(7, 8, &[3]);
+    next.windows[0].id = 8;
+    hub.publish(next.clone());
+    assert!(hub.take_ready_delegation_callbacks().is_empty());
+    assert!(hub.has_pending_delegation_callbacks());
+
+    next.windows[0].tabs[0].panes[0].task_state = RuntimeTaskState::Finished;
+    hub.publish(next);
+    let callbacks = hub.take_ready_delegation_callbacks();
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].task_id, receipt.task_id);
+    assert!(callbacks[0].prompt.contains("finished before worker closed"));
+}
+
+#[test]
 fn only_completions_received_after_submission_own_the_delegated_task() {
     let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
     let receipt = hub.begin_delegation(3, &target).unwrap();
