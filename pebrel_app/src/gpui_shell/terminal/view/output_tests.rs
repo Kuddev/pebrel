@@ -119,6 +119,51 @@ fn working_directory_copy_preserves_prompt_selection_and_utf8(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn hidden_history_compaction_is_opt_in_cancelable_and_keeps_the_session(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, window, receiver) = open(cx);
+    let original = view.update(window, |view, cx| {
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::Off;
+        view.set_output_visible(false, cx);
+        assert!(view.history_compaction.is_none());
+        view.set_output_visible(true, cx);
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::FiveMinutes;
+        feed(view, &b"scrollback\r\n".repeat(40));
+        feed(view, b"\x1b[?2004h");
+        view.set_output_visible(false, cx);
+        assert!(view.history_compaction.is_some());
+        Arc::downgrade(&view.session.as_ref().unwrap().term)
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(299));
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        assert!(view.history_compaction.is_some());
+        view.set_output_visible(true, cx);
+        assert!(view.history_compaction.is_none());
+        view.set_output_visible(false, cx);
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(300));
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(1));
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        assert!(view.history_compaction.is_none());
+        feed(view, b"background");
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(view.history_compaction.is_some());
+        view.set_output_visible(true, cx);
+        assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &view.session.as_ref().unwrap().term));
+        view.runtime_paste("resume".into(), false, InputOrigin::Program, cx).unwrap();
+        assert!(
+            matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+                if bytes.as_ref() == b"\x1b[200~resume\x1b[201~")
+        );
+    });
+}
+
+#[gpui::test]
 fn hidden_output_keeps_the_latest_grid_without_notifying_observers(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     window.run_until_parked();
