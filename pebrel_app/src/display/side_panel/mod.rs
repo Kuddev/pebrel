@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
 mod enumerate;
+mod git_diff;
 mod gitignore;
 mod icons;
 mod notice;
@@ -37,6 +38,7 @@ pub(crate) use notice::PanelNotice;
 // 子模块的项一律 `pub(crate)`：本 crate 是 bin，没有下游用户，所以拆分不必
 // 把内部实现抬到 `pub`。glob 转发让 `display::side_panel::X` 这层路径不变。
 pub(crate) use enumerate::*;
+pub(crate) use git_diff::*;
 pub(crate) use gitignore::*;
 pub(crate) use icons::*;
 #[cfg(feature = "legacy-shell")]
