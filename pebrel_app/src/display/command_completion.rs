@@ -3,7 +3,6 @@
 //! This module owns no window or renderer state. Both the legacy shell and the
 //! GPUI product use the same process-wide command snapshot and matching rules.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 /// Cap on ghost-text length so a deeply nested path cannot spill across the
@@ -65,13 +64,11 @@ fn nebula_command_name(path: &Path) -> Option<String> {
     path.file_name()?.to_str().filter(|name| !name.is_empty()).map(ToOwned::to_owned)
 }
 
-fn nebula_path_commands() -> Vec<String> {
+fn visit_path_commands(add: &mut dyn FnMut(String)) {
     let Some(path_env) = std::env::var_os("PATH") else {
-        return Vec::new();
+        return;
     };
 
-    let mut commands = Vec::new();
-    let mut seen = HashSet::new();
     #[cfg(windows)]
     let pathexts = nebula_pathexts();
 
@@ -94,46 +91,38 @@ fn nebula_path_commands() -> Vec<String> {
             let command = nebula_command_name(&entry.path());
 
             if let Some(command) = command {
-                #[cfg(windows)]
-                let key = command.to_ascii_lowercase();
-                #[cfg(not(windows))]
-                let key = command.clone();
-
-                if seen.insert(key) {
-                    commands.push(command);
-                }
+                add(command);
             }
         }
     }
+}
 
-    commands.sort_by(|a, b| {
-        #[cfg(windows)]
-        {
-            a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then(a.cmp(b))
-        }
-        #[cfg(not(windows))]
-        {
-            a.cmp(b)
-        }
+#[cfg(any(windows, test))]
+fn windows_catalog(discover: impl FnOnce(&mut dyn FnMut(String))) -> Vec<String> {
+    // Fold once per name. The first PATH spelling wins over later aliases.
+    let mut commands = std::collections::BTreeMap::new();
+    discover(&mut |name| {
+        commands.entry(name.to_ascii_lowercase()).or_insert(name);
     });
-    commands
+    commands.into_values().collect()
 }
 
 fn nebula_collect_commands() -> Vec<String> {
-    let mut commands = nebula_path_commands();
-
     #[cfg(windows)]
     {
-        let mut seen: HashSet<String> = commands.iter().map(|c| c.to_ascii_lowercase()).collect();
-        for command in nebula_powershell_commands() {
-            if seen.insert(command.to_ascii_lowercase()) {
-                commands.push(command);
-            }
-        }
-        commands.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then(a.cmp(b)));
+        windows_catalog(|add| {
+            visit_path_commands(add);
+            nebula_powershell_commands().into_iter().for_each(add);
+        })
     }
-
-    commands
+    #[cfg(not(windows))]
+    {
+        let mut commands = std::collections::BTreeSet::new();
+        visit_path_commands(&mut |name| {
+            commands.insert(name);
+        });
+        commands.into_iter().collect()
+    }
 }
 
 /// PowerShell cmdlets, functions and aliases do not appear on PATH. Collect
@@ -251,6 +240,17 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn windows_catalog_keeps_first_spelling_and_sorts_by_ascii_key() {
+        let commands = windows_catalog(|add| {
+            for name in ["Zed", "git", "GIT", "Alpha", "Git", "Get-Item", "zed", "\u{c4}", "\u{e4}"]
+            {
+                add(name.into());
+            }
+        });
+        assert_eq!(commands, ["Alpha", "Get-Item", "git", "Zed", "\u{c4}", "\u{e4}"]);
     }
 
     #[test]
