@@ -17,6 +17,7 @@ const RESET_KEYS: &[&str] = &[
     "ui_font_family",
     "ui_font_size",
     "font_size",
+    "terminal_line_height",
     "ctrl_wheel_font_zoom",
     "automatic_command_views",
     "ligatures",
@@ -188,6 +189,14 @@ mod tests {
         let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&text));
         assert_eq!(runtime.tab_sleep, crate::TabSleep::Off);
         assert!(text.contains("custom=keep"));
+    }
+
+    #[test]
+    fn reset_restores_automatic_terminal_line_height() {
+        let restored = default_settings_text("terminal_line_height=1.50\ncustom=keep\n");
+        let settings = RuntimeSettings::from_raw(&RawSettings::from_text(&restored));
+        assert!(settings.terminal_line_height.is_none());
+        assert!(restored.contains("custom=keep"));
     }
 
     #[test]
