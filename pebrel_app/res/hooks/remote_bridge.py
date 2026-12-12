@@ -143,6 +143,7 @@ def encode_envelope(header, payload):
 
 
 def send(source, native, mode, payload, token, owner=None, route=None, deadline=None):
+    payload.pop("pebrel_truncated_output", None)
     owner = owner or process_identity(source)
     with stream_state(token, owner or source) as state:
         state.seek(0)
@@ -182,11 +183,17 @@ def send(source, native, mode, payload, token, owner=None, route=None, deadline=
                         envelope = preview
             field = completion_field(source, native, payload)
             answer = payload.get(field)
-            if field and isinstance(answer, str) and len(answer) <= MAX_ENVELOPE - len(envelope):
-                compact[field] = answer
-                with_answer = encode_envelope(header, compact)
-                if len(with_answer) <= MAX_ENVELOPE:
+            if field and isinstance(answer, str):
+                with_answer = None
+                if len(answer) <= MAX_ENVELOPE - len(envelope):
+                    with_answer = encode_envelope(header, {**compact, field: answer})
+                if with_answer and len(with_answer) <= MAX_ENVELOPE:
                     envelope = with_answer
+                elif len(answer) > 4000:
+                    # Never put a prefix in a field consumed as the complete answer.
+                    preview = encode_envelope(header, {**compact, "pebrel_truncated_output": answer[:4000]})
+                    if len(preview) <= MAX_ENVELOPE:
+                        envelope = preview
         if len(envelope) > MAX_ENVELOPE:
             return
         osc = b"\x1b]777;nebula-hook;" + token.encode() + b";" + base64.b64encode(envelope) + b"\x07"

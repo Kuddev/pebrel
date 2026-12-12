@@ -372,8 +372,22 @@ class RemoteHooksTests(unittest.TestCase):
                         self.assertEqual(body[field], value)
                     if fits:
                         self.assertEqual(body.get(key), answer)
+                        self.assertNotIn("pebrel_truncated_output", body)
                     else:
                         self.assertNotIn(key, body)
+                        self.assertEqual(body["pebrel_truncated_output"], answer[:4000])
+
+    def test_cli_cannot_supply_its_own_preview_or_displace_the_completion_edge(self):
+        bridge = module("remote_bridge")
+        for extra in [{}, {"transcript_path": "p" * 65000, "last_assistant_message": "x" * 80000}]:
+            payload = {"hook_event_name": "Stop", "pebrel_truncated_output": "fake", **extra}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            envelope = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            self.assertLessEqual(len(envelope), bridge.MAX_ENVELOPE)
+            body = json.loads(envelope.split(b"\n", 1)[1])
+            self.assertNotIn("pebrel_truncated_output", body)
+            self.assertEqual(body["hook_event_name"], "Stop")
 
     def test_oversized_failure_keeps_turn_identity_and_bounds_only_the_diagnostic(self):
         bridge = module("remote_bridge")

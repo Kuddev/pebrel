@@ -19,6 +19,50 @@ pub(super) fn submitted_delegation(
 }
 
 #[test]
+fn explicit_worker_outcomes_override_a_finished_pane_exactly_once() {
+    use crate::ai_hook::AiTurnOutcome;
+
+    for (outcome, expected) in [
+        (AiTurnOutcome::Failed, "failed"),
+        (AiTurnOutcome::Cancelled, "cancelled"),
+        (AiTurnOutcome::Incomplete, "incomplete"),
+        (AiTurnOutcome::Unknown, "completed"),
+    ] {
+        let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+        let task = submitted_delegation(&hub, 3, &target);
+        let mut event = codex_turn_done("result");
+        event.turn_outcome = outcome;
+        hub.complete_delegations_for_turn(&event);
+        hub.complete_delegations_for_turn(&event);
+        let callbacks = hub.take_ready_delegation_callbacks();
+        assert_eq!(callbacks.len(), 1);
+        assert_eq!(callbacks[0].task_id, task.task_id);
+        assert!(callbacks[0].prompt.contains(&format!(" {expected}. Treat worker_output")));
+    }
+}
+
+#[test]
+fn remote_prefix_is_escaped_only_in_the_delegation_callback() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+    submitted_delegation(&hub, 3, &target);
+    let prefix = "line 1\n\"answer\"\u{9b}";
+    let payload = json!({
+        "type": "agent-turn-complete", "thread-id": TEST_CODEX_SESSION,
+        "pebrel_truncated_output": prefix,
+    });
+    let raw = format!("nebula-hook/1 source=codex\n{payload}");
+    let event = crate::ai_hook::parse_remote_envelope(raw.as_bytes(), Some(4)).unwrap();
+    assert!(event.message.is_none());
+    assert!(event.answer.as_ref().unwrap().source().is_none());
+    hub.complete_delegations_for_turn(&event);
+    let callbacks = hub.take_ready_delegation_callbacks();
+    assert_eq!(callbacks.len(), 1);
+    validate_prompt(&callbacks[0].prompt).unwrap();
+    let encoded = callbacks[0].prompt.split_once("worker_output=").unwrap().1;
+    assert_eq!(serde_json::from_str::<String>(encoded).unwrap(), format!("{prefix} [truncated]"));
+}
+
+#[test]
 fn delegation_completion_with_unicode_controls_can_be_submitted_to_the_caller() {
     let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
     submitted_delegation(&hub, 3, &target);

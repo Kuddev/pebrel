@@ -350,6 +350,24 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         raw_context: sanitized_raw_context(&payload),
     });
     let answer = crate::assistant_answer::AssistantAnswer::from_hook(&source, &payload);
+    let truncated_output = if !local_transport
+        && kind == AiHookKind::TurnDone
+        && message.is_none()
+        && match source.as_str() {
+            "claude" | "codex" => {
+                matches!(answer, Some(crate::assistant_answer::AssistantAnswer::Missing))
+            },
+            "opencode" | "pi" => payload.get("message").is_none(),
+            _ => false,
+        } {
+        payload
+            .get("pebrel_truncated_output")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.chars().count() <= TURN_RESULT_MAX_CHARS)
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let answer_cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
@@ -382,6 +400,7 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Notification")
             && context_string(&payload, &["notificationType", "notification_type"]).is_none(),
         answer,
+        truncated_output,
         answer_cwd,
         pane,
         source,
