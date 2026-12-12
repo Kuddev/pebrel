@@ -456,15 +456,9 @@ fn history_timestamp(line: &str) -> u64 {
 /// 历史整行去重并集，按 ts 升序（保 load 的 newest-last 语义），cap 取最新。
 fn merge_history(a: &[String], b: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut merged: Vec<(u64, String)> = Vec::new();
-    for line in a.iter().chain(b.iter()) {
-        if seen.insert(line) {
-            merged.push((history_timestamp(line), line.clone()));
-        }
-    }
-    merged.sort_by_key(|(ts, _)| *ts);
-    let start = merged.len().saturating_sub(HISTORY_SYNC_CAP);
-    merged[start..].iter().map(|(_, line)| line.clone()).collect()
+    let unique =
+        a.iter().chain(b).filter(|&line| seen.insert(line)).map(|line| (None, line.as_str()));
+    crate::nebula_history::newest_sync_records(unique, HISTORY_SYNC_CAP)
 }
 
 /// 类型感知合并（spec 003）。
@@ -554,14 +548,9 @@ fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
 
 /// Only the transport payload is capped. Local files also own older uses.
 fn history_tail(files: &[(&str, String)]) -> Vec<String> {
-    let mut lines: Vec<_> = files
-        .iter()
-        .flat_map(|(_, text)| text.lines())
-        .filter(|line| crate::nebula_history::record_category_file(line).is_some())
-        .collect();
-    lines.sort_by_cached_key(|line| history_timestamp(line));
-    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
-    lines[start..].iter().map(|line| (*line).to_owned()).collect()
+    let lines =
+        files.iter().flat_map(|(name, text)| text.lines().map(move |line| (Some(*name), line)));
+    crate::nebula_history::newest_sync_records(lines, HISTORY_SYNC_CAP)
 }
 
 fn history_with_imports(current: &str, incoming: Vec<&str>) -> Option<String> {
@@ -989,6 +978,43 @@ mod tests {
         let (local, text) = local_payload().unwrap();
         assert_eq!(local.history, records[3..]);
         assert!(!apply_local(&merge(&local, &remote), &text, &local.history).unwrap());
+    }
+
+    #[test]
+    fn transfer_window_rejects_misfiled_and_unloadable_history_before_limiting() {
+        use crate::nebula_history::{LOCAL_HISTORY_FILE, WSL_HISTORY_FILE};
+
+        let local = r#"{"cmd":"local"}"#;
+        let wsl = r#"{"ts":1,"scope":"wsl","target":"dev","cmd":"one\ntwo"}"#;
+        let files = [
+            (LOCAL_HISTORY_FILE, format!("{wsl}\n{local}\n{local}\n")),
+            (WSL_HISTORY_FILE, format!("{wsl}\n{local}\n")),
+        ];
+        let tail = history_tail(&files);
+        assert_eq!(tail, [local, local, wsl]);
+        let mut remote: Vec<_> = (0..HISTORY_SYNC_CAP)
+            .map(|i| format!(r#"{{"ts":{},"scope":null,"cmd":"bad {i}"}}"#, i + 2))
+            .collect();
+        remote.push("{\"ts\":3,\n\"cmd\":\"two physical lines\"}".into());
+        remote.push(wsl.into());
+        assert_eq!(merge_history(&tail, &remote), [local, wsl]);
+    }
+
+    #[test]
+    fn bounded_transfer_agrees_with_stable_timestamp_order_across_files() {
+        use crate::nebula_history::{LOCAL_HISTORY_FILE, SSH_HISTORY_FILE};
+
+        let mut files = [(LOCAL_HISTORY_FILE, String::new()), (SSH_HISTORY_FILE, String::new())];
+        for i in 0..HISTORY_SYNC_CAP * 3 {
+            let scope = if i % 2 == 0 { "" } else { r#","scope":"ssh","target":"deV@host""# };
+            let ts = i * 17 % 31;
+            let line = format!(r#"{{"cmd":"entry {i}","ts":{ts}{scope}}}"#);
+            files[i % 2].1.push_str(&line);
+            files[i % 2].1.push('\n');
+        }
+        let mut expected: Vec<_> = files.iter().flat_map(|(_, text)| text.lines()).collect();
+        expected.sort_by_cached_key(|line| history_timestamp(line));
+        assert_eq!(history_tail(&files), expected[expected.len() - HISTORY_SYNC_CAP..]);
     }
 
     #[test]
