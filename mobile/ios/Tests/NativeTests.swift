@@ -117,4 +117,22 @@ final class NativeTests: XCTestCase {
         XCTAssertFalse(model.shouldShowOnboarding)
         XCTAssertTrue(store.load().connectionOnboardingCompleted)
     }
+
+    func testAllHostIconGlyphsResolveToNormalizedUnclippedVectorPaths() throws {
+        let catalog = HostIconCatalog.fallback
+        XCTAssertEqual(catalog.icons.count, 20)
+        for icon in catalog.icons {
+            let path = try XCTUnwrap(
+                HostGlyphPathCache.unitPath(for: icon.glyph),
+                "Missing CoreText glyph path for host icon '\(icon.id)'"
+            )
+            let bounds = path.boundingBoxOfPath
+            XCTAssertGreaterThan(bounds.width, 0.3, "Icon '\(icon.id)' width unexpectedly tiny")
+            XCTAssertGreaterThan(bounds.height, 0.3, "Icon '\(icon.id)' height unexpectedly tiny")
+            XCTAssertGreaterThanOrEqual(bounds.minX, -0.52, "Icon '\(icon.id)' clipped/offset left")
+            XCTAssertLessThanOrEqual(bounds.maxX, 0.52, "Icon '\(icon.id)' clipped/offset right")
+            XCTAssertGreaterThanOrEqual(bounds.minY, -0.52, "Icon '\(icon.id)' clipped/offset top")
+            XCTAssertLessThanOrEqual(bounds.maxY, 0.52, "Icon '\(icon.id)' clipped/offset bottom")
+        }
+    }
 }

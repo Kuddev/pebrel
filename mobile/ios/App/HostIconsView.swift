@@ -1,5 +1,82 @@
+import CoreGraphics
+import CoreText
 import SwiftUI
+import UIKit
 import PebrelCore
+
+enum HostGlyphPathCache {
+    private static let referenceSize: CGFloat = 100
+    private static let lock = NSLock()
+    private static var cachedFont: CTFont?
+    private static var cache: [String: CGPath] = [:]
+
+    private static func resolveFont() -> CTFont? {
+        if let cachedFont {
+            return cachedFont
+        }
+        guard let uiFont = UIFont(name: TerminalFontChoice.mapleMono.rawValue, size: referenceSize) else {
+            return nil
+        }
+        let ctFont = uiFont as CTFont
+        cachedFont = ctFont
+        return ctFont
+    }
+
+    /// Extracts a glyph outline from Maple Mono NF CN and normalizes its real ink
+    /// bounding box (ignoring monospace advanceWidth) into [-0.5, 0.5] centered at (0, 0).
+    static func unitPath(for glyph: String) -> CGPath? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = cache[glyph] {
+            return cached
+        }
+        guard let font = resolveFont() else { return nil }
+        let utf16 = Array(glyph.utf16)
+        guard !utf16.isEmpty else { return nil }
+        var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+        guard CTFontGetGlyphsForCharacters(font, utf16, &glyphs, utf16.count),
+              glyphs[0] != 0,
+              let rawPath = CTFontCreatePathForGlyph(font, glyphs[0], nil) else {
+            return nil
+        }
+
+        let rawBounds = rawPath.boundingBoxOfPath
+        let maxDim = max(rawBounds.width, rawBounds.height)
+        guard !rawBounds.isEmpty, maxDim > 0 else { return nil }
+
+        let scale = 1.0 / maxDim
+        var normalize = CGAffineTransform(
+            a: scale,
+            b: 0,
+            c: 0,
+            d: -scale,
+            tx: -rawBounds.midX * scale,
+            ty: rawBounds.midY * scale
+        )
+        guard let normalized = rawPath.copy(using: &normalize) else { return nil }
+
+        cache[glyph] = normalized
+        return normalized
+    }
+}
+
+private struct HostGlyphShape: Shape {
+    let unitPath: CGPath
+
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height)
+        guard scale > 0 else { return Path() }
+        var transform = CGAffineTransform(
+            a: scale,
+            b: 0,
+            c: 0,
+            d: scale,
+            tx: rect.midX,
+            ty: rect.midY
+        )
+        return Path(unitPath.copy(using: &transform) ?? unitPath)
+    }
+}
 
 struct HostSymbolView: View {
     let iconID: String
@@ -9,15 +86,18 @@ struct HostSymbolView: View {
 
     var body: some View {
         let spec = catalog.resolve(iconID)
-        let clampedInk = max(0.75, min(1.25, spec.inkEm))
-        let fontSize = size * (0.94 / clampedInk)
-        Text(spec.glyph)
-            .font(.custom(TerminalFontChoice.mapleMono.rawValue, size: fontSize))
-            .foregroundStyle(tint)
-            .frame(width: size, height: size, alignment: .center)
-            .minimumScaleFactor(0.6)
-            .lineLimit(1)
-            .accessibilityHidden(true)
+        Group {
+            if let unitPath = HostGlyphPathCache.unitPath(for: spec.glyph) {
+                HostGlyphShape(unitPath: unitPath)
+                    .fill(tint)
+            } else {
+                Image(systemName: "terminal")
+                    .font(.system(size: size * 0.72, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+        }
+        .frame(width: size, height: size, alignment: .center)
+        .accessibilityHidden(true)
     }
 }
 

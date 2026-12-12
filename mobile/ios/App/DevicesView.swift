@@ -59,7 +59,6 @@ struct DevicesView: View {
                 }
                 .pebrelProminentActionButton(palette)
             }
-            .padding(.bottom, 84)
         } else {
             List {
                 ForEach(model.hosts) { host in
@@ -85,7 +84,6 @@ struct DevicesView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .safeAreaPadding(.bottom, 92)
         }
     }
 
@@ -105,7 +103,6 @@ struct DevicesView: View {
                 }
                 .pebrelProminentActionButton(palette)
             }
-            .padding(.bottom, 84)
         } else {
             List {
                 ForEach(model.computers) { computer in
@@ -118,7 +115,6 @@ struct DevicesView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .safeAreaPadding(.bottom, 92)
         }
     }
 }

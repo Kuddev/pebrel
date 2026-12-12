@@ -35,22 +35,7 @@ struct MainShellView: View {
                     onLater: { model.completeOnboarding() }
                 )
             } else {
-                ZStack(alignment: .bottom) {
-                    Group {
-                        switch model.destination {
-                        case .workspace:
-                            WorkspaceView(model: model)
-                        case .devices:
-                            DevicesView(model: model)
-                        case .settings:
-                            SettingsView(model: model)
-                        }
-                    }
-
-                    FloatingDockView(selected: $model.destination) {
-                        model.activeSheet = .newConnection
-                    }
-                }
+                mainTabs
             }
         }
         .environment(\.pebrelPalette, activePalette)
@@ -101,6 +86,57 @@ struct MainShellView: View {
                 }
                 .environment(\.pebrelPalette, activePalette)
                 .tint(Color(rgb: activePalette.accent))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mainTabs: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $model.destination) {
+                Tab(
+                    MainDestination.workspace.label,
+                    systemImage: MainDestination.workspace.systemImage,
+                    value: MainDestination.workspace
+                ) {
+                    WorkspaceView(model: model)
+                }
+
+                Tab(
+                    MainDestination.devices.label,
+                    systemImage: MainDestination.devices.systemImage,
+                    value: MainDestination.devices
+                ) {
+                    DevicesView(model: model)
+                }
+
+                Tab(
+                    MainDestination.settings.label,
+                    systemImage: MainDestination.settings.systemImage,
+                    value: MainDestination.settings
+                ) {
+                    SettingsView(model: model)
+                }
+            }
+        } else {
+            TabView(selection: $model.destination) {
+                WorkspaceView(model: model)
+                    .tabItem {
+                        Label(MainDestination.workspace.label, systemImage: MainDestination.workspace.systemImage)
+                    }
+                    .tag(MainDestination.workspace)
+
+                DevicesView(model: model)
+                    .tabItem {
+                        Label(MainDestination.devices.label, systemImage: MainDestination.devices.systemImage)
+                    }
+                    .tag(MainDestination.devices)
+
+                SettingsView(model: model)
+                    .tabItem {
+                        Label(MainDestination.settings.label, systemImage: MainDestination.settings.systemImage)
+                    }
+                    .tag(MainDestination.settings)
             }
         }
     }

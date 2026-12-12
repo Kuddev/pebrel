@@ -20,7 +20,7 @@ struct WorkspaceView: View {
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
-                        .padding(.bottom, 110)
+                        .padding(.bottom, 24)
                     }
                 }
             }
@@ -33,9 +33,10 @@ struct WorkspaceView: View {
                     Button {
                         model.activeSheet = .newConnection
                     } label: {
-                        Image(systemName: "plus.circle")
+                        Image(systemName: "plus")
                     }
                     .accessibilityLabel(L10n.newConnection)
+                    .accessibilityIdentifier("workspace.new")
                 }
             }
         }
@@ -75,7 +76,6 @@ struct WorkspaceView: View {
                 .padding(.top, 4)
             }
         }
-        .padding(.bottom, 84)
     }
 
     private var sessionsSection: some View {

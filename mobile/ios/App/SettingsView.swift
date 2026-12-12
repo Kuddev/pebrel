@@ -94,7 +94,6 @@ struct SettingsView: View {
                     .listRowBackground(Color(rgb: palette.background))
                 }
                 .scrollContentBackground(.hidden)
-                .safeAreaPadding(.bottom, 92)
             }
             .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.large)

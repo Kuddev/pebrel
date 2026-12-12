@@ -27,19 +27,24 @@ final class TerminalCapture: XCTestCase {
         app.launchArguments = ["-demo", "-screen=workspace", "-theme=MintLight", "-AppleLanguages", "(zh-Hans)"]
         app.launch()
 
-        let dockDevices = app.buttons["dock.tab.devices"]
-        XCTAssertTrue(dockDevices.waitForExistence(timeout: 15))
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 15))
+        let devicesTab = tabBar.buttons["设备"]
+        XCTAssertTrue(devicesTab.waitForExistence(timeout: 5))
         capture(app, name: "pebrel-workspace-\(deviceName)-MintLight-zh")
 
-        dockDevices.tap()
+        devicesTab.tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.devices"].firstMatch.waitForExistence(timeout: 5))
         capture(app, name: "pebrel-devices-\(deviceName)-MintLight-zh")
 
-        app.buttons["dock.tab.settings"].tap()
+        tabBar.buttons["设置"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["screen.settings"].firstMatch.waitForExistence(timeout: 5))
         capture(app, name: "pebrel-settings-\(deviceName)-MintLight-zh")
 
-        app.buttons["dock.new"].tap()
+        tabBar.buttons["工作区"].tap()
+        let newButton = app.buttons["workspace.new"]
+        XCTAssertTrue(newButton.waitForExistence(timeout: 5))
+        newButton.tap()
         XCTAssertTrue(app.buttons["new.connect.ssh"].waitForExistence(timeout: 5))
         // iOS intentionally omits local shell.
         XCTAssertFalse(app.staticTexts["本地终端"].exists)
@@ -51,7 +56,9 @@ final class TerminalCapture: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-screen=workspace", "-theme=MintDark", "-AppleLanguages", "(en)"]
         app.launch()
-        XCTAssertTrue(app.buttons["dock.tab.workspace"].waitForExistence(timeout: 15))
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 15))
+        XCTAssertTrue(tabBar.buttons["Workspace"].waitForExistence(timeout: 5))
         capture(app, name: "pebrel-workspace-\(deviceName)-MintDark-en")
     }
 
