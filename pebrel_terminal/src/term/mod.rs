@@ -726,7 +726,7 @@ impl<T> Term<T> {
         self.invalidate_mouse_input();
 
         // Move vi mode cursor with the content.
-        let history_size = self.history_size();
+        let history_size = if self.config.conpty_resize { 0 } else { self.history_size() };
         let mut delta = num_lines as i32 - old_lines as i32;
         let min_delta = cmp::min(0, num_lines as i32 - self.grid.cursor.point.line.0 - 1);
         delta = cmp::min(cmp::max(delta, min_delta), history_size as i32);
@@ -832,7 +832,7 @@ impl<T> Term<T> {
 
         // Scroll selection.
         self.selection =
-            self.selection.take().and_then(|s| s.rotate(self, &region, -(lines as i32)));
+            self.selection.take().and_then(|s| s.scroll(self, &region, -(lines as i32)));
 
         // Scroll vi mode cursor.
         let line = &mut self.vi_mode_cursor.point.line;
@@ -859,7 +859,7 @@ impl<T> Term<T> {
         let region = origin..self.scroll_region.end;
 
         // Scroll selection.
-        self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, lines as i32));
+        self.selection = self.selection.take().and_then(|s| s.scroll(self, &region, lines as i32));
 
         self.grid.scroll_up(&region, lines);
 
@@ -910,9 +910,9 @@ impl<T> Term<T> {
         }
         self.reset_input_cluster();
         let region = Line(0)..Line(self.screen_lines() as i32);
-        // 选区跟着内容走：`rotate` 的正负与内容位移同向（上滚为负）。
+        // 与正常滚动共用选区规则：正数上滚，负数下滚。
         let rotation = if target < cursor { delta as i32 } else { -(delta as i32) };
-        self.selection = self.selection.take().and_then(|s| s.rotate(self, &region, rotation));
+        self.selection = self.selection.take().and_then(|s| s.scroll(self, &region, rotation));
         if target < cursor {
             self.grid.scroll_up(&region, delta);
             self.grid.cursor.point.line = self.grid.cursor.point.line - delta;

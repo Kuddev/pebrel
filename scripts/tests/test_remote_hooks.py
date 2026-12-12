@@ -26,6 +26,18 @@ def module(name):
     return result
 
 
+def wait_for_provider(pid, deadline):
+    # Closing the last slave fd can signal PTY EOF before the child is waitable.
+    while True:
+        waited, status = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.01, remaining))
+
+
 @unittest.skipUnless(os.name == "posix", "remote adapter targets POSIX SSH hosts")
 class RemoteHooksTests(unittest.TestCase):
     def setUp(self):
@@ -120,6 +132,16 @@ class RemoteHooksTests(unittest.TestCase):
             write.assert_called_once_with(42, b"\x07")
             self.assertEqual(output.getvalue(), "")
 
+    def test_pty_eof_waits_for_exit_status_within_the_original_deadline(self):
+        with patch.object(os, "waitpid", side_effect=[(0, 0), (42, 256)]), patch.object(
+            time, "monotonic", return_value=5
+        ), patch.object(time, "sleep"):
+            self.assertEqual(wait_for_provider(42, 6), 256)
+        with patch.object(os, "waitpid", return_value=(0, 0)), patch.object(
+            time, "monotonic", return_value=6
+        ), patch.object(time, "sleep", side_effect=AssertionError("deadline exceeded")):
+            self.assertIsNone(wait_for_provider(42, 6))
+
     @unittest.skipUnless(sys.platform == "linux", "requires Linux procfs and a devpts terminal")
     def test_detached_claude_session_end_reaches_its_foreground_terminal(self):
         import pty
@@ -146,6 +168,7 @@ class RemoteHooksTests(unittest.TestCase):
                 if pid == 0:
                     os.execv(sys.executable, [sys.executable, str(provider), mode])
                 output = bytearray()
+                status = None
                 try:
                     deadline = time.monotonic() + 6
                     while time.monotonic() < deadline:
@@ -159,16 +182,17 @@ class RemoteHooksTests(unittest.TestCase):
                             if not part:
                                 break
                             output.extend(part)
-                    waited, status = os.waitpid(pid, os.WNOHANG)
-                    self.assertEqual(waited, pid, "provider did not finish within the PTY budget")
+                    status = wait_for_provider(pid, deadline)
+                    self.assertIsNotNone(status, "provider did not finish within the PTY budget")
                     self.assertEqual(status, 0, output)
                 finally:
                     os.close(master)
-                    try:
-                        os.kill(pid, 9)
+                    if status is None:
+                        try:
+                            os.kill(pid, 9)
+                        except ProcessLookupError:
+                            pass
                         os.waitpid(pid, 0)
-                    except ProcessLookupError:
-                        pass
                 frames = re.findall(
                     rb"\x1b\]777;nebula-hook;" + TOKEN.encode() + rb";([^\x07]+)\x07", output
                 )

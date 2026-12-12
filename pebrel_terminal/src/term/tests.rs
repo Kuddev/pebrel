@@ -106,6 +106,89 @@ fn cursor_reports_follow_origin_changes_and_reset_to_page_home() {
 }
 
 #[test]
+fn only_scrolling_from_the_top_advances_the_history_viewport() {
+    for (sequence, history, rows) in [
+        ("\x1b[2;4r\x1b[S", 1, "ACD "),
+        ("\x1b[2;4r\x1b[4;1H\n", 1, "ACD "),
+        ("\x1b[2;1H\x1b[M", 1, "ACD "),
+        ("\x1b[S", 2, "BCD "),
+        ("\x1b[1;3r\x1b[S", 2, "BC D"),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nD");
+        term.scroll_display(Scroll::Top);
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.history_size(), history, "{sequence:?}");
+        assert_eq!(term.grid().display_offset(), history, "{sequence:?}");
+        assert_eq!(term.grid()[term.topmost_line()][Column(0)].c, 'H');
+        let screen: String = (0..4).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+        assert_eq!(screen, rows, "{sequence:?}");
+    }
+}
+
+#[test]
+fn scroll_selection_follows_only_rows_moved_by_the_terminal() {
+    for (sequence, line, expected) in [
+        ("\x1b[T", -1, Some("H")),
+        ("\x1b[1;1H\x1b[L", -1, Some("H")),
+        ("\x1b[1;1H\x1bM", -1, Some("H")),
+        ("\x1b[T", 0, Some("A")),
+        ("\x1b[T", 3, None),
+        ("\x1b[2;4r\x1b[T", 0, Some("A")),
+        ("\x1b[2;4r\x1b[T", 3, None),
+        ("\x1b[S", -1, Some("H")),
+        ("\x1b[S", 0, Some("A")),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nD");
+        let point = Point::new(Line(line), Column(0));
+        let mut selected = Selection::new(SelectionType::Simple, point, Side::Left);
+        selected.update(point, Side::Right);
+        term.selection = Some(selected);
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        assert_eq!(term.selection_to_string().as_deref(), expected, "{sequence:?} line={line}");
+    }
+}
+
+#[test]
+fn growing_height_keeps_the_selected_row_with_and_without_history_pullback() {
+    for conpty_resize in [false, true] {
+        for scrolling_history in [1, 2, 10] {
+            let config = Config { scrolling_history, conpty_resize, ..Default::default() };
+            let mut term = Term::new(config, &TermSize::new(8, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nD");
+            term.scroll_display(Scroll::Top);
+            let point = Point::new(Line(-1), Column(0));
+            term.vi_mode_cursor.point = point;
+            let mut selected = Selection::new(SelectionType::Simple, point, Side::Left);
+            selected.update(point, Side::Right);
+            term.selection = Some(selected);
+
+            term.resize(TermSize::new(8, 6));
+
+            let retained = usize::from(conpty_resize);
+            assert_eq!(term.history_size(), retained);
+            assert_eq!(term.grid().display_offset(), retained);
+            assert_eq!(term.vi_mode_cursor.point.line, term.topmost_line());
+            assert_eq!(term.selection_to_string().as_deref(), Some("H"));
+            let rows: String =
+                (term.topmost_line().0..6).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+            assert_eq!(rows, if conpty_resize { "HABCD  " } else { "HABCD " });
+            if conpty_resize {
+                assert_eq!(term.grid().scrolled_out(), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn out_of_page_margins_do_not_disable_scrolling_in_the_existing_region() {
     for invalid in ["\x1b[30;40r", "\x1b[5;40r", "\x1b[4;2r"] {
         let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
