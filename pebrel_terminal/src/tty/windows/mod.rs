@@ -1033,18 +1033,17 @@ __nebula_precmd() {
     printf '\033]2;NEBULA|%s|%s\007' "$cwd" "$branch"
 
     if [[ -z ${__nebula_user_ps1-} ]]; then
-        # Readline counts bytes in non-multibyte locales (including Git Bash's
-        # unset-locale default). A three-byte arrow would leave two input cells
-        # behind when redrawing a wrapped line. Keep the user's locale intact.
-        local prompt_mark='❯'
-        if (( ${#prompt_mark} != 1 )); then
-            prompt_mark='>'
+        # Byte-oriented Git Bash can redraw a wrapped line starting in the
+        # middle of the SGR reset, leaving "0m" in place of the prompt.
+        local prompt_mark='❯' prompt='> ' directory='\w '
+        if (( ${#prompt_mark} == 1 )); then
+            prompt='\[\033[35m\]❯ \[\033[0m\]'
+            directory='\[\033[90m\]\w '
         fi
         if __nebula_bool_on "$(__nebula_setting powerline 1)"; then
-            # ANSI-16 only: 35=Magenta 提示符（同 PowerShell 侧），主题表决定实际色值。
-            PS1='\[\033[35m\]'"$prompt_mark"' \[\033[0m\]'
+            PS1="$prompt"
         else
-            PS1='\[\033[90m\]\w \[\033[35m\]'"$prompt_mark"' \[\033[0m\]'
+            PS1="$directory$prompt"
         fi
     fi
 
