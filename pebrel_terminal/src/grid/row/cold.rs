@@ -11,8 +11,8 @@ use crate::term::cell::Cell;
 #[derive(Debug)]
 pub(super) struct Cold<T> {
     cells: OnceLock<Vec<T>>,
-    // Only the first shared read needs the mutex to take ownership. A resize
-    // already has exclusive access and can edit the packed width directly.
+    // Text scans borrow the backing; the first indexed read takes ownership.
+    // A resize has exclusive access and can edit the packed width directly.
     packed: Mutex<Option<Packed<T>>>,
     expand: fn(Packed<T>) -> Vec<T>,
 }
@@ -135,18 +135,24 @@ impl Packed<Cell> {
     }
 
     fn expand(self) -> Vec<Cell> {
-        let mut cells = Vec::with_capacity(self.width);
-        let mut style = Cell::default();
-        let mut styles = self.styles.into_iter().peekable();
-        for (i, c) in self.text.into_iter().enumerate() {
+        let mut cells = Vec::new();
+        self.expand_into(&mut cells);
+        cells
+    }
+
+    fn expand_into(&self, cells: &mut Vec<Cell>) {
+        cells.clear();
+        cells.reserve(self.width);
+        let blank = Cell::default();
+        let mut style = &blank;
+        let mut styles = self.styles.iter().peekable();
+        for (i, &c) in self.text.iter().enumerate() {
             if let Some((_, next)) = styles.next_if(|(start, _)| *start == i) {
                 style = next;
             }
-            style.c = c;
-            cells.push(style.clone());
+            cells.push(Cell { c, ..style.clone() });
         }
         cells.resize_with(self.width, Cell::default);
-        cells
     }
 }
 
@@ -168,6 +174,21 @@ impl<T> Row<T> {
 }
 
 impl Row<Cell> {
+    /// Sequential text scans must not retain a dense copy of every cold row.
+    pub(crate) fn for_text<'a>(&'a self, scratch: &'a mut Self) -> &'a Self {
+        if let Cells::Cold(row) = &self.inner
+            && row.cells.get().is_none()
+            && let Some(packed) = row.packed.lock().as_ref()
+        {
+            packed.expand_into(&mut scratch.inner);
+            scratch.occ = self.occ;
+            return scratch;
+        }
+        // An indexed reader may already own the backing. Use the normal
+        // OnceLock path after dropping the guard, including during expansion.
+        self
+    }
+
     pub(in crate::grid) fn compact(&mut self) {
         if let Cells::Cold(row) = &self.inner
             && row.cells.get().is_none()
@@ -214,6 +235,43 @@ mod tests {
     }
 
     #[test]
+    fn text_scans_preserve_compressed_rows_including_wrapped_wide_neighbors() {
+        use crate::event::VoidListener;
+        use crate::grid::Dimensions;
+        use crate::index::{Line, Point, Side};
+        use crate::selection::{Selection, SelectionType};
+        use crate::term::{Term, test::TermSize};
+        use crate::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &TermSize::new(120, 2), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let prefix = "x".repeat(119);
+        let input = format!("{prefix}界e\u{301}\r\n\r\na\tb\r\nlive\r\n");
+        parser.advance(&mut term, input.as_bytes());
+        assert_eq!(term.history_size(), 4);
+        let start = Point::new(Line(-4), Column(0));
+        let end = Point::new(Line(-1), Column(119));
+        let mut block = Selection::new(SelectionType::Block, start, Side::Left);
+        block.update(Point::new(Line(-1), Column(4)), Side::Right);
+        term.selection = Some(block);
+        let check = |term: &Term<VoidListener>| {
+            assert_eq!(term.bounds_to_string(start, end), format!("{prefix}界e\u{301}\n\na\tb"));
+            assert_eq!(term.line_to_string(Line(-4), Column(118)..Column(119), true), "x界");
+            assert_eq!(term.line_to_string(Line(-4), Column(118)..Column(119), false), "x");
+            assert_eq!(term.selection_to_string().as_deref(), Some("xxxxx\n界e\u{301}\n\na"));
+        };
+        check(&term);
+        assert_eq!(term.compact_scrollback_batch(0), None);
+        check(&term);
+        for n in -4..0 {
+            let Cells::Cold(row) = &term.grid()[Line(n)].inner else { panic!("not compact") };
+            assert!(row.cells.get().is_none(), "expanded row {n}");
+        }
+        assert_eq!(term.grid()[Line(-3)][Column(0)].c, '界');
+        check(&term);
+    }
+
+    #[test]
     fn resizing_default_padding_keeps_short_history_cold_until_read() {
         use crate::grid::Grid;
         use crate::index::Line;
@@ -254,8 +312,13 @@ mod tests {
         row[Column(2)].c = 'x';
         row.compact();
         assert!(row.resize_cold_padding(80));
-        let start = Barrier::new(2);
+        let start = Barrier::new(3);
         std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                let mut scratch = Row::default();
+                assert_eq!(row.for_text(&mut scratch)[Column(2)].c, 'x');
+            });
             let read = || {
                 start.wait();
                 assert_eq!(row.len(), 80);
