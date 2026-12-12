@@ -294,8 +294,10 @@ impl TerminalView {
                 // 出生网格裁定双列/堆叠版式；bash/WSL id 走 fastfetch 回退
                 // 链，其余按 PowerShell 智能双列脚本。SSH 会话不注入本地
                 // 欢迎屏（远端 shell 有自己的首屏）。
-                let runtime = pebrel_settings::RuntimeSettings::load();
-                if runtime.fetch && !is_ssh && startup_intro {
+                if let Some(runtime) = (!is_ssh && startup_intro)
+                    .then(pebrel_settings::RuntimeSettings::load)
+                    .filter(|runtime| runtime.fetch)
+                {
                     use pebrel_terminal::event::Notify as _;
                     let id = intro_shell_name
                         .as_deref()

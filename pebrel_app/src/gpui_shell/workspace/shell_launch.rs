@@ -137,14 +137,20 @@ pub(super) fn configured_at(cx: &App, cwd: Option<&Path>) -> crate::session::Lau
 
 pub(super) fn configured_directory() -> Option<std::path::PathBuf> {
     let settings = pebrel_settings::RuntimeSettings::load();
+    configured_directory_in(&settings, || {
+        crate::platform::launch_directory::is_wsl(startup_shell_in(None, &settings).as_ref())
+    })
+}
+
+pub(super) fn configured_directory_in(
+    settings: &pebrel_settings::RuntimeSettings,
+    is_wsl: impl FnOnce() -> bool,
+) -> Option<std::path::PathBuf> {
     let directory = settings.startup_directory.as_deref()?.trim();
     if directory.is_empty() {
         return None;
     }
-    crate::platform::launch_directory::validate(
-        directory.into(),
-        crate::platform::launch_directory::is_wsl(startup_shell(settings.shell.clone()).as_ref()),
-    )
+    crate::platform::launch_directory::validate(directory.into(), is_wsl())
 }
 
 /// The shell the first local pane of this process spawns, resolved with the
@@ -153,12 +159,24 @@ pub(super) fn configured_directory() -> Option<std::path::PathBuf> {
 /// the synthetic WSL launch), then the PTY-default snapshot. Used to warm the
 /// guest verdict before the pane exists (`platform::wsl_guest_shell::warm_up`).
 pub(crate) fn startup_shell(shell_id: Option<String>) -> Option<pebrel_terminal::tty::Shell> {
+    let selected = shell_id.or_else(|| pebrel_settings::RuntimeSettings::load().shell);
+    resolve_startup_shell(selected.as_deref())
+}
+
+/// A missing shell in an existing snapshot selects the engine default, not a second read.
+pub(crate) fn startup_shell_in(
+    shell_id: Option<&str>,
+    settings: &pebrel_settings::RuntimeSettings,
+) -> Option<pebrel_terminal::tty::Shell> {
+    resolve_startup_shell(shell_id.or(settings.shell.as_deref()))
+}
+
+fn resolve_startup_shell(shell_id: Option<&str>) -> Option<pebrel_terminal::tty::Shell> {
     use crate::gpui_shell::terminal::view::TerminalLaunch;
 
     let launch = shell_id
-        .or_else(|| pebrel_settings::RuntimeSettings::load().shell)
         .filter(|id| !id.trim().is_empty())
-        .and_then(|id| resolve_shell_id(&id).ok())
+        .and_then(|id| resolve_shell_id(id).ok())
         .unwrap_or(crate::session::LaunchSession::Default);
     let shell = match super::NebulaWorkspace::terminal_launch_from_session(&launch, None) {
         TerminalLaunch::Local { shell, .. } => shell,
@@ -333,6 +351,26 @@ mod tests {
         assert!(super::profile_launch_for_id(profiles, "profile:sh|qa-PROJECT").is_none());
     }
 
+    #[test]
+    fn directory_snapshot_only_probes_the_shell_for_a_configured_path() {
+        let mut settings = pebrel_settings::RuntimeSettings::from_raw(&Default::default());
+        for value in [None, Some("   ".to_owned())] {
+            settings.startup_directory = value;
+            assert!(
+                super::configured_directory_in(&settings, || panic!("unexpected probe")).is_none()
+            );
+        }
+        let directory = tempfile::tempdir().unwrap();
+        settings.startup_directory = Some(directory.path().to_string_lossy().into_owned());
+        let mut probes = 0;
+        let resolved = super::configured_directory_in(&settings, || {
+            probes += 1;
+            false
+        });
+        assert_eq!(probes, 1);
+        assert_eq!(resolved, Some(std::path::absolute(directory.path()).unwrap()));
+    }
+
     /// Warm-up resolves the first pane's shell with the pane's own authority:
     /// `shell_detect::resolve_id` alone misses `wsl` whenever distributions are
     /// registered. Needs a `wsl.exe` on the machine, like the real launch.
@@ -348,6 +386,17 @@ mod tests {
             crate::shell_detect::wsl_launch_distro(named.program(), named.args()),
             Some("Ubuntu")
         );
+        let mut settings = pebrel_settings::RuntimeSettings::from_raw(&Default::default());
+        settings.shell = Some("wsl:SnapshotGuest".into());
+        for (requested, expected) in
+            [(None, "SnapshotGuest"), (Some("wsl:ExplicitGuest"), "ExplicitGuest")]
+        {
+            let shell = super::startup_shell_in(requested, &settings).unwrap();
+            assert_eq!(
+                crate::shell_detect::wsl_launch_distro(shell.program(), shell.args()),
+                Some(expected)
+            );
+        }
     }
 
     /// `--shell` 的 WSL id 语义：`wsl:<发行版>` 必须落成一条真会跑的

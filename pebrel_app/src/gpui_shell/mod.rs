@@ -125,7 +125,12 @@ pub fn run_shell(
                     initial_command
                         .clone()
                         .map(Into::into)
-                        .or_else(|| workspace::shell_launch::startup_shell(shell_id.clone()))
+                        .or_else(|| {
+                            workspace::shell_launch::startup_shell_in(
+                                shell_id.as_deref(),
+                                &settings,
+                            )
+                        })
                         .as_ref(),
                 ),
             ),
@@ -214,12 +219,12 @@ pub fn run_shell(
             initial_cwd.clone(),
             &settings,
             crate::platform::launch_directory::is_wsl(
-                workspace::shell_launch::startup_shell(shell_id.clone()).as_ref(),
+                workspace::shell_launch::startup_shell_in(shell_id.as_deref(), &settings).as_ref(),
             ),
         );
+        // Retries belong to the same request as the directory and shell selection.
         for _ in 0..40 {
-            let behavior = pebrel_settings::RuntimeSettings::load().windowing_behavior;
-            let handed_over = match behavior {
+            let handed_over = match settings.windowing_behavior {
                 pebrel_settings::WindowingBehaviorName::UseNew => {
                     crate::runtime_api::try_open_window_existing(
                         handover_cwd.as_deref(),
