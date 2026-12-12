@@ -5,7 +5,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use crate::directory_history::DirectoryHistory;
 use crate::display::suggest_engine::{self, HistorySource, Input, SuggestSources};
 use crate::display::{CompletionStyle, SuggestEnv};
 use crate::nebula_history::{HistoryScope, NebulaHistory};
@@ -20,20 +19,15 @@ mod project_scripts;
 
 pub(crate) use suggest_engine::Candidates;
 
-// 历史只加载一份，避免多个 pane 在退出时互相覆盖；扫描期间不持有历史锁。
-struct Shared {
-    history: Mutex<NebulaHistory>,
-    directories: DirectoryHistory,
-    commands: Arc<Mutex<Vec<String>>>,
+// A directory report must not parse every command log on the event thread.
+static HISTORY: OnceLock<Mutex<NebulaHistory>> = OnceLock::new();
+
+fn history() -> &'static Mutex<NebulaHistory> {
+    HISTORY.get_or_init(|| Mutex::new(NebulaHistory::load()))
 }
 
-fn shared() -> &'static Shared {
-    static SHARED: OnceLock<Shared> = OnceLock::new();
-    SHARED.get_or_init(|| Shared {
-        history: Mutex::new(NebulaHistory::load()),
-        directories: crate::directory_history::global(),
-        commands: crate::display::nebula_commands_handle(),
-    })
+fn local_commands(env: &SuggestEnv) -> Option<Arc<Mutex<Vec<String>>>> {
+    env.is_this_machine().then(crate::display::nebula_commands_handle)
 }
 
 #[derive(Clone, Default)]
@@ -252,7 +246,7 @@ impl Request {
                 let (paths, demand) = paths::complete(
                     &Input { cwd: &self.cwd, env: &self.env, line: &self.line },
                     self.syntax,
-                    &shared().directories,
+                    &crate::directory_history::global(),
                     self.style,
                     Some(context),
                     &cancelled,
@@ -262,8 +256,7 @@ impl Request {
             }
             // 历史只给仍然有效的语义候选提权，不能复活已删除的分支/脚本。
             if !candidates.is_empty() {
-                let recent = shared()
-                    .history
+                let recent = history()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .hint_with_cancel(&self.env.history_scope(), &self.line, &cancelled)
@@ -291,12 +284,12 @@ impl Request {
             result.pending_remote_dir = pending;
             return finish(result);
         }
-        let sources = shared();
+        let commands = local_commands(&self.env);
         let result = suggest_engine::calculate(
             &SuggestSources {
-                history: HistorySource::Shared(&sources.history),
-                directories: &sources.directories,
-                commands: &sources.commands,
+                history: HistorySource::Shared(history()),
+                directories: &crate::directory_history::global(),
+                commands: commands.as_deref(),
                 enabled: true,
                 style: self.style,
             },
@@ -312,7 +305,7 @@ impl Request {
             return Candidates::default();
         }
         let scope = self.env.history_scope();
-        let history = shared().history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let history = history().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let commands = if self.style == CompletionStyle::Popup {
             history
                 .search_with_cancel(&scope, &self.line, 8, cancelled)
@@ -347,8 +340,7 @@ impl Request {
 }
 
 pub(crate) fn cache_key(cwd: &str, env: &SuggestEnv, line: &str, style: CompletionStyle) -> String {
-    let commands = crate::display::nebula_commands_handle();
-    let generation = commands.lock().map(|commands| commands.len()).unwrap_or(0);
+    let generation = suggest_engine::command_generation(local_commands(env).as_deref());
     let key = suggest_engine::suggestion_key(&Input { cwd, env, line }, style, generation);
     format!("{key}\0history={}", history_revision())
 }
@@ -362,7 +354,7 @@ pub(crate) fn history_revision() -> u64 {
 
 /// Run on a worker. The shared lock orders file removal with concurrent records.
 pub(crate) fn clear_command_history() -> Result<(), String> {
-    let mut history = shared().history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut history = history().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = history.clear_at(&crate::platform::dirs::data_dir());
     // Even a partial clear invalidates every pending query and cached result.
     HISTORY_REVISION.fetch_add(1, Ordering::Release);
@@ -370,25 +362,22 @@ pub(crate) fn clear_command_history() -> Result<(), String> {
 }
 
 pub(crate) fn record_command(scope: &HistoryScope, line: &str, cwd: &str) {
-    shared()
-        .history
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .record(scope, line, cwd);
+    history().lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(scope, line, cwd);
     // Repeating a command changes its rank even when the candidate text is unchanged.
     HISTORY_REVISION.fetch_add(1, Ordering::Release);
 }
 
 pub(crate) fn record_directory(cwd: &str) {
     if !cwd.is_empty() {
-        shared().directories.record(cwd);
+        // Preserve the local prompt's asynchronous PATH warm-up before first input.
+        crate::display::nebula_commands_handle();
+        crate::directory_history::global().record(cwd);
     }
 }
 
 #[cfg(test)]
 pub(crate) fn history_hint_for_test(scope: &HistoryScope, prefix: &str) -> Option<String> {
-    shared()
-        .history
+    history()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .hint(scope, prefix)
@@ -398,6 +387,52 @@ pub(crate) fn history_hint_for_test(scope: &HistoryScope, prefix: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_reports_leave_command_history_unloaded_until_first_use() {
+        const CHILD: &str = "PEBREL_TEST_DIRECTORY_HISTORY_LAZY";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("directory_reports_leave_command_history_unloaded_until_first_use")
+                .env(CHILD, directory.path())
+                .env("PEBREL_CONFIG_DIR", directory.path())
+                .env("PATH", directory.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+
+        let directory = crate::platform::dirs::data_dir();
+        assert_eq!(std::env::var_os(CHILD).as_deref(), Some(directory.as_os_str()));
+        assert!(!directory.join(crate::nebula_history::LOCAL_HISTORY_FILE).exists());
+        std::fs::write(
+            directory.join(crate::nebula_history::LOCAL_HISTORY_FILE),
+            "{\"cmd\":\"echo sample\"}\n",
+        )
+        .unwrap();
+        record_directory(directory.to_str().unwrap());
+        assert!(HISTORY.get().is_none());
+        assert_eq!(history_hint_for_test(&HistoryScope::Local, "echo ").as_deref(), Some("sample"));
+        crate::directory_history::shutdown();
+    }
+
+    #[test]
+    fn foreign_completion_uses_guest_commands_without_a_local_catalog() {
+        for env in [
+            SuggestEnv::Wsl { distro: "Debian".into() },
+            SuggestEnv::Ssh { destination: "example.invalid".into() },
+            SuggestEnv::Shell { scope: HistoryScope::Ssh("shell.invalid".into()) },
+        ] {
+            assert!(local_commands(&env).is_none());
+            let session = Session::default();
+            let result = session
+                .request(String::new(), env, "systemc".into(), CompletionStyle::Popup, None)
+                .calculate(&Cancellation::default());
+            assert!(result.completion_items.iter().any(|item| item.insert == "tl"));
+        }
+    }
 
     #[test]
     #[ignore = "requires an owned WSL distribution and an isolated SSH config fixture"]

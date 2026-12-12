@@ -89,7 +89,7 @@ impl Display {
             &suggest_engine::SuggestSources {
                 history: suggest_engine::HistorySource::Borrowed(&self.nebula_history),
                 directories: &self.directory_history,
-                commands: &self.nebula_commands,
+                commands: Some(&self.nebula_commands),
                 enabled: self.nebula_ghost_enabled,
                 style: self.nebula_completion_style.active_style(state.completion_popup_requested),
             },
