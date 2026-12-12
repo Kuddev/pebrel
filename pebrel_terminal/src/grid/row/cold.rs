@@ -187,8 +187,10 @@ impl Row<Cell> {
         self.inner.first()?.inline_marker().cloned()
     }
 
-    /// Sequential text scans must not retain a dense copy of every cold row.
-    pub(crate) fn for_text<'a>(&'a self, scratch: &'a mut Self) -> &'a Self {
+    /// Borrow cells for a sequential text scan without caching expanded history.
+    /// Pass a dedicated default row as scratch and reuse it across the scan.
+    /// Only the returned reference is guaranteed to contain this row.
+    pub fn for_text<'a>(&'a self, scratch: &'a mut Self) -> &'a Self {
         if let Cells::Cold(row) = &self.inner
             && row.cells.get().is_none()
             && let Some(packed) = row.packed.lock().as_ref()
