@@ -100,7 +100,10 @@ impl RawSettings {
         Self {
             values: values
                 .into_iter()
-                .map(|(key, value)| (key.to_ascii_lowercase(), value))
+                .map(|(mut key, value)| {
+                    key.make_ascii_lowercase();
+                    (key, value)
+                })
                 .collect(),
         }
     }
@@ -116,10 +119,12 @@ impl RawSettings {
     }
 
     pub fn value(&self, key: &str) -> Option<&str> {
-        self.values
-            .get(&key.to_ascii_lowercase())
-            .map(String::as_str)
-            .filter(|value| !value.is_empty())
+        let value = if key.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            self.values.get(&key.to_ascii_lowercase())
+        } else {
+            self.values.get(key)
+        }?;
+        (!value.is_empty()).then_some(value.as_str())
     }
 
     pub fn f32(&self, key: &str) -> Option<f32> {
@@ -128,10 +133,13 @@ impl RawSettings {
 
     /// `1/true/yes/on` → true；`0/false/no/off` → false；其余 `None`。
     pub fn bool_on(&self, key: &str) -> Option<bool> {
-        match self.value(key)?.to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => Some(true),
-            "0" | "false" | "no" | "off" => Some(false),
-            _ => None,
+        let value = self.value(key)?;
+        if ["1", "true", "yes", "on"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(true)
+        } else if ["0", "false", "no", "off"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(false)
+        } else {
+            None
         }
     }
 }
@@ -1790,6 +1798,22 @@ mod tests {
         let raw = RawSettings::from_text("  Theme = SilverLight \nFONT_SIZE=12\n");
         assert_eq!(raw.value("theme"), Some("SilverLight"));
         assert_eq!(raw.f32("font_size"), Some(12.0));
+    }
+
+    #[test]
+    fn scalar_lookup_keeps_ascii_case_folding_and_boolean_aliases() {
+        for (values, expected) in [
+            (["1", "TrUe", "yES", "ON"], Some(true)),
+            (["0", "FALSE", "No", "oFF"], Some(false)),
+            (["", "2", "enabled", "on!"], None),
+        ] {
+            for value in values {
+                let raw = RawSettings::from_values([("MixedCase".into(), value.into())]);
+                assert_eq!(raw.bool_on("mixedcase"), expected);
+                assert_eq!(raw.bool_on("MIXEDCASE"), expected);
+                assert_eq!(raw.value("MixedCase"), (!value.is_empty()).then_some(value));
+            }
+        }
     }
 
     #[test]
