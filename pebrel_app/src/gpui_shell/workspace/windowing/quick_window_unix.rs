@@ -1,6 +1,13 @@
 //! Unix 快速终端仍使用共享窗口注册、会话归属和大小持久化。
 use super::*;
 
+pub(in crate::gpui_shell::workspace) fn quick_terminal_hidden(
+    workspace: &NebulaWorkspace,
+    _: &App,
+) -> bool {
+    workspace.window_hidden
+}
+
 pub(in crate::gpui_shell::workspace) fn observe_window_bounds(
     id: u64,
     window: &mut Window,
@@ -89,7 +96,7 @@ pub(crate) fn toggle_quick_terminal_window(cx: &mut App) {
         }
         if let (Some(workspace), Some(hidden)) = (workspace, hidden) {
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.window_hidden = hidden;
+                workspace.set_window_hidden(hidden, cx);
                 cx.notify();
             });
         }
