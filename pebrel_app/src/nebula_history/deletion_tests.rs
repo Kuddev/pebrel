@@ -93,6 +93,12 @@ fn disabling_persistence_keeps_scoped_suggestions_until_restart() {
 fn memory_only_history_keeps_command_text_out_of_diagnostics() {
     const CHILD: &str = "PEBREL_TEST_HISTORY_DIAGNOSTICS_CHILD";
     const MARKER: &str = "echo synthetic-history-marker";
+    if std::env::var(CHILD).as_deref() == Ok("disabled") {
+        history_debug_log(crate::platform::dirs::data_dir(), || {
+            panic!("disabled diagnostics must not format commands")
+        });
+        return;
+    }
     if std::env::var_os(CHILD).is_some() {
         let mut history = NebulaHistory::load();
         history.record(&HistoryScope::Local, MARKER, "/test");
@@ -100,7 +106,7 @@ fn memory_only_history_keeps_command_text_out_of_diagnostics() {
         return;
     }
 
-    for mode in ["off", "unreadable", "default"] {
+    for mode in ["off", "unreadable", "default", "disabled"] {
         let directory = tempfile::tempdir().unwrap();
         let settings = directory.path().join("pebrel_settings.txt");
         match mode {
@@ -110,14 +116,19 @@ fn memory_only_history_keeps_command_text_out_of_diagnostics() {
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("memory_only_history_keeps_command_text_out_of_diagnostics")
-            .env(CHILD, "1")
+            .env(CHILD, mode)
             .env("PEBREL_CONFIG_DIR", directory.path())
-            .env("PEBREL_DEBUG_LOG", "1")
+            .env("PEBREL_DEBUG_LOG", if mode == "disabled" { "0" } else { "1" })
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 
-        let log = std::fs::read_to_string(directory.path().join("pebrel_debug.log")).unwrap();
+        let path = directory.path().join("pebrel_debug.log");
+        if mode == "disabled" {
+            assert!(!path.exists());
+            continue;
+        }
+        let log = std::fs::read_to_string(path).unwrap();
         assert!(log.contains("history_load"), "diagnostics must be active");
         assert_eq!(log.contains(MARKER), mode == "default");
         assert_eq!(directory.path().join(LOCAL_HISTORY_FILE).is_file(), mode == "default");

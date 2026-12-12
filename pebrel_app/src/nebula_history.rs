@@ -6,7 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -181,14 +181,13 @@ impl NebulaHistory {
         ] {
             history.load_file(&scope, &directory.join(scope.file_name()));
         }
-        history_debug_log(
-            directory,
+        history_debug_log(directory, || {
             format!(
                 "history_load scopes={} entries={}",
                 history.pools.len(),
                 history.pools.values().map(|pool| pool.entries.len()).sum::<usize>()
-            ),
-        );
+            )
+        });
         history
     }
 
@@ -207,13 +206,12 @@ impl NebulaHistory {
         pool.insert(cmd);
         if let Some(directory) = &self.append_directory {
             append(directory, &scope, cmd, cwd);
-            history_debug_log(
-                directory,
+            history_debug_log(directory, || {
                 format!(
                     "history_record scope={scope:?} cmd={cmd:?} cwd={cwd:?} entries={}",
                     pool.entries.len()
-                ),
-            );
+                )
+            });
         }
     }
 
@@ -283,10 +281,17 @@ impl NebulaHistory {
     }
 
     fn load_file(&mut self, category: &HistoryScope, path: &Path) {
-        let Ok(data) = std::fs::read_to_string(path) else { return };
-        for line in data.lines() {
-            let Some((scope, cmd)) = parse_record(category, line) else { continue };
-            self.pools.entry(scope).or_default().insert(&cmd);
+        let Ok(file) = std::fs::File::open(path) else { return };
+        let mut reader = BufReader::new(file);
+        let mut line = Vec::new();
+        // Split on bytes so a damaged UTF-8 record cannot hide adjacent commands.
+        while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+            if let Ok(text) = std::str::from_utf8(&line)
+                && let Some((scope, cmd)) = parse_record(category, text)
+            {
+                self.pools.entry(scope).or_default().insert(&cmd);
+            }
+            line.clear();
         }
     }
 }
@@ -298,7 +303,7 @@ pub(crate) fn history_file_names() -> [&'static str; 3] {
     [LOCAL_HISTORY_FILE, WSL_HISTORY_FILE, SSH_HISTORY_FILE]
 }
 
-fn history_debug_log(directory: &Path, message: impl AsRef<str>) {
+fn history_debug_log(directory: &Path, message: impl FnOnce() -> String) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var("PEBREL_DEBUG_LOG").or_else(|_| std::env::var("NEBULA_DEBUG_LOG")).is_ok_and(
@@ -316,7 +321,7 @@ fn history_debug_log(directory: &Path, message: impl AsRef<str>) {
         .unwrap_or_else(|_| "0.000".to_owned());
     let path = directory.join("pebrel_debug.log");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "[{ts}] {}", message.as_ref());
+        let _ = writeln!(file, "[{ts}] {}", message());
     }
 }
 
@@ -484,6 +489,25 @@ mod tests {
         history.record(&scope, "echo retained", "/");
         assert_eq!(history.hint(&scope, "echo "), Some("retained"));
         assert!(history.hint(&HistoryScope::Local, "echo ").is_none());
+    }
+
+    #[test]
+    fn damaged_lines_do_not_hide_valid_commands_or_cross_scope_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(LOCAL_HISTORY_FILE);
+        let data = b"{\"cmd\":\"echo before\"}\r\n\
+                     {\"cmd\":\"echo invalid\xff\"}\n\
+                     {\"cmd\":\"echo truncated\"\n\
+                     {\"scope\":\"ssh\",\"target\":\"box\",\"cmd\":\"echo remote\"}\n\
+                     {\"cmd\":\"echo after\"}";
+        std::fs::write(&path, data).unwrap();
+        let history = NebulaHistory::load_at(directory.path(), false);
+        assert_eq!(
+            history.search(&HistoryScope::Local, "echo", 8),
+            vec!["echo after", "echo before"]
+        );
+        assert_eq!(history.pools.len(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), data);
     }
 
     #[test]
