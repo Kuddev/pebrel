@@ -356,6 +356,7 @@ function global:Get-NebulaBoolSetting {
 
 "#,
     include_str!("proxy.ps1"),
+    include_str!("git_branch.ps1"),
     r#"
 # 用户自己的提示符（$PROFILE 里的 oh-my-posh / starship / 手写 prompt）是不是
 # 已经就位。判据只能看函数体：PowerShell 内置 prompt 固定引用
@@ -488,9 +489,8 @@ $global:NebulaPromptTemplate = {
 
         $reset = "$e[0m"
         $cwd = (Get-Location).Path
-        $branch = ''
-        $b = git rev-parse --abbrev-ref HEAD 2>$null
-        if ($LASTEXITCODE -eq 0 -and $b) { $branch = $b }
+        $fsDir = if ((Get-Location).Provider.Name -eq 'FileSystem') { (Get-Location).ProviderPath } else { '' }
+        $branch = Get-PebrelGitBranch $fsDir
 
         $title = "$e]2;NEBULA|$cwd|$branch$([char]7)"
         if ($useShellPrompt) {
@@ -1033,18 +1033,17 @@ __nebula_precmd() {
     printf '\033]2;NEBULA|%s|%s\007' "$cwd" "$branch"
 
     if [[ -z ${__nebula_user_ps1-} ]]; then
-        # Readline counts bytes in non-multibyte locales (including Git Bash's
-        # unset-locale default). A three-byte arrow would leave two input cells
-        # behind when redrawing a wrapped line. Keep the user's locale intact.
-        local prompt_mark='❯'
-        if (( ${#prompt_mark} != 1 )); then
-            prompt_mark='>'
+        # Byte-oriented Git Bash can redraw a wrapped line starting in the
+        # middle of the SGR reset, leaving "0m" in place of the prompt.
+        local prompt_mark='❯' prompt='> ' directory='\w '
+        if (( ${#prompt_mark} == 1 )); then
+            prompt='\[\033[35m\]❯ \[\033[0m\]'
+            directory='\[\033[90m\]\w '
         fi
         if __nebula_bool_on "$(__nebula_setting powerline 1)"; then
-            # ANSI-16 only: 35=Magenta 提示符（同 PowerShell 侧），主题表决定实际色值。
-            PS1='\[\033[35m\]'"$prompt_mark"' \[\033[0m\]'
+            PS1="$prompt"
         else
-            PS1='\[\033[90m\]\w \[\033[35m\]'"$prompt_mark"' \[\033[0m\]'
+            PS1="$directory$prompt"
         fi
     fi
 
@@ -1201,6 +1200,7 @@ pub fn win32_string<S: AsRef<OsStr> + ?Sized>(value: &S) -> Vec<u16> {
 #[cfg(test)]
 mod test {
     mod bash_input;
+    mod git_branch_encoding;
     mod provider_listing;
     use std::io::Write;
     use std::process::{Command, Stdio};
