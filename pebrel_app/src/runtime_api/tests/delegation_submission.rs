@@ -291,6 +291,43 @@ fn only_completions_received_after_submission_own_the_delegated_task() {
 }
 
 #[test]
+fn a_late_worker_session_id_rejects_another_conversations_result() {
+    for reports_id in [true, false] {
+        let hub = RuntimeHub::new();
+        let target = hub
+            .register_agent("worker".into(), crate::ai_agents::AgentKind::Codex, 7, 4, None, None)
+            .unwrap();
+        let ready = delegation_snapshot(
+            RuntimeTaskState::Finished,
+            RuntimeTaskState::Finished,
+            Some("caller"),
+        );
+        let mut launching = ready.clone();
+        launching.windows[0].tabs[1].panes[0].agent = Some(detected_agent("codex", None));
+        hub.publish(launching);
+        let receipt = submitted_delegation(&hub, 3, &target);
+        assert!(receipt.target.session_id.is_none());
+        hub.publish(ready);
+
+        let mut stale = codex_turn_done("old answer");
+        stale.session_id = Some("previous-session".into());
+        hub.complete_delegations_for_turn(&stale);
+        assert!(hub.take_ready_delegation_callbacks().is_empty());
+
+        let mut done = codex_turn_done("current answer");
+        if !reports_id {
+            done.session_id = None;
+        }
+        hub.complete_delegations_for_turn(&done);
+        hub.complete_delegations_for_turn(&done);
+        let callbacks = hub.take_ready_delegation_callbacks();
+        assert_eq!(callbacks.len(), 1);
+        assert_eq!(callbacks[0].task_id, receipt.task_id);
+        assert!(callbacks[0].prompt.ends_with("worker_output=\"current answer\""));
+    }
+}
+
+#[test]
 fn delegation_checks_worker_state_at_registration_and_at_the_write() {
     let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
     let actual = detected_agent("codex", Some(TEST_CODEX_SESSION));
