@@ -99,19 +99,20 @@ pub(crate) fn complete_available(
         let repository = Arc::new(query(execution, cwd, context, cancelled)?);
         let mut state = cache.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // 提交命令可能已使快照失效，较早请求不能把旧仓库状态重新放回缓存。
-        if !cancelled() && state.0 == generation {
-            state.1 =
-                Some(Snapshot { key, repository: repository.clone(), fetched: Instant::now() });
+        if state.0 != generation || cancelled() {
+            return None;
         }
+        state.1 = Some(Snapshot { key, repository: repository.clone(), fetched: Instant::now() });
         repository
     };
+    let finish = |candidates| (!cancelled()).then_some(candidates);
     if matches!(context.source, Source::Remotes) {
-        return Some(context.candidates(
+        return finish(context.candidates(
             repository.remotes.iter().take_while(|_| !cancelled()).map(String::as_str),
         ));
     }
     if matches!(context.source, Source::RemoteBranches | Source::PushRefs { destination: true }) {
-        return Some(
+        return finish(
             context.candidates(
                 context
                     .remote
@@ -125,7 +126,7 @@ pub(crate) fn complete_available(
         );
     }
     if matches!(context.source, Source::PushRefs { destination: false }) {
-        return Some(
+        return finish(
             context.candidates(
                 repository
                     .references
@@ -209,7 +210,7 @@ pub(crate) fn complete_available(
                 else { matches!(std::fs::symlink_metadata(directory.join(candidate.display_value())), Err(error) if error.kind() == std::io::ErrorKind::NotFound) })
         });
     }
-    (!cancelled()).then_some(candidates)
+    finish(candidates)
 }
 
 #[cfg(test)]
@@ -373,6 +374,32 @@ pub(crate) mod tests {
         git(directory.path(), &["branch", "feature/中文"]);
         git(directory.path(), &["branch", "feature/alpha"]);
         directory
+    }
+
+    #[test]
+    fn cancellation_during_cached_remote_and_push_filtering_discards_partial_results() {
+        let repo = repository();
+        git(repo.path(), &["remote", "add", "origin", "https://example.invalid/not-contacted"]);
+        git(repo.path(), &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        let cwd = repo.path().to_str().unwrap();
+        let execution = Execution::Process {
+            context: PaneExecContext::from_pty_options(&Default::default()),
+            scope: crate::display::SuggestEnv::Local,
+        };
+        let cache = Cache::default();
+        for line in
+            ["git push or", "git fetch origin to", "git push origin main:to", "git push origin ma"]
+        {
+            let context = Context::parse(line, line.len(), ShellSyntax::Posix).unwrap();
+            let query = |cancelled: &dyn Fn() -> bool| {
+                complete_available(&cache, &execution, cwd, &context, cancelled)
+            };
+            assert!(!query(&|| false).unwrap().is_empty(), "{line}");
+            retain_snapshot_for_test(&cache);
+            let started = std::cell::Cell::new(false);
+            assert!(query(&|| started.replace(true)).is_none(), "{line}");
+            assert!(!query(&|| false).unwrap().is_empty(), "{line}");
+        }
     }
 
     #[test]

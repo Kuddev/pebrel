@@ -52,6 +52,7 @@ impl Cancellation {
 /// 来源缓存跟随 pane，具体来源及其适用条件不再由界面决定。
 #[derive(Debug, Default)]
 pub(crate) struct Session {
+    revision: Arc<AtomicU64>,
     git: Arc<crate::git_completion::Cache>,
     scripts: Arc<project_scripts::Cache>,
     connections: Arc<connections::Cache>,
@@ -59,6 +60,9 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn invalidate(&self) {
+        // Cancel work captured before the command boundary, including queued
+        // requests that have not yet observed any individual source cache.
+        self.revision.fetch_add(1, Ordering::Release);
         self.git.invalidate();
         self.scripts.invalidate();
         self.connections.invalidate();
@@ -98,6 +102,7 @@ impl Session {
         execution: Option<&PaneExecContext>,
         syntax_override: Option<ShellSyntax>,
     ) -> Request {
+        let captured = self.revision.load(Ordering::Acquire);
         let env = if env.is_this_machine()
             && let Some(distro) = execution.and_then(PaneExecContext::wsl_distribution)
         {
@@ -154,12 +159,27 @@ impl Session {
         };
         let connections = connections::Scope::capture(&env, execution)
             .map(|scope| (self.connections.clone(), scope));
-        Request { cwd, env, line, cursor, style, git, semantic, scripts, connections, syntax }
+        Request {
+            revision: self.revision.clone(),
+            captured,
+            cwd,
+            env,
+            line,
+            cursor,
+            style,
+            git,
+            semantic,
+            scripts,
+            connections,
+            syntax,
+        }
     }
 }
 
 /// 后台只收到当前输入与已确认的执行环境，不借用整个终端状态。
 pub(crate) struct Request {
+    revision: Arc<AtomicU64>,
+    captured: u64,
     cwd: String,
     env: SuggestEnv,
     line: String,
@@ -174,8 +194,11 @@ pub(crate) struct Request {
 
 impl Request {
     pub(crate) fn calculate(mut self, cancellation: &Cancellation) -> Candidates {
-        if cancellation.is_cancelled() || self.semantic.is_none() && self.cursor != self.line.len()
-        {
+        let cancelled = || {
+            cancellation.is_cancelled() || self.revision.load(Ordering::Acquire) != self.captured
+        };
+        let finish = |result| if cancelled() { Candidates::default() } else { result };
+        if cancelled() || self.semantic.is_none() && self.cursor != self.line.len() {
             return Candidates::default();
         }
         if self.git.as_mut().is_some_and(|(_, execution)| !execution.prepare()) {
@@ -194,36 +217,30 @@ impl Request {
             | Source::RevisionsAndPaths { .. }
             | Source::Tracking { .. } => self.git.as_ref().and_then(|(cache, execution)| {
                 crate::git_completion::complete_available(
-                    cache,
-                    execution,
-                    &self.cwd,
-                    context,
-                    &|| cancellation.is_cancelled(),
+                    cache, execution, &self.cwd, context, &cancelled,
                 )
                 .or_else(|| execution.is_host().then(Vec::new))
             }),
             Source::ProjectScripts | Source::Workspaces => {
                 self.scripts.as_ref().and_then(|(cache, execution)| {
                     cache
-                        .complete_in(&self.cwd, context, &|| cancellation.is_cancelled(), execution)
+                        .complete_in(&self.cwd, context, &cancelled, execution)
                         .or_else(|| execution.is_host().then(Vec::new))
                 })
             },
             Source::SshHosts { .. } | Source::WslDistributions => {
                 self.connections.as_ref().map_or_else(
                     || Some(Vec::new()),
-                    |(cache, scope)| {
-                        cache.complete(&self.cwd, context, scope, &|| cancellation.is_cancelled())
-                    },
+                    |(cache, scope)| cache.complete(&self.cwd, context, scope, &cancelled),
                 )
             },
             Source::None | Source::Paths { .. } => Some(Vec::new()),
         });
-        if cancellation.is_cancelled() {
+        if cancelled() {
             return Candidates::default();
         }
         if self.semantic.is_some() && semantic.is_none() {
-            return self.scoped_history(cancellation);
+            return finish(self.scoped_history(&cancelled));
         }
         if let Some(candidates) = semantic {
             let mut candidates: Vec<pebrel_completions::SemanticSuggestion> =
@@ -238,7 +255,7 @@ impl Request {
                     &shared().directories,
                     self.style,
                     Some(context),
-                    &|| cancellation.is_cancelled(),
+                    &cancelled,
                 );
                 candidates.extend(paths);
                 pending = demand;
@@ -249,9 +266,7 @@ impl Request {
                     .history
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .hint_with_cancel(&self.env.history_scope(), &self.line, &|| {
-                        cancellation.is_cancelled()
-                    })
+                    .hint_with_cancel(&self.env.history_scope(), &self.line, &cancelled)
                     .map(|suffix| format!("{}{suffix}", self.line));
                 if let Some(recent) = recent {
                     if let Some(index) = candidates.iter().position(|candidate| {
@@ -264,7 +279,7 @@ impl Request {
                     }
                 }
             }
-            if cancellation.is_cancelled() {
+            if cancelled() {
                 return Candidates::default();
             }
             let mut result = suggest_engine::semantic_candidates_at(
@@ -274,10 +289,10 @@ impl Request {
                 candidates,
             );
             result.pending_remote_dir = pending;
-            return result;
+            return finish(result);
         }
         let sources = shared();
-        suggest_engine::calculate(
+        let result = suggest_engine::calculate(
             &SuggestSources {
                 history: HistorySource::Shared(&sources.history),
                 directories: &sources.directories,
@@ -287,11 +302,12 @@ impl Request {
             },
             &Input { cwd: &self.cwd, env: &self.env, line: &self.line },
             self.syntax,
-            &|| cancellation.is_cancelled(),
-        )
+            &cancelled,
+        );
+        finish(result)
     }
 
-    fn scoped_history(&self, cancellation: &Cancellation) -> Candidates {
+    fn scoped_history(&self, cancelled: &dyn Fn() -> bool) -> Candidates {
         if self.cursor != self.line.len() {
             return Candidates::default();
         }
@@ -299,19 +315,19 @@ impl Request {
         let history = shared().history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let commands = if self.style == CompletionStyle::Popup {
             history
-                .search_with_cancel(&scope, &self.line, 8, &|| cancellation.is_cancelled())
+                .search_with_cancel(&scope, &self.line, 8, cancelled)
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         } else {
             history
-                .hint_with_cancel(&scope, &self.line, &|| cancellation.is_cancelled())
+                .hint_with_cancel(&scope, &self.line, cancelled)
                 .map(|suffix| format!("{}{suffix}", self.line))
                 .into_iter()
                 .collect()
         };
         drop(history);
-        if cancellation.is_cancelled() {
+        if cancelled() {
             return Candidates::default();
         }
         let candidates = commands
@@ -894,6 +910,39 @@ mod tests {
         // 所有模式的请求只产生编辑；此处尚未显式提交命令，仓库应保持原状。
         assert_eq!(git_output(repository.path(), &["branch", "--show-current"]).trim(), "main");
         assert!(git_output(repository.path(), &["for-each-ref", "refs/heads/topic"]).is_empty());
+    }
+
+    #[test]
+    fn invalidated_queued_request_cannot_query_or_return_a_replacement_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("package.json"),
+            r#"{"scripts":{"queued-task":"echo fixture"}}"#,
+        )
+        .unwrap();
+        let session = Session::default();
+        let other = Session::default();
+        let request = |session: &Session| {
+            session.request(
+                cwd.into(),
+                SuggestEnv::Local,
+                "npm run queued-".into(),
+                CompletionStyle::Popup,
+                None,
+            )
+        };
+        let old = request(&session);
+        let independent = request(&other);
+        session.invalidate();
+        let token = Cancellation::default();
+        let result = old.calculate(&token);
+        assert!(result.completion_items.is_empty());
+        assert!(result.suggestion.is_empty());
+        assert!(result.pending_remote_dir.is_none());
+        assert!(!token.is_cancelled());
+        assert_eq!(independent.calculate(&token).completion_items[0].insert, "task");
+        assert_eq!(request(&session).calculate(&token).completion_items[0].insert, "task");
     }
 
     #[test]
