@@ -553,15 +553,18 @@ fn history_tail() -> Result<Vec<String>, String> {
                 .map(str::to_owned),
         );
     }
-    lines.sort_by_key(|line| {
+    // Cache the parsed timestamp once per line. Equal timestamps retain file order.
+    lines.sort_by_cached_key(|line| {
         serde_json::from_str::<serde_json::Value>(line)
             .ok()
             .and_then(|value| value["ts"].as_u64())
             .unwrap_or(0)
     });
-    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
-    lines.drain(0..start);
-    Ok(lines)
+    if lines.len() > HISTORY_SYNC_CAP {
+        Ok(lines.split_off(lines.len() - HISTORY_SYNC_CAP))
+    } else {
+        Ok(lines)
+    }
 }
 
 fn write_history(lines: &[String]) -> Result<(), String> {
@@ -921,7 +924,14 @@ mod tests {
         std::fs::remove_file(&settings).unwrap();
         assert!(apply_local(&merged, &text).unwrap());
         assert_eq!(std::fs::read_to_string(settings).unwrap(), "theme=new\n");
-        assert_eq!(std::fs::read_to_string(history).unwrap(), "{\"cmd\":\"echo synced\"}\n");
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), "{\"cmd\":\"echo synced\"}\n");
+
+        let mut records: Vec<_> =
+            (0..=HISTORY_SYNC_CAP).map(|i| format!(r#"{{"ts":1,"cmd":"echo {i}"}}"#)).collect();
+        let latest = r#"{"ts":2,"cmd":"echo latest"}"#.to_owned();
+        std::fs::write(&history, format!("{latest}\n{}", records.join("\n"))).unwrap();
+        records.push(latest);
+        assert_eq!(history_tail().unwrap(), records[2..]);
     }
 
     #[test]
