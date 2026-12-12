@@ -76,10 +76,10 @@ struct HistoryRank {
     position: u64,
 }
 
-fn ranked_commands<'a>(
-    candidates: impl Iterator<Item = (HistoryRank, &'a str)>,
+fn ranked_commands<'a, Rank: Ord>(
+    candidates: impl Iterator<Item = (Rank, &'a str)>,
     limit: usize,
-) -> impl Iterator<Item = &'a str> {
+) -> impl DoubleEndedIterator<Item = &'a str> {
     let mut best = BinaryHeap::new();
     for candidate in candidates {
         if best.len() < limit {
@@ -354,50 +354,68 @@ fn append(directory: &Path, scope: &HistoryScope, cmd: &str, cwd: &str) {
 
 fn parse_record(category: &HistoryScope, line: &str) -> Option<(HistoryScope, String)> {
     let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let (file, cmd) = record_fields(&value)?;
+    if file != category.file_name() {
+        return None;
+    }
+    let scope = match category {
+        HistoryScope::Local => HistoryScope::Local,
+        HistoryScope::Wsl(_) => HistoryScope::Wsl(normalize_identity(value["target"].as_str()?)),
+        HistoryScope::Ssh(_) => {
+            HistoryScope::Ssh(normalize_ssh_identity(value["target"].as_str()?))
+        },
+    };
+    Some((scope, cmd.to_owned()))
+}
+
+fn record_fields(value: &serde_json::Value) -> Option<(&'static str, &str)> {
     let cmd = value.get("cmd")?.as_str()?.trim();
     if cmd.is_empty() {
         return None;
     }
-    // Only a missing scope denotes a legacy local record. A malformed scope
-    // must not turn a rejected remote entry into a local suggestion.
-    let record_scope = match value.get("scope") {
-        Some(scope) => Some(scope.as_str()?),
-        None => None,
-    };
-    let target = value.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let scope = match category {
-        HistoryScope::Local if record_scope.is_none() => HistoryScope::Local,
-        HistoryScope::Wsl(_) if record_scope == Some("wsl") && !target.trim().is_empty() => {
-            HistoryScope::Wsl(target.to_owned())
-        },
-        HistoryScope::Ssh(_) if record_scope == Some("ssh") && !target.trim().is_empty() => {
-            HistoryScope::Ssh(target.to_owned())
-        },
-        _ => return None,
-    }
-    .normalized();
-    Some((scope, cmd.to_owned()))
-}
-
-pub(crate) fn record_category_file(line: &str) -> Option<&'static str> {
-    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
-    if value.get("cmd")?.as_str()?.trim().is_empty() {
-        return None;
-    }
-    match value.get("scope") {
-        None => Some(LOCAL_HISTORY_FILE),
+    // Only a missing scope denotes a legacy local record.
+    let file = match value.get("scope") {
+        None => LOCAL_HISTORY_FILE,
         Some(scope) => {
             let target = value.get("target")?.as_str()?.trim();
             if target.is_empty() {
                 return None;
             }
             match scope.as_str()? {
-                "wsl" => Some(WSL_HISTORY_FILE),
-                "ssh" => Some(SSH_HISTORY_FILE),
-                _ => None,
+                "wsl" => WSL_HISTORY_FILE,
+                "ssh" => SSH_HISTORY_FILE,
+                _ => return None,
             }
         },
+    };
+    Some((file, cmd))
+}
+
+fn sync_record(line: &str) -> Option<(&'static str, u64)> {
+    // An imported record must survive a single JSONL append and reload.
+    if line.contains('\n') {
+        return None;
     }
+    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let (file, _) = record_fields(&value)?;
+    Some((file, value["ts"].as_u64().unwrap_or(0)))
+}
+
+pub(crate) fn record_category_file(line: &str) -> Option<&'static str> {
+    sync_record(line).map(|(file, _)| file)
+}
+
+/// Local rows must match their file. Merged packets have no source file.
+pub(crate) fn newest_sync_records<'a>(
+    lines: impl Iterator<Item = (Option<&'a str>, &'a str)>,
+    limit: usize,
+) -> Vec<String> {
+    let candidates = lines.enumerate().filter_map(|(position, (source, line))| {
+        let (file, timestamp) = sync_record(line)?;
+        // A later submission wins ties, exactly as in a stable sort followed by a tail.
+        source.is_none_or(|name| name == file).then_some(((timestamp, position), line))
+    });
+    ranked_commands(candidates, limit).rev().map(str::to_owned).collect()
 }
 
 #[cfg(test)]

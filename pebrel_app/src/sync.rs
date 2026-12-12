@@ -367,21 +367,25 @@ fn now_unix() -> u64 {
 }
 
 /// 从 `nebula_settings.txt` 原文筛出同步集（历史另行读取）。
-pub fn payload_from_settings_text(text: &str, history: Vec<String>) -> SyncPayload {
-    let mut settings = Vec::new();
-    let mut keybinds = Vec::new();
+fn payload_from_settings_text(text: &str, modified: u64, history: Vec<String>) -> SyncPayload {
+    // Match RawSettings' last entry, including an explicit empty value.
+    let mut values = HashMap::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else { continue };
         let key = key.trim();
-        if key == "keybind" {
-            if let Some((combo, action)) = value.split_once(':') {
-                keybinds.push((combo.trim().to_lowercase(), action.trim().to_owned()));
-            }
-        } else if SYNC_KEYS.contains(&key) {
-            settings.push((key.to_owned(), value.trim().to_owned()));
+        if let Some(&name) = SYNC_KEYS.iter().find(|name| name.eq_ignore_ascii_case(key)) {
+            values.insert(name, value.trim());
         }
     }
-    SyncPayload { modified: now_unix(), device: device_name(), settings, keybinds, history }
+    let settings = SYNC_KEYS
+        .iter()
+        .filter_map(|&key| values.get(key).map(|&value| (key.to_owned(), value.to_owned())))
+        .collect();
+    let keybinds = pebrel_settings::keybind_pairs_from_text(text)
+        .into_iter()
+        .map(|(combo, action)| (combo.to_lowercase(), action))
+        .collect();
+    SyncPayload { modified, device: device_name(), settings, keybinds, history }
 }
 
 fn payload_to_json(payload: &SyncPayload) -> Vec<u8> {
@@ -412,18 +416,24 @@ fn payload_from_json(bytes: &[u8]) -> Result<SyncPayload, String> {
         for (key, val) in map {
             // 白名单在读取侧再过滤一次：远端旧版本或恶意包都不能借同步
             // 写进机器相关键（shell=evil.exe 这类）。
-            if SYNC_KEYS.contains(&key.as_str()) {
-                if let Some(text) = val.as_str() {
-                    settings.push((key.clone(), text.to_owned()));
-                }
+            if SYNC_KEYS.contains(&key.as_str())
+                && let Some(text) = val.as_str()
+                && !text.contains(['\r', '\n'])
+            {
+                settings.push((key.clone(), text.to_owned()));
             }
         }
     }
     let mut keybinds = Vec::new();
     if let Some(list) = value["keybinds"].as_array() {
         for entry in list {
-            if let (Some(combo), Some(action)) = (entry[0].as_str(), entry[1].as_str()) {
-                keybinds.push((combo.to_lowercase(), action.to_owned()));
+            if let (Some(combo), Some(action)) = (entry[0].as_str(), entry[1].as_str())
+                && !combo.contains(['\r', '\n', ':'])
+                && !action.contains(['\r', '\n'])
+                && !combo.trim().is_empty()
+                && !action.trim().is_empty()
+            {
+                keybinds.push((combo.trim().to_lowercase(), action.trim().to_owned()));
             }
         }
     }
@@ -456,15 +466,9 @@ fn history_timestamp(line: &str) -> u64 {
 /// 历史整行去重并集，按 ts 升序（保 load 的 newest-last 语义），cap 取最新。
 fn merge_history(a: &[String], b: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut merged: Vec<(u64, String)> = Vec::new();
-    for line in a.iter().chain(b.iter()) {
-        if seen.insert(line) {
-            merged.push((history_timestamp(line), line.clone()));
-        }
-    }
-    merged.sort_by_key(|(ts, _)| *ts);
-    let start = merged.len().saturating_sub(HISTORY_SYNC_CAP);
-    merged[start..].iter().map(|(_, line)| line.clone()).collect()
+    let unique =
+        a.iter().chain(b).filter(|&line| seen.insert(line)).map(|line| (None, line.as_str()));
+    crate::nebula_history::newest_sync_records(unique, HISTORY_SYNC_CAP)
 }
 
 /// 类型感知合并（spec 003）。
@@ -497,34 +501,10 @@ pub fn merge(local: &SyncPayload, remote: &SyncPayload) -> SyncPayload {
 /// 把合并结果写回 `nebula_settings.txt` 原文：白名单键行替换、`keybind=`
 /// 行整体重写，其余（shell、目录、字体……）原样保留。
 pub fn apply_to_settings_text(payload: &SyncPayload, current: &str) -> String {
-    let values: HashMap<&str, &str> =
-        payload.settings.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut out = String::new();
-    for line in current.lines() {
-        match line.split_once('=') {
-            Some(("keybind", _)) => continue,
-            Some((key, _)) if values.contains_key(key.trim()) => {
-                out.push_str(&format!("{}={}\n", key.trim(), values[key.trim()]));
-            },
-            _ if line.trim().is_empty() => continue,
-            _ => {
-                out.push_str(line);
-                out.push('\n');
-            },
-        }
-    }
-    // 本地文件缺的白名单键（远端新增设置）追加到尾部。
-    let existing: Vec<&str> =
-        current.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.trim())).collect();
-    for (key, value) in &payload.settings {
-        if !existing.contains(&key.as_str()) {
-            out.push_str(&format!("{key}={value}\n"));
-        }
-    }
-    for (combo, action) in &payload.keybinds {
-        out.push_str(&format!("keybind={combo}:{action}\n"));
-    }
-    out
+    let updates: Vec<_> =
+        payload.settings.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    let updated = pebrel_settings::apply_updates(current, &updates);
+    pebrel_settings::apply_keybinds(&updated, &payload.keybinds)
 }
 
 // ---- 本地文件 ----
@@ -545,6 +525,20 @@ fn read_local_text(path: &std::path::Path) -> Result<String, String> {
     }
 }
 
+/// Reading preferences is not a local edit. Use the same open file for the
+/// timestamp and the text, even if the path is replaced during the read.
+fn read_settings_snapshot(path: &std::path::Path) -> Result<(String, u64), String> {
+    let error = |err: std::io::Error| format!("读取同步文件失败：{}：{err}", path.display());
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), 0)),
+        Err(err) => return Err(error(err)),
+    };
+    let modified = file.metadata().and_then(|meta| meta.modified()).map_err(error)?;
+    let text = std::io::read_to_string(file).map_err(error)?;
+    Ok((text, modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
+}
+
 fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
     crate::nebula_history::history_file_names()
         .into_iter()
@@ -554,14 +548,9 @@ fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
 
 /// Only the transport payload is capped. Local files also own older uses.
 fn history_tail(files: &[(&str, String)]) -> Vec<String> {
-    let mut lines: Vec<_> = files
-        .iter()
-        .flat_map(|(_, text)| text.lines())
-        .filter(|line| crate::nebula_history::record_category_file(line).is_some())
-        .collect();
-    lines.sort_by_cached_key(|line| history_timestamp(line));
-    let start = lines.len().saturating_sub(HISTORY_SYNC_CAP);
-    lines[start..].iter().map(|line| (*line).to_owned()).collect()
+    let lines =
+        files.iter().flat_map(|(name, text)| text.lines().map(move |line| (Some(*name), line)));
+    crate::nebula_history::newest_sync_records(lines, HISTORY_SYNC_CAP)
 }
 
 fn history_with_imports(current: &str, incoming: Vec<&str>) -> Option<String> {
@@ -693,8 +682,8 @@ pub struct SyncOutcome {
 }
 
 fn local_payload() -> Result<(SyncPayload, String), String> {
-    let text = read_local_text(&settings_file_path())?;
-    let payload = payload_from_settings_text(&text, history_tail(&read_history_files()?));
+    let (text, modified) = read_settings_snapshot(&settings_file_path())?;
+    let payload = payload_from_settings_text(&text, modified, history_tail(&read_history_files()?));
     Ok((payload, text))
 }
 
@@ -833,7 +822,7 @@ mod tests {
     #[test]
     fn payload_respects_whitelist() {
         let text = "theme=nebula-dark\nshell=pwsh\nstartup_directory=C:\\x\nfont_family=Maple\nsaved_hosts=root@10.0.0.1\nkeybind=ctrl+shift+t:CreateNewTab\nopacity=0.95\n";
-        let payload = payload_from_settings_text(text, Vec::new());
+        let payload = payload_from_settings_text(text, 1, Vec::new());
         let keys: Vec<&str> = payload.settings.iter().map(|(k, _)| k.as_str()).collect();
         assert!(keys.contains(&"theme"));
         assert!(keys.contains(&"opacity"));
@@ -844,6 +833,57 @@ mod tests {
         assert!(!keys.contains(&"shell"));
         assert!(!keys.contains(&"startup_directory"));
         assert_eq!(payload.keybinds, vec![("ctrl+shift+t".to_owned(), "CreateNewTab".to_owned())]);
+    }
+
+    #[test]
+    fn sync_uses_the_effective_scalar_and_replaces_all_keybind_spellings_once() {
+        let current = "# keep\nshell=pwsh\n\ntheme=old\n THEME = recent\nopacity=1\nOpacity=\n\
+                       keybind = F1:First\n KEYBIND = F2:Second\nkeybind=:invalid\n";
+        let local = payload_from_settings_text(current, 1, Vec::new());
+        let exported = payload_from_json(&payload_to_json(&local)).unwrap();
+        let effective = pebrel_settings::RawSettings::from_text(current);
+        assert_eq!(exported.settings.len(), 2);
+        assert!(
+            exported
+                .settings
+                .contains(&("theme".into(), effective.value("theme").unwrap().to_owned()))
+        );
+        assert!(exported.settings.contains(&("opacity".into(), String::new())));
+        assert_eq!(
+            exported.keybinds,
+            [("f1".into(), "First".into()), ("f2".into(), "Second".into())]
+        );
+
+        let remote = payload_from_json(
+            br#"{"modified":2,"settings":{"theme":"merged"},"keybinds":[["F1","Latest"]]}"#,
+        )
+        .unwrap();
+        let merged = merge(&exported, &remote);
+        let applied = apply_to_settings_text(&merged, current);
+        assert_eq!(
+            applied,
+            "# keep\nshell=pwsh\n\ntheme=merged\nopacity=\nkeybind=f1:Latest\nkeybind=f2:Second\n"
+        );
+        assert_eq!(
+            pebrel_settings::RawSettings::from_text(&applied).value("theme"),
+            Some("merged")
+        );
+        assert_eq!(pebrel_settings::keybind_pairs_from_text(&applied), merged.keybinds);
+        assert_eq!(apply_to_settings_text(&merged, &applied), applied);
+    }
+
+    #[test]
+    fn remote_settings_only_accept_single_line_fields() {
+        let payload = payload_from_json(
+            br#"{
+            "settings":{"theme":"a\nb","ghost":"0","language":"c\rd"},
+            "keybinds":[["A\nB","Copy"],["C","Line\rBreak"],["D:E","Copy"],[" ","Paste"],
+                ["F4"," "],[" F5 "," Action:argument "]]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(payload.settings, [("ghost".into(), "0".into())]);
+        assert_eq!(payload.keybinds, [("f5".into(), "Action:argument".into())]);
     }
 
     #[test]
@@ -915,6 +955,30 @@ mod tests {
     }
 
     #[test]
+    fn reading_settings_does_not_make_older_preferences_win_a_merge() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.txt");
+        assert_eq!(read_settings_snapshot(&path).unwrap(), (String::new(), 0));
+        let at = 1_700_000_000;
+        let remote = payload_from_settings_text("theme=remote\nkeybind=F1:remote\n", at, vec![]);
+        for (modified, expected) in [(at - 60, "remote"), (at, "remote"), (at + 60, "local")] {
+            std::fs::write(&path, "theme=local\nkeybind=F1:local\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+            let (text, timestamp) = read_settings_snapshot(&path).unwrap();
+            assert_eq!(timestamp, modified);
+            let local = payload_from_settings_text(&text, timestamp, vec![]);
+            let merged = merge(&local, &remote);
+            assert_eq!(merged.settings[0].1, expected);
+            assert_eq!(merged.keybinds[0].1, expected);
+        }
+    }
+
+    #[test]
     fn sync_rejects_unreadable_inputs_and_changed_settings_before_writing() {
         const CHILD: &str = "PEBREL_TEST_SYNC_LOCAL_INPUTS";
         if std::env::var_os(CHILD).is_none() {
@@ -979,7 +1043,7 @@ mod tests {
         std::fs::write(&wsl, older).unwrap();
         let (local, text) = local_payload().unwrap();
         let new_record = r#"{"ts":3,"cmd":"echo remote"}"#.to_owned();
-        let remote = payload_from_settings_text("", vec![new_record.clone()]);
+        let remote = payload_from_settings_text("", now_unix(), vec![new_record.clone()]);
         let combined = merge(&local, &remote);
         assert_eq!(combined.history.len(), HISTORY_SYNC_CAP);
         assert!(apply_local(&combined, &text, &local.history).unwrap());
@@ -989,6 +1053,43 @@ mod tests {
         let (local, text) = local_payload().unwrap();
         assert_eq!(local.history, records[3..]);
         assert!(!apply_local(&merge(&local, &remote), &text, &local.history).unwrap());
+    }
+
+    #[test]
+    fn transfer_window_rejects_misfiled_and_unloadable_history_before_limiting() {
+        use crate::nebula_history::{LOCAL_HISTORY_FILE, WSL_HISTORY_FILE};
+
+        let local = r#"{"cmd":"local"}"#;
+        let wsl = r#"{"ts":1,"scope":"wsl","target":"dev","cmd":"one\ntwo"}"#;
+        let files = [
+            (LOCAL_HISTORY_FILE, format!("{wsl}\n{local}\n{local}\n")),
+            (WSL_HISTORY_FILE, format!("{wsl}\n{local}\n")),
+        ];
+        let tail = history_tail(&files);
+        assert_eq!(tail, [local, local, wsl]);
+        let mut remote: Vec<_> = (0..HISTORY_SYNC_CAP)
+            .map(|i| format!(r#"{{"ts":{},"scope":null,"cmd":"bad {i}"}}"#, i + 2))
+            .collect();
+        remote.push("{\"ts\":3,\n\"cmd\":\"two physical lines\"}".into());
+        remote.push(wsl.into());
+        assert_eq!(merge_history(&tail, &remote), [local, wsl]);
+    }
+
+    #[test]
+    fn bounded_transfer_agrees_with_stable_timestamp_order_across_files() {
+        use crate::nebula_history::{LOCAL_HISTORY_FILE, SSH_HISTORY_FILE};
+
+        let mut files = [(LOCAL_HISTORY_FILE, String::new()), (SSH_HISTORY_FILE, String::new())];
+        for i in 0..HISTORY_SYNC_CAP * 3 {
+            let scope = if i % 2 == 0 { "" } else { r#","scope":"ssh","target":"deV@host""# };
+            let ts = i * 17 % 31;
+            let line = format!(r#"{{"cmd":"entry {i}","ts":{ts}{scope}}}"#);
+            files[i % 2].1.push_str(&line);
+            files[i % 2].1.push('\n');
+        }
+        let mut expected: Vec<_> = files.iter().flat_map(|(_, text)| text.lines()).collect();
+        expected.sort_by_cached_key(|line| history_timestamp(line));
+        assert_eq!(history_tail(&files), expected[expected.len() - HISTORY_SYNC_CAP..]);
     }
 
     #[test]
