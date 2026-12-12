@@ -7,14 +7,14 @@ plugins {
 
 android {
     namespace = "io.github.kuddev.pebrel.mobile"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "io.github.kuddev.pebrel.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "2.5.0-preview"
+        versionCode = 49
+        versionName = "2.6.7-preview"
         providers.gradleProperty("pebrelVersionCode").orNull?.let { versionCode = it.toInt() }
         providers.gradleProperty("pebrelVersionName").orNull?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -71,11 +71,11 @@ dependencies {
     implementation(project(":ghostty"))
     implementation(project(":ssh"))
     implementation(project(":voice"))
-    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    implementation(platform("androidx.compose:compose-bom:2025.11.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
+    implementation("io.github.kyant0:backdrop:1.0.1")
     implementation("androidx.compose.material:material-icons-core")
-    // 1.7+ requires Compose 1.9 and Kotlin 2.2; see architecture/notes before upgrading.
     implementation("dev.chrisbanes.haze:haze:1.6.10")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
@@ -89,6 +89,8 @@ dependencies {
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.11.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:rules:1.6.1")
@@ -118,3 +120,17 @@ val generateAssets by tasks.registering(Exec::class) {
         "--resources", layout.buildDirectory.dir("generated/pebrelResources").get().asFile)
 }
 tasks.named("preBuild") { dependsOn(generateAssets) }
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Use Google's Maven Central mirror so Robolectric SDK downloads avoid repo1.maven.org 429 rate limits.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        providers.systemProperty("robolectric.dependency.repo.url").orNull
+            ?: "https://maven-central.storage-download.googleapis.com/maven2",
+    )
+    systemProperty(
+        "robolectric.dependency.repo.id",
+        providers.systemProperty("robolectric.dependency.repo.id").orNull
+            ?: "google-maven-central",
+    )
+}

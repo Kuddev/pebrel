@@ -222,7 +222,8 @@ impl NebulaWorkspace {
                                     .debug_selector(|| "settings-titlebar-divider".to_owned())
                                     .w(px(1.0))
                                     .flex_shrink_0()
-                                    .bg(hairline),
+                                    .bg(content_bg)
+                                    .child(div().size_full().bg(hairline)),
                             )
                         })
                         .child(div().flex_1().min_w_0().bg(content_bg).when(!top_tabs, |title| {

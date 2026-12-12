@@ -62,6 +62,7 @@ done
 pub(crate) struct AntigravitySession {
     pub pid: u32,
     pub session_id: String,
+    pub annotation: Option<String>,
 }
 
 /// Distinct Antigravity presence locks verified against processes in this pane.
@@ -74,6 +75,13 @@ impl AntigravityPresence {
         parse_probe_output(output).expect("fixture must include a valid Antigravity presence lock")
     }
 
+    pub(crate) fn with_annotation(mut self, read: impl FnOnce(&str) -> Option<String>) -> Self {
+        if let [session] = self.0.as_mut_slice() {
+            session.annotation = read(&session.session_id);
+        }
+        self
+    }
+
     /// Only a single distinct presence lock identifies the active conversation.
     /// Multiple distinct locks fail closed as ambiguous rather than guessing.
     pub(crate) fn unique(mut self) -> Option<AntigravitySession> {
@@ -83,8 +91,7 @@ impl AntigravityPresence {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn presence_root() -> Option<std::path::PathBuf> {
-    let root =
-        crate::platform::dirs::home_dir()?.join(".gemini").join("antigravity-cli").join("presence");
+    let root = crate::platform::antigravity_annotations::directory()?.join("presence");
     std::fs::canonicalize(root).ok()
 }
 
@@ -107,7 +114,11 @@ pub(super) fn parse_probe_output(output: &str) -> Option<AntigravityPresence> {
             continue;
         };
         if !candidates.iter().any(|existing| existing.session_id == id) {
-            candidates.push(AntigravitySession { pid, session_id: id.to_owned() });
+            candidates.push(AntigravitySession {
+                pid,
+                session_id: id.to_owned(),
+                annotation: None,
+            });
         }
     }
     (!candidates.is_empty()).then_some(AntigravityPresence(candidates))
@@ -285,7 +296,10 @@ mod tests {
              32656\t11\t/home/user/.gemini/antigravity-cli/presence/{FIRST_ID}.lock\t{RECORD_MARKER}\n"
         );
         let session = parse_probe_output(&output).unwrap().unique().unwrap();
-        assert_eq!(session, AntigravitySession { pid: 32656, session_id: FIRST_ID.to_owned() });
+        assert_eq!(
+            session,
+            AntigravitySession { pid: 32656, session_id: FIRST_ID.to_owned(), annotation: None }
+        );
     }
 
     #[test]

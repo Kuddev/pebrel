@@ -47,7 +47,7 @@ const MAX_APC_PAYLOAD: usize = 1024 * 1024;
 pub enum OscEvent {
     /// Pebrel 有界 MIME 内容扩展，呈现类型由前端解释。
     InlineContent(crate::inline_content::Packet),
-    /// OSC 7 / 9;9 — the shell reported its working directory (native path).
+    /// OSC 7 / 9;9 / 1337 CurrentDir — the shell's working directory (native path).
     Cwd(String),
     /// OSC 133;A — the shell is about to draw a prompt (semantic zone start).
     PromptMark,
@@ -68,7 +68,7 @@ pub enum OscEvent {
         name: String,
         value: String,
     },
-    /// OSC 9 — free-text program notification.
+    /// OSC 9 or OSC 1337 Notification — program notification text.
     Notify(String),
     /// OSC 9;4 — ConEmu 任务进度。`state` 是原始状态码，`value` 是 0..=100 的
     /// 百分比（只有 state 1 和 4 带值）。
@@ -419,8 +419,11 @@ impl CwdSniffer {
             return;
         }
         // Inline images are the one legitimately huge OSC we buffer.
-        let cap = if self.payload.starts_with(b"1337;") {
+        let cap = if self.payload.starts_with(b"1337;File=") {
             MAX_IMAGE_PAYLOAD
+        } else if self.payload.starts_with(b"1337;") {
+            // 元数据保留 Base64 编码余量，但不借用图片的多兆字节预算。
+            16 * 1024
         } else if self.payload.starts_with(b"777;pebrel-view;") {
             crate::inline_content::MAX_FRAME_BYTES
         } else if remote_hook_payload(&self.payload).is_some() {
@@ -442,6 +445,9 @@ impl CwdSniffer {
 
     /// Parse a completed payload into an event.
     fn parse(&self, terminator_len: usize) -> Option<OscEvent> {
+        if !self.interested {
+            return None;
+        }
         if self.payload.starts_with(b"777;pebrel-view;") {
             return self
                 .interested
@@ -459,13 +465,32 @@ impl CwdSniffer {
             return parse_osc7_uri(rest).map(OscEvent::Cwd);
         }
         if let Some(rest) = self.payload.strip_prefix(b"9;9;") {
-            let s = String::from_utf8_lossy(rest);
-            let s = s.trim().trim_end_matches(['/', '\\']);
-            return (!s.is_empty()).then(|| OscEvent::Cwd(s.to_string()));
+            let path = std::str::from_utf8(rest).ok()?.trim();
+            let path = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(path);
+            if path.is_empty() || path.chars().any(char::is_control) {
+                return None;
+            }
+            let trimmed = path.trim_end_matches(['/', '\\']);
+            let drive = trimmed.as_bytes();
+            // A bare drive is relative to that drive's last directory on Windows.
+            let root = trimmed.is_empty()
+                || drive.len() == 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':';
+            return Some(OscEvent::Cwd(if root { path } else { trimmed }.to_owned()));
         }
         if let Some(rest) = self.payload.strip_prefix(b"1337;") {
             if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
                 return parse_user_var(var);
+            }
+            if let Some(path) = rest.strip_prefix(b"CurrentDir=") {
+                let path = std::str::from_utf8(path).ok()?;
+                // CurrentDir 是原始路径，不能像 OSC 7 URI 一样解码 %xx。
+                return (!path.is_empty()
+                    && path.len() <= MAX_PAYLOAD
+                    && !path.chars().any(char::is_control))
+                .then(|| OscEvent::Cwd(path.to_owned()));
+            }
+            if let Some(fields) = rest.strip_prefix(b"Notification=") {
+                return parse_osc1337_notification(fields).map(OscEvent::Notify);
             }
             return parse_osc1337_image(rest);
         }
@@ -549,6 +574,37 @@ fn parse_user_var(rest: &[u8]) -> Option<OscEvent> {
     }
     let value = String::from_utf8(decoded).ok()?;
     Some(OscEvent::UserVar { name: name.to_owned(), value })
+}
+
+fn parse_osc1337_notification(fields: &[u8]) -> Option<String> {
+    use base64::Engine as _;
+
+    let mut parts = [None, None, None];
+    let mut size = 0;
+    for field in fields.split(|byte| *byte == b';') {
+        let separator = field.iter().position(|byte| *byte == b'=')?;
+        let index = match &field[..separator] {
+            b"title" => 0,
+            b"subtitle" => 1,
+            b"message" => 2,
+            // 远端发来的附件路径不属于本机文件系统；通知只投递文本。
+            _ => continue,
+        };
+        let decoded =
+            base64::engine::general_purpose::STANDARD.decode(&field[separator + 1..]).ok()?;
+        size += decoded.len();
+        if size > 8 * 1024 || parts[index].is_some() {
+            return None;
+        }
+        parts[index] = Some(String::from_utf8(decoded).ok()?);
+    }
+    let text = parts
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then_some(text)
 }
 
 /// Remote bridges installed on a host are shared by every client version that
@@ -692,12 +748,15 @@ fn valid_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
 /// Decode an OSC 7 body (`file://HOST/PATH`) into a native path.
 fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(rest).ok()?.trim();
-    let after = s.strip_prefix("file://").unwrap_or(s);
+    let after = s.strip_prefix("file://")?;
 
     // `after` is `HOST/PATH`; the path starts at the first '/'. An empty host
     // (`file:///C:/…`) leaves the slash at index 0.
     let slash = after.find('/')?;
-    let decoded = percent_decode(&after[slash..]);
+    let decoded = percent_decode(&after[slash..])?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
 
     // Windows drive paths arrive as "/C:/Users/…"; strip the leading slash.
     let cleaned = if is_windows_drive_path(&decoded) { decoded[1..].to_string() } else { decoded };
@@ -708,11 +767,11 @@ fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
 /// True for "/C:/…" style paths that need their leading slash removed.
 fn is_windows_drive_path(p: &str) -> bool {
     let b = p.as_bytes();
-    b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':'
+    b.len() >= 4 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2..4] == *b":/"
 }
 
 /// Minimal percent-decoding (`%20` → space, etc.); leaves malformed escapes as-is.
-fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -727,7 +786,7 @@ fn percent_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 fn hex_val(c: u8) -> Option<u8> {
@@ -791,8 +850,64 @@ mod tests {
     }
 
     #[test]
+    fn osc7_rejects_invalid_path_encodings_without_changing_directory_identity() {
+        for uri in [
+            "file:///tmp/%FF",
+            "file:///tmp/%E4%B8",
+            "file:///tmp/%00suffix",
+            "file:///tmp/%0Acommand",
+            "https://example.test/tmp/work",
+        ] {
+            let wire = format!("\x1b]7;{uri}\x07");
+            assert!(one(wire.as_bytes()).is_none(), "{uri}");
+        }
+        for (uri, expected) in [
+            ("file:///tmp/%E4%B8%AD%E6%96%87", "/tmp/中文"),
+            ("file:///tmp/%EF%BF%BD", "/tmp/�"),
+            ("file:///C:/work", "C:/work"),
+            ("file:///C:literal", "/C:literal"),
+        ] {
+            let wire = format!("\x1b]7;{uri}\x07");
+            for split in 0..=wire.len() {
+                let mut parser = CwdSniffer::default();
+                let mut found = parser.feed(&wire.as_bytes()[..split]);
+                found.extend(parser.feed(&wire.as_bytes()[split..]));
+                assert_eq!(one_of(found).as_deref(), Some(expected), "{uri}, split={split}");
+            }
+        }
+    }
+
+    #[test]
     fn osc9_9_conemu_path() {
         assert_eq!(one(b"\x1b]9;9;C:\\Users\\foo\\\x07").as_deref(), Some("C:\\Users\\foo"));
+    }
+
+    #[test]
+    fn osc9_cwd_preserves_roots_and_unquotes_conemu_paths() {
+        for (path, expected) in [
+            ("/", "/"),
+            ("C:\\", "C:\\"),
+            ("D:/", "D:/"),
+            ("\"C:\\Program Files\\project\"", "C:\\Program Files\\project"),
+            ("\"C:\\\"", "C:\\"),
+            ("\"/tmp/trailing space \"", "/tmp/trailing space "),
+        ] {
+            let wire = format!("\x1b]9;9;{path}\x1b\\");
+            for split in 0..=wire.len() {
+                let mut parser = CwdSniffer::default();
+                let mut found = parser.feed(&wire.as_bytes()[..split]);
+                found.extend(parser.feed(&wire.as_bytes()[split..]));
+                assert_eq!(
+                    one_of(found).as_deref(),
+                    Some(expected),
+                    "path={path:?}, split={split}"
+                );
+            }
+        }
+        for path in [b"\xff".as_slice(), b"\"\"", b"C:\\work\0other"] {
+            let wire = [b"\x1b]9;9;".as_slice(), path, b"\x07"].concat();
+            assert!(one(&wire).is_none());
+        }
     }
 
     #[test]
@@ -897,6 +1012,69 @@ mod tests {
         // Bad base64 and hostile names are dropped, not passed through.
         assert!(events(b"\x1b]1337;SetUserVar=x=!!!\x07").is_empty());
         assert!(events(b"\x1b]1337;SetUserVar=bad name=QUJD\x07").is_empty());
+    }
+
+    #[test]
+    fn osc1337_directory_and_notifications_survive_every_split() {
+        use base64::Engine as _;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        for end in ["\x07", "\x1b\\"] {
+            for path in ["/", "/home/user/项目 100%20", "C:\\work\\项目"] {
+                let wire = format!("\x1b]1337;CurrentDir={path}{end}");
+                for split in 0..=wire.len() {
+                    let mut sniffer = CwdSniffer::default();
+                    let mut reports = sniffer.feed(&wire.as_bytes()[..split]);
+                    reports.extend(sniffer.feed(&wire.as_bytes()[split..]));
+                    assert_eq!(
+                        reports.into_iter().map(|(_, e)| e).collect::<Vec<_>>(),
+                        [OscEvent::Cwd(path.into())]
+                    );
+                }
+            }
+            let wire = format!(
+                "\x1b]1337;Notification=message={};title={};subtitle={}{}",
+                b64("完成🙂"),
+                b64("构建"),
+                b64("Debian"),
+                end
+            );
+            for split in 0..=wire.len() {
+                let mut sniffer = CwdSniffer::default();
+                let mut reports = sniffer.feed(&wire.as_bytes()[..split]);
+                reports.extend(sniffer.feed(&wire.as_bytes()[split..]));
+                assert_eq!(
+                    reports.into_iter().map(|(_, e)| e).collect::<Vec<_>>(),
+                    [OscEvent::Notify("构建\nDebian\n完成🙂".into())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn osc1337_metadata_rejects_incomplete_invalid_and_oversized_reports() {
+        use base64::Engine as _;
+        for wire in [
+            "\x1b]1337;CurrentDir=\x07",
+            "\x1b]1337;CurrentDir=/tmp\nother\x07",
+            "\x1b]1337;Notification=message=!!!\x07",
+            "\x1b]1337;Notification=message=/w==\x07",
+            "\x1b]1337;Notification=title=\x07",
+            "\x1b]1337;Notification=image=L2V0Yy9wYXNzd2Q=\x07",
+            "\x1b]1337;Notification=title=b25l;title=dHdv\x07",
+            "\x1b]1337;Notification=message=b25l\x18",
+        ] {
+            assert!(events(wire.as_bytes()).is_empty(), "{wire:?}");
+        }
+        let large = base64::engine::general_purpose::STANDARD.encode("x".repeat(8193));
+        assert!(
+            events(format!("\x1b]1337;Notification=message={large}\x07").as_bytes()).is_empty()
+        );
+        let mut sniffer = CwdSniffer::default();
+        assert!(sniffer.feed(b"\x1b]1337;Notification=message=").is_empty());
+        assert!(sniffer.feed(&vec![b'A'; 20 * 1024]).is_empty());
+        assert!(sniffer.payload.len() <= 16 * 1024);
+        assert!(sniffer.feed(b"\x07").is_empty());
+        assert_eq!(one_of(sniffer.feed(b"\x1b]1337;CurrentDir=/next\x07")), Some("/next".into()));
     }
 
     #[test]

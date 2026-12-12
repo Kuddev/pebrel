@@ -247,6 +247,8 @@ pub fn run_shell(
     let _acrylic = crate::platform::acrylic::RunGuard::default();
     let _ai_config_guard = crate::ai_hook::spawn_config_guard();
     // 驻留由工作区持有隐藏窗口；真正关闭最后窗口时统一退出并回收服务。
+    #[cfg(windows)]
+    crate::app_icon::windows::prepare();
     let application = gpui_platform::application()
         .with_assets(NebulaAssets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed);
@@ -260,6 +262,7 @@ pub fn run_shell(
         let ai_events = crate::ai_hook::spawn_gpui_server();
         crate::platform::observe_reduced_motion(cx);
         init(cx, startup_window);
+        crate::app_icon::observe_settings(cx);
         if initial_cwd.is_some()
             || initial_command.is_some()
             || shell_id.is_some()
@@ -295,7 +298,6 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     crate::platform::acrylic::init(cx);
     // 图标字库独立注册，系统正文无需为提示符和界面图标加载完整 Maple。
     register_bundled_fonts(cx);
-    typography::init(cx);
 
     // 组件库必须只初始化一次，否则全局 action、菜单和主题状态会重复注册。
     gpui_component::init(cx);
@@ -310,6 +312,8 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // custom theme, terminal palette and chrome therefore start from the same
     // immutable value and cannot diverge during bootstrap.
     let runtime = pebrel_settings::RuntimeSettings::load();
+    typography::init(cx, runtime.text_antialiasing);
+    crate::platform::app_icon::apply(runtime.app_icon);
     let theme = theme::resolve_theme_name(
         runtime.theme,
         runtime.follow_system_theme,
@@ -475,15 +479,15 @@ pub(crate) fn apply_app_icon(variant: pebrel_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
+    crate::platform::app_icon::apply(variant);
     #[cfg(windows)]
-    crate::app_icon::windows::refresh_pinned(variant);
-    #[cfg(windows)]
-    cx.defer(|cx| {
+    cx.defer(move |cx| {
         for handle in cx.windows() {
             if let Err(error) = handle.update(cx, |_, window, _| set_native_window_icon(window)) {
                 log::warn!("failed to update window icon: {error}");
             }
         }
+        crate::app_icon::windows::refresh_pinned(variant);
     });
     cx.refresh_windows();
 }

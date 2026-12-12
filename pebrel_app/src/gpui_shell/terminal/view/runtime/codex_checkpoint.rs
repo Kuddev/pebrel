@@ -85,7 +85,14 @@ impl TerminalView {
                         Some(&exec_context),
                         shell_pid,
                     )
-                    .map(ProbedSession::Antigravity)
+                    .map(|presence| {
+                        ProbedSession::Antigravity(if exec_context.wsl_distribution().is_none() {
+                            presence
+                                .with_annotation(crate::platform::antigravity_annotations::title)
+                        } else {
+                            presence
+                        })
+                    })
                 },
                 _ => None,
             }
@@ -128,6 +135,7 @@ impl TerminalView {
             if self.ai_session_from_probe && !self.recovery.awaiting_confirmation {
                 self.ai_session_from_probe = false;
                 self.ai_session = None;
+                self.agent_activity.set_antigravity_annotation(None);
                 self.recovery = Default::default();
                 cx.emit(TerminalViewEvent::SessionIdentityChanged);
                 cx.emit(TerminalViewEvent::TitleChanged);
@@ -140,6 +148,12 @@ impl TerminalView {
                 identity.source == "antigravity" && identity.session_id == session.session_id
             })
         {
+            if session.annotation.is_some()
+                && self.agent_activity.set_antigravity_annotation(session.annotation.as_deref())
+            {
+                cx.emit(TerminalViewEvent::TitleChanged);
+                cx.notify();
+            }
             return;
         }
         let target = crate::session::AgentSession {
@@ -164,6 +178,15 @@ impl TerminalView {
         }
         if previous != self.recovery.target {
             cx.emit(TerminalViewEvent::SessionIdentityChanged);
+        }
+        if self.ai_session.as_ref().is_some_and(|previous| {
+            previous.source == "antigravity" && previous.session_id != session.session_id
+        }) {
+            self.title = "shell".into();
+            self.agent_activity.set_antigravity_annotation(None);
+        }
+        if session.annotation.is_some() {
+            self.agent_activity.set_antigravity_annotation(session.annotation.as_deref());
         }
         self.ai_session = Some(crate::display::AiSessionIdentity {
             source: "antigravity".to_owned(),
@@ -320,9 +343,22 @@ mod tests {
                 assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(first));
                 assert!(!view.runtime_agent().unwrap().hook_seen);
 
+                for title in ["Initial conversation", "Renamed conversation"] {
+                    let presence = AntigravityPresence::from_test_records(&lock_line(32656, first))
+                        .with_annotation(|id| {
+                            assert_eq!(id, first);
+                            Some(title.to_owned())
+                        });
+                    view.apply_antigravity_presence(presence, cx);
+                    assert_eq!(view.agent_activity.task_title(), Some(title));
+                }
+
                 // 2. Ambiguity clears a probe-only identity, but preserves a pending cold resume.
                 let pair = format!("{}{}", lock_line(32656, first), lock_line(32656, second));
-                view.apply_antigravity_presence(AntigravityPresence::from_test_records(&pair), cx);
+                let ambiguous = AntigravityPresence::from_test_records(&pair)
+                    .with_annotation(|_| panic!("ambiguous presence must not read an annotation"));
+                view.apply_antigravity_presence(ambiguous, cx);
+                assert_eq!(view.agent_activity.task_title(), None);
                 assert_eq!(view.runtime_agent().unwrap().session_id, None);
                 assert_eq!(view.session_agent().unwrap().session_id, None);
 
@@ -357,6 +393,7 @@ mod tests {
                     crate::ai_hook::parse_remote_envelope(start_wire.as_bytes(), Some(view.pane_id))
                         .unwrap();
                 start.agent_pid = Some(32656);
+                start.task_title = Some("Previous conversation task".into());
                 assert!(view.handle_ai_hook(&start, cx));
                 assert!(!view.ai_session_from_probe);
 
@@ -382,6 +419,7 @@ mod tests {
                         .unwrap();
                 done.agent_pid = Some(32656);
                 assert!(view.handle_ai_hook(&done, cx));
+                view.title = "Previous native title".into();
 
                 // Foreign PID switch is rejected; matching primary PID succeeds.
                 view.apply_antigravity_presence(
@@ -396,6 +434,8 @@ mod tests {
                 );
                 assert_eq!(view.runtime_agent().unwrap().session_id.as_deref(), Some(second));
                 assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(second));
+                assert_eq!(view.agent_activity.task_title(), None);
+                assert_eq!(view.title, "shell");
 
                 // Next turn hook on the switched conversation is accepted without SessionStart.
                 let next_wire = format!(

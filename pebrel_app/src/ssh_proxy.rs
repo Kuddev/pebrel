@@ -314,6 +314,10 @@ pub async fn connect_command(
     target_port: u16,
 ) -> io::Result<CommandStream> {
     let rendered = render_proxy_command(template, target_host, target_port)?;
+    connect_prepared_command(&rendered).await
+}
+
+pub(crate) async fn connect_prepared_command(rendered: &str) -> io::Result<CommandStream> {
     #[cfg(windows)]
     let mut command = {
         let mut command = tokio::process::Command::new("cmd.exe");
@@ -394,7 +398,11 @@ impl ProxyServer {
                     Some((user, pass)) => (user, Some(pass)),
                     None => (userinfo, None),
                 };
-                (Some(percent_decode(user)), pass.map(percent_decode))
+                let user = percent_decode(user)?;
+                if scheme == ProxyScheme::HttpConnect && user.contains(':') {
+                    return Err("HTTP 代理用户名不能包含冒号".to_owned());
+                }
+                (Some(user), pass.map(percent_decode).transpose()?)
             },
             None => (None, None),
         };
@@ -402,6 +410,11 @@ impl ProxyServer {
         if host.is_empty() {
             return Err("代理地址缺少主机名".to_owned());
         }
+        if port == 0 {
+            return Err("代理端口必须在 1–65535 之间".to_owned());
+        }
+        crate::ssh_profiles::validate_ssh_destination(&host)
+            .map_err(|_| "代理主机名或 IP 地址无效".to_owned())?;
         Ok(Self { scheme, host, port, username, password })
     }
 
@@ -432,9 +445,14 @@ fn split_host_port(host_port: &str, default_port: u16) -> Result<(String, u16), 
     if let Some(rest) = host_port.strip_prefix('[') {
         let (host, suffix) =
             rest.split_once(']').ok_or_else(|| format!("无效的 IPv6 代理地址: {host_port}"))?;
-        let port = match suffix.strip_prefix(':') {
-            Some(port) => port.parse().map_err(|_| format!("无效的代理端口: {port}"))?,
-            None => default_port,
+        host.parse::<std::net::Ipv6Addr>().map_err(|_| "无效的 IPv6 代理地址".to_owned())?;
+        let port = if suffix.is_empty() {
+            default_port
+        } else {
+            suffix
+                .strip_prefix(':')
+                .and_then(|port| port.parse().ok())
+                .ok_or_else(|| "无效的代理端口".to_owned())?
         };
         return Ok((host.to_owned(), port));
     }
@@ -450,7 +468,7 @@ fn split_host_port(host_port: &str, default_port: u16) -> Result<(String, u16), 
 }
 
 /// URL userinfo 里的百分号转义（密码带 `@`/`:` 时必须转义才能进 URL）。
-fn percent_decode(value: &str) -> String {
+fn percent_decode(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -468,7 +486,7 @@ fn percent_decode(value: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| "代理凭据不是有效的 UTF-8 文本".to_owned())
 }
 
 /// 全局代理配置（设置页「网络」区块的持久化形态）。
@@ -540,29 +558,8 @@ pub fn parse_no_proxy(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// 目标主机是否命中绕过列表。规则与 curl 的 `NO_PROXY` 对齐：`*` 全绕过；
-/// 条目做完整匹配或点边界后缀匹配（`example.com` 命中 `a.example.com`，
-/// 不命中 `notexample.com`）。另收 WinINET ProxyOverride 的两种惯用形态：
-/// `<local>`（无点主机名）与尾通配（`192.168.*` / `*.example.com`）——
-/// Windows 代理软件写进注册表的就是这些，不认等于系统绕过列表白读。
-fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
-    let host = target_host.to_ascii_lowercase();
-    no_proxy.iter().any(|entry| {
-        if entry == "*" {
-            return true;
-        }
-        if entry == "<local>" {
-            return !host.contains('.') && !host.contains(':');
-        }
-        if let Some(prefix) = entry.strip_suffix('*') {
-            if !prefix.is_empty() {
-                return host.starts_with(prefix);
-            }
-        }
-        let suffix = entry.strip_prefix("*.").or_else(|| entry.strip_prefix('.')).unwrap_or(entry);
-        host == *suffix || host.ends_with(&format!(".{suffix}"))
-    })
-}
+mod no_proxy;
+use no_proxy::bypassed;
 
 /// 「跟随系统」只读取操作系统的代理设置。Windows 上使用 WinINET 注册表；
 /// 不读取 `ALL_PROXY`、`HTTP_PROXY` 等环境变量，避免终端启动环境悄悄改变
@@ -897,7 +894,7 @@ pub async fn connect(
     crate::ssh_profiles::validate_ssh_destination(target_host)
         .map_err(|_| proxy_err("代理目标主机名无效"))?;
     tokio::time::timeout(PROXY_CONNECT_TIMEOUT, async {
-        let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
+        let mut stream = crate::platform::tcp::connect(&proxy.host, proxy.port).await?;
         // russh 的 connect 会给自己的 socket 设 nodelay；走 connect_stream
         // 时这份职责归我们，漏掉就是整条 SSH 会话按键延迟。
         stream.set_nodelay(true)?;
@@ -1046,29 +1043,38 @@ async fn http_connect_handshake(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
 
-    // 逐字节读到 CRLFCRLF：多读一个字节都会吞掉 SSH 的版本行。
+    // Header reads must stop before the first SSH byte, including after 1xx.
     let mut response = Vec::with_capacity(256);
+    let mut received = 0;
     let mut byte = [0u8; 1];
-    while !response.ends_with(b"\r\n\r\n") {
-        if response.len() > 16 * 1024 {
-            return Err(proxy_err("HTTP 代理应答头超长"));
+    loop {
+        response.clear();
+        while !response.ends_with(b"\r\n\r\n") {
+            if received >= 16 * 1024 {
+                return Err(proxy_err("HTTP 代理应答头超长"));
+            }
+            stream.read_exact(&mut byte).await?;
+            response.push(byte[0]);
+            received += 1;
         }
-        stream.read_exact(&mut byte).await?;
-        response.push(byte[0]);
-    }
-    let head = String::from_utf8_lossy(&response);
-    let status_line = head.lines().next().unwrap_or_default();
-    let mut status_parts = status_line.split_whitespace();
-    let protocol = status_parts.next();
-    let status = status_parts.next().and_then(|code| code.parse::<u16>().ok());
-    if !matches!(protocol, Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err(proxy_err("HTTP 代理应答协议无效"));
-    }
-    match status {
-        Some(200..=299) => Ok(()),
-        Some(407) => Err(proxy_err("HTTP 代理要求认证（407），请检查用户名/密码")),
-        Some(code) => Err(proxy_err(&format!("HTTP 代理拒绝建立隧道（{code}）"))),
-        None => Err(proxy_err("HTTP 代理应答无法解析")),
+        let head = String::from_utf8_lossy(&response);
+        let status_line = head.lines().next().unwrap_or_default();
+        let mut status_parts = status_line.split_whitespace();
+        let protocol = status_parts.next();
+        let status = status_parts
+            .next()
+            .filter(|code| code.len() == 3)
+            .and_then(|code| code.parse::<u16>().ok());
+        if !matches!(protocol, Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err(proxy_err("HTTP 代理应答协议无效"));
+        }
+        match status {
+            Some(100 | 102..=199) => continue,
+            Some(200..=299) => return Ok(()),
+            Some(407) => return Err(proxy_err("HTTP 代理要求认证（407），请检查用户名/密码")),
+            Some(code) => return Err(proxy_err(&format!("HTTP 代理拒绝建立隧道（{code}）"))),
+            None => return Err(proxy_err("HTTP 代理应答无法解析")),
+        }
     }
 }
 
@@ -1105,6 +1111,38 @@ mod tests {
         assert_eq!(ProxyServer::parse_url("socks5://host").unwrap().port, 1080, "socks5 缺省端口");
         assert!(ProxyServer::parse_url("proxy.lan:1080").is_err(), "缺协议前缀必须报错");
         assert!(ProxyServer::parse_url("ftp://proxy.lan").is_err());
+    }
+
+    #[test]
+    fn malformed_proxy_endpoints_are_rejected_without_rewriting_the_host() {
+        for value in [
+            "http://[::1]ignored",
+            "socks5://[::1]ignored:1080",
+            "http://[proxy.example]:8080",
+            "http://proxy.example:0",
+            "socks5://proxy.example/path",
+            "http://proxy.example?target=other",
+            "http://proxy example:8080",
+        ] {
+            assert!(ProxyServer::parse_url(value).is_err(), "{value}");
+        }
+        let proxy = ProxyServer::parse_url("http://[::1]:3128/").unwrap();
+        assert_eq!((proxy.host.as_str(), proxy.port), ("::1", 3128));
+    }
+
+    #[test]
+    fn proxy_url_credentials_are_decoded_without_loss_or_basic_user_ambiguity() {
+        for value in [
+            "http://user:%FF@proxy.example",
+            "socks5://%E4%B8:pass@proxy.example",
+            "http://first%3Alast:pass@proxy.example",
+        ] {
+            assert!(ProxyServer::parse_url(value).is_err(), "{value}");
+        }
+        let proxy = ProxyServer::parse_url("http://user:p%25%40%E4%B8%AD@proxy.example").unwrap();
+        assert_eq!(proxy.password.as_deref(), Some("p%@中"));
+        let proxy = ProxyServer::parse_url("socks5://first%3Alast:pass@proxy.example").unwrap();
+        assert_eq!(proxy.username.as_deref(), Some("first:last"));
     }
 
     #[test]
@@ -1408,6 +1446,28 @@ mod tests {
             };
             let err = connect(&proxy, "vps.example.com", 22).await.unwrap_err();
             assert!(err.to_string().contains("407"), "{err}");
+        });
+    }
+
+    #[test]
+    fn http_connect_waits_for_the_final_response_without_swallowing_ssh_bytes() {
+        block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 Connected\r\n\r\nSSH-2.0-fixture\r\n").await.unwrap();
+            });
+            let proxy = ProxyServer::parse_url(&format!("http://127.0.0.1:{port}")).unwrap();
+            let mut stream = connect(&proxy, "host.example", 22).await.unwrap();
+            let mut greeting = Vec::new();
+            stream.read_to_end(&mut greeting).await.unwrap();
+            assert_eq!(greeting, b"SSH-2.0-fixture\r\n");
+            server.await.unwrap();
         });
     }
 

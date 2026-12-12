@@ -13,6 +13,8 @@
 pub(crate) mod acrylic;
 pub(crate) mod agent_launch;
 pub(crate) mod ai_session_identity;
+pub(crate) mod antigravity_annotations;
+pub(crate) mod app_icon;
 pub(crate) mod appimage;
 #[cfg(all(feature = "gpui-shell", feature = "video-background"))]
 pub(crate) mod background_media;
@@ -62,10 +64,13 @@ mod sound;
 pub(crate) mod ssh_agent;
 #[cfg(all(test, target_os = "macos"))]
 mod ssh_config_probe_tests;
+pub(crate) mod ssh_key_path;
 pub mod startup;
+pub(crate) mod tcp;
 #[cfg(unix)]
 pub(crate) mod tray_native;
 pub(crate) mod update_installation;
+pub(crate) mod uri;
 #[cfg(feature = "gpui-shell")]
 pub(crate) mod video_underlay;
 #[cfg(feature = "gpui-shell")]

@@ -11,6 +11,14 @@ pub const SYSTEM_MONO_FONT_FAMILY: &str = if cfg!(windows) {
     "monospace"
 };
 
+/// Windows 1809 misreads the original MVAR table as an extra ascent-sized line gap.
+/// The compatibility face keeps Geist's variable outlines and advances unchanged.
+pub(crate) const UI_FONT_BYTES: &[u8] = if cfg!(windows) {
+    include_bytes!("../../../assets/fonts/GeistVF-Windows.ttf")
+} else {
+    include_bytes!("../../../assets/fonts/GeistVF.ttf")
+};
+
 pub fn system_families(text: Arc<gpui::TextSystem>) -> Vec<SystemFontFamily> {
     #[cfg(windows)]
     {
@@ -78,6 +86,43 @@ mod tests {
         std::fs::write(&font, crate::font_install::REQUIRED_FONT_BYTES).unwrap();
         let families = super::file_families(&font).unwrap();
         assert!(families.iter().any(|name| name == crate::font_install::REQUIRED_FONT_FAMILY));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ui_font_keeps_line_metrics_across_sizes_and_weights() {
+        use gpui::{FontRun, FontWeight, PlatformTextSystem as _, font, px};
+
+        // Windows headless mode uses NoopTextSystem and never loads DirectWrite.
+        let platform = gpui_platform::current_platform(false);
+        let text = platform.text_system();
+        text.add_fonts(vec![std::borrow::Cow::Borrowed(super::UI_FONT_BYTES)]).unwrap();
+        for weight in [100., 200., 300., 400., 500., 600., 700., 800., 900.] {
+            let mut font = font("Geist");
+            font.weight = FontWeight(weight);
+            let id = text.font_id(&font).unwrap();
+            let metrics = text.font_metrics(id);
+            assert_eq!(metrics.units_per_em, 1000);
+            assert_eq!(metrics.ascent, 1005.0);
+            assert_eq!(metrics.descent, -295.0);
+            assert_eq!(metrics.line_gap, 0.0);
+            for size in [10., 14., 24., 36.] {
+                let label = "Pebrel Agents";
+                let line =
+                    text.layout_line(label, px(size), &[FontRun { len: label.len(), font_id: id }]);
+                assert!(!line.runs.is_empty(), "DirectWrite must shape the label");
+                assert!(
+                    (f32::from(line.ascent) - 1.005 * size).abs() < 0.01,
+                    "weight {weight}, size {size}: ascent {:?}",
+                    line.ascent,
+                );
+                assert!(
+                    (f32::from(line.descent) - 0.295 * size).abs() < 0.01,
+                    "weight {weight}, size {size}: descent {:?}",
+                    line.descent,
+                );
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]

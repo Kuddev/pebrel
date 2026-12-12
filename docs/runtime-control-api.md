@@ -75,7 +75,8 @@ CLI 路径由环境给出，调用方无需根据展示名称猜测文件名。
 同 `kubectl` / `docker` / `gh`）而不是自造词：别人看一眼就知道在做什么，比"短"更重要。
 
 ```powershell
-pebrel env --pretty                              # 我是谁、控制面在哪、有哪些命令
+pebrel env --brief                               # 简短显示调用窗格和控制面状态
+pebrel env --pretty                              # 展开完整协议和命令清单
 
 pebrel pane list                                 # 所有 pane 压平成一维行
 pebrel pane read 17 --lines 80                   # 读某个 pane 的 Grid 尾部
@@ -123,6 +124,10 @@ generation 绑定（Codex 退出重开后不会把任务投给新会话），pan
 或这根本不是 Pebrel 的 pane，命令仍然成功返回并如实说明缺什么。一个探测命令若在"没连上"时整体
 失败，调用方唯一能学到的就是"不知道"，只好去猜。它还随响应回报完整命令清单，每条给**可直接
 复制执行**的样例而不是抽象签名——模型照抄一条完整命令的成功率远高于自己按参数表拼装。
+
+日常 Agent 操作使用 `pebrel env --brief`：保留调用窗格、cwd、分支、会话身份、状态序号和
+Runtime 可达性，省略完整协议清单、命令样例和最近命令记录。失败时仍保留错误码和原因。
+`--pretty` 只控制 JSON 排版，可与 `--brief` 组合；省略 `--brief` 继续返回完整发现信息。
 
 `--wait` 的基线取自提交后的那张快照。用它当 `after_seq` 才让随后的等待意味着"又静下来了"而
 不是"本来就是静的"，这正是把提交前的 idle 误判成"已完成"的那个经典竞态。`--no-submit` 与
@@ -290,11 +295,16 @@ snapshot。后续步骤只引用前面成功步骤的 receipt；未来引用、�
 返回 `failed_step`、逐步 `error` 和 `partial`，调用者可从失败点续作。
 
 `agent_launch` 是“绑定既有 Pane 启动 Agent + ready 握手 + 投递首任务”的原子产品语义。
-Runtime 先启动 workflow 中的所有 Agent，再并行等待各自被 registry 观察到且离开启动中的
-`running` 状态，随后投递 `initial_prompt`。这让多个 Claude/Codex 的冷启动互相重叠，同时
+Runtime 先启动 workflow 中的所有 Agent，再并行等待各自被 registry 观察到且处于
+`idle` 状态，随后投递 `initial_prompt`；登录、提问和授权等待都不算就绪。这让多个 Claude/Codex 的冷启动互相重叠，同时
 避免启动命令尚在 submit barrier 中时第二次输入触发 `input_in_progress`。成功 receipt 只返回
 `window_id`、`pane_id`、`agent_id`、`generation`、ready 状态和 `submitted` 等必要字段，不附带
 每一步的完整 snapshot。
+
+需要首任务自动回传时，在 `agent_launch` 中提供发起方 `origin_pane_id`。
+Runtime 在启动前捕获发起 Agent 的会话身份，等待工作方就绪后再次校验，再走
+`agent.delegate` 的登记与提交路径。回执中的 `delegation.task_id` 标识该任务，
+完成结果只回到原发起会话；发起方仍忙时等待其空闲，身份已替换则不投递。
 
 ## 命名 Agent 与隔离 worktree
 

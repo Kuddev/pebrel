@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_section_server">Server</string>
+    <string name="ssh_icon_current">Icon: %1$s</string>
+    <string name="ssh_icon_count">Icons: %1$d</string>
+    <string name="ssh_icon_group_linux">Linux distributions</string>
+    <string name="ssh_icon_group_platform">Platforms &amp; devices</string>
+    <string name="ssh_name_placeholder">Name (e.g. ubuntu-sg-01)</string>
+    <string name="ssh_address_placeholder">server.example.com or user@ip</string>
+    <string name="ssh_session_mode_section">Terminal session mode</string>
+    <string name="ssh_shell_mode_hint">Standard interactive SSH shell. Choose a persistent session mode to keep remote processes running after disconnecting.</string>
+    <string name="ssh_show_password">Show password</string>
+    <string name="ssh_hide_password">Hide password</string>
+    <string name="ssh_delete">Delete</string>
+    <string name="sftp_breadcrumbs">Path navigation</string>
+</resources>

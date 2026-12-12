@@ -39,13 +39,16 @@ import io.github.kuddev.pebrel.mobile.session.DesktopWorkspace
 import io.github.kuddev.pebrel.mobile.session.LocalSession
 
 @Composable
-fun HomeHeader(onSettings: () -> Unit, onNotices: () -> Unit, showNotices: Boolean = true) {
-    Row(Modifier.fillMaxWidth().glassBar().height(60.dp).padding(horizontal = 17.dp),
+fun HomeHeader(onSettings: () -> Unit, onNotices: () -> Unit, showNotices: Boolean = true, dockNavigation: Boolean = false) {
+    Row(Modifier.fillMaxWidth().height(64.dp).background(MaterialTheme.colorScheme.background).padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
-        Text("Pebrel", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 9.dp))
+        if (dockNavigation) Text(stringResource(R.string.workspace), fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        else {
+            Image(painterResource(R.drawable.ic_pebrel), null, Modifier.size(24.dp))
+            Text("Pebrel", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 9.dp))
+        }
         if (showNotices) GlyphButton(R.drawable.ic_bell, stringResource(R.string.notifications), onNotices)
-        GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
+        if (!dockNavigation) GlyphButton(R.drawable.ic_settings, stringResource(R.string.settings), onSettings)
     }
 }
 
@@ -59,6 +62,7 @@ fun HomeScreen(
     onPane: ((String, DesktopPane) -> Unit)? = null,
     onTab: ((String, DesktopTab) -> Unit)? = null,
     sheetOpen: Boolean = false,
+    showNewConnection: Boolean = true,
     header: @Composable () -> Unit = {},
 ) {
     val empty = isHomeEmpty(sessions, hosts, desktops, relays)
@@ -70,7 +74,7 @@ fun HomeScreen(
         label = "new_connection_button")
     val buttonGone by remember { derivedStateOf { button.value == 0f } }
     GlassPage(topBar = header, floatingActionButton = {
-        if (!empty) NewConnectionButton(Modifier.graphicsLayer {
+        if (!empty && showNewConnection) NewConnectionButton(Modifier.graphicsLayer {
             alpha = button.value.coerceIn(0f, 1f)
             scaleX = .6f + .4f * button.value
             scaleY = scaleX
@@ -117,7 +121,7 @@ private fun HomeContent(
         val thumbnailWidth = ((maxWidth - 44.dp) * .45f).coerceAtLeast(133.dp)
         // 按 fontScale 留高；大字号 sp 的非线性换算会让卡片高度不随小标签一起放大。
         val thumbnailHeight = 180.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 8.dp, bottom = 105.dp)) {
+        LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 8.dp, bottom = maxOf(105.dp, LocalBottomClearance.current + 20.dp))) {
             item {
                 GroupHeading(stringResource(R.string.sessions), cards.size, stringResource(R.string.all_sessions), onSessions)
                 Spacer(Modifier.height(8.dp))
@@ -271,15 +275,18 @@ private fun SessionThumbnail(session: LocalSession, modifier: Modifier, onClick:
 }
 
 @Composable
-fun HostRow(host: HostProfile, onLogin: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+fun HostRow(host: HostProfile, onLogin: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, grouped: Boolean = false) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).workspaceFrame().heightIn(min = 83.dp).padding(start = 13.dp, end = 4.dp),
+    Row(Modifier.fillMaxWidth()
+        .then(if (grouped) Modifier else Modifier.padding(bottom = 10.dp).workspaceFrame())
+        .heightIn(min = if (grouped) 68.dp else 83.dp).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).pressClickable(onClick = onLogin).padding(vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            WorkspaceSymbol { HostSymbol(host.icon, Modifier.size(23.dp)) }
+            if (grouped) HostSymbol(host.icon, Modifier.size(22.dp))
+            else WorkspaceSymbol { HostSymbol(host.icon, Modifier.size(23.dp)) }
             Column(Modifier.weight(1f)) {
-                Text(host.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(host.name, fontSize = if (grouped) 14.sp else 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(host.endpointLabel, fontFamily = LocalTerminalFont.current, fontSize = 12.sp, lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             }
@@ -388,7 +395,7 @@ fun HostsScreen(hosts: List<HostProfile>, onLogin: (HostProfile) -> Unit, onEdit
     var query by remember { mutableStateOf("") }
     var group by remember { mutableStateOf("all") }
     val found = hosts.filter { (group == "all" || it.group == group) && "${it.name} ${it.address} ${it.user}".contains(query, ignoreCase = true) }
-    LazyColumn(modifier, contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top + 12.dp, bottom = 12.dp)) {
+    LazyColumn(modifier, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = top + 12.dp, bottom = LocalBottomClearance.current + 20.dp)) {
         item {
             ConnectionSearchField(query, { query = it }, Modifier.fillMaxWidth().padding(bottom = 10.dp))
         }
@@ -396,7 +403,21 @@ fun HostsScreen(hosts: List<HostProfile>, onLogin: (HostProfile) -> Unit, onEdit
             ConnectionSegments(listOf("all" to stringResource(R.string.all), "production" to stringResource(R.string.group_production),
                 "development" to stringResource(R.string.group_development)), group, { group = it }, Modifier.fillMaxWidth().padding(bottom = 14.dp))
         }
-        items(found, key = { it.id }) { host -> HostRow(host, { onLogin(host) }, { onEdit(host) }, { onDelete(host) }) }
+        found.groupBy { it.group }.forEach { (groupId, members) ->
+            item(key = "host-group-$groupId") {
+                val title = when (groupId) {
+                    "production" -> stringResource(R.string.group_production)
+                    "development" -> stringResource(R.string.group_development)
+                    else -> groupId.ifBlank { stringResource(R.string.ssh_hosts) }
+                }
+                SettingsGroup(title) {
+                    members.forEachIndexed { index, host ->
+                        if (index > 0) SettingDivider()
+                        key(host.id) { HostRow(host, { onLogin(host) }, { onEdit(host) }, { onDelete(host) }, grouped = true) }
+                    }
+                }
+            }
+        }
         item { HelperText(stringResource(if (found.isEmpty() && query.isNotBlank()) R.string.no_search_results else R.string.host_hint), Modifier.padding(top = 20.dp)) }
     }
 }
