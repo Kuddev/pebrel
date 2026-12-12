@@ -58,22 +58,19 @@ fn nebula_command_name(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+        let target = path.metadata().ok()?;
+        if !target.is_file() || target.permissions().mode() & 0o111 == 0 {
             return None;
         }
     }
     path.file_name()?.to_str().filter(|name| !name.is_empty()).map(ToOwned::to_owned)
 }
 
-fn visit_path_commands(add: &mut dyn FnMut(String)) {
-    let Some(path_env) = std::env::var_os("PATH") else {
-        return;
-    };
-
+fn visit_path_commands(path_env: &std::ffi::OsStr, add: &mut dyn FnMut(String)) {
     #[cfg(windows)]
     let pathexts = nebula_pathexts();
 
-    for dir in std::env::split_paths(&path_env).filter(|dir| !dir.as_os_str().is_empty()) {
+    for dir in std::env::split_paths(path_env).filter(|dir| !dir.as_os_str().is_empty()) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -82,7 +79,9 @@ fn visit_path_commands(add: &mut dyn FnMut(String)) {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !file_type.is_file() {
+            // Unix launchers often link to a shared executable. Keep the PATH spelling.
+            let candidate = file_type.is_file() || (cfg!(unix) && file_type.is_symlink());
+            if !candidate {
                 continue;
             }
 
@@ -109,17 +108,18 @@ fn windows_catalog(discover: impl FnOnce(&mut dyn FnMut(String))) -> Vec<String>
 }
 
 fn nebula_collect_commands() -> Vec<String> {
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
     #[cfg(windows)]
     {
         windows_catalog(|add| {
-            visit_path_commands(add);
+            visit_path_commands(&path_env, add);
             nebula_powershell_commands().into_iter().for_each(add);
         })
     }
     #[cfg(not(windows))]
     {
         let mut commands = std::collections::BTreeSet::new();
-        visit_path_commands(&mut |name| {
+        visit_path_commands(&path_env, &mut |name| {
             commands.insert(name);
         });
         commands.into_iter().collect()
@@ -234,6 +234,33 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_aliases_require_executable_regular_targets_and_keep_the_link_name() {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for (name, mode) in [("tool", 0o755), ("data", 0o644)] {
+            let path = root.path().join(name);
+            fs::write(&path, b"").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        symlink("../tool", bin.join("alias")).unwrap();
+        symlink("alias", bin.join("chain")).unwrap();
+        symlink("../data", bin.join("not-executable")).unwrap();
+        symlink("missing", bin.join("broken")).unwrap();
+        symlink(".", bin.join("directory")).unwrap();
+        symlink("loop", bin.join("loop")).unwrap();
+
+        let mut names = Vec::new();
+        visit_path_commands(bin.as_os_str(), &mut |name| names.push(name));
+        names.sort();
+        assert_eq!(names, ["alias", "chain"]);
     }
 
     #[test]
