@@ -165,6 +165,43 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_rotated_history_discards_cached_images_but_never_thaws_dropped_rows() {
+        use std::sync::Arc;
+
+        use crate::grid::Grid;
+        use crate::index::Line;
+        use crate::inline_image::{ImageCell, ImageIdentity};
+
+        let mut grid = Grid::<Cell>::new(4, 120, 64);
+        grid.increase_scroll_limit(64);
+        grid.raw.rotate(-2);
+        grid[Line(-1)][Column(0)].c = 'a';
+        grid[Line(0)][Column(0)].c = 'b';
+        let image = ImageIdentity::new();
+        let pixels = Arc::downgrade(&image);
+        grid[Line(-64)][Column(0)].set_image(ImageCell {
+            image,
+            column: 0,
+            row: 0,
+            placement: None,
+        });
+        grid[Line(-64)].compact();
+        grid.update_history(63);
+        assert!(pixels.upgrade().is_none(), "a reusable row cannot retain the image");
+
+        let owner = Arc::new(());
+        let released = Arc::downgrade(&owner);
+        grid[Line(-63)].inner = Cells::Cold(Box::new(LazyLock::new(Box::new(move || {
+            drop(owner);
+            panic!("truncation must drop the cold initializer without running it")
+        }))));
+        grid.update_history(1);
+        assert!(released.upgrade().is_none());
+        assert_eq!(grid[Line(-1)][Column(0)].c, 'a');
+        assert_eq!(grid[Line(0)][Column(0)].c, 'b');
+    }
+
+    #[test]
     fn cold_rows_are_lazy_and_mutable_after_reading() {
         let mut row = Row::<Cell>::new(120);
         row[Column(0)].c = 'x';

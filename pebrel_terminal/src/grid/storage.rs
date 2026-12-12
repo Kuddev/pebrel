@@ -145,17 +145,18 @@ impl<T> Storage<T> {
     where
         T: GridCell,
     {
-        if self.may_have_transient_content {
-            for logical in self.len - shrinkage..self.len {
+        let old_len = self.len;
+        self.len -= shrinkage;
+
+        if self.inner.len() > self.len + self.cache_size() {
+            // Dropping rows releases all their owners. Visiting their cells first
+            // would expand the entire cold history just before freeing it.
+            self.truncate();
+        } else if self.may_have_transient_content {
+            for logical in self.len..old_len {
                 let index = (self.zero + logical) % self.inner.len();
                 self.inner[index].discard();
             }
-        }
-        self.len -= shrinkage;
-
-        // Free memory.
-        if self.inner.len() > self.len + self.cache_size() {
-            self.truncate();
         }
     }
 
