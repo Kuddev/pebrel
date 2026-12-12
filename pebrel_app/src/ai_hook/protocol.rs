@@ -131,6 +131,15 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         context_string(&payload, &["event_id", "eventId"]).map(|id| truncate(&id, ID_MAX_CHARS));
     let turn_id =
         context_string(&payload, &["turn_id", "turn-id"]).map(|id| truncate(&id, ID_MAX_CHARS));
+    let prompt_id = payload
+        .get("prompt_id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            source == "claude"
+                && (1..=128).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .map(str::to_owned);
     // 旧字段名保留：用户机器上可能还装着上一版 bridge，它写的是
     // `provider_sequence`。字段来源始终是 bridge，不是 provider 原生顺序。
     let bridge_sequence = context_u64(
@@ -350,6 +359,24 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         raw_context: sanitized_raw_context(&payload),
     });
     let answer = crate::assistant_answer::AssistantAnswer::from_hook(&source, &payload);
+    let truncated_output = if !local_transport
+        && kind == AiHookKind::TurnDone
+        && message.is_none()
+        && match source.as_str() {
+            "claude" | "codex" => {
+                matches!(answer, Some(crate::assistant_answer::AssistantAnswer::Missing))
+            },
+            "opencode" | "pi" => payload.get("message").is_none(),
+            _ => false,
+        } {
+        payload
+            .get("pebrel_truncated_output")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.chars().count() <= TURN_RESULT_MAX_CHARS)
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let answer_cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
@@ -376,12 +403,14 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         remote_process: None,
         remote_context: None,
         turn_id,
+        prompt_id,
         session_compacted: kind == AiHookKind::SessionStart
             && payload.get("source").and_then(Value::as_str) == Some("compact"),
         legacy_attention: claude_style(&source)
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Notification")
             && context_string(&payload, &["notificationType", "notification_type"]).is_none(),
         answer,
+        truncated_output,
         answer_cwd,
         pane,
         source,

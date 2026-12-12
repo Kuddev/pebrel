@@ -16,6 +16,25 @@ fn remote_envelope_uses_local_pane_identity() {
 }
 
 #[test]
+fn truncated_worker_output_requires_a_remote_completion_without_a_full_answer() {
+    let raw = |event: &str, prefix: &str| {
+        let payload =
+            serde_json::json!({"hook_event_name":event, "pebrel_truncated_output":prefix});
+        format!("nebula-hook/1 source=claude\n{payload}")
+    };
+    let stop = raw("Stop", "prefix");
+    assert!(super::parse_envelope(stop.as_bytes()).unwrap().truncated_output.is_none());
+    for frame in [
+        raw("StopFailure", "prefix"),
+        raw("UserPromptSubmit", "prefix"),
+        raw("Stop", &"x".repeat(4001)),
+        "nebula-hook/1 source=claude\n{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"ok\",\"pebrel_truncated_output\":\"prefix\"}".into(),
+    ] {
+        assert!(parse_remote_envelope(frame.as_bytes(), None).unwrap().truncated_output.is_none());
+    }
+}
+
+#[test]
 fn both_hook_protocol_names_parse_and_others_do_not() {
     let body = "\n{\"type\":\"agent-turn-complete\"}";
     for header in ["nebula-hook/1 source=codex", "pebrel-hook/1 source=codex"] {
@@ -26,6 +45,20 @@ fn both_hook_protocol_names_parse_and_others_do_not() {
         parse_remote_envelope(format!("other-hook/1 source=codex{body}").as_bytes(), None)
             .is_none()
     );
+}
+
+#[test]
+fn identical_claude_completions_from_distinct_prompts_do_not_deduplicate() {
+    let mut gate = AiHookEventGate::default();
+    for id in ["first", "second"] {
+        let payload = serde_json::json!({"hook_event_name":"Stop","prompt_id":id});
+        let raw = format!("nebula-hook/1 source=claude\n{payload}");
+        let event = super::parse_envelope(raw.as_bytes()).unwrap();
+        assert_eq!(event.prompt_id.as_deref(), Some(id));
+        assert!(event.turn_id.is_none());
+        assert!(gate.accept(&event, 3));
+        assert!(!gate.accept(&event, 3));
+    }
 }
 
 #[test]

@@ -42,6 +42,33 @@ class RemoteHooksTests(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
+    def test_disabled_ssh_snapshot_skips_other_files_and_probes_only_for_automatic_setup(self):
+        adapter = module("remote_files")
+        root, paths = adapter.locations()
+        root.mkdir(parents=True)
+        paths["disabled"].touch()
+        paths["codex_config"].parent.mkdir()
+        paths["codex_config"].write_bytes(b"\xff")
+        with patch.object(adapter, "find_program") as find, patch.object(adapter, "capture") as capture:
+            result = adapter.snapshot(automatic=True)
+            self.assertEqual(list(result["files"]), ["disabled"])
+            self.assertEqual(result["providers"], {})
+            find.assert_not_called()
+            capture.assert_not_called()
+            with self.assertRaises(UnicodeDecodeError):
+                adapter.snapshot()
+            paths["codex_config"].unlink()
+            self.assertTrue(adapter.snapshot()["providers"]["codex"])
+            find.assert_called_once_with("codex")
+
+    def test_ssh_without_codex_configuration_skips_launcher_search(self):
+        adapter = module("remote_files")
+        with patch.object(adapter, "find_program", return_value=None) as find:
+            self.assertFalse(adapter.snapshot(automatic=True)["providers"]["codex"])
+            find.assert_not_called()
+            self.assertFalse(adapter.snapshot(detect_codex=True)["providers"]["codex"])
+            find.assert_called_once_with("codex")
+
     def test_detached_claude_hook_returns_one_authenticated_terminal_sequence(self):
         for event in ["PermissionRequest", "StopFailure"]:
             payload = {"hook_event_name": event, "session_id": "fixture", "error": "unknown"}
@@ -345,8 +372,34 @@ class RemoteHooksTests(unittest.TestCase):
                         self.assertEqual(body[field], value)
                     if fits:
                         self.assertEqual(body.get(key), answer)
+                        self.assertNotIn("pebrel_truncated_output", body)
                     else:
                         self.assertNotIn(key, body)
+                        self.assertEqual(body["pebrel_truncated_output"], answer[:4000])
+
+    def test_cli_cannot_supply_its_own_preview_or_displace_the_completion_edge(self):
+        bridge = module("remote_bridge")
+        for extra in [{}, {"transcript_path": "p" * 65000, "last_assistant_message": "x" * 80000}]:
+            payload = {"hook_event_name": "Stop", "pebrel_truncated_output": "fake", **extra}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            envelope = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            self.assertLessEqual(len(envelope), bridge.MAX_ENVELOPE)
+            body = json.loads(envelope.split(b"\n", 1)[1])
+            self.assertNotIn("pebrel_truncated_output", body)
+            self.assertEqual(body["hook_event_name"], "Stop")
+
+    def test_oversized_claude_events_preserve_valid_prompt_identity_separately_from_turn(self):
+        bridge = module("remote_bridge")
+        for prompt in ["valid-id", "x" * 129, "", 42]:
+            payload = {"hook_event_name": "Stop", "prompt_id": prompt, "turn_id": "turn",
+                       "unused": "z" * 70000}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            frame = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            body = json.loads(frame.split(b"\n", 1)[1])
+            self.assertEqual(body["turn_id"], "turn")
+            self.assertEqual(body.get("prompt_id"), prompt if prompt == "valid-id" else None)
 
     def test_oversized_failure_keeps_turn_identity_and_bounds_only_the_diagnostic(self):
         bridge = module("remote_bridge")

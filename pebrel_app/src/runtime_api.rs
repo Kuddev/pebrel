@@ -1335,6 +1335,8 @@ impl RuntimeHub {
     /// provider carries no Nebula task id, so one in-flight delegation per
     /// target generation is the correlation boundary.
     pub(crate) fn complete_delegations_for_turn(&self, event: &crate::ai_hook::AiHookEvent) {
+        use crate::ai_hook::AiTurnOutcome;
+
         if event.kind != crate::ai_hook::AiHookKind::TurnDone || event.active_background_tasks() > 0
         {
             return;
@@ -1364,9 +1366,12 @@ impl RuntimeHub {
         let Some(task_id) = task_id else { return };
         let pending =
             state.pending_delegations.remove(&task_id).expect("delegation selected above");
-        let outcome = match target_task_state {
-            RuntimeTaskState::Attention | RuntimeTaskState::WaitingInput => "needs attention",
-            RuntimeTaskState::Failed => "failed",
+        let outcome = match (event.turn_outcome, target_task_state) {
+            (AiTurnOutcome::Failed, _) => "failed",
+            (AiTurnOutcome::Cancelled, _) => "cancelled",
+            (AiTurnOutcome::Incomplete, _) => "incomplete",
+            (_, RuntimeTaskState::Attention | RuntimeTaskState::WaitingInput) => "needs attention",
+            (_, RuntimeTaskState::Failed) => "failed",
             _ => "completed",
         };
         let result = event
@@ -1376,6 +1381,7 @@ impl RuntimeHub {
             .map(|text| text.as_ref())
             .or(event.message.as_deref())
             .map(|message| truncate_chars(message, MAX_DELEGATION_RESULT_CHARS))
+            .or_else(|| event.truncated_output.as_deref().map(|prefix| format!("{prefix} [truncated]")))
             .unwrap_or_else(|| "No structured final message was provided; inspect the target pane if details are needed.".to_owned());
         let result =
             serde_json::to_string(&result).unwrap_or_else(|_| "\"result unavailable\"".into());

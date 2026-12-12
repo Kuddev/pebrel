@@ -130,6 +130,42 @@ fn edited_assets_commands_and_notify_are_preserved_without_partial_plan() {
 }
 
 #[test]
+fn ssh_can_reuse_only_current_owned_assets_on_provider_conflict() {
+    let mut snapshot = snapshot();
+    let edits = snapshot.plan(Action::Install).unwrap().unwrap();
+    apply(&mut snapshot, edits);
+    put(&mut snapshot, "claude", "{}");
+    put(&mut snapshot, "codex_config", "notify = ['custom']\n");
+    assert!(snapshot.plan(Action::OpenShell).unwrap().unwrap().is_empty());
+    for action in [Action::Automatic, Action::Install, Action::Remove] {
+        assert!(snapshot.plan(action).is_err());
+    }
+    let original = snapshot.raw("manifest").unwrap().unwrap().to_owned();
+    let mut manifest: Manifest = serde_json::from_str(&original).unwrap();
+    manifest.assets.remove("shell.py");
+    put(&mut snapshot, "manifest", &serde_json::to_string(&manifest).unwrap());
+    assert!(snapshot.plan(Action::OpenShell).is_err());
+    put(&mut snapshot, "manifest", &original);
+    snapshot.files.get_mut("shell.py").unwrap().sha256 = None;
+    assert!(snapshot.plan(Action::OpenShell).is_err());
+    put(&mut snapshot, "shell.py", SHELL);
+    put(&mut snapshot, "bridge.py", "custom");
+    assert!(snapshot.plan(Action::OpenShell).is_err());
+    put(&mut snapshot, "bridge.py", BRIDGE);
+    snapshot.files.get_mut("bashrc").unwrap().content = None;
+    assert!(snapshot.plan(Action::OpenShell).is_err());
+}
+
+#[test]
+fn disabled_ssh_needs_only_the_opt_out_file() {
+    let mut snapshot = snapshot();
+    put(&mut snapshot, "disabled", "");
+    snapshot.files.retain(|name, _| name == "disabled");
+    assert!(snapshot.plan(Action::OpenShell).unwrap().is_none());
+    assert!(snapshot.plan(Action::Install).is_err());
+}
+
+#[test]
 fn opt_out_and_older_clients_keep_notify_without_claiming_native_coverage() {
     let mut snapshot = snapshot();
     put(&mut snapshot, "codex_config", "[features]\nhooks = false\n");
