@@ -3,8 +3,9 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scripts.release_batch import batch_ready
+from scripts.release_batch import batch_ready, published_fix_ids
 
 
 class ReleaseBatchTests(unittest.TestCase):
@@ -82,6 +83,23 @@ class ReleaseBatchTests(unittest.TestCase):
         self.record(self.fixes(10), "v2.6.1")
         with self.assertRaisesRegex(ValueError, "cannot read published batch v2.6.1"):
             batch_ready(self.repo, "v2.6.1", "2.6.2")
+
+    def test_only_the_published_267_commit_can_use_the_reconstructed_ids(self):
+        self.record([dict(self.fixes(1)[0], id="older-fix")])
+        self.git("tag", "v2.6.6")
+        self.git("rm", "-q", "packaging/release-batch.json")
+        self.git("commit", "-qm", "Publish directly from main")
+        self.git("tag", "v2.6.7")
+        with self.assertRaisesRegex(ValueError, "cannot read published batch v2.6.7"):
+            published_fix_ids(self.repo, "v2.6.7")
+        with patch("scripts.release_batch.PUBLISHED_267_COMMIT", self.git("rev-parse", "HEAD")):
+            ids = published_fix_ids(self.repo, "v2.6.7")
+            self.assertIn("issue-1187", ids)
+            self.assertIn("codex-async-question-attention", ids)
+            self.assertIn("older-fix", ids)
+            self.git("tag", "v2.6.8")
+            with self.assertRaisesRegex(ValueError, "cannot read published batch v2.6.8"):
+                published_fix_ids(self.repo, "v2.6.8")
 
     def test_latest_release_and_candidate_must_share_the_reviewed_baseline(self):
         self.record(self.fixes(10), base="v2.5.9")
