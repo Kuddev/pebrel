@@ -80,7 +80,10 @@ impl Packed {
     fn encode(row: &[Cell]) -> Option<Self> {
         let blank = Cell::default();
         let used = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
-        let mut styles = Vec::new();
+        let limit = std::mem::size_of_val(row) / 2;
+        let mut packed = Self { width: row.len(), text: Vec::new(), styles: Vec::new() };
+        let style_bytes = limit.checked_sub(packed.bytes() + used * size_of::<char>())?;
+        let max_runs = style_bytes / size_of::<(usize, Cell)>();
         let mut last = &blank;
         for (i, cell) in row[..used].iter().enumerate() {
             // Extra data can carry unique hyperlinks, image tiles or inline markers.
@@ -90,13 +93,21 @@ impl Packed {
                 || cell.extra.is_some()
                 || last.extra.is_some()
             {
-                styles.push((i, cell.clone()));
+                // Cap the last growth at the remaining budget. A densely styled
+                // row can stop here without copying its text or remaining cells.
+                let runs = packed.styles.len();
+                if runs == max_runs {
+                    return None;
+                }
+                if runs == packed.styles.capacity() {
+                    packed.styles.reserve_exact(runs.max(4).min(max_runs - runs));
+                }
+                packed.styles.push((i, cell.clone()));
                 last = cell;
             }
         }
-        let text = row[..used].iter().map(|cell| cell.c).collect();
-        let packed = Self { width: row.len(), text, styles };
-        (packed.bytes() <= std::mem::size_of_val(row) / 2).then_some(packed)
+        packed.text = row[..used].iter().map(|cell| cell.c).collect();
+        (packed.bytes() <= limit).then_some(packed)
     }
 
     fn bytes(&self) -> usize {
@@ -165,6 +176,43 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_rotated_history_discards_cached_images_but_never_thaws_dropped_rows() {
+        use std::sync::Arc;
+
+        use crate::grid::Grid;
+        use crate::index::Line;
+        use crate::inline_image::{ImageCell, ImageIdentity};
+
+        let mut grid = Grid::<Cell>::new(4, 120, 64);
+        grid.increase_scroll_limit(64);
+        grid.raw.rotate(-2);
+        grid[Line(-1)][Column(0)].c = 'a';
+        grid[Line(0)][Column(0)].c = 'b';
+        let image = ImageIdentity::new();
+        let pixels = Arc::downgrade(&image);
+        grid[Line(-64)][Column(0)].set_image(ImageCell {
+            image,
+            column: 0,
+            row: 0,
+            placement: None,
+        });
+        grid[Line(-64)].compact();
+        grid.update_history(63);
+        assert!(pixels.upgrade().is_none(), "a reusable row cannot retain the image");
+
+        let owner = Arc::new(());
+        let released = Arc::downgrade(&owner);
+        grid[Line(-63)].inner = Cells::Cold(Box::new(LazyLock::new(Box::new(move || {
+            drop(owner);
+            panic!("truncation must drop the cold initializer without running it")
+        }))));
+        grid.update_history(1);
+        assert!(released.upgrade().is_none());
+        assert_eq!(grid[Line(-1)][Column(0)].c, 'a');
+        assert_eq!(grid[Line(0)][Column(0)].c, 'b');
+    }
+
+    #[test]
     fn cold_rows_are_lazy_and_mutable_after_reading() {
         let mut row = Row::<Cell>::new(120);
         row[Column(0)].c = 'x';
@@ -180,6 +228,31 @@ mod tests {
         assert!(matches!(&row.inner, Cells::Live(_)));
         assert_eq!(row[Column(1)].c, 'z');
         assert!(row[Column(119)].flags.contains(Flags::WRAPLINE));
+    }
+
+    #[test]
+    fn style_runs_use_the_remaining_budget_without_rounding_past_it() {
+        let mut cells = vec![Cell { c: 'x', ..Cell::default() }; 120];
+        let limit = std::mem::size_of_val(&cells[..]) / 2;
+        let plain = Packed::encode(&cells).unwrap();
+        let runs = (limit - plain.bytes()) / size_of::<(usize, Cell)>();
+        assert!(runs > 0 && runs < cells.len());
+        for i in 0..runs {
+            if i % 2 == 0 {
+                cells[i].flags.insert(Flags::BOLD);
+            }
+        }
+        // Continue the last run all the way to the end.
+        let last = cells[runs - 1].flags;
+        for cell in &mut cells[runs..] {
+            cell.flags = last;
+        }
+        let packed = Packed::encode(&cells).unwrap();
+        assert_eq!(packed.styles.len(), runs);
+        assert!(packed.bytes() <= limit);
+        assert_eq!(packed.expand(), cells);
+        cells[runs].flags.toggle(Flags::BOLD);
+        assert!(Packed::encode(&cells).is_none());
     }
 
     #[test]
