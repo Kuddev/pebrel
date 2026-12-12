@@ -33,7 +33,7 @@ impl LocalPtyPump {
         receivers.retain_mut(|(owner, rx)| {
             let mut exited = false;
             let result = owner.update(cx, |view, cx| {
-                for _ in 0..128 {
+                for _ in 0..BATCH_LIMIT {
                     let Ok(event) = rx.try_recv() else { break };
                     exited |= matches!(event, TermEvent::Exit);
                     view.process_event(event, cx);
