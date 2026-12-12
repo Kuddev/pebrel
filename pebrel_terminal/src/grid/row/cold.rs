@@ -174,6 +174,19 @@ impl<T> Row<T> {
 }
 
 impl Row<Cell> {
+    /// Read the marker at column zero without expanding the row during an index rebuild.
+    pub fn leading_inline_marker(&self) -> Option<crate::inline_content::Marker> {
+        if let Cells::Cold(row) = &self.inner
+            && row.cells.get().is_none()
+            && let Some(packed) = row.packed.lock().as_ref()
+        {
+            // A marker always carries extra data, so it starts its own style run.
+            let (0, cell) = packed.styles.first()? else { return None };
+            return cell.inline_marker().cloned();
+        }
+        self.inner.first()?.inline_marker().cloned()
+    }
+
     /// Sequential text scans must not retain a dense copy of every cold row.
     pub(crate) fn for_text<'a>(&'a self, scratch: &'a mut Self) -> &'a Self {
         if let Cells::Cold(row) = &self.inner
@@ -272,6 +285,34 @@ mod tests {
     }
 
     #[test]
+    fn leading_marker_scan_keeps_history_cold_and_ignores_later_columns() {
+        use crate::inline_content::{Marker, Packet, Registry};
+
+        let surface = Registry::default()
+            .apply(Packet::Begin {
+                wire_id: 1,
+                rows: 2,
+                mime: "text/plain".into(),
+                title: String::new(),
+            })
+            .unwrap();
+        for (column, offset) in [(0, 0), (0, 1), (3, 0)] {
+            let marker = Marker { surface: surface.clone(), row: offset };
+            let mut row = Row::<Cell>::new(120);
+            row[Column(column)].set_inline_marker(marker.clone());
+            let expected = (column == 0).then_some(marker);
+            assert_eq!(row.leading_inline_marker(), expected);
+            row.compact();
+            assert!(row.resize_cold_padding(100));
+            assert_eq!(row.leading_inline_marker(), expected);
+            let Cells::Cold(cold) = &row.inner else { panic!("expected a compact row") };
+            assert!(cold.cells.get().is_none());
+            assert_eq!(row[Column(0)].inline_marker(), expected.as_ref());
+            assert_eq!(row.leading_inline_marker(), expected);
+        }
+    }
+
+    #[test]
     fn resizing_default_padding_keeps_short_history_cold_until_read() {
         use crate::grid::Grid;
         use crate::index::Line;
@@ -288,6 +329,7 @@ mod tests {
         for columns in [150, 80, 92, 50] {
             grid.resize(true, 4, columns);
             let row = &grid[Line(-30)];
+            assert!(row.leading_inline_marker().is_none());
             let Cells::Cold(cold) = &row.inner else { panic!("padding must stay compact") };
             assert!(cold.cells.get().is_none());
             assert!(row.occ <= columns);
