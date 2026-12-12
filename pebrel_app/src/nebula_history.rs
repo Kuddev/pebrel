@@ -353,7 +353,12 @@ fn parse_record(category: &HistoryScope, line: &str) -> Option<(HistoryScope, St
     if cmd.is_empty() {
         return None;
     }
-    let record_scope = value.get("scope").and_then(serde_json::Value::as_str);
+    // Only a missing scope denotes a legacy local record. A malformed scope
+    // must not turn a rejected remote entry into a local suggestion.
+    let record_scope = match value.get("scope") {
+        Some(scope) => Some(scope.as_str()?),
+        None => None,
+    };
     let target = value.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
     let scope = match category {
         HistoryScope::Local if record_scope.is_none() => HistoryScope::Local,
@@ -701,6 +706,15 @@ mod tests {
         let wsl_file = HistoryScope::Wsl(String::new());
         let ssh_record = r#"{"scope":"ssh","target":"me@box","cmd":"pwd"}"#;
         assert_eq!(parse_record(&wsl_file, ssh_record), None);
+
+        for malformed in [
+            r#"{"scope":null,"target":"me@box","cmd":"pwd"}"#,
+            r#"{"scope":false,"target":"me@box","cmd":"pwd"}"#,
+            r#"{"scope":["ssh"],"target":"me@box","cmd":"pwd"}"#,
+        ] {
+            assert_eq!(record_category_file(malformed), None);
+            assert_eq!(parse_record(&HistoryScope::Local, malformed), None);
+        }
 
         let local_record = r#"{"cmd":"dir"}"#;
         assert_eq!(
