@@ -181,7 +181,8 @@ impl server::Handler for Loopback {
             } else if command.contains("'remote'") {
                 "origin\n"
             } else {
-                "refs/heads/feature/guest\0feature/guest\0\0\0commit\0\0 \n"
+                // A direct commit has neither a peeled object nor an inner tag target.
+                "refs/heads/feature/guest\0feature/guest\0\0\0commit\0\0\0 \n"
             };
             session.data(channel, output)?;
             session.exit_status_request(channel, 0)?;
@@ -1275,7 +1276,11 @@ fn completion_metadata_uses_authenticated_channels_and_closes_cancelled_queries(
                         None,
                     )
                     .calculate(&Cancellation::default());
-                assert_eq!(result.completion_items[0].insert, suffix, "{line}");
+                assert_eq!(
+                    result.completion_items.first().map(|item| item.insert.as_str()),
+                    Some(suffix),
+                    "{line}"
+                );
             }
         })
         .await
