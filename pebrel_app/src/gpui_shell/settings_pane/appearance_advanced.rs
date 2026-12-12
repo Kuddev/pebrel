@@ -114,9 +114,15 @@ impl SettingsPane {
                 help("density", language),
                 cx,
             ))
-            .child(self.slider_row(
+            .child(self.slider_row_with_reset(
                 language.text(crate::i18n::Message::SettingsOpacityTitle),
                 help("opacity", language),
+                (self.runtime.opacity - 1.0).abs() > 1e-4,
+                |this, window, cx| {
+                    this.slider_persist = None;
+                    this.persist(&[("opacity", "1.00".to_owned())], cx);
+                    this.sync_appearance_controls(window, cx);
+                },
                 &self.opacity_slider,
                 opacity,
                 cx,

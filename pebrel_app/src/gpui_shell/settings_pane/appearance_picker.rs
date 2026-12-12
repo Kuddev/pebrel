@@ -427,7 +427,7 @@ impl SettingsPane {
                 else {
                     return;
                 };
-                match crate::theme_library::preferences::custom_theme_updates(
+                let target_updates = match crate::theme_library::preferences::custom_theme_updates(
                     &document,
                     foreground_override,
                 ) {
@@ -439,19 +439,22 @@ impl SettingsPane {
                         cx.notify();
                         return;
                     },
-                }
+                };
+                let outgoing_resets = self.active_custom_theme_effect_reset_updates(true, cx);
+                super::theme_effects::merge_preference_updates(outgoing_resets, target_updates)
             },
             AppearanceSelection::Theme(theme) => {
-                let mut updates = AppearanceSelection::Theme(theme).updates();
+                let mut target_updates = AppearanceSelection::Theme(theme).updates();
                 // Selecting a built-in theme leaves the custom library
                 // namespace; otherwise the stale custom_theme reference would
                 // win during the next runtime snapshot.
-                updates.push(("custom_theme", String::new()));
-                updates.push((
+                target_updates.push(("custom_theme", String::new()));
+                target_updates.push((
                     "theme_foreground",
                     foreground_override.map(pebrel_settings::format_hex_rgb).unwrap_or_default(),
                 ));
-                updates
+                let outgoing_resets = self.active_custom_theme_effect_reset_updates(true, cx);
+                super::theme_effects::merge_preference_updates(outgoing_resets, target_updates)
             },
             AppearanceSelection::Icon(icon) => AppearanceSelection::Icon(icon).updates(),
         };
@@ -512,8 +515,12 @@ impl SettingsPane {
         }
         match result {
             Ok(_) => {
+                if draft.is_theme() {
+                    self.slider_persist = None;
+                }
                 self.apply_persisted_runtime(&updates, cx);
                 if draft.is_theme() {
+                    self.sync_appearance_controls(window, cx);
                     self.sync_background_color_picker(window, cx);
                 }
                 self.close_appearance_picker_now(window, cx);
