@@ -681,9 +681,15 @@ fn local_payload() -> Result<(SyncPayload, String), String> {
 }
 
 /// 合并结果落盘（settings + 历史），返回历史是否变化。
-fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String> {
-    // 先确认所有输入仍可读，并检查网络等待期间设置原文是否已变化。
-    let local_history = history_tail()?;
+fn apply_local(
+    merged: &SyncPayload,
+    current_text: &str,
+    current_history: &[String],
+) -> Result<bool, String> {
+    // 先核对合并依据，避免把网络等待期间的新命令删掉或把已清空的历史写回。
+    if history_tail()? != current_history {
+        return Err("同步期间本地历史已更改，请重试".into());
+    }
     let path = settings_file_path();
     if read_local_text(&path)? != current_text {
         return Err("同步期间本地设置已更改，请重试".into());
@@ -692,7 +698,7 @@ fn apply_local(merged: &SyncPayload, current_text: &str) -> Result<bool, String>
     if new_text != current_text {
         std::fs::write(path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
     }
-    if merged.history != local_history {
+    if merged.history != current_history {
         write_history(&merged.history)?;
         return Ok(true);
     }
@@ -707,8 +713,12 @@ pub fn push() -> Result<SyncOutcome, String> {
     let mut history_changed = false;
     if let Some(remote_payload) = &remote.payload {
         // 远端有别台机器的更新：先并进来，推上去的是合并结果，绝不覆盖。
-        local = merge(&local, remote_payload);
-        history_changed = apply_local(&local, &text)?;
+        let merged = merge(&local, remote_payload);
+        history_changed = apply_local(&merged, &text, &local.history)?;
+        local = merged;
+    } else {
+        // 空远端不走写回检查，首次上传也要反映等待期间追加或清空的历史。
+        local = local_payload()?.0;
     }
     local.modified = now_unix();
     local.device = device_name();
@@ -726,10 +736,14 @@ pub fn push() -> Result<SyncOutcome, String> {
     }
     // 412：拉最新、再并一次、重试一次。仍冲突就把决定权还给用户。
     let fresh = fetch_remote(&cfg, &password, &passphrase)?;
+    // 重试要使用当前磁盘内容；保留首次推送时间，不因等待而提高本地优先级。
+    let (mut current, text) = local_payload()?;
+    current.modified = local.modified;
     if let Some(remote_payload) = &fresh.payload {
-        local = merge(&local, remote_payload);
-        let text = read_local_text(&settings_file_path())?;
-        history_changed = apply_local(&local, &text)? || history_changed;
+        local = merge(&current, remote_payload);
+        history_changed = apply_local(&local, &text, &current.history)? || history_changed;
+    } else {
+        local = current;
     }
     let packet = seal(&payload_to_json(&local), &passphrase)?;
     if put_remote(&cfg, &password, &packet, fresh.etag.as_deref())? {
@@ -755,7 +769,7 @@ pub fn pull() -> Result<SyncOutcome, String> {
     let (local, text) = local_payload()?;
     let merged = merge(&local, &remote_payload);
     let settings_before = apply_to_settings_text(&merged, &text) != text;
-    let history_changed = apply_local(&merged, &text)?;
+    let history_changed = apply_local(&merged, &text, &local.history)?;
     if !settings_before && !history_changed {
         return Ok(SyncOutcome {
             message: "已是最新（与远端一致）".to_owned(), history_changed
@@ -911,18 +925,27 @@ mod tests {
         for path in [&settings, &history] {
             std::fs::write(path, b"broken\xff").unwrap();
             assert!(local_payload().is_err());
-            assert!(apply_local(&merged, &text).is_err());
+            assert!(apply_local(&merged, &text, &[]).is_err());
             assert_eq!(std::fs::read(path).unwrap(), b"broken\xff");
             std::fs::remove_file(path).unwrap();
             assert!(!settings.exists() && !history.exists());
         }
 
         std::fs::write(&settings, "shell=edited\n").unwrap();
-        assert!(apply_local(&merged, &text).is_err());
+        assert!(apply_local(&merged, &text, &[]).is_err());
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), "shell=edited\n");
         assert!(!history.exists());
         std::fs::remove_file(&settings).unwrap();
-        assert!(apply_local(&merged, &text).unwrap());
+        let appended = "{\"cmd\":\"echo added\"}\n";
+        std::fs::write(&history, appended).unwrap();
+        assert!(apply_local(&merged, &text, &[]).is_err());
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), appended);
+        let before_clear = history_tail().unwrap();
+        std::fs::remove_file(&history).unwrap();
+        assert!(apply_local(&merged, &text, &before_clear).is_err());
+        assert!(!history.exists() && !settings.exists());
+
+        assert!(apply_local(&merged, &text, &[]).unwrap());
         assert_eq!(std::fs::read_to_string(settings).unwrap(), "theme=new\n");
         assert_eq!(std::fs::read_to_string(&history).unwrap(), "{\"cmd\":\"echo synced\"}\n");
 
