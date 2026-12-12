@@ -361,7 +361,18 @@ fn validate_step_contract(step: &OrchestrateStep) -> Result<(), ApiError> {
             }
             validate_prompt(initial_prompt)?;
             validate_timeout(*ready_timeout_ms, "ready_timeout_ms")?;
-            agent_start_command(None, 1, name.clone(), kind.clone(), resume_session_id.clone())?;
+            let start = agent_start_command(
+                None,
+                1,
+                name.clone(),
+                kind.clone(),
+                resume_session_id.clone(),
+            )?;
+            if origin_pane_id.is_some()
+                && let RuntimeCommand::AgentStart { kind, .. } = start
+            {
+                super::agent_api::validate_delegated_turn(kind.slug(), initial_prompt)?;
+            }
             Ok(())
         },
         OrchestrateStep::Wait { timeout_ms, tail_lines, .. } => {

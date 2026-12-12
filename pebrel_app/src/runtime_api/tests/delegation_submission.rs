@@ -310,6 +310,33 @@ fn failed_delegation_input_releases_the_worker() {
 }
 
 #[test]
+fn local_commands_never_reserve_a_worker_or_start_a_delegated_launch() {
+    let (hub, target) = delegation_hub(RuntimeTaskState::Finished);
+    let sink = EventSink::Callback(Arc::new(|_| panic!("local command was dispatched")));
+    let error =
+        super::super::agent_api::delegate_task(3, None, &target, "/model".into(), &sink, &hub)
+            .unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert!(!hub.has_delegation_work());
+    let mut launch = json!({
+        "steps": [{
+            "id": "worker", "op": "agent_launch",
+            "target": {"window_id": 7, "pane_id": 4},
+            "name": "worker", "kind": "claude", "initial_prompt": "/clear",
+            "origin_pane_id": 3
+        }]
+    });
+    let error = super::super::orchestrate::validate_params(&launch).unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert!(error.message.contains("model turn"));
+    launch["steps"][0]["initial_prompt"] = json!("/compact");
+    super::super::orchestrate::validate_params(&launch).unwrap();
+    launch["steps"][0]["initial_prompt"] = json!("/clear");
+    launch["steps"][0].as_object_mut().unwrap().remove("origin_pane_id");
+    super::super::orchestrate::validate_params(&launch).unwrap();
+}
+
+#[test]
 fn orchestrated_first_task_returns_to_its_original_agent_once() {
     for failure in ["none", "origin_replaced", "write_failed"] {
         let hub = RuntimeHub::new();

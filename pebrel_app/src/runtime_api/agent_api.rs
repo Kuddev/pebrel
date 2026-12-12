@@ -457,6 +457,15 @@ pub(super) fn agent_delegate_connection(
     write_response(stream, &response)
 }
 
+pub(super) fn validate_delegated_turn(kind: &str, text: &str) -> Result<(), ApiError> {
+    if crate::ai_hook::lifecycle::is_local_command(kind, text) {
+        return Err(ApiError::invalid_params(
+            "a delegated task must start a model turn; use agent.prompt for local commands",
+        ));
+    }
+    Ok(())
+}
+
 /// 普通委派与新启动 Agent 的首任务共用同一次登记、提交和失败回收。
 pub(super) fn delegate_task(
     origin_pane_id: u64,
@@ -466,6 +475,7 @@ pub(super) fn delegate_task(
     sink: &EventSink,
     hub: &RuntimeHub,
 ) -> Result<Value, ApiError> {
+    validate_delegated_turn(&target.kind, &text)?;
     let mut delegation = hub.begin_delegation(origin_pane_id, target)?;
     if expected_origin
         .is_some_and(|expected| !delegation_endpoint_matches(&delegation.origin, expected))
