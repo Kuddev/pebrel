@@ -601,7 +601,7 @@ mod tests {
                 pool.insert(&format!("git branch {i}"));
             }
         }
-        let mut ordered: Vec<_> = pool.index.iter().collect();
+        let mut ordered: Vec<_> = history.pools[&scope].index.iter().collect();
         ordered.sort_unstable_by_key(|(_, rank)| Reverse(**rank));
         for limit in [0, 1, 8, 64, usize::MAX] {
             let expected: Vec<_> =
