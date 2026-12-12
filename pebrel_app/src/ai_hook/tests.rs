@@ -48,6 +48,20 @@ fn both_hook_protocol_names_parse_and_others_do_not() {
 }
 
 #[test]
+fn identical_claude_completions_from_distinct_prompts_do_not_deduplicate() {
+    let mut gate = AiHookEventGate::default();
+    for id in ["first", "second"] {
+        let payload = serde_json::json!({"hook_event_name":"Stop","prompt_id":id});
+        let raw = format!("nebula-hook/1 source=claude\n{payload}");
+        let event = super::parse_envelope(raw.as_bytes()).unwrap();
+        assert_eq!(event.prompt_id.as_deref(), Some(id));
+        assert!(event.turn_id.is_none());
+        assert!(gate.accept(&event, 3));
+        assert!(!gate.accept(&event, 3));
+    }
+}
+
+#[test]
 fn claude_events_carry_their_session_id_for_cold_resume() {
     let raw = b"nebula-hook/1 source=claude pane=3\n{\"session_id\":\"0199a213-c2a4-7cf5-8f6b-d746fbb6e86c\",\"hook_event_name\":\"Stop\"}";
     let event = parse_remote_envelope(raw, Some(3)).unwrap();

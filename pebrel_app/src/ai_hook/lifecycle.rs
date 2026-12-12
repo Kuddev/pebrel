@@ -3,6 +3,8 @@
 //! Hook events are facts; screen matches are observations with limited authority.
 //! Command ownership ends at the shell boundary, never because output goes quiet.
 
+use std::collections::VecDeque;
+
 use crate::ai_agents::{AgentStatus, AgentStatusSource, Detection};
 
 use super::{AiHookEvent, AiHookKind, AttentionKind};
@@ -10,6 +12,7 @@ use super::{AiHookEvent, AiHookKind, AttentionKind};
 /// A stop from these sources proves nothing about the answer unless it carries a result, so
 /// an unclassified one returns the pane to idle instead of announcing completion.
 const UNPROVEN_STOP: [&str; 6] = ["pi", "omp", "cursor", "copilot", "antigravity", "opencode"];
+const MAX_CLAUDE_PROMPTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum HookCoverage {
@@ -56,6 +59,8 @@ pub(crate) struct AgentActivity {
     /// Removing a title marker cannot manufacture a completion or approval.
     native_title: Option<AgentStatus>,
     turn_id: Option<String>,
+    /// Newest confirmed prompt at the back. Only known superseded IDs are stale.
+    claude_prompts: VecDeque<String>,
     last_remote_sequence: Option<u64>,
     /// Reject title snapshots captured before a newer submission or Hook.
     last_activity_at: Option<std::time::Instant>,
@@ -82,6 +87,7 @@ impl Default for AgentActivity {
             native_codex: false,
             native_title: None,
             turn_id: None,
+            claude_prompts: VecDeque::new(),
             last_remote_sequence: None,
             last_activity_at: None,
         }
@@ -264,6 +270,13 @@ impl AgentActivity {
         if event.legacy_attention {
             return false;
         }
+        if !matches!(event.kind, AiHookKind::SessionStart | AiHookKind::SessionEnd)
+            && let Some(id) = event.prompt_id.as_ref()
+            && self.claude_prompts.back() != Some(id)
+            && self.claude_prompts.contains(id)
+        {
+            return false;
+        }
         // Both bridges stay installed for old clients and pending hook trust.
         // Once this session proves its native bridge is active, notify cannot
         // downgrade its coverage or emit a second completion notification.
@@ -417,6 +430,18 @@ impl AgentActivity {
             self.task_title = Some(title.clone());
         }
         self.record_owner(event);
+        if event.kind == AiHookKind::SessionStart && !event.session_compacted {
+            self.claude_prompts.clear();
+        } else if let Some(id) = event.prompt_id.as_ref()
+            && !matches!(event.kind, AiHookKind::SessionStart | AiHookKind::SessionEnd)
+            && (event.kind == AiHookKind::PromptSubmit || self.claude_prompts.is_empty())
+            && self.claude_prompts.back() != Some(id)
+        {
+            if self.claude_prompts.len() == MAX_CLAUDE_PROMPTS {
+                self.claude_prompts.pop_front();
+            }
+            self.claude_prompts.push_back(id.clone());
+        }
         // 异步提问工具立即返回；后续工具完成和 Stop 都不代表用户已回答。
         if event.kind == AiHookKind::PromptSubmit
             || (event.kind == AiHookKind::SessionStart && !event.session_compacted)

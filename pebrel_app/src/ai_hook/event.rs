@@ -285,6 +285,8 @@ pub struct AiHookEvent {
     /// Authenticated remote pane/foreground/connection scope, never provider JSON.
     pub(crate) remote_context: Option<String>,
     pub(crate) turn_id: Option<String>,
+    /// Claude prompt identity; a prompt may span several provider turns.
+    pub(crate) prompt_id: Option<String>,
     /// Compaction starts hooks inside an existing turn; it is not an idle edge.
     pub(crate) session_compacted: bool,
     pub answer: Option<crate::assistant_answer::AssistantAnswer>,

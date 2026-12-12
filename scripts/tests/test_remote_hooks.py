@@ -389,6 +389,18 @@ class RemoteHooksTests(unittest.TestCase):
             self.assertNotIn("pebrel_truncated_output", body)
             self.assertEqual(body["hook_event_name"], "Stop")
 
+    def test_oversized_claude_events_preserve_valid_prompt_identity_separately_from_turn(self):
+        bridge = module("remote_bridge")
+        for prompt in ["valid-id", "x" * 129, "", 42]:
+            payload = {"hook_event_name": "Stop", "prompt_id": prompt, "turn_id": "turn",
+                       "unused": "z" * 70000}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            frame = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            body = json.loads(frame.split(b"\n", 1)[1])
+            self.assertEqual(body["turn_id"], "turn")
+            self.assertEqual(body.get("prompt_id"), prompt if prompt == "valid-id" else None)
+
     def test_oversized_failure_keeps_turn_identity_and_bounds_only_the_diagnostic(self):
         bridge = module("remote_bridge")
         for source, native in [("claude", False), ("codex", True)]:

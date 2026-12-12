@@ -131,6 +131,15 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         context_string(&payload, &["event_id", "eventId"]).map(|id| truncate(&id, ID_MAX_CHARS));
     let turn_id =
         context_string(&payload, &["turn_id", "turn-id"]).map(|id| truncate(&id, ID_MAX_CHARS));
+    let prompt_id = payload
+        .get("prompt_id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            source == "claude"
+                && (1..=128).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .map(str::to_owned);
     // 旧字段名保留：用户机器上可能还装着上一版 bridge，它写的是
     // `provider_sequence`。字段来源始终是 bridge，不是 provider 原生顺序。
     let bridge_sequence = context_u64(
@@ -394,6 +403,7 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         remote_process: None,
         remote_context: None,
         turn_id,
+        prompt_id,
         session_compacted: kind == AiHookKind::SessionStart
             && payload.get("source").and_then(Value::as_str) == Some("compact"),
         legacy_attention: claude_style(&source)
