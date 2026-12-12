@@ -140,15 +140,23 @@ impl RawSettings {
 /// 未知键与原样格式），缺失键追加到尾部。全量读-改-写；与旧壳的全量覆盖
 /// 写并存时后写者胜——与旧壳多窗口的既有语义一致。
 pub fn persist_keys(updates: &[(&str, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = match std::fs::read_to_string(&path) {
+    update_settings_file(&settings_path(), |text| apply_updates(text, updates))
+}
+
+fn update_settings_file(
+    path: &std::path::Path,
+    update: impl FnOnce(&str) -> String,
+) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
-    let updated = apply_updates(&text, updates);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
+    let updated = update(&text);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, updated)
 }
 
 /// `nebula_settings.txt` 里的 `keybind=combo:Action` 行（行序即优先级，
