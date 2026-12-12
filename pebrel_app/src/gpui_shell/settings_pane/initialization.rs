@@ -5,6 +5,9 @@ impl SettingsPane {
         cx.observe_window_activation(window, |pane, window, cx| {
             if !window.is_window_active() {
                 pane.set_wallpaper_peek(false, cx);
+                if pane.settings_scroll_drag.take().is_some() {
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -681,6 +684,9 @@ impl SettingsPane {
             runtime,
             launch_at_login: crate::platform::startup::launch_at_login(),
             active_section: 1,
+            nav_scroll: gpui::ScrollHandle::new(),
+            content_scroll: gpui::ScrollHandle::new(),
+            settings_scroll_drag: None,
             agents: agents::AgentSettingsState::new(cx),
             mobile: mobile::MobileState::new(window, cx),
             plugins: plugins::PluginsState::new(),
@@ -743,6 +749,7 @@ impl SettingsPane {
             provider_codex_confirm: None,
             ssh_library,
             ssh_hosts: crate::gpui_shell::ssh_hosts::SshHostLists::load(),
+            ssh_icon_refresh: None,
             ssh_username_input,
             ssh_destination_input,
             ssh_port_input,

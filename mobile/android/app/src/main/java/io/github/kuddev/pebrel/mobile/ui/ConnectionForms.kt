@@ -21,9 +21,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -56,6 +61,94 @@ fun ConnectionForm(title: String, onClose: () -> Unit, content: @Composable Colu
 }
 
 @Composable
+fun ConnectionPageForm(
+    title: String,
+    onClose: () -> Unit,
+    trailing: @Composable RowScope.() -> Unit = {},
+    footer: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val hairline = glassPalette().hairline
+    Dialog(onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        val light = colors.background.luminance() >= .5f
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = light
+                    isAppearanceLightNavigationBars = light
+                }
+            }
+        }
+        Surface(Modifier.fillMaxSize(), color = colors.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                Row(
+                    Modifier.fillMaxWidth().glassBar().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphButton(R.drawable.ic_back, stringResource(R.string.close), onClose)
+                    Text(
+                        title,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    )
+                    trailing()
+                }
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    content = content,
+                )
+                if (footer != null) {
+                    Box(
+                        Modifier.fillMaxWidth().background(colors.background)
+                            .drawBehind {
+                                val stroke = GlassHairline.toPx()
+                                drawLine(hairline, Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), strokeWidth = stroke)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        footer()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FormSectionCard(
+    title: String,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant)
+            trailing?.invoke()
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(colors.surface)
+                .border(GlassHairline, glassPalette().hairline, shape)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
 fun ConnectionHeading(title: String, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, fontSize = 19.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
@@ -67,12 +160,14 @@ fun ConnectionHeading(title: String, onClose: () -> Unit) {
 @Composable
 fun ConnectionField(value: String, onChange: (String) -> Unit, label: Int, modifier: Modifier = Modifier,
                     keyboard: KeyboardType = KeyboardType.Text, placeholder: String = "", limit: Int = 253,
-                    transformation: VisualTransformation = VisualTransformation.None, showLabel: Boolean = true) {
+                    transformation: VisualTransformation = VisualTransformation.None, showLabel: Boolean = true,
+                    monospace: Boolean = false, containerColor: Color = MaterialTheme.colorScheme.surface,
+                    trailingContent: (@Composable () -> Unit)? = null) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
     val motion = rememberPebrelMotion()
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(12.dp)
     val accessibleLabel = stringResource(label)
     val borderColor by animateColorAsState(
         targetValue = if (focused) colors.primary else colors.outlineVariant,
@@ -84,24 +179,32 @@ fun ConnectionField(value: String, onChange: (String) -> Unit, label: Int, modif
         animationSpec = motion.tweenOrSnap(140),
         label = "connection-field-border-width",
     )
+    val fontFamily = if (monospace) LocalTerminalFont.current else null
+    val fontSize = if (monospace) 13.5.sp else 14.sp
     Column(modifier) {
         if (showLabel) {
-            Text(accessibleLabel, fontSize = 12.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant)
-            Spacer(Modifier.height(7.dp))
+            Text(accessibleLabel, fontSize = 12.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
         }
         BasicTextField(value, { if (it.length <= limit) onChange(it) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clip(shape).background(colors.surface).border(borderWidth, borderColor, shape)
+                .clip(shape).background(containerColor).border(borderWidth, borderColor, shape)
                 .semantics { contentDescription = accessibleLabel }
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = if (trailingContent != null) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
             singleLine = true, interactionSource = interactions,
-            textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
+            textStyle = TextStyle(color = colors.onSurface, fontSize = fontSize, fontFamily = fontFamily),
             cursorBrush = SolidColor(colors.primary), visualTransformation = transformation,
             keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
-            decorationBox = { field -> Box(contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, fontSize = 13.sp, color = colors.onSurfaceVariant.copy(alpha = .6f))
-                field()
-            } })
+            decorationBox = { field ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) Text(placeholder, fontSize = fontSize, fontFamily = fontFamily,
+                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                    trailingContent?.invoke()
+                }
+            })
     }
 }
 
@@ -138,7 +241,7 @@ fun ConnectionSearchField(value: String, onChange: (String) -> Unit, modifier: M
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
-                        Text(hint, fontSize = 13.sp, color = colors.onSurfaceVariant.copy(alpha = .6f),
+                        Text(hint, fontSize = 13.sp, color = colors.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     field()
@@ -180,7 +283,7 @@ fun ConnectionSegments(options: List<Pair<String, String>>, value: String, onSel
             .drawBehind {
                 val inset = 6.dp.toPx()
                 val height = (size.height - inset * 2).coerceAtLeast(0f)
-                drawRoundRect(colors.surfaceVariant.copy(alpha = .6f), Offset(0f, inset),
+                drawRoundRect(colors.onSurface.copy(alpha = .06f), Offset(0f, inset),
                     Size(size.width, height), CornerRadius(height / 2))
             }
             .padding(horizontal = 3.dp),

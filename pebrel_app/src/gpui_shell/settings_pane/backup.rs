@@ -54,6 +54,9 @@ pub(super) struct BackupUiState {
     source: Option<RestoreSource>,
     opened: Option<BackupArchive>,
     restore_pass: Option<Zeroizing<String>>,
+    passphrase_mismatch: bool,
+    allow_new_passphrase: bool,
+    rotated_passphrase: bool,
     undo: Option<(archive::recovery::RestorePoint, Zeroizing<String>)>,
     known: std::collections::HashMap<String, (usize, String)>,
     task: Option<Task<()>>,
@@ -179,6 +182,19 @@ impl SettingsPane {
         work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.backup_task_with_error(window, cx, work, done, |this, error, _, _| {
+            this.backup_status = Some(BackupStatus::Error(error));
+        });
+    }
+
+    fn backup_task_with_error<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        on_error: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.backup_seq = self.backup_seq.wrapping_add(1);
         let seq = self.backup_seq;
         self.backup_busy = true;
@@ -194,12 +210,18 @@ impl SettingsPane {
                 this.backup_status = None;
                 match result {
                     Ok(value) => done(this, value, window, cx),
-                    Err(error) => this.backup_status = Some(BackupStatus::Error(error)),
+                    Err(error) => on_error(this, error, window, cx),
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn reset_backup_passphrase_override(&mut self) {
+        self.backup_ui.passphrase_mismatch = false;
+        self.backup_ui.allow_new_passphrase = false;
+        self.backup_ui.rotated_passphrase = false;
     }
 
     fn refresh_backup_snapshots(&mut self, cx: &mut Context<Self>) {
@@ -363,6 +385,7 @@ impl SettingsPane {
                 this.backup_remote = config;
                 this.backup_ui.snapshots = std::mem::take(&mut this.backup_ui.draft_snapshots);
                 this.backup_ui.list_error = None;
+                this.reset_backup_passphrase_override();
                 this.close_backup_sheet(window, cx);
                 this.clear_backup_inputs(window, cx);
                 this.backup_status = Some(BackupStatus::RemoteConfigSaved);

@@ -103,6 +103,9 @@ impl TerminalView {
         let agent = crate::ai_agents::AgentKind::parse(program)?;
         let title = crate::ai_agents::native_title::task_name(agent, &self.title);
         (!title.is_empty()
+            && !(agent == crate::ai_agents::AgentKind::Antigravity
+                && crate::platform::Platform::current() == crate::platform::Platform::Windows
+                && crate::ai_agents::native_title::windows_process_title(title))
             && title != "shell"
             && title != program
             && title != agent.label()
@@ -111,6 +114,7 @@ impl TerminalView {
             && Some(title) != self.ssh_destination.as_deref()
             && pebrel_terminal::event::shell_title_payload(title).is_none())
         .then_some(title)
+        .or_else(|| self.agent_activity.task_title())
     }
 
     /// Hover uses only already observed state: no filesystem scans, SSH calls,

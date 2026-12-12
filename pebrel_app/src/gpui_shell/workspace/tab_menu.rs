@@ -89,6 +89,71 @@ pub(super) fn copy_working_directory_item(
     })
 }
 
+fn file_manager_directory(
+    view: &crate::gpui_shell::terminal::view::TerminalView,
+) -> Option<std::path::PathBuf> {
+    if view.ssh_destination.is_some() || matches!(view.session_launch, LaunchSession::Serial { .. })
+    {
+        return None;
+    }
+    let path = view.working_directory()?;
+    if let Some(distribution) =
+        view.exec_context.as_ref().and_then(|context| context.wsl_distribution())
+    {
+        let distribution = distribution?;
+        return path
+            .starts_with('/')
+            .then(|| crate::shell_detect::wsl_unc_path(distribution, path));
+    }
+    let path = std::path::PathBuf::from(path);
+    path.is_absolute().then_some(path)
+}
+
+fn open_working_directory_item(
+    source: &Entity<crate::gpui_shell::terminal::view::TerminalView>,
+    cx: &App,
+) -> PopupMenuItem {
+    let available = file_manager_directory(source.read(cx)).is_some();
+    let source = source.downgrade();
+    PopupMenuItem::new(crate::gpui_shell::config::ui_language(cx).text(Message::CommonOpenFolder))
+        .icon(IconName::Folder)
+        .disabled(!available)
+        .on_click(move |_, window, cx| {
+            if !available {
+                return;
+            }
+            let path = source.upgrade().and_then(|source| file_manager_directory(source.read(cx)));
+            let Some(path) = path else { return };
+            let message =
+                crate::gpui_shell::config::ui_language(cx).text(Message::FilesPathUnavailable);
+            // 目录存在性和 Shell 扩展都可阻塞；菜单构建和点击线程只传递路径。
+            window
+                .spawn(cx, async move |cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if !path.is_dir() {
+                                return Err(std::io::ErrorKind::NotFound.into());
+                            }
+                            crate::platform::file_manager::open_directory(&path)
+                        })
+                        .await;
+                    if let Err(error) = result {
+                        log::warn!("Could not open working directory: {error}");
+                        let _ = cx.update(|window, cx| {
+                            crate::gpui_shell::toast::toast(
+                                window,
+                                cx,
+                                crate::display::ToastKind::Warning,
+                                message,
+                            );
+                        });
+                    }
+                })
+                .detach();
+        })
+}
+
 impl NebulaWorkspace {
     /// 右键：先选中该行（旧壳 chrome 同惯例），再按当下的 hook 身份现查
     /// fork 资格，最后把菜单交给根上那一份宿主。
@@ -114,8 +179,8 @@ impl NebulaWorkspace {
             .focused_view()
             .filter(|view| view.read(cx).can_choose_recovery_session())
             .cloned();
-        let copy_cwd =
-            self.tabs[ix].focused_view().map(|view| copy_working_directory_item(view, cx));
+        let open_cwd =
+            self.tabs[ix].focused_view().map(|view| open_working_directory_item(view, cx));
         let workspace = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
             if let Some(view) = choose_session {
@@ -134,8 +199,8 @@ impl NebulaWorkspace {
                     ))
                     .separator();
             }
-            if let Some(copy_cwd) = copy_cwd {
-                menu = menu.item(copy_cwd).separator();
+            if let Some(open_cwd) = open_cwd {
+                menu = menu.item(open_cwd).separator();
             }
             Self::tab_popup_menu(
                 menu.external_link_icon(false),
@@ -431,6 +496,41 @@ mod cwd_copy_tests {
     use crate::gpui_shell::terminal::view::{TerminalLaunch, TerminalView};
     use gpui::{AppContext as _, ClipboardItem, IntoElement, TestAppContext};
     use gpui_component::Root;
+
+    #[gpui::test]
+    fn open_directory_uses_only_the_clicked_panes_local_location(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(Settings::load(pebrel_settings::ThemeName::Nord));
+        });
+        let (view, window) = cx.add_window_view(|window, cx| {
+            TerminalView::new(
+                42,
+                (80, 24),
+                TerminalLaunch::Local {
+                    cwd: None,
+                    shell: Some(pebrel_terminal::tty::Shell::new(
+                        "pebrel-test-missing-shell-executable".into(),
+                        vec![],
+                    )),
+                    shell_name: None,
+                },
+                window,
+                cx,
+            )
+        });
+        view.update(window, |view, _| {
+            let path =
+                if cfg!(windows) { "D:\\project with spaces" } else { "/project with spaces" };
+            view.cwd = path.into();
+            assert_eq!(file_manager_directory(view), Some(std::path::PathBuf::from(path)));
+            view.ssh_destination = Some("example-host".into());
+            assert_eq!(file_manager_directory(view), None);
+            view.ssh_destination = None;
+            view.cwd = "relative".into();
+            assert_eq!(file_manager_directory(view), None);
+        });
+    }
 
     #[gpui::test]
     fn cwd_menu_copies_the_reported_directory_via_keyboard(cx: &mut TestAppContext) {

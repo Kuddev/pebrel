@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,11 +133,14 @@ fun SftpFileScreen(session: LocalSession, tab: SftpTab, onBack: () -> Unit, onTa
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().glassBar().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().glassBar().heightIn(min = 58.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             GlyphButton(R.drawable.ic_back, stringResource(R.string.back), onBack)
             Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onTabs), verticalAlignment = Alignment.CenterVertically) {
                 FileSymbol(file.path, modifier = Modifier.size(20.dp))
-                Text(file.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                Text(file.name, Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp),
+                    fontFamily = LocalTerminalFont.current, fontSize = 14.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Glyph(R.drawable.ic_down, Modifier.size(12.dp))
             }
             Box {
@@ -152,9 +156,19 @@ fun SftpFileScreen(session: LocalSession, tab: SftpTab, onBack: () -> Unit, onTa
                 }
             }
         }
-        if (markdown) TabRow(if (preview) 0 else 1, containerColor = MaterialTheme.colorScheme.background) {
-            Tab(preview, { preview = true }, text = { Text(stringResource(R.string.reader_preview)) })
-            Tab(!preview, { preview = false }, text = { Text(stringResource(R.string.reader_source)) })
+        if (markdown) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ConnectionSegments(
+                    options = listOf("preview" to stringResource(R.string.reader_preview),
+                        "source" to stringResource(R.string.reader_source)),
+                    value = if (preview) "preview" else "source",
+                    onSelect = { preview = it == "preview" },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         if (!ready) HelperText(stringResource(R.string.sftp_disconnected), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         if (clipboard.copied == -1) HelperText(copiedLabel, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))

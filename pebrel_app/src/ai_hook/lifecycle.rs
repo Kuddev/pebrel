@@ -37,6 +37,8 @@ pub(crate) struct AgentActivity {
     source: AgentStatusSource,
     rule: Option<String>,
     attention_kind: AttentionKind,
+    pending_question: Option<AttentionKind>,
+    task_title: Option<String>,
     coverage: HookCoverage,
     owner: Option<Owner>,
     idle_samples: u8,
@@ -66,6 +68,8 @@ impl Default for AgentActivity {
             source: AgentStatusSource::Unknown,
             rule: None,
             attention_kind: AttentionKind::Unknown,
+            pending_question: None,
+            task_title: None,
             coverage: HookCoverage::None,
             owner: None,
             idle_samples: 0,
@@ -85,13 +89,40 @@ impl Default for AgentActivity {
 }
 
 impl AgentActivity {
+    pub(crate) fn task_title(&self) -> Option<&str> {
+        self.task_title.as_deref()
+    }
+    pub(crate) fn set_antigravity_annotation(&mut self, title: Option<&str>) -> bool {
+        if self.owner.as_ref().is_some_and(|owner| owner.source != "antigravity") {
+            return false;
+        }
+        let title = title.and_then(super::payload::task_title);
+        if self.task_title == title {
+            return false;
+        }
+        self.task_title = title;
+        true
+    }
     pub fn status(&self) -> AgentStatus {
-        self.native_title.unwrap_or(self.status)
+        if self.pending_question.is_some() {
+            AgentStatus::Blocked
+        } else {
+            self.native_title.unwrap_or(self.status)
+        }
     }
     pub fn source(&self) -> AgentStatusSource {
-        if self.native_title.is_some() { AgentStatusSource::Title } else { self.source }
+        if self.pending_question.is_some() {
+            AgentStatusSource::Hook
+        } else if self.native_title.is_some() {
+            AgentStatusSource::Title
+        } else {
+            self.source
+        }
     }
     pub fn rule(&self) -> Option<&str> {
+        if self.pending_question.is_some() {
+            return Some("codex.question.pending");
+        }
         match self.native_title {
             Some(AgentStatus::Blocked) => Some("codex.title.action_required"),
             Some(AgentStatus::Working) => Some("codex.title.working"),
@@ -99,6 +130,9 @@ impl AgentActivity {
         }
     }
     pub fn attention_kind(&self) -> Option<AttentionKind> {
+        if self.pending_question.is_some() {
+            return self.pending_question;
+        }
         (self.status == AgentStatus::Blocked).then_some(match self.source {
             AgentStatusSource::Hook => self.attention_kind,
             _ => AttentionKind::Unknown,
@@ -182,6 +216,7 @@ impl AgentActivity {
     /// A concrete runtime submission or accepted confirmation starts work. The
     /// previous input frame must not manufacture a completion before work starts.
     pub fn submitted(&mut self) {
+        self.pending_question = None;
         self.native_title = None;
         self.status = AgentStatus::Working;
         self.source = AgentStatusSource::Process;
@@ -330,6 +365,7 @@ impl AgentActivity {
         let remote = owner.remote_process.is_some();
         if let Some(owner) = &mut self.owner {
             owner.session = Some(session_id.to_owned());
+            self.task_title = None;
             owner.antigravity_lease = (!remote)
                 .then(|| super::native_events::AntigravityForegroundLease::acquire(session_id));
         }
@@ -370,7 +406,28 @@ impl AgentActivity {
         if !self.accepts_hook(event) {
             return false;
         }
+        if event.kind == AiHookKind::SessionStart
+            && !event.session_compacted
+            && self.owner.as_ref().and_then(|owner| owner.session.as_deref())
+                != event.session_id.as_deref()
+        {
+            self.task_title = None;
+        }
+        if let Some(title) = event.task_title.as_ref() {
+            self.task_title = Some(title.clone());
+        }
         self.record_owner(event);
+        // 异步提问工具立即返回；后续工具完成和 Stop 都不代表用户已回答。
+        if event.kind == AiHookKind::PromptSubmit
+            || (event.kind == AiHookKind::SessionStart && !event.session_compacted)
+        {
+            self.pending_question = None;
+        } else if event.source == "codex"
+            && let Some(attention) = event.attention.as_ref()
+            && attention.permission_or_tool.as_deref() == Some("request_user_input_async")
+        {
+            self.pending_question = Some(attention.kind);
+        }
         self.native_title = None;
         self.native_codex |= event.codex_hooks.is_some();
         if event.remote_process.is_some() && event.bridge_sequence.is_some() {

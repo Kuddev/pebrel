@@ -39,16 +39,17 @@ internal sealed interface ChatItem {
 }
 
 /** Rebuilds the timeline, parsing only messages whose text changed since [previous]. */
-internal class ConversationTimelineBuilder(private val style: ChatMarkdownStyle) {
-    private var documents: Map<String, Pair<String, ChatDocument>> = emptyMap()
+internal class ConversationTimelineBuilder(private val style: ChatMarkdownStyle, private val userStyle: ChatMarkdownStyle = style) {
+    private var documents: Map<Pair<String, String>, Pair<String, ChatDocument>> = emptyMap()
 
     @Synchronized
     fun build(messages: List<ConversationMessage>, state: String): List<ChatItem> {
-        val parsed = HashMap<String, Pair<String, ChatDocument>>(messages.size)
+        val parsed = HashMap<Pair<String, String>, Pair<String, ChatDocument>>(messages.size)
         fun document(message: ConversationMessage): ChatDocument {
-            val cached = documents[message.id]?.takeIf { it.first == message.text }?.second
-            val result = cached ?: parseChatMarkdown(message.text, style)
-            parsed[message.id] = message.text to result
+            val key = message.role to message.id
+            val cached = documents[key]?.takeIf { it.first == message.text }?.second
+            val result = cached ?: parseChatMarkdown(message.text, if (message.role == "user") userStyle else style)
+            parsed[key] = message.text to result
             return result
         }
         var previousRole: String? = null

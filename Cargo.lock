@@ -6342,7 +6342,7 @@ dependencies = [
 
 [[package]]
 name = "pebrel"
-version = "2.5.0"
+version = "2.6.7"
 dependencies = [
  "ab_glyph_rasterizer",
  "aes-gcm",
@@ -6444,7 +6444,7 @@ dependencies = [
 
 [[package]]
 name = "pebrel-completions"
-version = "2.5.0"
+version = "2.6.7"
 dependencies = [
  "lscolors",
  "nu-ansi-term",
@@ -6500,15 +6500,15 @@ dependencies = [
 
 [[package]]
 name = "pebrel-settings"
-version = "2.5.0"
+version = "2.6.7"
 
 [[package]]
 name = "pebrel-split"
-version = "2.5.0"
+version = "2.6.7"
 
 [[package]]
 name = "pebrel_config"
-version = "2.5.0"
+version = "2.6.7"
 dependencies = [
  "log",
  "pebrel_config_derive",
@@ -6518,7 +6518,7 @@ dependencies = [
 
 [[package]]
 name = "pebrel_config_derive"
-version = "2.5.0"
+version = "2.6.7"
 dependencies = [
  "log",
  "pebrel_config",
@@ -6535,7 +6535,7 @@ version = "0.6.0"
 
 [[package]]
 name = "pebrel_terminal"
-version = "2.5.0"
+version = "2.6.7"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.0",
@@ -12361,8 +12361,7 @@ checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 [[package]]
 name = "zune-core"
 version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb8a0807f7c01457d0379ba880ba6322660448ddebc890ce29bb64da71fb40f9"
+source = "git+https://github.com/etemesi254/zune-image?rev=0346b875169ed528e206441c97899d99002e17ca#0346b875169ed528e206441c97899d99002e17ca"
 
 [[package]]
 name = "zune-inflate"
@@ -12385,8 +12384,7 @@ dependencies = [
 [[package]]
 name = "zune-jpeg"
 version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+source = "git+https://github.com/etemesi254/zune-image?rev=0346b875169ed528e206441c97899d99002e17ca#0346b875169ed528e206441c97899d99002e17ca"
 dependencies = [
  "zune-core 0.5.1",
 ]

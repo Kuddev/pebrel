@@ -375,11 +375,13 @@ function global:Test-NebulaUserPrompt {
 # 脚本可能在已有集成之后被 source。只在第一次安装时保存原 prompt，
 # 之后重载 Nebula 脚本也不能把自己的 wrapper 当成“用户 prompt”递归调用。
 $existingPrompt = Get-Command prompt -CommandType Function -ErrorAction SilentlyContinue
-if (-not $global:NebulaPromptInstalled) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:NebulaPromptInstalled')) {
+    $global:NebulaPromptRenderDepth = 0
     $global:NebulaPreviousPrompt = if ($existingPrompt) { $existingPrompt.ScriptBlock } else { $null }
     # 视觉归属。用户已经有提示符时，Nebula 只补协议标记，不画自己的 powerline：
     # 终端只负责补充协议标记，不替 shell 决定提示符外观。
     $global:NebulaUserOwnsPrompt = Test-NebulaUserPrompt $global:NebulaPreviousPrompt
+    $global:PebrelSavedExtraPromptLines = $null
     $global:NebulaPromptInstalled = $true
 } elseif ($existingPrompt -and $existingPrompt.ScriptBlock.Module -and
     $existingPrompt.ScriptBlock.ToString().Contains('NebulaPreviousPrompt')) {
@@ -390,7 +392,7 @@ if (-not $global:NebulaPromptInstalled) {
 }
 
 # A shell instance owns its completion context; children must get a new token.
-if (-not $global:PebrelShellToken) {
+if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelShellToken')) {
     $global:PebrelShellToken = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
         "pwsh:$PID`:$([Guid]::NewGuid().ToString('N'))"))
 }
@@ -400,7 +402,7 @@ if (-not $global:PebrelShellToken) {
 & {
     $locationHooks = $ExecutionContext.SessionState.InvokeCommand
     if (-not $locationHooks.PSObject.Properties['LocationChangedAction']) { return }
-    if (-not $global:PebrelLocationReporter) {
+    if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelLocationReporter')) {
         $global:PebrelLocationReporter = [System.EventHandler[System.Management.Automation.LocationChangedEventArgs]] {
             param($runspace, $change)
             try {
@@ -423,7 +425,7 @@ $global:NebulaPromptTemplate = {
     # this function. (A top-level assignment once silenced the whole session,
     # eating every user-facing error, e.g. a failed `cd`.)
     $originalDollarQuestion = $global:?
-    $originalLastExitCode = $global:LASTEXITCODE
+    $originalLastExitCode = $ExecutionContext.SessionState.PSVariable.GetValue('global:LASTEXITCODE')
     $outermost = -not $global:NebulaPromptRenderDepth
     $global:NebulaPromptRenderDepth = [int]$global:NebulaPromptRenderDepth + 1
     try {
@@ -448,28 +450,6 @@ $global:NebulaPromptTemplate = {
             } catch {}
         }
 
-        # 旧 prompt 的环境管理器、历史或目录 hook 等副作用要保留。它的视觉输出则
-        # 分两种：用户自己的提示符继续可见（Nebula 只在它前面补协议标记），内置的
-        # 默认提示符才丢掉、由 Nebula 渲染——否则两个提示符会叠在一起。
-        $userPrompt = ''
-        if ($script:NebulaPreviousPrompt -and -not $script:NebulaPreviousPromptRunning) {
-            $script:NebulaPreviousPromptRunning = $true
-            try {
-                $global:LASTEXITCODE = $originalLastExitCode
-                if (-not $originalDollarQuestion) {
-                    Write-Error '' -ErrorAction Ignore
-                }
-                $previousOutput = & $script:NebulaPreviousPrompt
-                if ($script:NebulaUserOwnsPrompt) {
-                    # 提示符函数可以返回多个对象，宿主是按顺序拼起来显示的。
-                    $userPrompt = (@($previousOutput) | ForEach-Object { [string]$_ }) -join ''
-                }
-            } catch {
-            } finally {
-                $script:NebulaPreviousPromptRunning = $false
-            }
-        }
-
         $e = $NebE
         # OSC 133;D;<code> — the previous command just finished (this prompt proves
         # it), carrying its exit status for the assistant's error recovery. `$?` is
@@ -483,69 +463,98 @@ $global:NebulaPromptTemplate = {
             $nebExit = if ($null -ne $originalLastExitCode -and $originalLastExitCode -ne 0) { $originalLastExitCode } else { 1 }
         }
         if ($outermost) { [Console]::Write("$e]133;D;$nebExit$([char]7)") }
+        $useShellPrompt = -not (Get-NebulaBoolSetting 'powerline' $true)
+        if ($useShellPrompt -and $outermost) {
+            # Host output from the original function (including Write-Host) belongs inside the prompt.
+            [Console]::Write("$e]133;A$([char]7)")
+            if ($null -ne $global:PebrelSavedExtraPromptLines) {
+                try { Set-PSReadLineOption -ExtraPromptLineCount $global:PebrelSavedExtraPromptLines } catch {}
+                $global:PebrelSavedExtraPromptLines = $null
+            }
+        }
+
+        $previousOutput = $null
+        if ($script:NebulaPreviousPrompt -and -not $script:NebulaPreviousPromptRunning) {
+            $script:NebulaPreviousPromptRunning = $true
+            try {
+                $global:LASTEXITCODE = $originalLastExitCode
+                if (-not $originalDollarQuestion) { Write-Error '' -ErrorAction Ignore }
+                $previousOutput = @(& $script:NebulaPreviousPrompt)
+            } catch {
+            } finally {
+                $script:NebulaPreviousPromptRunning = $false
+            }
+        }
+
         $reset = "$e[0m"
         $cwd = (Get-Location).Path
-        $loc = $cwd
-        $hp = $env:USERPROFILE
-        # `loc` 只负责提示符的紧凑显示；功能协议必须发送绝对 cwd。否则 home
-        # 下的 `~\repo` 会被宿主文件树与 Git 当成无法解析的相对路径。
-        if ($hp -and $loc.StartsWith($hp)) { $loc = '~' + $loc.Substring($hp.Length) }
         $branch = ''
         $b = git rev-parse --abbrev-ref HEAD 2>$null
         if ($LASTEXITCODE -eq 0 -and $b) { $branch = $b }
-        $time = Get-Date -Format 'HH:mm:ss'
 
-        $boundary = if ($outermost) { "$e]133;A$([char]7)$e]2;NEBULA|$cwd|$branch$([char]7)" } else { '' }
-        $leadingNewline = ''
-        try {
-            # 输出已经换行时不再垫一行；仅补齐无换行输出，避免提示符粘在结果末尾。
-            if ($global:NebulaPromptCount -gt 1 -and $Host.UI.RawUI.CursorPosition.X -gt 0) {
-                $leadingNewline = "`n"
-            }
-        } catch {
-            if ($global:NebulaPromptCount -gt 1) { $leadingNewline = "`n" }
-        }
-
-        # 使用主题的 ANSI-16 索引，历史提示符仍随主题换色；不占用应用所需的
-        # xterm 扩展色槽。路径和时间用默认前景/背景，避免浅色主题的 ANSI 灰阶低对比。
-
-        if ($userPrompt) {
-            # 视觉全部来自用户提示符；Nebula 只补协议：133;A 标出提示符起点，标题
-            # 里带上宿主需要的绝对 cwd 与分支。换行留给用户提示符自己决定。
-            $output = "$boundary$userPrompt"
-        } elseif (-not (Get-NebulaBoolSetting 'powerline' $true)) {
-            $branchText = if ($branch) { " ($branch)" } else { "" }
-            $output = "$leadingNewline$boundary$e[38;5;6m$loc$branchText $e[35m$NebPromptArrow $reset"
+        $title = "$e]2;NEBULA|$cwd|$branch$([char]7)"
+        if ($useShellPrompt) {
+            # Let ConsoleHost process empty, single or multiple results just as it does for prompt.
+            if ($outermost) { [Console]::Write($title) }
+            $previousOutput
         } else {
-            $segs = New-Object System.Collections.ArrayList
-            [void]$segs.Add(@{ bg=4; fg='38;5;0'; t=" $NebFolderIcon " })
-            [void]$segs.Add(@{ bg=$null; fg='39'; t="  $loc  " })
-            if ($branch) { [void]$segs.Add(@{ bg=$null; fg='38;5;6'; t=" $NebGitBranchIcon $branch  " }) }
-            [void]$segs.Add(@{ bg=$null; fg='39'; t=" $NebClockIcon $time  " })
-
-            # 49 = default background on both caps: the cap cell's square corners
-            # always match the real terminal bg (any theme / wallpaper).
-            $out = "$reset$e[38;5;$($segs[0].bg)m$e[49m$NebLeftRound$reset"
-            for ($i = 0; $i -lt $segs.Count; $i++) {
-                $s = $segs[$i]
-                $bg = if ($null -eq $s.bg) { '49' } else { "48;5;$($s.bg)" }
-                $out += "$e[${bg}m$e[$($s.fg)m$($s.t)"
-                if ($null -ne $s.bg) {
-                    $out += "$reset$e[38;5;$($s.bg)m$e[49m$NebArrow$reset"
-                } else {
-                    $out += $reset
+            $boundary = if ($outermost) { "$e]133;A$([char]7)$title" } else { '' }
+            $loc = $cwd
+            $hp = $env:USERPROFILE
+            # `loc` 只负责提示符的紧凑显示；功能协议必须发送绝对 cwd。否则 home
+            # 下的 `~\repo` 会被宿主文件树与 Git 当成无法解析的相对路径。
+            if ($hp -and $loc.StartsWith($hp)) { $loc = '~' + $loc.Substring($hp.Length) }
+            $time = Get-Date -Format 'HH:mm:ss'
+            $leadingNewline = ''
+            try {
+                # 输出已经换行时不再垫一行；仅补齐无换行输出，避免提示符粘在结果末尾。
+                if ($global:NebulaPromptCount -gt 1 -and $Host.UI.RawUI.CursorPosition.X -gt 0) {
+                    $leadingNewline = "`n"
                 }
+            } catch {
+                if ($global:NebulaPromptCount -gt 1) { $leadingNewline = "`n" }
             }
-            $output = "$leadingNewline$boundary$out`n`n$e[35m$NebPromptArrow $reset"
-        }
 
-        if ($outermost) {
-            try { Set-PSReadLineOption -ExtraPromptLineCount (($output | Measure-Object -Line).Lines - 1) } catch {}
-        }
+            # 使用主题的 ANSI-16 索引，历史提示符仍随主题换色；不占用应用所需的
+            # xterm 扩展色槽。路径和时间用默认前景/背景，避免浅色主题的 ANSI 灰阶低对比。
 
-        # prompt 返回值先输出，状态恢复必须放到整个函数的最后；否则任意一次
-        # Measure-Object、git 或赋值都会让下一条命令看到错误的 $?。
-        $output
+            $userPrompt = if ($script:NebulaUserOwnsPrompt) { (@($previousOutput) | ForEach-Object { [string]$_ }) -join '' }
+            if ($userPrompt) {
+                $output = "$boundary$userPrompt"
+            } else {
+                $segs = New-Object System.Collections.ArrayList
+                [void]$segs.Add(@{ bg=4; fg='38;5;0'; t=" $NebFolderIcon " })
+                [void]$segs.Add(@{ bg=$null; fg='39'; t="  $loc  " })
+                if ($branch) { [void]$segs.Add(@{ bg=$null; fg='38;5;6'; t=" $NebGitBranchIcon $branch  " }) }
+                [void]$segs.Add(@{ bg=$null; fg='39'; t=" $NebClockIcon $time  " })
+
+                # 49 = default background on both caps: the cap cell's square corners
+                # always match the real terminal bg (any theme / wallpaper).
+                $out = "$reset$e[38;5;$($segs[0].bg)m$e[49m$NebLeftRound$reset"
+                for ($i = 0; $i -lt $segs.Count; $i++) {
+                    $s = $segs[$i]
+                    $bg = if ($null -eq $s.bg) { '49' } else { "48;5;$($s.bg)" }
+                    $out += "$e[${bg}m$e[$($s.fg)m$($s.t)"
+                    if ($null -ne $s.bg) {
+                        $out += "$reset$e[38;5;$($s.bg)m$e[49m$NebArrow$reset"
+                    } else {
+                        $out += $reset
+                    }
+                }
+                $output = "$leadingNewline$boundary$out`n`n$e[35m$NebPromptArrow $reset"
+            }
+
+            if ($outermost) {
+                if ($null -eq $global:PebrelSavedExtraPromptLines) {
+                    try { $global:PebrelSavedExtraPromptLines = (Get-PSReadLineOption -ErrorAction Stop).ExtraPromptLineCount } catch {}
+                }
+                try { Set-PSReadLineOption -ExtraPromptLineCount (($output | Measure-Object -Line).Lines - 1) } catch {}
+            }
+
+            # prompt 返回值先输出，状态恢复必须放到整个函数的最后；否则任意一次
+            # Measure-Object、git 或赋值都会让下一条命令看到错误的 $?。
+            $output
+        }
     } finally { $global:NebulaPromptRenderDepth-- }
     $global:LASTEXITCODE = $originalLastExitCode
     if ($global:? -ne $originalDollarQuestion) {
@@ -763,7 +772,8 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
     # Enters, spinning Nebula's sidebar spinner for commands that never ran.
     # Defined after the Set-PSReadLineOption calls above so PSReadLine is
     # already imported and this global override sticks.
-    if (-not $global:NebulaReadLineInstalled) {
+    if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:NebulaReadLineInstalled')) {
+        $global:NebulaPreviousReadLineRunning = $false
         $existingReadLine = Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction SilentlyContinue
         $global:NebulaPreviousPSConsoleHostReadLine = if ($existingReadLine) {
             $existingReadLine.ScriptBlock
@@ -1241,8 +1251,14 @@ mod test {
         );
     }
 
-    /// 用户提示符的归属判据必须留在脚本里：靠 `ScriptBlock.File` 判断会把
-    /// oh-my-posh（经 Invoke-Expression 装载）误判成 PowerShell 内置提示符。
+    #[test]
+    fn disabling_powerline_restores_the_shell_prompt_and_keeps_command_boundaries() {
+        let prelude = format!("{PS_PRELUDE}\n$expected = (prompt) -join ''");
+        for shell in ["powershell", "pwsh"] {
+            run_powershell_case(shell, &prelude, include_str!("test/native_prompt.ps1"));
+        }
+    }
+
     #[test]
     fn powershell_prompt_detects_a_user_prompt_by_its_body() {
         assert!(NEBULA_PROMPT_PS1.contains("function global:Test-NebulaUserPrompt"));
@@ -1424,6 +1440,27 @@ function global:Set-PSReadLineOption { }
 "#;
 
     #[test]
+    fn strict_profile_can_render_a_prompt_and_read_the_next_command() {
+        // The subprocess captures stdout. Clear-Host needs a Windows console buffer.
+        let prelude = format!(
+            "{PS_PRELUDE}function global:Clear-Host {{ }}\nSet-StrictMode -Version Latest\n\
+             $ErrorActionPreference = 'Stop'\nfunction global:prompt {{ 'STRICT-PROFILE> ' }}\n"
+        );
+        let checks = r#"
+if (-not $global:PebrelShellToken) { throw 'Missing shell token' }
+if ((prompt) -notmatch 'STRICT-PROFILE> ') { throw 'Lost profile prompt' }
+$global:NebulaPreviousPSConsoleHostReadLine = { 'Get-Location' }
+if ((PSConsoleHostReadLine) -ne 'Get-Location') { throw 'Lost native input' }
+try { $null = $NeverDeclaredByThisProbe; throw 'Lost strict mode' } catch {
+    if ($_.FullyQualifiedErrorId -ne 'VariableIsUndefined') { throw }
+}
+"#;
+        for executable in ["powershell", "pwsh"] {
+            run_powershell_case(executable, &prelude, checks);
+        }
+    }
+
+    #[test]
     fn powershell_bare_env_assignment_preserves_commands_and_expressions() {
         let checks = r#"
 $ErrorActionPreference = 'Stop'
@@ -1512,36 +1549,7 @@ try {
 
     #[test]
     fn powershell_prompt_uses_only_theme_ansi_slots() {
-        run_powershell_integration_case(
-            PS_PRELUDE,
-            r#"
-function global:git { $global:LASTEXITCODE = 0; 'test-branch' }
-foreach ($powerline in @($true, $false)) {
-    $global:TestPowerline = $powerline
-    function global:Get-NebulaBoolSetting { param($key, $default); $global:TestPowerline }
-    $rendered = prompt
-    $colors = [regex]::Matches($rendered, '\x1b\[(?:38|48);5;(\d+)m')
-    if ($colors.Count -eq 0) { throw 'No indexed prompt colors' }
-    foreach ($color in $colors) {
-        if ([int]$color.Groups[1].Value -gt 15) {
-            throw "Prompt occupied extended color $($color.Groups[1].Value)"
-        }
-    }
-    if ($powerline) {
-        $e = [char]27
-        if (-not $rendered.Contains("$e[49m$e[39m  $((Get-Location).Path)  ")) {
-            throw 'Path must use theme default foreground and background'
-        }
-        if (-not $rendered.Contains("$e[49m$e[39m $([char]0xf017)")) {
-            throw 'Clock must use theme default foreground and background'
-        }
-    }
-    if ($rendered -notlike '*test-branch*') { throw 'Missing branch' }
-    if ($rendered -notlike "*$([char]27)]133;A*") { throw 'Missing prompt boundary' }
-}
-
-"#,
-        );
+        run_powershell_integration_case(PS_PRELUDE, include_str!("test/powerline_colors.ps1"));
     }
 
     #[test]
@@ -1649,7 +1657,13 @@ $null = PSConsoleHostReadLine
 foreach ($powerline in @($true, $false)) {{
     $global:ProbePowerline = $powerline
     function global:Get-NebulaBoolSetting {{ param($key, $default); if ($key -eq 'powerline') {{ $global:ProbePowerline }} else {{ $default }} }}
-    $rendered = (@(prompt 6>&1) | ForEach-Object {{ [string]$_ }}) -join ''
+    $capture = New-Object IO.StringWriter
+    $stdout = [Console]::Out
+    try {{
+        [Console]::SetOut($capture)
+        $rendered = (@(prompt 6>&1) | ForEach-Object {{ [string]$_ }}) -join ''
+    }} finally {{ [Console]::SetOut($stdout) }}
+    $rendered = $capture.ToString() + $rendered
     if (-not $rendered.Contains('(issue278-conda) ')) {{ throw 'Conda prefix missing after ReadLine' }}
     if (-not $rendered.Contains("$([char]27)]133;A")) {{ throw 'Prompt boundary missing' }}
 }}

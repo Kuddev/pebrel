@@ -221,7 +221,9 @@
     },
     "opacity": {
       "title": "Window background opacity",
-      "description": "Lower values make terminal and Settings backgrounds more transparent. Text stays opaque."
+      "description": "Lower values make terminal backgrounds more transparent. Text stays opaque.",
+      "follow": "Settings follows window opacity",
+      "follow_description": "Also fades Settings navigation and cards. At 0% their backgrounds disappear; text and controls stay visible. Off by default to preserve readability."
     },
     "quick_terminal_unavailable": "Global shortcut could not be registered: {error}. Enable a GlobalShortcuts desktop portal or use the tray to show Pebrel.",
     "completion": {
@@ -866,6 +868,7 @@
     "update_notice": "Pebrel v{latest} is available (current v{current})",
     "copied_lines": "Copied {lines} lines to clipboard",
     "copy_working_directory": "Copy working directory",
+    "open_folder": "Open folder",
     "cwd_copied": "Working directory copied",
     "paste_lines": "Paste {lines} lines?",
     "drop_paths_invalid": "Could not paste these paths. Check for special characters or drop fewer files.",
@@ -1701,6 +1704,13 @@
     "upload_files": "Upload files",
     "upload_folder": "Upload folder",
     "download": "Download to this computer",
+    "delete_selection": "Delete selected remote items",
+    "delete_title": "Delete {count} remote items?",
+    "delete_body": "The selected remote items will be permanently deleted.",
+    "delete_folder_body": "The selected remote items will be permanently deleted. Only empty folders can be deleted.",
+    "deleting": "Deleting remote items…",
+    "delete_changed": "{name} changed on the server. Review the refreshed list before deleting it.",
+    "delete_failed": "Could not delete {name}: {error}",
     "copy_item": "Copy remote item",
     "paste_here": "Paste into the current remote directory",
     "skip_unchanged": "Skip unchanged",
@@ -1813,7 +1823,11 @@
     "restored": "Backup restored. Your previous files were saved separately.",
     "undo": "Undo",
     "undone": "Restore undone. The original files have been restored.",
-    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}"
+    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}",
+    "auth_failed_existing": "This passphrase does not match the latest existing backup. Re-enter the previous passphrase, or confirm below to continue with a new passphrase.",
+    "auth_failed_unlock": "Incorrect backup passphrase. Re-enter the passphrase used to encrypt this backup.",
+    "use_new_passphrase": "Continue with this new passphrase (older backups will still require their original passphrase)",
+    "use_new_passphrase_hint": "Only check this if you are rotating or no longer have the previous passphrase. Skips checking the latest archive."
   },
   "mobile": {
     "title": "Phone Remote",

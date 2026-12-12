@@ -5,13 +5,19 @@ use std::borrow::Cow;
 use gpui::{App, Font, FontFallbacks, Global, font};
 use gpui_component::ActiveTheme as _;
 
+use crate::platform::fonts::UI_FONT_BYTES;
+
 pub(super) const UI_FONT_FAMILY: &str = "Geist";
-const UI_FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/GeistVF.ttf");
 
 struct UiCjkFallbacks(Option<FontFallbacks>);
 impl Global for UiCjkFallbacks {}
 
-pub(super) fn init(cx: &mut App) {
+pub(super) fn init(cx: &mut App, antialiasing: pebrel_settings::TextAntialiasing) {
+    cx.set_text_rendering_mode(match antialiasing {
+        pebrel_settings::TextAntialiasing::Grayscale => gpui::TextRenderingMode::Grayscale,
+        pebrel_settings::TextAntialiasing::Subpixel => gpui::TextRenderingMode::Subpixel,
+        pebrel_settings::TextAntialiasing::System => gpui::TextRenderingMode::PlatformDefault,
+    });
     if let Err(error) = cx.text_system().add_fonts(vec![Cow::Borrowed(UI_FONT_BYTES)]) {
         super::try_write_stderr(format_args!("[pebrel:gpui] cannot register Geist: {error}"));
     }

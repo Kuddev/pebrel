@@ -649,100 +649,124 @@ pub fn shell_short_tag(name_or_id: &str) -> String {
 /// 旧壳 `window_context::focused_wsl_cwd` 的判定原样固化在这里，两壳共用。
 /// 需要「这个 pane 实际进了哪个发行版」时用 [`wsl_spawn_distro`]。
 pub fn wsl_launch_distro<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
-    wsl_launch(program, args)?.distro
+    match wsl_launch(program, args)?.distribution {
+        WslDistribution::Name(name) => Some(name),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WslDistribution<'a> {
+    #[default]
+    Default,
+    Name(&'a str),
+    Id(&'a str),
+    System,
 }
 
 /// The parts of `wsl.exe`'s own option region that decide the guest identity.
 #[derive(Default)]
 pub(crate) struct WslOptions<'a> {
-    /// The name from `-d` / `--distribution` / `--distribution=`.
-    pub(crate) distro: Option<&'a str>,
-    /// The user from `-u` / `--user` / `--user=`.
+    pub(crate) distribution: WslDistribution<'a>,
     pub(crate) user: Option<&'a str>,
-    /// Any distribution selector appeared (including `--distribution-id`,
-    /// `--system` and an empty name): this launch does not follow the default.
-    selects_distribution: bool,
-    opaque_distribution: bool,
     /// The launch picks its own start directory: a leading `~`, `--cd` or `--cd=`.
     pub(crate) chooses_directory: bool,
-    /// The guest command's program (after `--` / `-e` / `--exec`, or the first
-    /// non-option argument); `None` starts the guest's login shell.
+    /// The guest program, or `None` for the guest's default shell.
     pub(crate) command: Option<&'a str>,
     pub(crate) directory: Option<&'a str>,
 }
 
 impl WslOptions<'_> {
-    /// The distribution this launch **actually enters**: an explicit `-d`, else
-    /// `default` (the registry's, which `wsl.exe` reads at that moment).
-    /// `--distribution-id` and `--system` stay unknown until a GUID maps to a name.
+    /// Resolve names only. An explicit ID or the system guest never uses the default.
     pub(crate) fn spawn_distro(&self, default: impl FnOnce() -> Option<String>) -> Option<String> {
-        if self.selects_distribution { self.distro.map(str::to_owned) } else { default() }
+        match self.distribution {
+            WslDistribution::Default => default(),
+            WslDistribution::Name(name) => Some(name.to_owned()),
+            WslDistribution::Id(_) | WslDistribution::System => None,
+        }
     }
 }
 
-/// A WSL launch's option region; `None` for other programs.
+/// A guest launch; host management commands and malformed options have no guest.
 pub(crate) fn wsl_launch<'a>(program: &str, args: &'a [String]) -> Option<WslOptions<'a>> {
-    is_wsl_launcher(program).then(|| wsl_options(args))
+    if is_wsl_launcher(program) { wsl_options(args, |_| {}) } else { None }
 }
 
-/// Read only `wsl.exe`'s option region: `--`, `-e` / `--exec` or any argument it
-/// does not know hands the rest to the guest command, whose `-d` or `-u` do not
-/// belong to WSL. [`wsl_args_with_directory`] draws the same boundary.
-fn wsl_options(args: &[String]) -> WslOptions<'_> {
-    fn non_empty(value: &str) -> Option<&str> {
-        (!value.is_empty()).then_some(value)
+/// Before ordinary options, WSL also accepts a distribution GUID, then `~`.
+fn legacy_wsl_id(value: &str) -> bool {
+    let value = value.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(value);
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+        })
+}
+
+/// Report the exact spans owned by WSL's directory options so a copied pane can
+/// replace them without examining the guest command or another option's value.
+fn wsl_options(
+    args: &[String],
+    mut directory: impl FnMut(std::ops::Range<usize>),
+) -> Option<WslOptions<'_>> {
+    let mut arguments = args.iter().map(String::as_str).peekable();
+    let mut options = WslOptions::default();
+    if let Some(id) = arguments.next_if(|arg| legacy_wsl_id(arg)) {
+        options.distribution = WslDistribution::Id(id);
     }
-    // A leading `~` means "start in the home directory" and does not end the options.
-    let home = args.first().is_some_and(|arg| arg == "~");
-    let mut options = WslOptions {
-        chooses_directory: home,
-        directory: home.then_some("~"),
-        ..WslOptions::default()
-    };
-    let mut index = usize::from(home);
-    while let Some(arg) = args.get(index) {
-        let value = args.get(index + 1).map(String::as_str).and_then(non_empty);
-        index += 2;
-        match arg.as_str() {
-            "-d" | "--distribution" => {
-                options.distro = value;
-                options.selects_distribution = true;
-            },
-            "-u" | "--user" => options.user = value,
-            "--distribution-id" => {
-                options.selects_distribution = true;
-                options.opaque_distribution = true;
-            },
-            "--cd" => {
-                options.chooses_directory = true;
-                options.directory = value;
-            },
-            "--shell-type" => {},
-            "--" | "-e" | "--exec" => {
-                options.command = value;
+    if arguments.next_if_eq(&"~").is_some() {
+        options.chooses_directory = true;
+        options.directory = Some("~");
+        let end = args.len() - arguments.len();
+        directory(end - 1..end);
+    }
+    let mut system = false;
+    while let Some(arg) = arguments.next() {
+        match arg {
+            "--system" => system = true,
+            "--" => {
+                options.command = arguments.next();
                 break;
             },
-            option => {
-                index -= 1;
-                if option == "--system" || option.starts_with("--distribution-id=") {
-                    options.selects_distribution = true;
-                    options.opaque_distribution = true;
-                } else if let Some(distro) = option.strip_prefix("--distribution=") {
-                    options.distro = non_empty(distro);
-                    options.selects_distribution = true;
-                } else if let Some(user) = option.strip_prefix("--user=") {
-                    options.user = non_empty(user);
-                } else if let Some(directory) = option.strip_prefix("--cd=") {
-                    options.chooses_directory = true;
-                    options.directory = non_empty(directory);
-                } else if !option.starts_with("--shell-type=") {
-                    options.command = Some(option);
-                    break;
+            "-e" | "--exec" => {
+                options.command = Some(arguments.next().filter(|arg| !arg.is_empty())?);
+                break;
+            },
+            _ if arg.starts_with('-') => {
+                let start = args.len() - arguments.len() - 1;
+                let (flag, inline) = if arg.starts_with("--") {
+                    arg.split_once('=').map_or((arg, None), |(key, value)| (key, Some(value)))
+                } else {
+                    (arg, None)
+                };
+                let mut value = || inline.or_else(|| arguments.next()).filter(|s| !s.is_empty());
+                match flag {
+                    "-d" | "--distribution" if options.distribution == WslDistribution::Default => {
+                        options.distribution = WslDistribution::Name(value()?);
+                    },
+                    "--distribution-id" => options.distribution = WslDistribution::Id(value()?),
+                    "-u" | "--user" => options.user = Some(value()?),
+                    "--cd" => {
+                        let dir = value()?;
+                        options.chooses_directory = true;
+                        options.directory = Some(dir);
+                        directory(start..args.len() - arguments.len());
+                    },
+                    "--shell-type" | "--parent-console" => {
+                        value()?;
+                    },
+                    // Management actions and unrecognized switches never start a guest command.
+                    _ => return None,
                 }
+            },
+            command => {
+                options.command = Some(command);
+                break;
             },
         }
     }
-    options
+    if system {
+        options.distribution = WslDistribution::System;
+    }
+    Some(options)
 }
 
 /// [`WslOptions::spawn_distro`] with the registry default. Call it only at spawn
@@ -832,7 +856,10 @@ pub fn wsl_args_pinned(program: &str, args: &[String], distro: &str) -> Option<V
     if !is_wsl_launcher(program) {
         return None;
     }
-    if wsl_options(args).selects_distribution || distro.is_empty() {
+    if distro.is_empty()
+        || !wsl_options(args, |_| {})
+            .is_some_and(|options| options.distribution == WslDistribution::Default)
+    {
         return Some(args.to_vec());
     }
     // `~` is only valid first, so the distribution goes after it.
@@ -851,11 +878,12 @@ pub(crate) fn wsl_args_with_restored_directory(
 ) -> Option<Vec<String>> {
     let previous = wsl_launch(previous_program, previous_args)?;
     let current = wsl_launch(program, args)?;
-    if previous.opaque_distribution
-        || current.opaque_distribution
-        || previous.distro.zip(current.distro).is_none_or(|(old, new)| old != new)
-        || previous.user.zip(current.user).is_none_or(|(old, new)| old != new)
-    {
+    let (WslDistribution::Name(old), WslDistribution::Name(new)) =
+        (previous.distribution, current.distribution)
+    else {
+        return None;
+    };
+    if old != new || previous.user.zip(current.user).is_none_or(|(old, new)| old != new) {
         return None;
     }
     wsl_args_with_directory(program, args, Some(previous.directory?))
@@ -874,41 +902,17 @@ fn wsl_args_with_directory(
     if !is_wsl_launcher(program) {
         return None;
     }
-    // `cwd` is already encoded by `wsl_raw_arg`.
-    let mut result = cwd.map_or_else(Vec::new, |cwd| vec!["--cd".to_owned(), cwd.to_owned()]);
-    let mut arguments = args.iter();
-    // A leading `~` is WSL's "start in the home directory", its own directory
-    // choice like `--cd`: an injected or inherited host directory replaces it.
-    if args.first().is_some_and(|arg| arg == "~") {
-        arguments.next();
+    // WSL consumes a legacy GUID before any options. Keep it before the new cwd.
+    let mut copied = usize::from(args.first().is_some_and(|arg| legacy_wsl_id(arg)));
+    let mut result = args[..copied].to_vec();
+    if let Some(cwd) = cwd {
+        result.extend(["--cd".into(), cwd.to_owned()]);
     }
-    while let Some(arg) = arguments.next() {
-        match arg.as_str() {
-            "--cd" => {
-                arguments.next()?;
-            },
-            arg if arg.starts_with("--cd=") => {},
-            "-d" | "--distribution" | "--distribution-id" | "-u" | "--user" | "--shell-type" => {
-                result.push(arg.clone());
-                result.push(arguments.next()?.clone());
-            },
-            "--system" => result.push(arg.clone()),
-            option
-                if ["--distribution=", "--distribution-id=", "--user=", "--shell-type="]
-                    .iter()
-                    .any(|prefix| option.starts_with(prefix)) =>
-            {
-                result.push(arg.clone());
-            },
-            _ => {
-                // Explicit markers and implicit commands both end WSL's options.
-                // Their remaining arguments belong to the guest program.
-                result.push(arg.clone());
-                result.extend(arguments.cloned());
-                break;
-            },
-        }
-    }
+    wsl_options(args, |directory| {
+        result.extend_from_slice(&args[copied..directory.start]);
+        copied = directory.end;
+    })?;
+    result.extend_from_slice(&args[copied..]);
     Some(result)
 }
 
@@ -982,7 +986,7 @@ pub fn wsl_unc_cwd(located: &WslCwd) -> Option<std::path::PathBuf> {
     path.is_dir().then_some(path)
 }
 
-/// 让 WSL 来宾在每个提示符前上报命令完成、cwd 与新提示符边界所需的环境变量；
+/// 让 WSL 来宾上报命令开始、完成、cwd 与新提示符边界所需的环境变量；
 /// 非 WSL 启动返回空。
 ///
 /// # 为什么只能走环境变量
@@ -994,7 +998,7 @@ pub fn wsl_unc_cwd(located: &WslCwd) -> Option<std::path::PathBuf> {
 /// 变量原样送进来宾。
 ///
 /// OSC 133;D/A 与终端 shell 状态机同序：`D` 是命令完成的权威边沿，`A`
-/// 标记接下来绘制的提示符；OSC 7 只负责 cwd，绝不再兼任 Agent 生命周期信号。
+/// 标记接下来绘制的提示符；OSC 1337 CurrentDir 只负责 cwd，不承担 Agent 生命周期。
 /// Debian/Ubuntu 的默认 `.bashrc` 只设 OSC 0 窗口标题，不发这些标记（实测
 /// `PROMPT_COMMAND` 为空）。
 ///
@@ -1012,15 +1016,18 @@ pub fn wsl_cwd_report_env(
     if !is_wsl_launcher(program) {
         return Vec::new();
     }
-    // 用 `$PWD` 而不是 `$(pwd)`，整个 PROMPT_COMMAND 只有变量赋值与一个
-    // builtin printf；身份只在首个提示符编码一次。初始提示符多发的 D 无害，
+    // 用 `$PWD` 而不是 `$(pwd)`；身份与命令开始钩子只在首个提示符安装一次。
+    // 初始提示符多发的 D 无害，
     // Runtime submit barrier 会拒绝把它错配给尚未真正提交的新命令。
     // 首个提示符撤掉只给 zsh 的接管（验证后来宾又 `chsh` 的兜底），规则同
     // [`strip_wsl_zsh_takeover`]。
     const REPORT: &str = r#"__nebula_status=$?; if [ -z "${__pebrel_shell_token:-}" ]; then __pebrel_shell_token=$(printf '%s' "wsl|${WSL_DISTRO_NAME:-}|bash:${HOSTNAME:-wsl}:${BASHPID:-$$}:$RANDOM" | base64 | tr -d '\r\n');
 if [ -n "${NEBULA_ZSH_INTEGRATION:-}" ]; then [ "${ZDOTDIR-}" = "$NEBULA_ZSH_INTEGRATION" ] && unset ZDOTDIR; unset NEBULA_ZSH_INTEGRATION; __nebula_keep=; for __nebula_entry in ${WSLENV//:/ }; do case ${__nebula_entry%%/*} in ZDOTDIR|NEBULA_ZSH_INTEGRATION) ;; *) __nebula_keep=${__nebula_keep:+$__nebula_keep:}$__nebula_entry ;; esac; done; WSLENV=$__nebula_keep; unset __nebula_keep __nebula_entry; fi
+if (( BASH_VERSINFO[0] > 4 || BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4 )); then
+    PS0=$'\033]133;C\007'"${PS0-}"
+fi
 __PEBREL_CONNECTION_HOOK__
-fi; printf '\033]1337;SetUserVar=pebrel_shell=%s\007' "$__pebrel_shell_token"; if typeset -f __pebrel_editor_ready_report >/dev/null; then __pebrel_editor_ready_report; fi; printf '\033]133;D;%s\007\033]7;file://%s%s\007\033]133;A\007' "$__nebula_status" "${HOSTNAME:-wsl}" "$PWD""#;
+fi; printf '\033]1337;SetUserVar=pebrel_shell=%s\007' "$__pebrel_shell_token"; if typeset -f __pebrel_editor_ready_report >/dev/null; then __pebrel_editor_ready_report; fi; printf '\033]133;D;%s\007\033]1337;CurrentDir=%s\007\033]133;A\007' "$__nebula_status" "$PWD""#;
     // 宿主侧可能已经有 WSLENV（别的工具设的），必须追加而不是覆盖。
     let mut wslenv = effective_wslenv(current_wslenv);
     let report =
@@ -1343,7 +1350,7 @@ mod tests {
 
     #[test]
     fn wsl_duplicate_directory_does_not_rewrite_guest_command_arguments() {
-        for marker in [Some("--"), Some("--exec"), Some("--execute"), Some("-e"), None] {
+        for marker in [Some("--"), Some("--exec"), Some("-e"), None] {
             let mut args = vec!["--distribution=Debian".to_owned(), "--user=guest".to_owned()];
             if let Some(marker) = marker {
                 args.push(marker.to_owned());
@@ -1419,11 +1426,47 @@ mod tests {
     }
 
     #[test]
+    fn management_commands_keep_their_original_argv_and_never_select_a_guest() {
+        for args in [
+            &["--shutdown"][..],
+            &["--list", "--verbose"],
+            &["-d", "Dev", "-l"],
+            &["--terminate", "Other"],
+            &["--status"],
+            &["--execute", "zsh", "--cd", "/guest-argument"],
+        ] {
+            let args = owned(args);
+            assert!(super::wsl_launch("wsl.exe", &args).is_none(), "{args:?}");
+            assert_eq!(super::wsl_args_pinned("wsl", &args, "Default").unwrap(), args);
+            assert!(super::wsl_args_at("wsl", &args, "/work").is_none());
+        }
+        let guest = owned(&["--exec", "printf", "--shutdown"]);
+        assert_eq!(
+            super::wsl_args_pinned("wsl", &guest, "Default").unwrap(),
+            ["-d", "Default", "--exec", "printf", "--shutdown"]
+        );
+    }
+
+    #[test]
+    fn legacy_distribution_guid_stays_first_when_a_guest_directory_is_set() {
+        let id = "{e63d9aa1-1234-4fac-8cdb-0123456789ab}";
+        for id in [id, &id[1..id.len() - 1]] {
+            let args = owned(&[id, "~", "-u", "alice", "pwd"]);
+            assert_eq!(super::wsl_args_pinned("wsl", &args, "Default").unwrap(), args);
+            assert_eq!(
+                super::wsl_args_at("wsl", &args, "/work").unwrap(),
+                [id, "--cd", "/work", "-u", "alice", "pwd"]
+            );
+        }
+    }
+
+    #[test]
     fn spawn_snapshot_pins_bare_wsl_launches_only() {
         let pin =
             |args: &[&str]| super::wsl_args_pinned("wsl.exe", &owned(args), "Ubuntu").unwrap();
         let spawn = |args: &[&str]| {
-            super::wsl_launch("wsl", &owned(args)).unwrap().spawn_distro(|| Some("Ubuntu".into()))
+            super::wsl_launch("wsl", &owned(args))
+                .and_then(|options| options.spawn_distro(|| Some("Ubuntu".into())))
         };
         assert_eq!(pin(&[]), ["-d", "Ubuntu"]);
         assert_eq!(pin(&["~", "-u", "dev"]), ["~", "-d", "Ubuntu", "-u", "dev"]);
@@ -1452,14 +1495,14 @@ mod tests {
     #[test]
     fn wsl_identity_reads_only_the_option_region() {
         type Case<'a> = (&'a [&'a str], Option<&'a str>, Option<&'a str>, bool, Option<&'a str>);
-        let cases: [Case; 12] = [
+        let cases: &[Case] = &[
             (&[], None, None, false, None),
             (&["--distribution=Debian"], Some("Debian"), None, false, None),
+            (&["--parent-console", "42", "-d", "Dev"], Some("Dev"), None, false, None),
             (&["~", "-u", "dev", "-d", "Debian"], Some("Debian"), Some("dev"), true, None),
             (&["--cd", "/x", "--shell-type=login", "--user=dev"], None, Some("dev"), true, None),
             (&["--system"], None, None, false, None),
             (&["--distribution-id={0000}"], None, None, false, None),
-            (&["-d", ""], None, None, false, None),
             (&["-e", "zsh", "-l"], None, None, false, Some("zsh")),
             (
                 &["--", "tool", "-d", "x", "-u", "root", "--cd", "/y"],
@@ -1470,16 +1513,23 @@ mod tests {
             ),
             (&["--exec", "fish"], None, None, false, Some("fish")),
             (&["-d", "Ubuntu", "htop", "-d", "1"], Some("Ubuntu"), None, false, Some("htop")),
-            (&["--user"], None, None, false, None),
         ];
-        for (args, distro, user, directory, command) in cases {
+        for &(args, distro, user, directory, command) in cases {
             let args = owned(args);
             let options = super::wsl_launch("wsl", &args).unwrap();
             assert_eq!(
-                (options.distro, options.user, options.chooses_directory, options.command),
+                (
+                    super::wsl_launch_distro("wsl", &args),
+                    options.user,
+                    options.chooses_directory,
+                    options.command
+                ),
                 (distro, user, directory, command),
                 "{args:?}"
             );
+        }
+        for args in [&["--user"][..], &["-d", ""], &["--exec"]] {
+            assert!(super::wsl_launch("wsl", &owned(args)).is_none(), "{args:?}");
         }
         // One detector: an unquoted path with spaces is WSL for every WSL rule.
         let spaced = r"C:\Program Files\WSL\wsl.exe";
@@ -1606,7 +1656,7 @@ mod tests {
         );
         let prompt_command = additions.get("PROMPT_COMMAND").expect("WSL prompt integration");
         assert!(prompt_command.contains("]133;D;%s"));
-        assert!(prompt_command.contains("]7;file://%s%s"));
+        assert!(prompt_command.contains("]1337;CurrentDir=%s"));
         assert!(prompt_command.contains("]133;A"));
         assert!(!prompt_command.contains('\r'));
         assert!(!additions.contains_key("ZDOTDIR"), "zsh takeover is opt-in per spawn");
@@ -1705,7 +1755,7 @@ test "$token" = "$__pebrel_shell_token" || exit 96
             assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
             let stdout = String::from_utf8(output.stdout).unwrap();
             for marker in
-                ["\x1b]133;D;7\x07", "\x1b]133;D;23\x07", "\x1b]7;file://", "\x1b]133;A\x07"]
+                ["\x1b]133;D;7\x07", "\x1b]133;D;23\x07", "\x1b]1337;CurrentDir=", "\x1b]133;A\x07"]
             {
                 assert_eq!(
                     stdout.matches(marker).count(),

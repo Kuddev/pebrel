@@ -1339,11 +1339,6 @@ pub(crate) fn autosave_tick(cx: &mut App) {
         log::warn!("Session checkpoint: {error}");
         return;
     }
-    if let Some(count) = ready_update_windows(cx)
-        && crate::update_download::handoff::acknowledge_restore(count)
-    {
-        cx.global_mut::<WindowRegistry>().update_restore_windows = None;
-    }
 }
 
 fn combined_session(
@@ -1385,7 +1380,20 @@ fn combined_session(
 fn save_combined_session(cx: &mut App, clean: bool) -> std::io::Result<()> {
     let session = combined_session(None, cx);
     let reason = if clean { SaveReason::Quit } else { SaveReason::Checkpoint };
-    cx.global_mut::<WindowRegistry>().session_persistence.save(session, reason)
+    persist_session_snapshot(session, reason, cx)
+}
+
+fn persist_session_snapshot(
+    session: Option<crate::session::Session>,
+    reason: SaveReason,
+    cx: &mut App,
+) -> std::io::Result<()> {
+    cx.global_mut::<WindowRegistry>().session_persistence.save(session, reason)?;
+    // 关闭和退出也必须确认票据，避免在下一次定时保存前退出时重放旧布局。
+    if cx.global::<WindowRegistry>().session_persistence.has_durable_current_snapshot() {
+        update_recovery::acknowledge_saved_update(cx);
+    }
+    Ok(())
 }
 
 pub(super) fn save_current_window_session(
@@ -1402,7 +1410,7 @@ pub(super) fn save_current_window_session(
     }
     session.window = Some(startup_geometry::capture_window(window, cx));
     let session = combined_session(Some((runtime_window_id, session)), cx);
-    cx.global_mut::<WindowRegistry>().session_persistence.save(session, reason)
+    persist_session_snapshot(session, reason, cx)
 }
 
 pub(crate) fn move_tab_to_new_window(payload: CrossWindowTabDrag, cx: &mut App) {
@@ -1502,9 +1510,7 @@ pub(crate) fn close_empty_workspace_window(
             session.window = Some(startup_geometry::capture_window(window, cx));
             session
         });
-        if let Err(error) =
-            cx.global_mut::<WindowRegistry>().session_persistence.save(Some(session), reason)
-        {
+        if let Err(error) = persist_session_snapshot(Some(session), reason, cx) {
             log::warn!("Could not save empty workspace: {error}");
         }
     }

@@ -221,7 +221,9 @@
     },
     "opacity": {
       "title": "窗口背景不透明度",
-      "description": "同步调整终端和设置页背景；数值越低越透明，文字不变。"
+      "description": "调整终端背景；数值越低越透明，文字不变。",
+      "follow": "设置页跟随窗口背景不透明度",
+      "follow_description": "同时淡化设置导航和卡片，0% 时背景完全透明，文字和控件保持可见。默认关闭以保持可读性。"
     },
     "quick_terminal_unavailable": "全局快捷键注册失败：{error}。请启用桌面的 GlobalShortcuts portal，或从托盘打开 Pebrel。",
     "completion": {
@@ -866,6 +868,7 @@
     "update_notice": "Pebrel v{latest} 已发布（当前 v{current}）",
     "copied_lines": "已复制 {lines} 行到剪贴板",
     "copy_working_directory": "复制工作目录",
+    "open_folder": "打开文件夹",
     "cwd_copied": "工作目录已复制",
     "paste_lines": "粘贴 {lines} 行文本？",
     "drop_paths_invalid": "无法粘贴这些路径，请检查特殊字符或减少拖入的文件数量。",
@@ -1701,6 +1704,13 @@
     "upload_files": "上传文件",
     "upload_folder": "上传文件夹",
     "download": "下载到本地",
+    "delete_selection": "删除选中的远端项目",
+    "delete_title": "删除 {count} 个远端项目？",
+    "delete_body": "所选远端项目将被永久删除。",
+    "delete_folder_body": "所选远端项目将被永久删除。只能删除空文件夹。",
+    "deleting": "正在删除远端项目…",
+    "delete_changed": "{name} 已在服务器上发生变化，请核对刷新的列表后再删除。",
+    "delete_failed": "无法删除 {name}：{error}",
     "copy_item": "复制远端项目",
     "paste_here": "粘贴到当前远端目录",
     "skip_unchanged": "跳过未变",
@@ -1813,7 +1823,11 @@
     "restored": "已从备份恢复。恢复前的文件已另存一份。",
     "undo": "撤回",
     "undone": "已撤回恢复，原文件已还原。",
-    "selection_save_failed": "备份已完成，但保存内容选择失败：{error}"
+    "selection_save_failed": "备份已完成，但保存内容选择失败：{error}",
+    "auth_failed_existing": "备份密码与已有加密备份不一致。请重新输入旧密码，或勾选下方选项改用新密码继续备份。",
+    "auth_failed_unlock": "备份密码不正确，无法解开这份备份，请重新输入。",
+    "use_new_passphrase": "使用新密码继续备份（旧备份仍需原密码才能恢复）",
+    "use_new_passphrase_hint": "仅在你更换或忘记旧密码时勾选；勾选后将跳过旧备份校验并按新密码加密。"
   },
   "mobile": {
     "title": "手机远程",

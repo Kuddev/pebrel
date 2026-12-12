@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_section_server">服务器</string>
+    <string name="ssh_icon_current">图标：%1$s</string>
+    <string name="ssh_icon_count">共 %1$d 款标识</string>
+    <string name="ssh_icon_group_linux">Linux 发行版</string>
+    <string name="ssh_icon_group_platform">平台与设备</string>
+    <string name="ssh_name_placeholder">名称（如 ubuntu-sg-01）</string>
+    <string name="ssh_address_placeholder">server.example.com 或 user@ip</string>
+    <string name="ssh_session_mode_section">终端会话模式</string>
+    <string name="ssh_shell_mode_hint">标准交互式 SSH Shell。选择持久会话模式，可在断开连接后保持远端进程运行。</string>
+    <string name="ssh_show_password">显示密码</string>
+    <string name="ssh_hide_password">隐藏密码</string>
+    <string name="ssh_delete">删除</string>
+    <string name="sftp_breadcrumbs">当前路径导航</string>
+</resources>

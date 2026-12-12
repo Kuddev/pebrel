@@ -152,6 +152,8 @@ pub mod terminal_feedback {
     pub const ANCHOR_NEUTRAL_MIX_DARK: f32 = 0.18;
     pub const BLOCK_CURSOR_ALPHA_LIGHT: f32 = 0.20;
     pub const BLOCK_CURSOR_ALPHA_DARK: f32 = 0.30;
+    /// Minimum contrast against the surface behind an application-drawn cursor.
+    pub const APPLICATION_CURSOR_MIN_CONTRAST: f64 = 3.0;
     pub const STROKE_CURSOR_ALPHA_LIGHT: f32 = 0.72;
     pub const STROKE_CURSOR_ALPHA_DARK: f32 = 0.82;
     pub const SELECTION_ALPHA_LIGHT: f32 = 0.15;
