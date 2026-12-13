@@ -1,5 +1,26 @@
 use std::borrow::Cow;
 use std::io;
+use std::sync::{OnceLock, RwLock};
+
+use pebrel_settings::{CredentialBackend, CredentialSettings};
+
+fn active_settings() -> &'static RwLock<CredentialSettings> {
+    static ACTIVE: OnceLock<RwLock<CredentialSettings>> = OnceLock::new();
+    ACTIVE.get_or_init(|| RwLock::new(pebrel_settings::RuntimeSettings::load().credentials))
+}
+
+pub fn configure(settings: CredentialSettings) {
+    if let Ok(mut guard) = active_settings().write() {
+        if *guard != settings {
+            *guard = settings;
+            super::credentials_external::invalidate_cache();
+        }
+    }
+}
+
+fn current_settings() -> CredentialSettings {
+    active_settings().read().map(|g| g.clone()).unwrap_or_default()
+}
 
 struct CredentialIdentity<'a> {
     service: &'static str,
@@ -30,6 +51,11 @@ impl<'a> CredentialIdentity<'a> {
 }
 
 pub fn load(target: &str) -> io::Result<Option<Vec<u8>>> {
+    let cfg = current_settings();
+    if cfg.backend != CredentialBackend::System {
+        let identity = CredentialIdentity::current(target);
+        return super::credentials_external::load(cfg.backend, &cfg.namespace, &identity.target);
+    }
     load_with(target, load_at)
 }
 
@@ -51,10 +77,26 @@ pub fn store(target: &str, secret: &[u8]) -> io::Result<()> {
 }
 
 pub fn store_with_username(target: &str, username: &str, secret: &[u8]) -> io::Result<()> {
-    store_at(&CredentialIdentity::current(target), username, secret)
+    let cfg = current_settings();
+    let identity = CredentialIdentity::current(target);
+    if cfg.backend != CredentialBackend::System {
+        return super::credentials_external::store(
+            cfg.backend,
+            &cfg.namespace,
+            &identity.target,
+            username,
+            secret,
+        );
+    }
+    store_at(&identity, username, secret)
 }
 
 pub fn delete(target: &str) -> io::Result<()> {
+    let cfg = current_settings();
+    if cfg.backend != CredentialBackend::System {
+        let identity = CredentialIdentity::current(target);
+        return super::credentials_external::delete(cfg.backend, &cfg.namespace, &identity.target);
+    }
     delete_with(target, delete_at)
 }
 
@@ -71,6 +113,10 @@ fn delete_with(
 }
 
 pub fn can_store() -> bool {
+    let cfg = current_settings();
+    if cfg.backend != CredentialBackend::System {
+        return super::credentials_external::can_store(cfg.backend);
+    }
     #[cfg(any(windows, target_os = "macos"))]
     {
         true

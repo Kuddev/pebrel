@@ -109,6 +109,7 @@ pub(super) fn supports(key: &str) -> bool {
             | "vcs_display"
             | "cell_width_mode"
             | "completion_style"
+            | "credential_backend"
     )
 }
 

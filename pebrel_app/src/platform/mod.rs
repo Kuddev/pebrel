@@ -20,6 +20,7 @@ pub(crate) mod appimage;
 pub(crate) mod background_media;
 pub mod capabilities;
 pub mod credentials;
+mod credentials_external;
 pub mod dirs;
 pub(crate) mod distribution;
 #[cfg(feature = "gpui-shell")]
