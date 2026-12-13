@@ -1,3 +1,4 @@
+use super::sidebar_groups::SidebarTabRow;
 use super::*;
 use crate::gpui_shell::widgets::toolbar_button;
 use crate::i18n::Message;
@@ -194,22 +195,77 @@ impl NebulaWorkspace {
         // 界面字号独立于终端缩放。
         let label_px = settings.map(|settings| settings.ui_font_size_px).unwrap_or(15.0);
 
+        let ui_scale = f32::from(theme.font_size) / 14.0;
+        let rows = self.sidebar_tab_rows(cx);
+        let language = crate::gpui_shell::config::ui_language(cx);
         // 受约束拖拽的渲染参数：激活后被拖行骑指针位移，落点槽位由位移换算。
         let drag = self
             .tab_drag
             .as_ref()
             .filter(|d| d.active && d.axis == TabDragAxis::Vertical)
-            .map(|d| (d.source, Self::drag_slot(d, self.tabs.len()), d.offset));
+            .and_then(|d| {
+                let target = Self::sidebar_drag_slot(d, &rows);
+                Some((rows.index_of(d.source)?, rows.index_of(target)?, d.offset))
+            });
 
-        // 折叠只裁剪槽位，不改窗口算法：旧壳 `tabs_avail` 与 `tabs_open`
-        // 分开——折起来时行矩形为零，但可用高度仍按面板剩余算。
-        let (tabs_scroll, tabs_show) = self.tabs_visible_window();
+        let (tabs_scroll, tabs_show) = self.tabs_visible_window(rows.len());
         // 行的确定宽度：侧栏宽 − 侧栏 p_2 两边 − 列表右侧滚动条留白。
         // 与下面 `label_avail` 同一份减法口径，两者不能各算一套。
         let row_w = (self.sidebar_width - 16.0 - tab_scroll::TAB_SCROLL_GUTTER).max(1.0);
-        let items = (0..self.tabs.len())
-            .filter(|&ix| tab_scroll::index_visible(ix, tabs_scroll, tabs_show))
-            .map(|ix| {
+        let items = (tabs_scroll..tabs_scroll + tabs_show)
+            .filter_map(|slot| rows.row(slot).map(|item| (slot, item)))
+            .map(|(slot, item)| {
+                let ix = match item {
+                    SidebarTabRow::Tab(ix) => ix,
+                    SidebarTabRow::Group { group, count, collapsed } => {
+                        let label = group.label(language);
+                        let title = group.directory_path().unwrap_or_else(|| label.clone());
+                        let group_hover: SharedString = format!("sidebar-group-hover-{slot}").into();
+                        let line = || div().flex_1().min_w(px(12.0)).h(px(1.0)).bg(theme.border)
+                            .group_hover(group_hover.clone(), |line| line.bg(muted));
+                        return Button::new(("sidebar-tab-group", slot))
+                            .debug_selector(move || format!("sidebar-tab-group-{slot}"))
+                            .group(group_hover.clone())
+                            .text()
+                            .w(px(row_w))
+                            .h(px(row_height))
+                            .px_0()
+                            .cursor_pointer()
+                            .aria_label(label.clone())
+                            .tooltip(title)
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.toggle_sidebar_tab_group(group.clone(), event.modifiers().alt, cx);
+                            }))
+                            .child(h_flex().w_full().px_2().gap_2().items_center()
+                                .child(line())
+                                .child(h_flex().id("sidebar-group-label").min_w_0().gap(px(6.0))
+                                    .text_color(muted)
+                                    .group_hover(group_hover.clone(), |label| label.text_color(active_fg))
+                                    .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                                        .size(px(10.0)).flex_shrink_0())
+                                    .child(div().max_w(px(row_w * 0.50)).truncate()
+                                        .font_family(chrome_family.clone())
+                                        .text_size(px(10.5 * ui_scale)).font_weight(FontWeight::SEMIBOLD)
+                                        .child(label))
+                                    .child(div().font_family(metadata_family.clone())
+                                        .text_size(px(10.5 * ui_scale)).text_color(faint)
+                                        .child(count.to_string())))
+                                .child(line()))
+                            .into_any_element();
+                    },
+                    SidebarTabRow::Divider => {
+                        return h_flex()
+                            .id(("sidebar-tab-divider", slot))
+                            .debug_selector(move || format!("sidebar-tab-divider-{slot}"))
+                            .w(px(row_w)).h(px(row_height)).px_2().gap_2().items_center()
+                            .child(div().flex_1().h(px(1.0)).bg(theme.border))
+                            .child(div().font_family(chrome_family.clone())
+                                .text_size(px(10.5 * ui_scale)).font_weight(FontWeight::SEMIBOLD)
+                                .text_color(faint).child(language.text(Message::ChromeTabGroupingDividerLabel)))
+                            .child(div().flex_1().h(px(1.0)).bg(theme.border))
+                            .into_any_element();
+                    },
+                };
                 let active = ix == self.active;
                 let TabPresentation {
                     title,
@@ -317,11 +373,11 @@ impl NebulaWorkspace {
                 // 源与落点之间的行向反方向让一个槽位，其余不动。存储顺序在
                 // 拖拽期间不变，释放时一次性提交。
                 let (dragged, shift) = match drag {
-                    Some((src, _, _)) if ix == src => (true, 0.0),
-                    Some((src, tgt, _)) if src < tgt && ix > src && ix <= tgt => {
+                    Some((src, _, _)) if slot == src => (true, 0.0),
+                    Some((src, tgt, _)) if src < tgt && slot > src && slot <= tgt => {
                         (false, -row_pitch)
                     },
-                    Some((src, tgt, _)) if src > tgt && ix >= tgt && ix < src => {
+                    Some((src, tgt, _)) if src > tgt && slot >= tgt && slot < src => {
                         (false, row_pitch)
                     },
                     _ => (false, 0.0),
@@ -742,7 +798,7 @@ impl NebulaWorkspace {
                                 // 旧壳 `ChromeHit::NewTab`：直接开设置里的默认
                                 // shell，不经过选择器。三点才是 NewTabMenu。
                                 sidebar_new_tab_control(
-                                    header_group,
+                                    header_group.clone(),
                                     cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.add_terminal(window, cx);
@@ -762,6 +818,7 @@ impl NebulaWorkspace {
                                         Icon::new(IconName::Plus).with_size(px(SIDEBAR_HEADER_ICON)),
                                     ),
                             )
+                            .child(self.sidebar_group_control(header_group, cx))
                             .child(
                                 h_flex()
                                     .id("sidebar-tabs-menu")
@@ -792,7 +849,7 @@ impl NebulaWorkspace {
                             ),
                     ),
             )
-            .child(self.render_tabs_section(items, cx));
+            .child(self.render_tabs_section(items, rows.len(), cx));
         sidebar
     }
 
@@ -823,14 +880,22 @@ impl NebulaWorkspace {
     /// Tab 列表槽位。展开时列表是侧栏 `v_flex` 的 `flex_1` 子项，视口等于
     /// 面板剩余高度（旧壳 `tabs_avail`）。折叠动画只按**上次量到的剩余
     /// 高度**卷帘，绝不按全部行高，也不把裁剪高度写回窗口。
-    fn render_tabs_section<I>(&self, items: I, cx: &mut Context<Self>) -> gpui::AnyElement
+    fn render_tabs_section<I>(
+        &self,
+        items: I,
+        row_count: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement
     where
         I: IntoIterator,
         I::Item: IntoElement,
     {
         let collapsed = self.tabs_section_collapsed;
-        let list =
-            self.wrap_tabs_scroll_list(items.into_iter().map(|item| item.into_any_element()), cx);
+        let list = self.wrap_tabs_scroll_list(
+            items.into_iter().map(|item| item.into_any_element()),
+            row_count,
+            cx,
+        );
         if collapsed && !self.tabs_fold_frozen {
             return div().into_any_element();
         }

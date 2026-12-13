@@ -1649,6 +1649,24 @@
     "tab_color": "Tab color"
   },
   "chrome": {
+    "tab_grouping": {
+      "label": "Group tabs",
+      "none": "No grouping",
+      "project": "By project",
+      "shell": "By shell",
+      "agents": "Agents",
+      "terminal": "Terminals",
+      "files": "Files",
+      "order_section": "ORDER",
+      "order_created": "Created",
+      "order_recent": "Recently active",
+      "order_manual": "Manual",
+      "divider_insert": "Insert divider",
+      "divider_remove": "Remove divider",
+      "divider_label": "Section",
+      "collapse_all": "Collapse all groups",
+      "expand_all": "Expand all groups"
+    },
     "local_administrator": "Local Pebrel process is running as Windows administrator",
     "new_terminal_ctrl_shift_t": "New terminal (Ctrl+Shift+T)",
     "more": "More",

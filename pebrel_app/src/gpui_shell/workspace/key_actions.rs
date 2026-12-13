@@ -54,7 +54,7 @@ impl NebulaWorkspace {
             if let Some(meta) = self.tab_meta.get_mut(ix) {
                 meta.has_bell = false;
             }
-            self.reveal_active_tab();
+            self.reveal_active_tab(cx);
             if let Some(WorkspaceTab::Terminal { panes, .. }) = self.tabs.get(ix) {
                 for pane in panes {
                     pane.view.update(cx, |view, cx| view.release_staggered_startup_command(cx));
@@ -131,9 +131,12 @@ impl NebulaWorkspace {
         }
         let Some(to) = move_target(self.active, self.tabs.len(), right) else { return };
         let from = self.active;
+        if self.tabs_position == pebrel_settings::TabsPositionName::Sidebar {
+            self.sidebar_tab_layout.order = super::sidebar_groups::SidebarTabOrder::Manual;
+        }
         self.move_tab(from, to, window, cx);
         // 顶栏模式下标签可能刚被挪出可视窗口；侧栏模式同样按整行窗口对齐。
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         cx.notify();
     }
 
