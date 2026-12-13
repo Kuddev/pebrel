@@ -5,6 +5,88 @@ Every release entry is provided in English and Simplified Chinese.
 每个版本条目均同时提供英文和简体中文说明。
 
 
+## 2.6.8 - 2026-12-13
+
+```text
+PENDING FINAL BUILD  Pebrel-v2.6.8-android-universal-preview.apk
+PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.AppImage
+PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.deb
+PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.tar.gz
+PENDING FINAL BUILD  Pebrel-v2.6.8-macos-arm64-preview.dmg
+PENDING FINAL BUILD  Pebrel-v2.6.8-macos-x64-preview.dmg
+PENDING FINAL BUILD  Pebrel-v2.6.8-relay-manual.tar.gz
+PENDING FINAL BUILD  Pebrel-v2.6.8-windows-arm64-setup.exe
+PENDING FINAL BUILD  Pebrel-v2.6.8-windows-arm64.zip
+PENDING FINAL BUILD  Pebrel-v2.6.8-windows-x64-setup.exe
+PENDING FINAL BUILD  Pebrel-v2.6.8-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Fixed
+
+- Fixed the missing sidebar grouping menu in 2.6.7. Hover over the sidebar heading to group tabs by project directory or Shell, collapse groups, or choose between creation order, recent use and manual sorting. Ungrouped tabs support dividers again. Addresses [#1236](https://github.com/Kuddev/pebrel/issues/1236).
+- Fixed the terminal staying transparent after removing a theme’s background image. The opacity controls now follow the selected theme and include a reset button for window opacity. Addresses [#1229](https://github.com/Kuddev/pebrel/issues/1229).
+- Fixed backup failures that left the wrong passphrase cached. Pebrel checks the latest snapshot and lets you retry or explicitly choose a new passphrase for future backups. Addresses [#1230](https://github.com/Kuddev/pebrel/issues/1230).
+- Fixed WebDAV sync trimming local command history to the 2,000-record transfer limit. Sync now compares settings by modification time and stops before overwriting unreadable files or edits made during sync.
+- Fixed old duplicate settings overriding saved values on restart. Saving shortcuts now preserves the original file if it cannot be read.
+- Fixed a corrupt command history entry hiding valid commands in the same file.
+- Fixed partial scrolling and reverse scrolling moving the reading position or selection to the wrong lines. Making a Windows ConPTY window taller also preserves a full scrollback buffer.
+- Fixed garbled Chinese Git branch names in Windows PowerShell 5.1. Addresses [#1213](https://github.com/Kuddev/pebrel/issues/1213).
+- Fixed Windows Bash reporting the wrong working directory and Git Bash prompts showing fragments of color codes in some locales.
+- Fixed stale completion suggestions after running a command and missing Git targets when a tag points to another tag.
+- Fixed SSH host key checks for hashed hostnames, indented entries, revoked keys and non-UTF-8 comments in `known_hosts`. Pebrel rechecks saved keys after you confirm a new host.
+- Fixed callers waiting indefinitely when a delegated Agent exits or a remote task fails with a long diagnostic. Results from a different conversation are discarded.
+- Fixed delayed Claude events ending a newer request and missed Codex callbacks from sandboxed processes on Windows or detached hooks on Linux.
+- Fixed detection of Oh My Pi when launched by package name, including `bunx @oh-my-pi/pi-coding-agent`.
+
+#### Improved
+
+- Improved memory use for hidden tabs when the tab sleep timer is enabled. Pebrel compresses older output while keeping the shell, SSH connection, unfinished input and reading position intact.
+- Improved terminal redraws during bursts of output and reduced background work for hidden tabs.
+- Improved command history search and completion by loading history on demand and ranking only as many matches as needed.
+- Improved startup when handing a request to a running window. Retries now reuse the same window settings.
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 修复
+
+- 修复 2.6.7 中侧栏标签分组入口消失的问题。将鼠标移到侧栏标题上，即可按项目目录或 Shell 分组、折叠分组，或在创建顺序、最近使用和手动排序之间切换。不分组时也能再次插入分隔线。对应 [#1236](https://github.com/Kuddev/pebrel/issues/1236)。
+- 修复移除主题背景图后终端仍然透明的问题。透明度控件会随主题同步更新，窗口不透明度也可一键重置。对应 [#1229](https://github.com/Kuddev/pebrel/issues/1229)。
+- 修复备份失败后错误主密码一直留在缓存中的问题。Pebrel 会用最新快照校验主密码，验证失败后可以重新输入，也可以明确选择用新主密码创建后续备份。对应 [#1230](https://github.com/Kuddev/pebrel/issues/1230)。
+- 修复 WebDAV 同步把本地命令历史截断到 2,000 条的问题。同步时按实际修改时间比较设置，遇到文件无法读取或同步期间本地内容已变更时会停止写回。
+- 修复重启后重复配置中的旧值覆盖新设置的问题。保存快捷键时若无法读取原文件，会保留文件原文。
+- 修复单条命令历史损坏导致同一文件中其他有效命令无法显示的问题。
+- 修复局部滚动或反向滚动导致阅读位置、选区错位的问题。Windows ConPTY 窗口增高时，即便滚动历史已满也能保留原有内容。
+- 修复 Windows PowerShell 5.1 中中文 Git 分支名乱码的问题。对应 [#1213](https://github.com/Kuddev/pebrel/issues/1213)。
+- 修复 Windows Bash 工作目录显示错误，以及部分语言环境下 Git Bash 提示符残留颜色控制码的问题。
+- 修复执行命令后仍显示旧补全建议，以及 Git 标签指向另一标签时遗漏补全目标的问题。
+- 修复 SSH 无法正确识别 `known_hosts` 中的哈希主机名、缩进条目、已撤销密钥和非 UTF-8 注释的问题。确认新主机后会再次核对已保存的密钥。
+- 修复受委派的 Agent 提前退出或远端任务返回过长报错时，调用方一直等待的问题。来自其他会话的结果会被丢弃。
+- 修复 Claude 旧事件延迟到达时误结束新请求，以及 Windows 沙箱进程或 Linux 脱离终端的钩子无法回传 Codex 事件的问题。
+- 修复通过包名启动 Oh My Pi 时无法识别的问题，支持 `bunx @oh-my-pi/pi-coding-agent` 等启动方式。
+
+#### 改进
+
+- 改进隐藏标签页的内存占用。启用标签页休眠计时后，Pebrel 会压缩较早的终端输出，同时保留 Shell 进程、SSH 连接、未提交的输入和阅读位置。
+- 改进终端集中输出时的重绘，减少隐藏标签页的后台刷新。
+- 改进命令历史搜索与补全，按需加载历史记录，按所需结果数量保留排名靠前的候选项。
+- 改进启动时向已有窗口转交请求的行为，多次重试沿用同一份窗口设置。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/khoipn21"><img src="https://avatars.githubusercontent.com/u/129938185?v=4&amp;s=96" width="48" height="48" alt="khoipn21" title="khoipn21" /></a>
+  <a href="https://github.com/VauntlekV"><img src="https://avatars.githubusercontent.com/u/259119597?v=4&amp;s=96" width="48" height="48" alt="VauntlekV" title="VauntlekV" /></a>
+</p>
+
+- [@khoipn21](https://github.com/khoipn21)
+- [@VauntlekV](https://github.com/VauntlekV)
+
 ## 2.6.7 - 2026-12-10
 
 ```text
