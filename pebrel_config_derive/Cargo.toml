@@ -1,6 +1,6 @@
 [package]
 name = "pebrel_config_derive"
-version = "2.6.7"
+version = "2.6.8"
 license = "GPL-3.0-or-later"
 description = "Failure resistant deserialization derive"
 homepage = "https://github.com/Kuddev/pebrel"
@@ -18,7 +18,7 @@ syn = { version = "2.0.16", features = ["derive", "parsing", "proc-macro", "prin
 
 [dev-dependencies.pebrel_config]
 path = "../pebrel_config"
-version = "2.6.7"
+version = "2.6.8"
 
 [dev-dependencies]
 log = "0.4.11"

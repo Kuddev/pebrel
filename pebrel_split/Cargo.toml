@@ -1,6 +1,6 @@
 [package]
 name = "pebrel-split"
-version = "2.6.7"
+version = "2.6.8"
 license = "GPL-3.0-or-later"
 description = "Shared split-pane rules: layout tree, geometry, divider drag and directional focus"
 publish = false
