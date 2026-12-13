@@ -767,3 +767,34 @@ fn appearance_parent_collapses_and_the_child_opens_its_settings(cx: &mut gpui::T
     );
     assert!(cx.debug_bounds("font-family-cjk-input").is_some());
 }
+
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
+fn appearance_navigation_labels_align_with_the_sidebar_categories(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        gpui_component::Root::new(pane, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+    cx.run_until_parked();
+
+    let general = cx.debug_bounds("settings-nav-0").unwrap();
+    let appearance = cx.debug_bounds("settings-appearance-label").unwrap();
+    assert_eq!(
+        appearance.left(),
+        general.left() + px(10.0 + SETTINGS_NAV_ICON_SIZE + 10.0),
+        "Appearance should use the sidebar category label column",
+    );
+
+    let theme = cx.debug_bounds("settings-appearance-child-label-0").unwrap();
+    let background = cx.debug_bounds("settings-appearance-child-label-4").unwrap();
+    assert_eq!(
+        theme.left(),
+        background.left(),
+        "Appearance subsection labels should share a left edge regardless of label length",
+    );
+}
