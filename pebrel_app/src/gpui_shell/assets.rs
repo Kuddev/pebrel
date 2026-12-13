@@ -47,6 +47,7 @@ const NEBULA_ICONS: &[(&str, &[u8])] = icons![
     "refresh",
     "spinner-arc",
     "spinner-track",
+    "tab-grouping",
     "waiting-hand",
     "phone",
     "puzzle",
@@ -128,6 +129,7 @@ impl AssetSource for NebulaAssets {
 
 /// 自带图标的路径。走路径而不是 `IconName`：扩展那个枚举等于改 fork。
 pub mod nav {
+    pub const TAB_GROUPING: &str = "icons/nebula-tab-grouping.svg";
     pub const TERMINAL: &str = "icons/nebula-terminal.svg";
     pub const AGENT_CLAUDE: &str = "icons/agent-claude.svg";
     pub const AGENT_KIMI: &str = "icons/agent-kimi.svg";

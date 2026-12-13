@@ -385,6 +385,60 @@ fn custom_pane_names_survive_snapshot_json_and_workspace_restore(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn sidebar_group_menu_projects_tabs_and_folds_without_closing_them(cx: &mut TestAppContext) {
+    let (fixture, mut window) = RenameFixture::open(cx);
+    let header = window.debug_bounds("sidebar-tabs-toggle").unwrap();
+    let outside = gpui::point(header.right() + px(12.0), header.center().y);
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-grouping-icon").is_none());
+    let open = |window: &mut VisualTestContext| {
+        window.simulate_mouse_move(header.center(), None, Modifiers::default());
+        settle(window);
+        let trigger = window.debug_bounds("sidebar-tab-grouping-icon").unwrap().center();
+        window.simulate_mouse_move(trigger, None, Modifiers::default());
+        settle(window);
+        window.simulate_click(trigger, Modifiers::default());
+        settle(window);
+        window.simulate_mouse_move(outside, None, Modifiers::default());
+        settle(window);
+        fixture.workspace.read_with(window, |w, _| {
+            assert!(w.tab_menu.is_some());
+            assert!(!w.tabs_section_collapsed);
+        });
+    };
+    open(&mut window);
+    window.simulate_keystrokes("escape");
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-group-0").is_none());
+    open(&mut window);
+    window.simulate_keystrokes("down down enter");
+    settle(&mut window);
+    let heading = window.debug_bounds("sidebar-tab-group-0").unwrap();
+    let tab = window.debug_bounds("sidebar-tab-0").unwrap();
+    assert!(heading.bottom() <= tab.top());
+    let edge = gpui::point(heading.left() + px(6.0), heading.center().y);
+    window.simulate_mouse_move(edge, None, Modifiers::default());
+    settle(&mut window);
+    window.simulate_click(edge, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-0").is_none());
+    fixture.workspace.read_with(&window, |w, _| {
+        assert_eq!(w.tabs.len(), 1);
+        assert_eq!(w.active, 0);
+        assert_eq!(w.tab_meta[0].custom_name.as_deref(), Some("group-title"));
+    });
+    window.simulate_click(edge, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-0").is_some());
+    open(&mut window);
+    window.simulate_keystrokes("down enter");
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-group-0").is_none());
+    assert!(window.debug_bounds("sidebar-tab-0").is_some());
+}
+
+#[gpui::test]
 fn sidebar_panes_keep_their_full_surface_and_center_the_title(cx: &mut TestAppContext) {
     let (fixture, mut window) = RenameFixture::open(cx);
     window.simulate_resize(gpui::size(px(1100.0), px(720.0)));

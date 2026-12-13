@@ -89,6 +89,7 @@ mod terminal_activity;
 use shell_picker::shell_palette_rows;
 mod settings_navigation;
 mod sidebar;
+mod sidebar_groups;
 mod ssh_dialog;
 mod ssh_reconnect;
 mod tab_drag;
@@ -651,6 +652,7 @@ pub struct NebulaWorkspace {
     tabs_fold_seq: u64,
     /// 旧壳 `nebula_tabs_scroll`：TABS 溢出时的整行窗口起点。
     tabs_scroll: usize,
+    sidebar_tab_layout: sidebar_groups::SidebarTabLayout,
     /// 列表视口（逻辑 px），由 canvas 回写；0 表示尚未量到。
     tabs_viewport_h: f32,
     tabs_list_width: f32,
@@ -791,21 +793,12 @@ pub struct NebulaWorkspace {
 }
 
 impl NebulaWorkspace {
-    /// 所有新建标签共用同一个插入口，避免本地/SSH/设置各自解释配置。
-    fn insert_new_tab(&mut self, tab: WorkspaceTab) {
-        let position = pebrel_settings::RuntimeSettings::load().new_tab_position;
-        let at = new_tab_insert_index(position, self.active, self.tabs.len());
-        self.insert_tab_at(at, tab, TabMeta::default());
-        self.active = at;
-        self.reveal_active_tab();
-    }
-
     /// `tabs` + `tab_meta` 的唯一插入口（见 [`TabMeta`] 的同下标合同）。
-    fn insert_tab_at(&mut self, at: usize, tab: WorkspaceTab, meta: TabMeta) {
+    fn insert_tab_at(&mut self, at: usize, tab: WorkspaceTab, mut meta: TabMeta) {
+        meta.sidebar_created.get_or_insert_with(std::time::Instant::now);
         let at = at.min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.tab_meta.insert(at, meta);
-        self.clamp_tabs_scroll();
     }
 
     /// `tabs` + `tab_meta` 的唯一移除口；返回被摘的 tab 供调用方回收会话。
@@ -821,7 +814,6 @@ impl NebulaWorkspace {
         // 长度不齐时（理论上不会）宁可给默认元数据，也不要 panic。
         let meta =
             if ix < self.tab_meta.len() { self.tab_meta.remove(ix) } else { TabMeta::default() };
-        self.clamp_tabs_scroll();
         Some((tab, meta))
     }
 
@@ -936,6 +928,7 @@ impl NebulaWorkspace {
             tabs_fold_frozen: false,
             tabs_fold_seq: 0,
             tabs_scroll: 0,
+            sidebar_tab_layout: sidebar_groups::SidebarTabLayout::default(),
             tabs_viewport_h: 0.0,
             tabs_list_width: 0.0,
             tabs_list_origin: gpui::point(px(0.0), px(0.0)),
@@ -1081,7 +1074,7 @@ impl NebulaWorkspace {
         self.sidebar_width = runtime.sidebar_width;
         self.tabs_position = runtime.tabs_position;
         self.density = runtime.density;
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         self.sync_settings_layout(tab_reveal_instant(cx));
         self.sidebar_resizing = None;
         self.reveal_if_tray_disabled(cx);
@@ -1192,7 +1185,7 @@ impl NebulaWorkspace {
             TabMeta { shell_tag, launch: Some(launch_session), ..TabMeta::default() },
         );
         self.active = at;
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         self.focus_active(window, cx);
         self.sync_side_panel_to_active(true, cx);
         cx.notify();
@@ -1534,7 +1527,7 @@ impl NebulaWorkspace {
         ) {
             log::warn!("Could not save closed tabs: {error}");
         }
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         self.focus_active(window, cx);
         self.sync_side_panel_to_active(true, cx);
         cx.notify();
