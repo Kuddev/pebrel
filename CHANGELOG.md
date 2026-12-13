@@ -8,17 +8,17 @@ Every release entry is provided in English and Simplified Chinese.
 ## 2.6.8 - 2026-12-13
 
 ```text
-PENDING FINAL BUILD  Pebrel-v2.6.8-android-universal-preview.apk
-PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.AppImage
-PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.deb
-PENDING FINAL BUILD  Pebrel-v2.6.8-linux-x64-preview.tar.gz
-PENDING FINAL BUILD  Pebrel-v2.6.8-macos-arm64-preview.dmg
-PENDING FINAL BUILD  Pebrel-v2.6.8-macos-x64-preview.dmg
-PENDING FINAL BUILD  Pebrel-v2.6.8-relay-manual.tar.gz
-PENDING FINAL BUILD  Pebrel-v2.6.8-windows-arm64-setup.exe
-PENDING FINAL BUILD  Pebrel-v2.6.8-windows-arm64.zip
-PENDING FINAL BUILD  Pebrel-v2.6.8-windows-x64-setup.exe
-PENDING FINAL BUILD  Pebrel-v2.6.8-windows-x64.zip
+40a6984f717ef57cfb2ecf542f3b18b0dfebdce36d832fb1ba58d2dc5c0943c8  Pebrel-v2.6.8-android-universal-preview.apk
+98a0f0570dda10a848bb3bc88bca5ad11a264496b68afaff21f826e7eb065c66  Pebrel-v2.6.8-linux-x64-preview.AppImage
+1b8e1c956ede8492b774ddc1237ad2062df20c0e36ef5ac640089d408218bbbd  Pebrel-v2.6.8-linux-x64-preview.deb
+db1f374f184ddd8b6e188afe5193ddeab067f40f296fc44163098b2f10d9cee0  Pebrel-v2.6.8-linux-x64-preview.tar.gz
+f9e1a382c9a4355be2d4fed9edbb4876f6e06030a4f5a4f8a851ec6da89a907f  Pebrel-v2.6.8-macos-arm64-preview.dmg
+16ef482e965d03211cecd9f0555aa1d35fb4d42f83afc830888de068502ec55e  Pebrel-v2.6.8-macos-x64-preview.dmg
+bc77a03ba5b357934d582d1543db111823f307dc7991666eaa351e6d2086dcd8  Pebrel-v2.6.8-relay-manual.tar.gz
+17e701cbbae2f00388e0f53f80bafd9e090c6ec91461656c353b6d6dd021fd43  Pebrel-v2.6.8-windows-arm64-setup.exe
+488e6c06bf3a4d2b4133aed637b538c72218581293beabb3501861175fa4b8bd  Pebrel-v2.6.8-windows-arm64.zip
+d970e6f1507310c05fa2b50486d910d7e14a481798bd75a6d25683a3e95b9c8d  Pebrel-v2.6.8-windows-x64-setup.exe
+5c6035cf9eb499474ce37bfab8cd27fa87c7532dbc806127fa9c24aca8b40a79  Pebrel-v2.6.8-windows-x64.zip
 ```
 
 ### English
