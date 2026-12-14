@@ -411,7 +411,7 @@ fn remote_zmodem_offer_is_cancelled_on_the_pty_and_reported_once(cx: &mut TestAp
 #[gpui::test]
 fn automatic_sleep_only_counts_uninterrupted_hidden_idle_time(cx: &mut TestAppContext) {
     use std::time::Duration;
-    let (view, window, _receiver) = open(cx);
+    let (view, window, receiver) = open(cx);
     let timeout = Duration::from_secs(300);
     view.update(window, |view, cx| {
         view.sleep_idle_since = std::time::Instant::now() - timeout;
@@ -423,7 +423,10 @@ fn automatic_sleep_only_counts_uninterrupted_hidden_idle_time(cx: &mut TestAppCo
         view.process_event(TermEvent::Wakeup, cx);
         assert!(!view.has_been_idle_for(timeout));
         view.sleep_idle_since = std::time::Instant::now() - timeout;
+        feed(view, b"\x1b[?2004h");
         view.runtime_paste("draft".into(), false, InputOrigin::Program, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"\x1b[200~draft\x1b[201~"));
         assert!(!view.has_been_idle_for(timeout));
         assert!(view.sleep_candidate().is_none());
     });
