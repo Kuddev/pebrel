@@ -161,9 +161,6 @@ impl NebulaWorkspace {
     }
 
     fn tabs_overlay_bar(&self, want: usize) -> Option<OverlayScrollbar> {
-        if self.tabs_section_collapsed {
-            return None;
-        }
         let window = self.tabs_window(want);
         if window.show == 0 || window.want <= window.show {
             return None;
@@ -327,14 +324,7 @@ impl NebulaWorkspace {
         if !height_changed && !width_changed {
             return;
         }
-        // 折叠中/已折叠：裁剪高度不是 `tabs_avail`。写回去会让
-        // `visible_count` 按 20–40px 算出 0/1 行，展开后整列锁死。
-        if !self.tabs_section_collapsed
-            && !self.tabs_fold_frozen
-            && h >= tab_row_height(self.density)
-        {
-            self.tabs_viewport_h = h;
-        }
+        self.tabs_viewport_h = h;
         self.tabs_list_width = w;
         self.tabs_scroll = self.tabs_window(self.sidebar_tab_rows(cx).len()).scroll;
         cx.notify();

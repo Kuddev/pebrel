@@ -1041,7 +1041,12 @@
       "divider_remove": "移除分隔線",
       "divider_label": "分隔線",
       "collapse_all": "摺疊所有分組",
-      "expand_all": "展開所有分組"
+      "expand_all": "展開所有分組",
+      "section": "分組",
+      "order_default": "預設",
+      "divider_below": "目前分頁下方",
+      "divider_ungrouped": "僅限不分組",
+      "group_modifier": "Alt + 點按"
     },
     "new_terminal_ctrl_shift_t": "新增終端機（Ctrl+Shift+T）",
     "more": "更多",

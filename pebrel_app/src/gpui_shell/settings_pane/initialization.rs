@@ -288,13 +288,8 @@ impl SettingsPane {
 
         // 与旧壳的默认 Shell 菜单共用检测层：不能在设置页另维护一份两项
         // 白名单，否则 CMD/Nushell/WSL 会出现在新建终端菜单，却无法设为默认。
-        // 选项 = 彩色品牌 PNG（extra/shell-icons，与旧壳设置页/命令面板同
-        // 一批资产）+ 名称，闭态与下拉同源（SelectItem::display_title/render）。
-        // 设置页打开即刷新一次安装探测：新装的 shell 不必等重启。
         crate::shell_detect::refresh_detection();
-        let shell_icon_scale = window.scale_factor().max(0.5);
-        let (shell_items, shell_index) =
-            shell_select_items(&shell_current, shell_icon_scale, language);
+        let (shell_items, shell_index) = shell_select_items(&shell_current, language);
         let shell_select = cx.new(|cx| {
             SelectState::new(shell_items, Some(IndexPath::default().row(shell_index)), window, cx)
         });

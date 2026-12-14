@@ -96,6 +96,7 @@ mod ssh_reconnect;
 mod tab_drag;
 mod tab_duplication;
 mod tab_menu;
+mod tab_menu_surface;
 mod tab_presentation;
 use tab_presentation::TabMeta;
 use tab_presentation::TabPresentation;
@@ -192,6 +193,7 @@ fn title_bar_panel_controls() -> gpui::Div {
 /// 注册工作区快捷键；在 `gpui_component::init` 之后调用一次。
 pub fn init(cx: &mut App) {
     keyboard_bindings::init(cx);
+    tab_menu_surface::bind_keys(cx);
 }
 
 /// 一个终端 pane：视图实体 + 宿主订阅。id 即 `TerminalView::pane_id`
@@ -323,21 +325,9 @@ fn dock_tree(target: SplitTree<u64>, source: SplitTree<u64>, nav: SplitNav) -> S
 /// "删除按钮偏移了"）。
 const TAB_CLOSE_SIZE: f32 = 20.0;
 
-/// TABS 标题行右侧 `+` / `⋯`：命中区对照旧壳 `chrome.rs` 的 `plus_sz = 20`，
-/// 中间 `s(2)`。旧壳三点只占 15 宽，是因为它画的是瘦 chevron；竖三点要
-/// 方格才不被裁。Lucide viewBox 有内边距，图标铺满 20px 命中区，笔画才
-/// 接近旧壳 `push_add` 的 6px 臂 / `push_more` 的 2.8px 点；`Button::xsmall()`
-/// 里图标只有 12px，看起来会小一圈。
-const SIDEBAR_PLUS_SIZE: f32 = 20.0;
-const SIDEBAR_MENU_W: f32 = 20.0;
-const SIDEBAR_HEADER_ICON: f32 = 18.0;
-
-/// 侧栏文字的字号档位，**乘在终端字号上**（旧壳 chrome 同源）：标签行走
-/// BODY(1.0)——旧壳 `draw_ui_text_tracked(.., 1.0, ..)`，分组标题与右侧
-/// shell 短标各压一档。硬编码 `text_sm`(14px) 时侧栏比旧壳整体小一号，
-/// 且用户调大字号也不跟——那是用户报的"按钮比旧版小太多"。
-const SIDEBAR_TITLE_SCALE: f32 = 0.82;
-const SIDEBAR_TAG_SCALE: f32 = 0.80;
+/// Match the compact Tabs header in the prototype, with a larger hit area than the glyph.
+const SIDEBAR_HEADER_ACTION: f32 = 28.0;
+const SIDEBAR_HEADER_ICON: f32 = 15.0;
 
 /// 侧栏 tab 标签的水平预算（逻辑 px）：外层 `p_2`、行内 `px_2`、行内
 /// `gap_2` 与右侧状态槽都从侧栏宽里扣掉，剩下的除以实测 cell 宽就是可用
@@ -491,13 +481,14 @@ struct WorkspacePaletteRow {
     hint_style: WorkspacePaletteHintStyle,
     search: String,
     action: WorkspacePaletteAction,
-    /// 行首的彩色品牌图标（只有 shell/配置档行有）。旧壳的 shell 菜单同样
-    /// 是「图标 + 名字 + 灰色命令行」三段式，光靠文字分不清 pwsh 与 5.1。
-    icon: Option<std::sync::Arc<gpui::RenderImage>>,
-    /// SSH 主机行用 Nerd Font 码位（旧壳 `os_icons`），不是品牌 PNG。
-    icon_glyph: Option<char>,
-    /// 通用名词行使用组件库的线性图标；与品牌图片、系统 Nerd Font 图标互斥。
-    icon_path: Option<SharedString>,
+    icon: Option<PaletteIcon>,
+}
+
+#[derive(Clone)]
+enum PaletteIcon {
+    Shell(crate::gpui_shell::widgets::ShellIcon),
+    Host(&'static crate::display::ui::os_icons::OsIcon),
+    Symbol(SharedString),
 }
 
 pub(super) fn open_in_file_manager(path: &Path) {
@@ -576,8 +567,7 @@ pub struct NebulaWorkspace {
     settings_restore_sidebar_collapsed: Option<bool>,
     settings_restore_side_panel_open: bool,
     sidebar_collapsed: bool,
-    /// 只折叠 TABS 分区，不影响整个左栏；与旧壳分区标题的 chevron 同义。
-    tabs_section_collapsed: bool,
+    sidebar_tab_layout: sidebar_groups::SidebarTabLayout,
     /// 标签栏布局：默认沿用左侧栏；Top 将同一组 tab 放进标题栏。
     tabs_position: pebrel_settings::TabsPositionName,
     density: pebrel_settings::DensityName,
@@ -586,15 +576,8 @@ pub struct NebulaWorkspace {
     /// 首次手动切换后才启用折叠动画：启动帧保持静止落位（旧壳同感，
     /// spring 构造时直接初始化在端点上）。
     sidebar_fold_armed: bool,
-    /// 同理，tab 列表的折叠动画也只在首次手动切换后启用。
-    tabs_fold_armed: bool,
-    /// 折叠/展开动画期间冻结视口高度：旧壳 `tabs_avail` 来自面板剩余高度，
-    /// 绝不把卷帘裁剪量回去再算窗口，否则溢出列表会被锁成一行滚动区。
-    tabs_fold_frozen: bool,
-    tabs_fold_seq: u64,
     /// 旧壳 `nebula_tabs_scroll`：TABS 溢出时的整行窗口起点。
     tabs_scroll: usize,
-    sidebar_tab_layout: sidebar_groups::SidebarTabLayout,
     /// 列表视口（逻辑 px），由 canvas 回写；0 表示尚未量到。
     tabs_viewport_h: f32,
     tabs_list_width: f32,
@@ -864,16 +847,12 @@ impl NebulaWorkspace {
             settings_restore_sidebar_collapsed: None,
             settings_restore_side_panel_open: false,
             sidebar_collapsed: false,
-            tabs_section_collapsed: false,
+            sidebar_tab_layout: sidebar_groups::SidebarTabLayout::default(),
             tabs_position: runtime.tabs_position,
             density: runtime.density,
             sidebar_width,
             sidebar_fold_armed: false,
-            tabs_fold_armed: false,
-            tabs_fold_frozen: false,
-            tabs_fold_seq: 0,
             tabs_scroll: 0,
-            sidebar_tab_layout: sidebar_groups::SidebarTabLayout::default(),
             tabs_viewport_h: 0.0,
             tabs_list_width: 0.0,
             tabs_list_origin: gpui::point(px(0.0), px(0.0)),
@@ -1706,7 +1685,6 @@ impl NebulaWorkspace {
             &crate::gpui_shell::ssh_hosts::SshHostLists::load(),
             &default_shell_id,
             language,
-            window.scale_factor().max(0.5),
         );
         self.palette_override = Some(rows);
         self.shell_picker_open = true;

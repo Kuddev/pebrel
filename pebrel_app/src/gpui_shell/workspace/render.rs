@@ -18,6 +18,7 @@ impl Render for NebulaWorkspace {
         let card_style = crate::gpui_shell::theme::PaneCardStyle::current(cx);
         let window_backdrop = self.window_backdrop.clone();
         let draw_file_divider = self.side_panel.open;
+        self.dismiss_hidden_sidebar_group_menu(window, cx);
         self.cancel_hidden_split_drag(cx);
         let sidebar_logo_target_px =
             (TAB_LABEL_ICON_SIZE * window.scale_factor()).round().max(1.0) as u32;
@@ -318,7 +319,7 @@ impl Render for NebulaWorkspace {
                         row.child(self.render_sidebar_slot(window, cx))
                     })
                     .child(if settings_active {
-                        div().flex_1().min_w_0().children(content)
+                        div().flex_1().min_w_0().children(content).into_any_element()
                     } else {
                         // 终端卡（一体化外壳）：唯一的结构分界。圆角、卡缝、投影、
                         // 竖线四项全部来自 `PaneCardStyle`（主题默认叠用户覆盖），
@@ -392,6 +393,7 @@ impl Render for NebulaWorkspace {
                                 .absolute()
                                 .inset_0(),
                             )
+                            .into_any_element()
                     })
                     .when(!settings_active && !reader_focus, |row| {
                         row.child(self.render_side_panel_slot(window, cx))
@@ -493,6 +495,7 @@ impl Render for NebulaWorkspace {
                 root.child(menu)
             })
             .when_some(self.render_tab_context_menu(), |root, menu| root.child(menu))
+            .children(self.render_sidebar_group_menu(cx))
             .when_some(self.render_launcher_context_menu(), |root, menu| root.child(menu))
             .when_some(self.render_selection_context_menu(), |root, menu| {
                 root.child(menu)
