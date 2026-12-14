@@ -209,6 +209,13 @@ impl NebulaWorkspace {
         if tab.is_settings() {
             return TabGroup::Settings;
         }
+        if let WorkspaceTab::Sleeping(saved) = tab {
+            if self.sidebar_tab_layout.grouping == SidebarGrouping::Project {
+                return local_tab_directory_group(&saved.cwd.to_string_lossy(), None)
+                    .unwrap_or(TabGroup::Terminal);
+            }
+            return self.sidebar_shell_group(ix);
+        }
         let Some(terminal) = tab.focused_view() else { return TabGroup::Files };
         let terminal = terminal.read(cx);
         if self.sidebar_tab_layout.grouping == SidebarGrouping::Project {

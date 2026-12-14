@@ -149,6 +149,10 @@ pub struct GitInfo {
     /// 体积、顶层布局、最后一条提交）。这些事实全躺在 `db/` 下的纯文本文件
     /// 里，读它们不需要 svn 客户端，也不需要 spawn 任何进程。
     pub repository: Option<crate::svn_status::RepositorySummary>,
+    /// Git 工作树顶层（宿主路径）。porcelain 路径相对它，文件树据此把状态
+    /// 字母挂到绝对路径上。由快照工人在后台线程里沿祖先目录找 `.git` 得出；
+    /// WSL 与 SVN 不填，文件树就不显示字母。
+    pub toplevel: Option<PathBuf>,
 }
 
 impl GitInfo {
@@ -409,6 +413,8 @@ pub struct SidePanel {
     expanded: HashSet<PathBuf>,
     /// Git snapshot, `None` when the root isn't inside a work tree.
     git: Option<std::sync::Arc<GitInfo>>,
+    /// 文件树行尾的状态字母，键是绝对路径；随 Git 快照整体替换。
+    git_marks: HashMap<PathBuf, char>,
     /// Scroll offset in rows.
     pub scroll: usize,
     /// Files-view filter query; non-empty switches the tree to a flat list of
@@ -540,6 +546,7 @@ impl SidePanel {
             tree_rows: Vec::new(),
             expanded: HashSet::new(),
             git: None,
+            git_marks: HashMap::new(),
             scroll: 0,
             search: String::new(),
             search_focus: false,
@@ -796,6 +803,7 @@ impl SidePanel {
             self.rows.clone_from(&self.tree_rows);
         }
         if let Some(git) = snapshot.git {
+            self.git_marks = git.as_ref().map(git_marks).unwrap_or_default();
             self.git = git.map(std::sync::Arc::new);
             changed = true;
         }
@@ -1020,6 +1028,7 @@ impl SidePanel {
             self.pending_ignore_paths.clear();
             self.search_memory = None;
             self.git = None;
+            self.git_marks.clear();
             self.sync_file_index();
             return;
         };
@@ -1054,31 +1063,39 @@ impl SidePanel {
             // Prefer SVN only when its metadata is in the current path's
             // ancestor chain; ordinary Git directories keep the cheaper Git
             // first path and only probe SVN as a fallback.
-            let probe_git = move || match &wsl {
-                // 聚焦的是 WSL 终端：宿主的 `git_root` 与来宾目录毫无关系
-                // （UNC 不可达时它还停在上一个宿主目录），必须在来宾里跑
-                // git。SVN 不走这条——WSL 里用 svn 没有实据，不加没验证过
-                // 的分支；`vcs_display` 强制 Svn 时同理保持"无仓库"。
-                Some(located)
-                    if !matches!(
-                        pebrel_settings::RuntimeSettings::load().vcs_display,
-                        pebrel_settings::VcsDisplayName::Svn
-                    ) =>
-                {
-                    read_git_wsl(located)
-                },
-                Some(_) => None,
-                None => match pebrel_settings::RuntimeSettings::load().vcs_display {
-                    pebrel_settings::VcsDisplayName::Git => read_git(&git_root),
-                    pebrel_settings::VcsDisplayName::Svn => read_svn(&git_root),
-                    pebrel_settings::VcsDisplayName::Auto => {
-                        if svn_dir_hint(&git_root) {
-                            read_svn(&git_root).or_else(|| read_git(&git_root))
-                        } else {
-                            read_git(&git_root).or_else(|| read_svn(&git_root))
-                        }
+            let probe_git = move || {
+                let git = match &wsl {
+                    // 聚焦的是 WSL 终端：宿主的 `git_root` 与来宾目录毫无关系
+                    // （UNC 不可达时它还停在上一个宿主目录），必须在来宾里跑
+                    // git。SVN 不走这条——WSL 里用 svn 没有实据，不加没验证过
+                    // 的分支；`vcs_display` 强制 Svn 时同理保持"无仓库"。
+                    Some(located)
+                        if !matches!(
+                            pebrel_settings::RuntimeSettings::load().vcs_display,
+                            pebrel_settings::VcsDisplayName::Svn
+                        ) =>
+                    {
+                        read_git_wsl(located)
                     },
-                },
+                    Some(_) => None,
+                    None => match pebrel_settings::RuntimeSettings::load().vcs_display {
+                        pebrel_settings::VcsDisplayName::Git => read_git(&git_root),
+                        pebrel_settings::VcsDisplayName::Svn => read_svn(&git_root),
+                        pebrel_settings::VcsDisplayName::Auto => {
+                            if svn_dir_hint(&git_root) {
+                                read_svn(&git_root).or_else(|| read_git(&git_root))
+                            } else {
+                                read_git(&git_root).or_else(|| read_svn(&git_root))
+                            }
+                        },
+                    },
+                };
+                git.map(|mut info| {
+                    if wsl.is_none() && info.vcs == VcsKind::Git {
+                        info.toplevel = git_toplevel(&git_root);
+                    }
+                    info
+                })
             };
             SidePanel::build_snapshot(
                 root,
@@ -1780,6 +1797,11 @@ impl SidePanel {
 
     pub fn git(&self) -> Option<&GitInfo> {
         self.git.as_deref()
+    }
+
+    /// 文件树行尾的 Git 状态字母（`M`/`A`/`D`/`R`/`U` 未跟踪/`!` 冲突）。
+    pub fn git_mark(&self, path: &Path) -> Option<char> {
+        self.git_marks.get(path).copied()
     }
 
     pub fn git_snapshot(&self) -> Option<std::sync::Arc<GitInfo>> {
