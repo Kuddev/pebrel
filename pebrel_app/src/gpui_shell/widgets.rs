@@ -235,18 +235,6 @@ fn centered_glyph(glyph: char, side: f32, color: gpui::Hsla) -> gpui::AnyElement
     .into_any_element()
 }
 
-pub(crate) fn terminal_glyph(glyph: impl Into<SharedString>, size: f32) -> gpui::AnyElement {
-    let glyph = glyph.into();
-    if glyph.as_ref() == "\u{f489}" {
-        Icon::new(Icon::empty())
-            .path(super::assets::nav::TERMINAL)
-            .size(px(size))
-            .into_any_element()
-    } else {
-        glyph.into_any_element()
-    }
-}
-
 /// Desktop form controls keep their padding even with a small UI font.
 pub(crate) const SETTINGS_HIT_SIZE: f32 = 44.0;
 

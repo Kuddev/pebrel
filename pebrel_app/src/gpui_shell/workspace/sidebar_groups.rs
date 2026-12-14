@@ -1,11 +1,14 @@
 //! A visual grouping of the existing tabs, shared by rendering and row geometry.
 
+use super::tab_menu_surface::TabMenuSurface;
 use super::*;
 use crate::i18n::{Message, UiLanguage};
-use gpui_component::{button::ButtonCustomVariant, menu::PopupMenuItem};
+use gpui_component::{ElementExt as _, button::ButtonCustomVariant, menu::PopupMenuItem};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
+    rc::Rc,
     time::Instant,
 };
 
@@ -56,12 +59,19 @@ impl SidebarTabOrder {
     }
 }
 
+struct GroupMenu {
+    panel: Entity<TabMenuSurface>,
+    _dismiss: gpui::Subscription,
+}
+
 #[derive(Default)]
 pub(super) struct SidebarTabLayout {
     grouping: SidebarGrouping,
     pub(super) order: SidebarTabOrder,
     collapsed: BTreeSet<TabGroup>,
     last_selected: Option<crate::runtime_api::tabs::TabId>,
+    menu: Option<GroupMenu>,
+    trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -402,11 +412,13 @@ impl NebulaWorkspace {
     pub(super) fn sidebar_group_control(
         &self,
         header_group: SharedString,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let language = crate::gpui_shell::config::ui_language(cx);
         let label = language.text(Message::ChromeTabGroupingLabel);
         let grouping = self.sidebar_tab_layout.grouping;
+        let open = self.sidebar_tab_layout.menu.is_some();
+        let trigger_bounds = self.sidebar_tab_layout.trigger_bounds.clone();
         let palette = cx.theme();
         let ink = palette.foreground;
         let chrome = crate::gpui_shell::theme::tab_bar_background(cx);
@@ -428,7 +440,7 @@ impl NebulaWorkspace {
             .xsmall()
             .rounded(px(8.0))
             .relative()
-            .size(px(SIDEBAR_PLUS_SIZE))
+            .size(px(SIDEBAR_HEADER_ACTION))
             .px_0()
             .cursor_pointer()
             .aria_label(label)
@@ -436,9 +448,11 @@ impl NebulaWorkspace {
             .invisible()
             .group_hover(header_group, |style| style.visible())
             .focus_visible(|style| style.visible())
+            .selected(open)
+            .when(open, |button| button.bg(palette.list_hover))
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_sidebar_group_menu(window, cx);
+                this.toggle_sidebar_group_menu(window, cx);
             }))
             .child(icon)
             .when(grouping != SidebarGrouping::None, |button| {
@@ -456,18 +470,25 @@ impl NebulaWorkspace {
             });
         div()
             .id("sidebar-filter-hit-area")
-            .size(px(SIDEBAR_PLUS_SIZE))
+            .size(px(SIDEBAR_HEADER_ACTION))
             .flex_shrink_0()
             .group(hover_group)
+            .on_prepaint(move |bounds, _, _| trigger_bounds.set(bounds))
             .child(trigger)
             .into_any_element()
     }
 
-    fn open_sidebar_group_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_sidebar_group_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.sidebar_tab_layout.menu.as_ref() {
+            open.panel.update(cx, |panel, cx| panel.dismiss(window, cx));
+            return;
+        }
+        self.tab_menu = None;
         let language = crate::gpui_shell::config::ui_language(cx);
         let layout = &self.sidebar_tab_layout;
         let grouping = layout.grouping;
         let order = layout.order;
+        let trigger_bounds = layout.trigger_bounds.clone();
         let groups = self.sidebar_groups(cx);
         let all_collapsed = !groups.is_empty() && groups.is_subset(&layout.collapsed);
         let divider = self.tab_meta.get(self.active).is_some_and(|meta| meta.sidebar_divider);
@@ -480,28 +501,34 @@ impl NebulaWorkspace {
                     workspace.update(cx, |this, cx| this.apply_sidebar_menu_command(command, cx));
             })
         };
-        let menu = PopupMenu::build(window, cx, |mut menu, window, cx| {
-            if let Some(focus) = window.focused(cx) {
-                menu = menu.action_context(focus);
-            }
-            menu = menu.min_w(px(236.0)).scrollable(true);
+        let width = px(236.0);
+        let panel = TabMenuSurface::build(cx, width, |mut menu| {
+            menu = menu
+                .grouping(trigger_bounds)
+                .item(PopupMenuItem::label(language.text(Message::ChromeTabGroupingSection)));
             for choice in [SidebarGrouping::None, SidebarGrouping::Project, SidebarGrouping::Shell]
             {
-                menu = menu.item(
-                    command(choice.message(), MenuCommand::Group(choice))
-                        .checked(grouping == choice),
+                menu = menu.choice(
+                    command(choice.message(), MenuCommand::Group(choice)),
+                    grouping == choice,
+                    None,
                 );
             }
-            menu = menu.separator().label(language.text(Message::ChromeTabGroupingOrderSection));
+            menu = menu
+                .separator()
+                .item(PopupMenuItem::label(language.text(Message::ChromeTabGroupingOrderSection)));
             for choice in
                 [SidebarTabOrder::Created, SidebarTabOrder::Recent, SidebarTabOrder::Manual]
             {
-                menu = menu.item(
-                    command(choice.message(), MenuCommand::Order(choice)).checked(order == choice),
+                menu = menu.choice(
+                    command(choice.message(), MenuCommand::Order(choice)),
+                    order == choice,
+                    (choice == SidebarTabOrder::Created)
+                        .then(|| language.text(Message::ChromeTabGroupingOrderDefault)),
                 );
             }
             menu.separator()
-                .item(
+                .with_hint(
                     command(
                         if divider {
                             Message::ChromeTabGroupingDividerRemove
@@ -511,8 +538,13 @@ impl NebulaWorkspace {
                         MenuCommand::Divider,
                     )
                     .disabled(!divider_allowed),
+                    language.text(if grouping == SidebarGrouping::None {
+                        Message::ChromeTabGroupingDividerBelow
+                    } else {
+                        Message::ChromeTabGroupingDividerUngrouped
+                    }),
                 )
-                .item(
+                .with_hint(
                     command(
                         if all_collapsed {
                             Message::ChromeTabGroupingExpandAll
@@ -522,9 +554,54 @@ impl NebulaWorkspace {
                         MenuCommand::GroupsVisibility,
                     )
                     .disabled(groups.is_empty()),
+                    language.text(Message::ChromeTabGroupingGroupModifier),
                 )
         });
-        self.show_context_menu(menu, self.active, None, self.tabs_list_origin, window, cx);
+        let previous_focus = window.focused(cx);
+        panel.update(cx, |panel, _| panel.remember_focus(previous_focus));
+        let dismiss = cx.subscribe(&panel, |this, _, _: &gpui::DismissEvent, cx| {
+            this.sidebar_tab_layout.menu = None;
+            cx.notify();
+        });
+        panel.focus_handle(cx).focus(window, cx);
+        self.sidebar_tab_layout.menu = Some(GroupMenu { panel, _dismiss: dismiss });
+        cx.notify();
+    }
+
+    fn sidebar_group_menu_visible(&self, cx: &App) -> bool {
+        !self.sidebar_collapsed
+            && !self.settings_open
+            && !self.reader_focus_active(cx)
+            && self.tabs_position == pebrel_settings::TabsPositionName::Sidebar
+    }
+
+    pub(super) fn render_sidebar_group_menu(&self, cx: &App) -> Option<gpui::Deferred> {
+        if !self.sidebar_group_menu_visible(cx) {
+            return None;
+        }
+        let open = self.sidebar_tab_layout.menu.as_ref()?;
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::TopLeft)
+                    .position(self.tabs_list_origin)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(open.panel.clone()),
+            )
+            .with_priority(2),
+        )
+    }
+
+    pub(super) fn dismiss_hidden_sidebar_group_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sidebar_group_menu_visible(cx) {
+            if let Some(open) = self.sidebar_tab_layout.menu.take() {
+                open.panel.update(cx, |panel, cx| panel.dismiss(window, cx));
+            }
+        }
     }
 }
 

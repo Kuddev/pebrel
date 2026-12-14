@@ -1677,7 +1677,12 @@
       "divider_remove": "Remove divider",
       "divider_label": "Section",
       "collapse_all": "Collapse all groups",
-      "expand_all": "Expand all groups"
+      "expand_all": "Expand all groups",
+      "section": "GROUP",
+      "order_default": "default",
+      "divider_below": "below active",
+      "divider_ungrouped": "no grouping only",
+      "group_modifier": "Alt + click"
     },
     "local_administrator": "Local Pebrel process is running as Windows administrator",
     "new_terminal_ctrl_shift_t": "New terminal (Ctrl+Shift+T)",

@@ -1677,7 +1677,12 @@
       "divider_remove": "移除分隔线",
       "divider_label": "分隔线",
       "collapse_all": "折叠所有分组",
-      "expand_all": "展开所有分组"
+      "expand_all": "展开所有分组",
+      "section": "分组",
+      "order_default": "默认",
+      "divider_below": "当前标签下方",
+      "divider_ungrouped": "仅限不分组",
+      "group_modifier": "Alt + 单击"
     },
     "local_administrator": "本机 Pebrel 进程正以 Windows 管理员身份运行",
     "new_terminal_ctrl_shift_t": "新建终端 (Ctrl+Shift+T)",

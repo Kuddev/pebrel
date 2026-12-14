@@ -209,6 +209,7 @@ mod tests {
     mod session_failure;
 
     use super::*;
+    use crate::gpui_shell::prelude::IconName;
     use crate::gpui_shell::terminal::element::snapshot_probe::{self, PaintedSnapshot};
     use crate::gpui_shell::terminal::view::TerminalLaunch;
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
@@ -324,7 +325,7 @@ mod tests {
         window.executor().advance_clock(Duration::from_secs(1));
         window.run_until_parked();
         draw(&mut window);
-        draw(&mut window);
+        settle_sidebar_group_anchor(&mut window);
         for terminal in terminals.iter().take(pane_counts[0]) {
             assert!(painted(terminal, &mut window).text.contains("cache-output"));
         }
@@ -351,6 +352,13 @@ mod tests {
         assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
         let after: Vec<_> = terminals.iter().map(|terminal| painted(terminal, cx).count).collect();
         assert_eq!(after, before, "spinner frames must reuse actual terminal paint");
+    }
+
+    fn settle_sidebar_group_anchor(cx: &mut VisualTestContext) {
+        // The grouping popover requests one frame when it first measures its
+        // anchor. Settle the mount before measuring ongoing spinner demand.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
     }
 
     fn spinner_tick(cx: &mut VisualTestContext) -> usize {
@@ -384,8 +392,8 @@ mod tests {
         assert_eq!(spinner_tick(cx), 0, "hidden badges must leave no frame demand");
     }
 
-    fn click_tabs_toggle(cx: &mut VisualTestContext) {
-        let position = cx.debug_bounds("sidebar-tabs-toggle").unwrap().center();
+    fn click_tabs_header(cx: &mut VisualTestContext) {
+        let position = cx.debug_bounds("sidebar-tabs-header").unwrap().center();
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         draw(cx);
@@ -411,24 +419,127 @@ mod tests {
 
     #[gpui::test]
     fn remote_host_icon_changes_the_existing_tab_presentation(cx: &mut TestAppContext) {
+        use crate::gpui_shell::workspace::tab_presentation::TabIcon;
+
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1], cx);
         terminals[0].update(&mut window, |view, cx| {
             view.ssh_destination = Some("fixture-host".into());
             view.running_program = None;
             view.apply_ssh_host_icon(None, cx);
         });
-        let glyph = |window: &VisualTestContext| {
-            workspace.read_with(window, |workspace, cx| {
-                workspace.tab_presentation(0, cx, false).program_glyph.unwrap().to_string()
-            })
+        let icon = |window: &VisualTestContext| {
+            workspace
+                .read_with(window, |workspace, cx| workspace.tab_presentation(0, cx, false).icon)
         };
-        assert_eq!(glyph(&window), crate::display::ui::os_icons::resolve(None).glyph.to_string());
+        assert!(matches!(icon(&window), TabIcon::Symbol(IconName::Network)));
         terminals[0].update(&mut window, |view, cx| view.apply_ssh_host_icon(Some("ubuntu"), cx));
         draw(&mut window);
-        assert_eq!(
-            glyph(&window),
-            crate::display::ui::os_icons::resolve(Some("ubuntu")).glyph.to_string()
-        );
+        assert!(matches!(icon(&window), TabIcon::Host(host) if host.id == "ubuntu"));
+    }
+
+    #[gpui::test]
+    fn tab_leading_slot_keeps_its_position_during_ssh_and_icon_changes(cx: &mut TestAppContext) {
+        use crate::gpui_shell::workspace::tab_presentation::TabIcon;
+        use pebrel_settings::TabsPositionName::{Sidebar, Top};
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1], cx);
+        let artwork = crate::shell_detect::shell_artwork("pwsh").unwrap();
+        for (position, icon_id, title_id) in [
+            (Sidebar, "sidebar-tab-icon-0", "sidebar-tab-title-0"),
+            (Top, "top-tab-icon-0", "top-tab-title-0"),
+        ] {
+            window.simulate_resize(size(px(840.0), px(560.0)));
+            workspace.update(&mut window, |workspace, cx| {
+                workspace.tabs_position = position;
+                cx.notify();
+            });
+            terminals[0].update(&mut window, |view, cx| {
+                view.running_program = None;
+                view.progress = crate::taskbar::TaskProgress::None;
+                view.shell_artwork = Some(artwork);
+                cx.notify();
+            });
+            draw(&mut window);
+            let bounds = window.debug_bounds(icon_id).unwrap();
+            let title_left = window.debug_bounds(title_id).unwrap().left();
+            assert!(bounds.right() <= title_left);
+            for (program, shell_visible) in [("ssh", true), ("git", false)] {
+                terminals[0].update(&mut window, |view, cx| {
+                    view.running_program = Some(program.into());
+                    view.progress = crate::taskbar::TaskProgress::Indeterminate;
+                    cx.notify();
+                });
+                draw(&mut window);
+                assert_eq!(window.debug_bounds(icon_id), Some(bounds));
+                assert_eq!(window.debug_bounds(title_id).unwrap().left(), title_left);
+                workspace.read_with(&window, |workspace, cx| {
+                    let presentation = workspace.tab_presentation(0, cx, false);
+                    assert_eq!(presentation.activity, SidebarActivity::Running);
+                    assert_eq!(
+                        matches!(presentation.icon, TabIcon::Shell(icon) if icon == artwork),
+                        shell_visible
+                    );
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn split_layout_control_updates_the_focused_shell_icon(cx: &mut TestAppContext) {
+        use crate::gpui_shell::workspace::tab_presentation::TabIcon;
+        use pebrel_settings::TabsPositionName::{Sidebar, Top};
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[2], cx);
+        let [bash, powershell] =
+            ["bash", "pwsh"].map(|id| crate::shell_detect::shell_artwork(id).unwrap());
+        for (terminal, artwork) in terminals.iter().zip([bash, powershell]) {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = None;
+                view.shell_artwork = Some(artwork);
+                cx.notify();
+            });
+        }
+        let icon = |window: &VisualTestContext| {
+            workspace.read_with(window, |workspace, cx| {
+                let presentation = workspace.tab_presentation(0, cx, false);
+                assert_eq!(presentation.pane_count, 2);
+                assert!(presentation.shell_tag.is_none());
+                presentation.icon
+            })
+        };
+        for (position, icon_id, layout_id) in [
+            (Sidebar, "sidebar-tab-icon-0", "sidebar-pane-count-0"),
+            (Top, "top-tab-icon-0", "top-pane-count-0"),
+        ] {
+            workspace.update(&mut window, |workspace, cx| {
+                workspace.tabs_position = position;
+                cx.notify();
+            });
+            draw(&mut window);
+            let slot = window.debug_bounds(icon_id).unwrap();
+            assert!(matches!(icon(&window), TabIcon::Shell(artwork) if artwork == bash));
+            for expected in [powershell, bash] {
+                let layout = window.debug_bounds(layout_id).unwrap().center();
+                window.simulate_mouse_down(layout, MouseButton::Left, Modifiers::default());
+                window.simulate_mouse_up(layout, MouseButton::Left, Modifiers::default());
+                draw(&mut window);
+                assert!(matches!(icon(&window), TabIcon::Shell(artwork) if artwork == expected));
+                assert_eq!(window.debug_bounds(icon_id), Some(slot));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_activity_shares_the_center_of_the_hover_close_button(cx: &mut TestAppContext) {
+        let (_, _, _receivers, mut window) = open_painted_workspace(&[1], cx);
+        let row = window.debug_bounds("sidebar-tab-0").unwrap();
+        let activity = window.debug_bounds("sidebar-tab-activity-0").unwrap();
+        window.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(&mut window);
+        let close = window.debug_bounds("sidebar-close-tab-0").unwrap();
+        assert!((activity.center().x - close.center().x).abs() <= px(0.5));
+        assert!((activity.center().y - close.center().y).abs() <= px(0.5));
+        assert!((row.center().y - close.center().y).abs() <= px(0.5));
     }
 
     #[gpui::test]
@@ -498,11 +609,8 @@ mod tests {
         draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
 
-        click_tabs_toggle(&mut window);
-        assert!(workspace.read_with(&window, |workspace, _| workspace.tabs_section_collapsed));
-        assert_spinner_stopped(&workspace, &mut window);
-        click_tabs_toggle(&mut window);
-        assert!(!workspace.read_with(&window, |workspace, _| workspace.tabs_section_collapsed));
+        click_tabs_header(&mut window);
+        assert!(window.debug_bounds("sidebar-tab-0").is_some());
         assert_spinner_running(&workspace, &mut window);
 
         window.dispatch_action(ToggleSidebar);
@@ -511,6 +619,7 @@ mod tests {
         assert_spinner_stopped(&workspace, &mut window);
         window.dispatch_action(ToggleSidebar);
         draw(&mut window);
+        settle_sidebar_group_anchor(&mut window);
         assert_spinner_running(&workspace, &mut window);
 
         window.update(|window, _| assert!(window.is_window_active()));

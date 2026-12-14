@@ -120,6 +120,21 @@ fn settings_sidebar_is_flush_with_the_titlebar_and_gear_closes_the_page(cx: &mut
 }
 
 #[gpui::test]
+fn clicking_settings_parent_collapses_and_reopens_its_children(cx: &mut TestAppContext) {
+    let (_directory, _, mut cx) = open_workspace(1, cx);
+    click_tab("settings-nav-1", &mut cx);
+    let child = "settings-nav-child-1-0";
+    if cx.debug_bounds(child).is_none() {
+        click_tab("settings-nav-1", &mut cx);
+    }
+    assert!(cx.debug_bounds(child).is_some());
+    click_tab("settings-nav-1", &mut cx);
+    assert!(cx.debug_bounds(child).is_none());
+    click_tab("settings-nav-1", &mut cx);
+    assert!(cx.debug_bounds(child).is_some());
+}
+
+#[gpui::test]
 fn switching_top_tabs_keeps_settings_reachable_until_explicit_close(cx: &mut TestAppContext) {
     let (_directory, workspace, mut cx) = open_workspace(2, cx);
     let settings_id = workspace.read_with(&cx, |workspace, _| {
