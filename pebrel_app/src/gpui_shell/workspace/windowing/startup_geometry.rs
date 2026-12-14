@@ -12,6 +12,12 @@ use gpui::{
 
 use crate::gpui_shell::terminal::view::TerminalView;
 
+/// Smallest size the user can resize a regular window to (#1220). Height stays
+/// at the historic floor; only the width drops so a terminal can sit beside
+/// another app. The initial-size floor below uses the same size, so a very
+/// small display still bounds it from above.
+const MIN_WINDOW_SIZE: (f32, f32) = (480.0, 540.0);
+
 fn chrome_size(sidebar_width: f32) -> Size<Pixels> {
     // Sidebar, gutters, terminal padding and the existing 2px rounding allowance.
     size(px(sidebar_width + 16.0 + 24.0 + 2.0), px(34.0 + 16.0 + 16.0 + 2.0))
@@ -39,7 +45,7 @@ fn display_limit(window: &Window, cx: &App) -> Option<Size<Pixels>> {
 fn fit_native_size(preferred: Size<Pixels>, visible: Option<Size<Pixels>>) -> Size<Pixels> {
     // Keep the existing resize floor even for a very small configured font.
     // A display smaller than that floor still owns the upper bound.
-    let preferred = preferred.max(&size(px(760.0), px(540.0)));
+    let preferred = preferred.max(&size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1)));
     visible.map_or(preferred, |visible| preferred.min(&visible))
 }
 
@@ -264,7 +270,7 @@ pub(super) fn regular_options(
         } else {
             WindowBounds::Windowed(bounds)
         }),
-        window_min_size: Some(size(px(760.0), px(540.0)).min(&bounds.size)),
+        window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1)).min(&bounds.size)),
         titlebar: Some(gpui_component::TitleBar::title_bar_options()),
         window_decorations: (cx.compositor_name() == "Wayland")
             .then_some(gpui::WindowDecorations::Client),
@@ -468,6 +474,24 @@ mod tests {
         assert_eq!(default_size(metrics, grid, 300.0, None), size(px(1270.0), px(668.0)),);
     }
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn regular_window_min_size_is_narrower_than_the_initial_size_floor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(StartupWindow::default());
+            let options = regular_options(1, false, 230.0, cx);
+            let min_size = options.window_min_size.expect("regular window has a min size");
+            let bounds = options.window_bounds.unwrap().get_bounds();
+            // #1220 asks for 400-480px; the floor is 480px wide, and a smaller
+            // initial window (small display) must not be raised by it.
+            assert_eq!(min_size.width, px(MIN_WINDOW_SIZE.0).min(bounds.size.width));
+            assert_eq!(min_size.height, px(MIN_WINDOW_SIZE.1).min(bounds.size.height));
+            assert!(f32::from(min_size.width) <= 480.0);
+        });
+    }
+
     #[test]
     fn startup_size_skips_only_device_pixel_rounding_differences() {
         let requested = size(px(1200.0), px(668.0));
@@ -489,15 +513,15 @@ mod tests {
 
     #[test]
     fn small_fonts_keep_the_resize_floor_unless_the_display_is_smaller() {
-        let small_font = size(px(504.0), px(248.0));
-        assert_eq!(fit_native_size(small_font, None), size(px(760.0), px(540.0)));
+        let small_font = size(px(400.0), px(248.0));
+        assert_eq!(fit_native_size(small_font, None), size(px(480.0), px(540.0)));
         assert_eq!(
             fit_native_size(small_font, Some(size(px(1920.0), px(1040.0)))),
-            size(px(760.0), px(540.0)),
+            size(px(480.0), px(540.0)),
         );
         assert_eq!(
-            fit_native_size(small_font, Some(size(px(640.0), px(480.0)))),
-            size(px(640.0), px(480.0)),
+            fit_native_size(small_font, Some(size(px(400.0), px(300.0)))),
+            size(px(400.0), px(300.0)),
         );
         assert_eq!(
             fit_native_size(size(px(1200.0), px(668.0)), Some(size(px(1000.0), px(600.0)))),
