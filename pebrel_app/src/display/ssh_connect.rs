@@ -136,6 +136,8 @@ impl SshConnectState {
             }
         }
         if let SshStage::Failed(message) = &stage {
+            // 失败会立即显示卡片并冻结动画。先把轨道对齐到实际阶段，即使还没画过一帧。
+            self.fill = self.stage_index() as f32;
             self.failure = Some(message.clone());
             // 失败的原因是最该被看见的东西，直接把 Logs 展开，不让用户再点
             // 一次才发现真正的线索。
@@ -200,8 +202,8 @@ impl SshConnectState {
             SshStage::Connect => 1,
             SshStage::Authenticate => 2,
             SshStage::OpenShell | SshStage::Ready => 3,
-            // 失败停在它失败的那一格；解析阶段就失败的情况归到第 0 格。
-            SshStage::Failed(_) => self.fill.round().clamp(0.0, 3.0) as usize,
+            // set_stage 已将填充固定在失败前的节点上。
+            SshStage::Failed(_) => self.fill as usize,
         }
     }
 
@@ -1101,7 +1103,7 @@ pub(crate) fn wrap(text: &str, per_line: usize) -> Vec<String> {
     lines
 }
 
-#[cfg(all(test, feature = "legacy-shell"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1117,6 +1119,18 @@ mod tests {
         state.set_stage(SshStage::Failed("Permission denied".into()));
         assert!(state.visible());
         assert!(state.failed());
+    }
+
+    #[test]
+    fn failure_before_the_first_frame_marks_the_auth_node() {
+        let mut state = SshConnectState::new("host".into());
+        state.set_stage(SshStage::Connect);
+        state.set_stage(SshStage::Authenticate);
+        state.set_stage(SshStage::Failed("Permission denied".into()));
+
+        assert!(state.visible());
+        assert_eq!(state.stage_index(), 2);
+        assert_eq!(state.fill_now(), 2.0);
     }
 
     #[test]
@@ -1157,10 +1171,14 @@ mod tests {
     #[test]
     fn failed_state_freezes_the_animation() {
         let mut state = SshConnectState::new("h".into());
+        state.set_stage(SshStage::OpenShell);
         state.step(Duration::from_millis(16));
+        assert!(state.fill_now() > 0.0 && state.fill_now() < 3.0);
         let phase = state.phase;
         state.set_stage(SshStage::Failed("boom".into()));
         state.step(Duration::from_millis(100));
+        assert_eq!(state.stage_index(), 3);
+        assert_eq!(state.fill_now(), 3.0);
         assert_eq!(state.phase, phase, "失败后不该继续跑粒子");
     }
 
