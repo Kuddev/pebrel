@@ -1709,7 +1709,8 @@
       "running_window_process": "{process} 仍在运行，关闭窗口会中止它。"
     },
     "close_window": {
-      "title": "关闭窗口？"
+      "title": "关闭窗口？",
+      "force": "强制关闭"
     },
     "close_pane": {
       "title": "关闭此分栏？"
