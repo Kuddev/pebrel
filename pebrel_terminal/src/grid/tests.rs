@@ -505,6 +505,60 @@ fn shrinking_at_the_cursor_column_reflows_implicit_cursor_whitespace() {
     assert!(!grid.cursor.input_needs_wrap);
 }
 
+#[test]
+fn shrinking_across_wide_char_wraps_preserves_cursor_offset_and_whitespace() {
+    let wide = |c: char| Cell { c, flags: Flags::WIDE_CHAR, ..Cell::default() };
+    let spacer = || Cell { c: ' ', flags: Flags::WIDE_CHAR_SPACER, ..Cell::default() };
+
+    let mut grid = Grid::<Cell>::new(4, 10, 8);
+    grid[Line(3)][Column(0)] = cell('a');
+    grid[Line(3)][Column(1)] = cell('b');
+    grid[Line(3)][Column(2)] = wide('中');
+    grid[Line(3)][Column(3)] = spacer();
+    grid[Line(3)][Column(4)] = wide('文');
+    grid[Line(3)][Column(5)] = spacer();
+    grid.cursor.point = Point::new(Line(3), Column(8));
+
+    grid.resize(true, 4, 3);
+
+    assert!(grid[Line(0)][Column(2)].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+    assert!(grid[Line(1)][Column(2)].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+    assert!(grid[Line(2)][Column(2)].flags.contains(Flags::WRAPLINE));
+    assert_eq!(grid.cursor.point, Point::new(Line(3), Column(1)));
+    assert!(!grid.cursor.input_needs_wrap);
+
+    grid.resize(true, 4, 10);
+
+    assert_eq!(grid.cursor.point, Point::new(Line(3), Column(8)));
+    assert!(!grid.cursor.input_needs_wrap);
+}
+
+#[test]
+fn shrinking_on_wide_char_boundary_moves_cursor_onto_wrapped_char() {
+    let wide = |c: char| Cell { c, flags: Flags::WIDE_CHAR, ..Cell::default() };
+    let spacer = || Cell { c: ' ', flags: Flags::WIDE_CHAR_SPACER, ..Cell::default() };
+
+    let mut grid = Grid::<Cell>::new(3, 10, 8);
+    grid[Line(2)][Column(0)] = cell('a');
+    grid[Line(2)][Column(1)] = cell('b');
+    grid[Line(2)][Column(2)] = wide('中');
+    grid[Line(2)][Column(3)] = spacer();
+    grid.cursor.point = Point::new(Line(2), Column(2));
+
+    grid.resize(true, 3, 3);
+
+    assert!(grid[Line(1)][Column(2)].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER));
+    assert_eq!(grid[Line(2)][Column(0)].c, '中');
+    assert_eq!(grid.cursor.point, Point::new(Line(2), Column(0)));
+    assert!(!grid.cursor.input_needs_wrap);
+
+    grid.resize(true, 3, 10);
+
+    assert_eq!(grid[Line(2)][Column(2)].c, '中');
+    assert_eq!(grid.cursor.point, Point::new(Line(2), Column(2)));
+    assert!(!grid.cursor.input_needs_wrap);
+}
+
 /// Opting out keeps shrink-time wrapping but never re-merges, so rows stay
 /// split — the legacy in-box ConPTY contract.
 #[test]

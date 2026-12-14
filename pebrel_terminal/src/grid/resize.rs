@@ -433,6 +433,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
+                let mut row_width = columns;
                 if row.len() >= columns
                     && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR)
                 {
@@ -441,6 +442,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    row_width = columns - 1;
                 }
 
                 // Remove wide char spacer before shrinking.
@@ -481,17 +483,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 } else {
                     // Reflow cursor if a line below it is deleted.
                     let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns)
+                    if (i == cursor_buffer_line && self.cursor.point.column < row_width)
                         || i < cursor_buffer_line
                     {
                         self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
                     }
 
-                    // Reflow the cursor if it is on this line beyond the width.
-                    if i == cursor_buffer_line && self.cursor.point.column >= columns {
-                        // Since only a single new line is created, we subtract only `columns`
-                        // from the cursor instead of reflowing it completely.
-                        self.cursor.point.column -= columns;
+                    // Reflow the cursor if it is on this line beyond the logical width
+                    // retained on the emitted row (one less when a wide char wrapped).
+                    if i == cursor_buffer_line && self.cursor.point.column >= row_width {
+                        self.cursor.point.column -= row_width;
                     }
 
                     // Make sure new row is at least as long as new width.
