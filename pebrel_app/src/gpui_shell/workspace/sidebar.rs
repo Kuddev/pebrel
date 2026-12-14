@@ -211,7 +211,8 @@ impl NebulaWorkspace {
         let (tabs_scroll, tabs_show) = self.tabs_visible_window(rows.len());
         // 行的确定宽度：侧栏宽 − 侧栏 p_2 两边 − 列表右侧滚动条留白。
         // 与下面 `label_avail` 同一份减法口径，两者不能各算一套。
-        let row_w = (self.sidebar_width - 16.0 - tab_scroll::TAB_SCROLL_GUTTER).max(1.0);
+        let sidebar_w = self.effective_sidebar_width(window);
+        let row_w = (sidebar_w - 16.0 - tab_scroll::TAB_SCROLL_GUTTER).max(1.0);
         let items = (tabs_scroll..tabs_scroll + tabs_show)
             .filter_map(|slot| rows.row(slot).map(|item| (slot, item)))
             .map(|(slot, item)| {
@@ -700,7 +701,7 @@ impl NebulaWorkspace {
         let count: SharedString = self.tabs.len().to_string().into();
 
         let sidebar = v_flex()
-            .w(px(self.sidebar_width))
+            .w(px(sidebar_w))
             .h_full()
             .flex_shrink_0()
             // workspace 根保持透明，侧栏自己只铺一层壳色；否则终端卡会
@@ -938,7 +939,8 @@ impl NebulaWorkspace {
                 self.render_sidebar(window, cx).into_any_element()
             };
         }
-        let width = self.sidebar_closing_width.unwrap_or(self.sidebar_width);
+        let width =
+            self.sidebar_closing_width.unwrap_or_else(|| self.effective_sidebar_width(window));
         let (from, to) = if collapsed { (width, 0.0) } else { (0.0, width) };
         div()
             .h_full()
