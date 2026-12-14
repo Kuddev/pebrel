@@ -100,7 +100,11 @@ impl NebulaWorkspace {
                     .running_program
                     .clone()
                     .or_else(|| view.ai_session.as_ref().map(|identity| identity.source.clone()));
-                (program, view.sidebar_activity(), view.ssh_host_glyph())
+                (
+                    program,
+                    view.sidebar_activity(),
+                    view.ssh_host_icon().map(|icon| SharedString::from(icon.glyph.to_string())),
+                )
             })
             .unwrap_or((None, SidebarActivity::Idle, None));
         // 事件 vs 状态的唯一裁定处（侧栏与顶栏共用这份 presentation），规则与
