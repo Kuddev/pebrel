@@ -18,6 +18,7 @@ impl Render for NebulaWorkspace {
         let card_style = crate::gpui_shell::theme::PaneCardStyle::current(cx);
         let window_backdrop = self.window_backdrop.clone();
         let draw_file_divider = self.side_panel.open;
+        self.cancel_hidden_split_drag(cx);
         let sidebar_logo_target_px =
             (TAB_LABEL_ICON_SIZE * window.scale_factor()).round().max(1.0) as u32;
         if let Some(images) = logos::poll_sidebar_logo_images(self, sidebar_logo_target_px, cx) {
