@@ -472,7 +472,18 @@ pub fn resolve_id(id: &str) -> Option<DetectedShell> {
     if crate::platform::shell::uses_legacy_pty_bootstrap(&lower) {
         return None;
     }
-    detect_shells().into_iter().find(|shell| shell.id.eq_ignore_ascii_case(id))
+    detected_id_in_snapshot(id).or_else(|| find_id(refresh_detection(), id))
+}
+
+pub(crate) fn detected_id_in_snapshot(id: &str) -> Option<DetectedShell> {
+    find_id(detect_shells(), id)
+}
+
+fn find_id(shells: Vec<DetectedShell>, id: &str) -> Option<DetectedShell> {
+    shells.into_iter().find(|shell| {
+        let executable = std::path::Path::new(&shell.program);
+        shell.id.eq_ignore_ascii_case(id) && (!executable.is_absolute() || executable.is_file())
+    })
 }
 
 pub fn is_pty_integrated_id(id: &str) -> bool {
@@ -1872,6 +1883,23 @@ test "$token" = "$__pebrel_shell_token" || exit 96
         refresh_detection();
         assert_eq!(detect_shells(), first);
         assert_eq!(detection_probe::stop(), 1, "refresh must re-run discovery once");
+    }
+
+    #[test]
+    fn shell_lookup_skips_stale_paths_and_refreshes_only_on_a_miss() {
+        let executable = std::env::current_exe().unwrap();
+        let missing = executable.join("removed-shell");
+        let stale = detected("old", &missing.to_string_lossy(), &[]);
+        let valid = detected("new", &executable.to_string_lossy(), &[]);
+        assert!(find_id(vec![stale], "old").is_none());
+        assert_eq!(find_id(vec![valid.clone()], "NEW"), Some(valid));
+        assert!(find_id(vec![detected("cmd", "cmd.exe", &[])], "cmd").is_some());
+
+        detect_shells();
+        detection_probe::start();
+        assert!(resolve_id("  ").is_none());
+        assert!(resolve_id("no-such-shell-is-installed").is_none());
+        assert_eq!(detection_probe::stop(), 1);
     }
 
     /// The cache must not turn an unknown explicit id into the default shell.
