@@ -119,7 +119,9 @@ impl TerminalView {
                 event.source == "pi" && event.kind != AiHookKind::SessionEnd,
             );
         }
-        if let Some(target) = target {
+        if event.kind != AiHookKind::SessionEnd
+            && let Some(target) = target
+        {
             let previous = self.recovery.target.clone();
             self.recovery.confirm(target);
             if previous != self.recovery.target {
