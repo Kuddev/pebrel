@@ -57,6 +57,7 @@ impl NebulaWorkspace {
             return custom.into();
         }
         match &self.tabs[ix] {
+            WorkspaceTab::Sleeping(saved) => saved.title.clone(),
             WorkspaceTab::Settings { .. } => crate::gpui_shell::config::ui_language(cx)
                 .text(crate::i18n::Message::CommonSettings)
                 .into(),
@@ -141,8 +142,13 @@ impl NebulaWorkspace {
             .as_ref()
             .filter(|rename| rename.ix == ix)
             .map(|rename| rename.input.clone());
-        let tooltip =
-            self.tabs[ix].focused_view().map(|view| view.read(cx).tab_tooltip(&title).into());
+        let tooltip = if let WorkspaceTab::Sleeping(saved) = &self.tabs[ix] {
+            let status = crate::gpui_shell::config::ui_language(cx)
+                .text(crate::i18n::Message::TabSleepStatus);
+            Some(format!("{title} · {status}\n{}", saved.cwd.display()).into())
+        } else {
+            self.tabs[ix].focused_view().map(|view| view.read(cx).tab_tooltip(&title).into())
+        };
         TabPresentation {
             title,
             tooltip,

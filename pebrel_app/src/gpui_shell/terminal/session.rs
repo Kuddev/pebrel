@@ -308,6 +308,7 @@ pub fn spawn(
     term_config: Config,
     options: tty::Options,
     automatic_command_views: Arc<AtomicBool>,
+    scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> std::io::Result<SpawnedSession> {
     let (proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
 
@@ -318,7 +319,11 @@ pub fn spawn(
     let term = Arc::new(FairMutex::new(Term::new(term_config, &grid, proxy.clone())));
 
     tty::setup_env();
-    let pty = tty::new(&options, window_size, 0)?;
+    let pty = if scrollback.is_some() {
+        tty::new_with_required_directory(&options, window_size, 0)?
+    } else {
+        tty::new(&options, window_size, 0)?
+    };
     let shell_pid = pty.child_pid().unwrap_or(0);
 
     // PEBREL_PTY_RECORD=1 复用 ref_test 的 conout 录制（./nebula.recording），
@@ -328,6 +333,9 @@ pub fn spawn(
     let remote_connection = proxy.remote_connection.clone();
     let mut event_loop =
         EventLoop::new(Arc::clone(&term), proxy, pty, options.drain_on_exit, record)?;
+    if let Some(scrollback) = scrollback.and_then(Option::take) {
+        term.lock().seed_scrollback(scrollback);
+    }
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
         event_loop.set_remote_hook_token(token.clone());
     }

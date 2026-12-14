@@ -271,6 +271,13 @@ impl NebulaWorkspace {
         let mut tabs = Vec::new();
         let mut active_out = 0usize;
         for (ix, tab) in self.tabs.iter().enumerate() {
+            if let WorkspaceTab::Sleeping(saved) = tab {
+                if ix == self.active {
+                    active_out = tabs.len();
+                }
+                tabs.push(saved.session(self.meta(ix)));
+                continue;
+            }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
             if ix == self.active {
                 active_out = tabs.len();

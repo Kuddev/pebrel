@@ -31,6 +31,17 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::start(pane_id, spawn_grid, launch, None, window, cx)
+    }
+
+    pub(in crate::gpui_shell) fn start(
+        pane_id: u64,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
         // nebula_settings.txt，bootstrap 时装载为全局 Settings）。
@@ -152,7 +163,9 @@ impl TerminalView {
                         .and_then(crate::shell_detect::resolve_id)
                         .map(|detected| detected.shell())
                 });
-                startup_intro = !literal_argv && accepts_startup_intro(effective.as_ref());
+                startup_intro = !literal_argv
+                    && scrollback.is_none()
+                    && accepts_startup_intro(effective.as_ref());
                 let snapshot_shell = crate::platform::shell::snapshot_shell(effective.clone());
                 // The WSL distribution is resolved once, at spawn, and pinned into
                 // the spawn while `session_launch` stays as configured.
@@ -231,8 +244,13 @@ impl TerminalView {
                 } else {
                     crate::runtime_exec::PaneExecContext::from_pty_options(&options)
                 };
-                let spawned =
-                    session::spawn(initial, term_config, options, automatic_command_views);
+                let spawned = session::spawn(
+                    initial,
+                    term_config,
+                    options,
+                    automatic_command_views,
+                    scrollback,
+                );
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
@@ -506,6 +524,8 @@ impl TerminalView {
             cursor_pane_focused,
             output_visible: true,
             history_compaction: None,
+            sleep_idle_since: std::time::Instant::now(),
+            power_shell_sleep_epoch: None,
             last_output_frame: None,
             output_trailing_frame: None,
             _cursor_blink_subscriptions: cursor_blink_subscriptions,

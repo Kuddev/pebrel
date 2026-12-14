@@ -2154,5 +2154,17 @@
   "terminal.ssh_reconnecting": "Reconnecting…",
   "startup": {
     "handover_unconfirmed": "The running Pebrel instance did not confirm the open request. It may already have opened the tab or window. Check the existing window before trying again; this launch will not retry."
+  },
+  "tab_sleep": {
+    "action": "Sleep tab",
+    "automatic": "Sleep inactive tabs",
+    "automatic_help": "Release the shell of an inactive local tab after the idle period. Tabs with running jobs or pending input stay open.",
+    "off": "Off",
+    "after_minutes": "After {minutes} min",
+    "status": "Tab sleeping",
+    "wake": "Wake tab",
+    "busy": "Sleep is only available at a fresh shell prompt with no running jobs.",
+    "history_truncated": "The tab is sleeping. Only its most recent output could be kept.",
+    "wake_failed": "Could not start the shell in its original directory. The tab is still sleeping."
   }
 }

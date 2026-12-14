@@ -48,6 +48,7 @@ use pebrel_split::{DIVIDER_GAP, HIT_SLOP, RemoveOutcome, SplitDirection, SplitNa
 mod agents;
 mod closing;
 mod command_manager;
+mod hibernation;
 mod keyboard_bindings;
 mod render;
 #[cfg(test)]
@@ -205,6 +206,7 @@ struct TerminalPane {
 }
 
 enum WorkspaceTab {
+    Sleeping(Box<hibernation::SleepingTab>),
     Terminal {
         /// pane 实体属主（无序存储，按 id 查找）。见模块头的生命周期合同。
         panes: Vec<TerminalPane>,
@@ -253,7 +255,7 @@ impl WorkspaceTab {
     }
 
     fn is_terminal(&self) -> bool {
-        matches!(self, Self::Terminal { .. })
+        matches!(self, Self::Terminal { .. } | Self::Sleeping(_))
     }
 
     /// 聚焦 pane 的视图（Terminal tab）；其余 tab 类型返回 None。
@@ -557,6 +559,7 @@ pub struct NebulaWorkspace {
     tabs: Vec<WorkspaceTab>,
     /// 与 `tabs` 同下标的用户元数据，见 [`TabMeta`]。
     tab_meta: Vec<TabMeta>,
+    tab_sleep: hibernation::TabSleepState,
     /// 正在行内重命名的标签，见 [`TabRename`]。
     tab_rename: Option<TabRename>,
     pane_rename: Option<PaneRename>,
@@ -845,6 +848,7 @@ impl NebulaWorkspace {
         let mut this = Self {
             tabs: Vec::new(),
             tab_meta: Vec::new(),
+            tab_sleep: hibernation::TabSleepState::default(),
             tab_rename: None,
             pane_rename: None,
             // 首窗仍从 1 起，保持既有 runtime/测试身份；后续窗口用高 32 位
@@ -1502,6 +1506,9 @@ impl NebulaWorkspace {
     fn active_local_cwd(&self, cx: &App) -> Option<std::path::PathBuf> {
         if let Some(located) = self.active_wsl_cwd(cx) {
             return crate::shell_detect::wsl_host_cwd(&located);
+        }
+        if let Some(WorkspaceTab::Sleeping(saved)) = self.tabs.get(self.active) {
+            return Some(saved.cwd.clone());
         }
         let view = self.tabs.get(self.active).and_then(WorkspaceTab::focused_view)?;
         view.read(cx).local_cwd()
