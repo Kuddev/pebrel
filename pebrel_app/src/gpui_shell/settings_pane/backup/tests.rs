@@ -762,7 +762,7 @@ fn issue_1230_unlock_wrong_passphrase_clears_cache_and_shows_localized_error(
 }
 
 #[gpui::test]
-fn backup_cards_preserve_settings_card_corner_radius(cx: &mut TestAppContext) {
+fn backup_cards_preserve_settings_card_corner_radius(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         for (theme_name, expected_radius) in

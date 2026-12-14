@@ -565,6 +565,8 @@ mod tests {
                     },
                 );
                 assert_eq!(dialog.style().background, Some(panel.into()));
+                let confirmed = confirmed.clone();
+                let cancelled = cancelled.clone();
                 dialog
                     .on_ok(move |_, _, _| {
                         confirmed.set(true);
