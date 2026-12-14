@@ -124,8 +124,36 @@ pub(crate) fn toggle_quick_terminal_window(cx: &mut App) {
         }
         quick.target_visible = true;
         quick.motion.animate_role(0.0, MotionRole::Enter, MotionPolicy::Full);
+        if !motion_active {
+            sync_quick_terminal_activity(cx);
+        }
     }
     start_quick_terminal_animation(cx);
+}
+
+// The quick HWND has its own visibility lifecycle, independent of tray residency.
+pub(in crate::gpui_shell::workspace) fn quick_terminal_hidden(
+    workspace: &NebulaWorkspace,
+    cx: &App,
+) -> bool {
+    cx.global::<WindowRegistry>().quick_terminal.as_ref().is_some_and(|quick| {
+        quick.runtime_window_id == workspace.runtime_window_id
+            && !quick.target_visible
+            && !quick.motion.is_active()
+    })
+}
+
+fn sync_quick_terminal_activity(cx: &mut App) {
+    let registry = cx.global::<WindowRegistry>();
+    let Some(quick) = &registry.quick_terminal else { return };
+    let workspace = registry
+        .entries
+        .iter()
+        .find(|entry| entry.runtime_window_id == quick.runtime_window_id)
+        .map(|entry| entry.workspace.clone());
+    if let Some(workspace) = workspace {
+        let _ = workspace.update(cx, |workspace, cx| workspace.sync_terminal_activity(cx));
+    }
 }
 
 fn quick_terminal_anchor_hwnd(cx: &mut App) -> isize {
@@ -241,6 +269,63 @@ fn quick_terminal_animation_tick(generation: u64, window: &mut Window, cx: &mut 
     }
     if !active && !target_visible {
         super::super::quick_terminal::hide_native_window(hwnd);
+        sync_quick_terminal_activity(cx);
     }
     active
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
+fn quick_output_stays_live_until_exit_finishes(cx: &mut gpui::TestAppContext) {
+    use pebrel_terminal::event::Event;
+    use std::cell::Cell;
+
+    transfer_tests::initialize_test(cx);
+    let (view, _workspace) = cx.update(|cx| {
+        let (id, workspace) = transfer_tests::open_test_window(cx, 1);
+        // Use the existing single-pane fixture without creating a native HWND.
+        workspace.update(cx, |workspace, _| workspace.window_role = WindowRole::QuickTerminal);
+        let registry = cx.global_mut::<WindowRegistry>();
+        let entry = registry.entries.iter_mut().find(|e| e.runtime_window_id == id).unwrap();
+        entry.role = WindowRole::QuickTerminal;
+        registry.quick_terminal = Some(QuickTerminalWindow {
+            runtime_window_id: id,
+            handle: entry.handle,
+            native_hwnd: 0,
+            geometry: super::super::quick_terminal::QuickTerminalGeometry {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 400,
+            },
+            target_visible: true,
+            motion: Tween::new(0.0),
+            motion_clock: MotionClock::default(),
+            animation_generation: 0,
+        });
+        let view = workspace.read(cx).tabs[0].focused_view().unwrap().clone();
+        (view, workspace)
+    });
+    let count = Rc::new(Cell::new(0));
+    let observed = count.clone();
+    let _observer = cx.update(|cx| cx.observe(&view, move |_, _| observed.set(observed.get() + 1)));
+    let mut check = |target_visible, motion, expected| {
+        cx.update(|cx| {
+            let quick = cx.global_mut::<WindowRegistry>().quick_terminal.as_mut().unwrap();
+            quick.target_visible = target_visible;
+            quick.motion = motion;
+            sync_quick_terminal_activity(cx);
+        });
+        count.set(0);
+        cx.update(|cx| {
+            view.update(cx, |view, cx| view.remote_files_test_event(Event::MouseCursorDirty, cx));
+        });
+        assert_eq!(count.get(), expected);
+    };
+    let mut motion = Tween::new(0.0);
+    motion.animate_role(1.0, MotionRole::Exit, MotionPolicy::Full);
+    check(false, motion, 1);
+    check(true, Tween::new(0.0), 1);
+    check(false, Tween::new(1.0), 0);
+    check(true, Tween::new(1.0), 1);
 }

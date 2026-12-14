@@ -1155,7 +1155,7 @@ impl NebulaWorkspace {
             );
             return true;
         }
-        self.window_hidden = crate::gpui_shell::hide_native_window(window);
+        self.set_window_hidden(crate::gpui_shell::hide_native_window(window), cx);
         self.window_hidden
     }
 
