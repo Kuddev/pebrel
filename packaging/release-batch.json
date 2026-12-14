@@ -1,6 +1,6 @@
 {
   "base": "v2.6.7",
-  "main": "d197badfcd4e4b6a1d16be6995804341b704584c",
+  "main": "b0f2e132413f2e656262aeca8fea2d1a28b62efb",
   "fixes": [
     {
       "id": "powershell51-git-branch-utf8",
