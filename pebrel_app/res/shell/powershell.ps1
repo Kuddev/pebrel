@@ -14,6 +14,9 @@ if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:PebrelUnixRe
     function global:Write-PebrelUnixPrompt {
         param($Succeeded, $ExitCode, $Rendered)
         $code = if ($Succeeded) { 0 } elseif ($ExitCode) { $ExitCode } else { 1 }
+        if ($code -lt 0 -or ($code -gt 128 -and $code -le 192)) {
+            [Console]::Write("$([char]27)[?1000l$([char]27)[?1002l$([char]27)[?1003l$([char]27)[?1006l")
+        }
         [Console]::Write("$([char]27)]133;D;$code$([char]7)")
         [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$global:PebrelShellToken$([char]7)")
         if ($global:PebrelCompletionInputReady) {

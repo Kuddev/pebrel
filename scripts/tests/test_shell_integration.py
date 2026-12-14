@@ -311,13 +311,33 @@ class ShellIntegrationTests(unittest.TestCase):
 
     def test_bash_clears_mouse_reporting_after_a_killed_foreground_command(self) -> None:
         session = self.start("bash", "PROMPT_COMMAND='printf \"STATUS=%s_END\" \"$?\"'\n")
-        output = session.command(r"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -KILL $$'""",
-                                 b"\x1b]133;D;137\x07")
         reset = b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
-        self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
-        self.assertIn(reset, output)
-        self.assertLess(output.index(reset), output.index(b"STATUS=137_END"))
+        for sig, code in (("KILL", 137), ("TERM", 143)):
+            output = session.command(
+                rf"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -{sig} $$'""",
+                f"\x1b]133;D;{code}\x07".encode(),
+            )
+            self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
+            self.assertIn(reset, output)
+            self.assertLess(output.index(reset), output.index(f"STATUS={code}_END".encode()))
         self.assertNotIn(reset, session.command("false", b"\x1b]133;D;1\x07"))
+
+    def test_zsh_clears_mouse_reporting_after_a_killed_foreground_command(self) -> None:
+        session = self.start(
+            "zsh",
+            "autoload -Uz add-zsh-hook\n_user_precmd() { printf 'STATUS=%s_END' \"$?\"; }\n"
+            "add-zsh-hook precmd _user_precmd\n",
+        )
+        reset = b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
+        for sig, code in (("KILL", 137), ("TERM", 143)):
+            output = session.command(
+                rf"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -{sig} $$'""",
+                f"STATUS={code}_END".encode(),
+            )
+            self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
+            self.assertIn(reset, output)
+            self.assertLess(output.index(reset), output.index(f"STATUS={code}_END".encode()))
+        self.assertNotIn(reset, session.command("false", b"STATUS=1_END"))
 
     def test_bash_does_not_replace_user_debug_trap(self) -> None:
         session = self.start("bash", "trap 'printf USER_DEBUG' DEBUG\n")
