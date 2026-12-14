@@ -170,6 +170,7 @@ impl TerminalView {
     /// the primary edge; the cached-prompt path calls the same reset so the two
     /// lifecycle routes cannot drift apart.
     pub(super) fn clear_foreground_agent_state(&mut self, cx: &mut Context<Self>) -> bool {
+        let previous_identity = self.session_agent();
         if let Some(session) = &self.session {
             session.term.lock().set_redraw_anchor_enabled(false);
         }
@@ -208,6 +209,9 @@ impl TerminalView {
         self.suggest.pending_command_prompt = None;
         self.awaiting_input = false;
         self.sync_program_progress(cx);
+        if self.session_agent() != previous_identity {
+            cx.emit(TerminalViewEvent::SessionIdentityChanged);
+        }
         title_changed
     }
 
