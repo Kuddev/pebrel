@@ -1,114 +1,174 @@
 use super::*;
 use crate::i18n::Message;
 
-fn busy_window_dialog(
+const CLOSE_DIALOG_WIDTH: f32 = 400.0;
+const CLOSE_DIALOG_PAD_X: f32 = 22.0;
+const CLOSE_DIALOG_PAD_TOP: f32 = 20.0;
+const CLOSE_DIALOG_PAD_BOTTOM: f32 = 18.0;
+const CLOSE_DIALOG_BASE_HEIGHT: f32 = 118.0;
+const CLOSE_DIALOG_BODY_FONT_SIZE: f32 = 13.0;
+const CLOSE_DIALOG_BODY_LINE_HEIGHT: f32 = 20.0;
+
+struct BusyCloseDialogCopy<'a> {
+    title: &'static str,
+    title_selector: &'static str,
+    body: SharedString,
+    process: &'a str,
+    cancel: &'static str,
+    cancel_selector: &'static str,
+    confirm: &'static str,
+    confirm_selector: &'static str,
+}
+
+fn close_dialog_body_height(body: SharedString, width: f32, window: &Window) -> f32 {
+    let available_width = (width - CLOSE_DIALOG_PAD_X * 2.0).max(1.0);
+    let text_style = window.text_style();
+    window
+        .text_system()
+        .shape_text(
+            body.clone(),
+            px(CLOSE_DIALOG_BODY_FONT_SIZE),
+            &[text_style.to_run(body.len())],
+            Some(px(available_width)),
+            None,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| f32::from(line.size(px(CLOSE_DIALOG_BODY_LINE_HEIGHT)).height))
+                .sum::<f32>()
+                .max(CLOSE_DIALOG_BODY_LINE_HEIGHT)
+        })
+        .unwrap_or_else(|_| body.lines().count().max(1) as f32 * CLOSE_DIALOG_BODY_LINE_HEIGHT)
+}
+
+fn busy_close_dialog(
     dialog: Dialog,
     window: &Window,
     cx: &App,
-    language: crate::i18n::UiLanguage,
-    body: SharedString,
-    process: &str,
+    copy: BusyCloseDialogCopy<'_>,
 ) -> Dialog {
-    use gpui_component::button::ButtonCustomVariant;
     use gpui_component::dialog::{CancelDialog, ConfirmDialog};
 
     let theme = cx.theme();
-    let width = (window.viewport_size().width - px(32.0)).clamp(px(220.0), px(360.0));
-    let muted = theme.muted_foreground;
-    let title = language.text(Message::WorkspaceCloseWindowTitle);
-    let cancel = language.text(Message::CommonCancel);
-    let force = language.text(Message::WorkspaceCloseWindowForce);
-    let process_range = (!process.is_empty())
-        .then(|| body.find(process).map(|start| start..start + process.len()))
+    let viewport = window.viewport_size();
+    let width = CLOSE_DIALOG_WIDTH.min((f32::from(viewport.width) - 32.0).max(260.0));
+    let estimated_height =
+        CLOSE_DIALOG_BASE_HEIGHT + close_dialog_body_height(copy.body.clone(), width, window);
+    let margin_top = ((f32::from(viewport.height) - estimated_height) * 0.5).max(16.0);
+    let process_range = (!copy.process.is_empty())
+        .then(|| copy.body.find(copy.process).map(|start| start..start + copy.process.len()))
         .flatten();
-    let pill = gpui::HighlightStyle {
-        color: Some(theme.link),
-        background_color: Some(theme.foreground.opacity(0.07)),
+    let emphasis = gpui::HighlightStyle {
+        color: Some(theme.popover_foreground),
+        font_weight: Some(gpui::FontWeight::SEMIBOLD),
         ..Default::default()
     };
-    let key = |label: &'static str| {
-        div()
-            .px(px(5.0))
-            .py(px(2.0))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.foreground.opacity(0.05))
-            .text_color(muted)
-            .font_family(theme.mono_font_family.clone())
-            .text_size(px(10.0))
-            .child(label)
-    };
-    let button = |id: &'static str, label: &'static str, shortcut, danger: bool| {
-        let fill = if danger { theme.danger.opacity(0.16) } else { theme.secondary };
-        let edge = if danger { theme.danger.opacity(0.42) } else { theme.border };
-        let ink = if danger && theme.is_dark() {
-            theme.danger.blend(theme.foreground.opacity(0.30))
-        } else {
-            theme.foreground
-        };
-        let hover =
-            if danger { theme.danger.opacity(0.23) } else { theme.foreground.opacity(0.10) };
-        Button::new(id)
-            .debug_selector(move || id.into())
-            .aria_label(label)
-            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(hover).active(
-                if danger { theme.danger.opacity(0.32) } else { theme.foreground.opacity(0.14) },
-            ))
-            .border_1()
-            .h(px(30.0))
-            .px(px(12.0))
-            .rounded(px(6.0))
-            .border_color(edge)
-            .cursor_pointer()
-            .child(
-                h_flex()
-                    .gap(px(6.0))
-                    .text_size(px(12.0))
-                    .font_medium()
-                    .child(label)
-                    .child(key(shortcut)),
-            )
-    };
+    let title_selector = copy.title_selector;
+    let cancel_selector = copy.cancel_selector;
+    let confirm_selector = copy.confirm_selector;
+    let body = copy.body;
+    let muted = theme.muted_foreground;
+
     dialog
-        .width(width)
-        .margin_top(((window.viewport_size().height - px(148.0)) * 0.5).max(px(16.0)))
-        .px(px(20.0))
-        .py(px(18.0))
-        .rounded(px(10.0))
+        .width(px(width))
+        .margin_top(px(margin_top))
+        .px(px(CLOSE_DIALOG_PAD_X))
+        .pt(px(CLOSE_DIALOG_PAD_TOP))
+        .pb(px(CLOSE_DIALOG_PAD_BOTTOM))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(theme.border)
         .bg(theme.popover)
         .close_button(false)
         .overlay_closable(true)
         .title(
             div()
-                .debug_selector(|| "busy-window-title".into())
-                .text_size(px(14.0))
+                .debug_selector(move || title_selector.into())
+                .text_size(px(15.0))
                 .font_semibold()
-                .child(title),
+                .line_height(relative(1.3))
+                .text_color(theme.popover_foreground)
+                .child(copy.title),
         )
         .content(move |content, _, _| {
             content.child(
-                div().text_size(px(12.5)).line_height(relative(1.5)).text_color(muted).child(
-                    gpui::StyledText::new(body.clone())
-                        .with_highlights(process_range.clone().map(|range| (range, pill))),
-                ),
+                div()
+                    .text_size(px(CLOSE_DIALOG_BODY_FONT_SIZE))
+                    .line_height(relative(1.55))
+                    .text_color(muted)
+                    .child(
+                        gpui::StyledText::new(body.clone())
+                            .with_highlights(process_range.clone().map(|range| (range, emphasis))),
+                    ),
             )
         })
         .footer(
             DialogFooter::new()
                 .w_full()
-                .pt(px(10.0))
-                .child(button("busy-window-cancel", cancel, "Esc", false).on_click(
-                    |_, window, cx| {
-                        window.dispatch_action(Box::new(CancelDialog), cx);
-                    },
-                ))
-                .child(button("busy-window-force", force, "↵", true).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ConfirmDialog), cx);
-                })),
+                .gap(px(10.0))
+                .child(
+                    Button::new(cancel_selector)
+                        .debug_selector(move || cancel_selector.into())
+                        .aria_label(copy.cancel)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(34.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .with_variant(ButtonVariant::Secondary)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_size(px(13.0))
+                                .font_medium()
+                                .line_height(relative(1.0))
+                                .child(copy.cancel)
+                                .child(crate::gpui_shell::prelude::dialog_keycap("Esc", None)),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CancelDialog), cx);
+                        }),
+                )
+                .child(
+                    Button::new(confirm_selector)
+                        .debug_selector(move || confirm_selector.into())
+                        .aria_label(copy.confirm)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(34.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .with_variant(ButtonVariant::Danger)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_size(px(13.0))
+                                .font_medium()
+                                .line_height(relative(1.0))
+                                .child(copy.confirm)
+                                .child(crate::gpui_shell::prelude::dialog_keycap(
+                                    "↵",
+                                    Some(ButtonVariant::Danger),
+                                )),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ConfirmDialog), cx);
+                        }),
+                ),
         )
         .button_props(
-            DialogButtonProps::default().ok_text(force).cancel_text(cancel).show_cancel(true),
+            DialogButtonProps::default()
+                .ok_text(copy.confirm)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(copy.cancel)
+                .show_cancel(true),
         )
 }
 
@@ -124,20 +184,29 @@ impl NebulaWorkspace {
             self.close_pane(tab_ix, pane_id, window, cx);
             return;
         };
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let language = crate::gpui_shell::config::ui_language(cx);
         let body: SharedString =
             language.format(Message::WorkspaceCloseRunningProcess, &[("process", &process)]).into();
         let workspace = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, _cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let workspace = workspace.clone();
-            confirm_dialog(
+            busy_close_dialog(
                 dialog,
                 window,
-                language.text(Message::WorkspaceClosePaneTitle),
-                body.clone(),
-                language.text(Message::CommonClose),
-                language.text(Message::CommonCancel),
-                ButtonVariant::Danger,
+                cx,
+                BusyCloseDialogCopy {
+                    title: language.text(Message::WorkspaceClosePaneTitle),
+                    title_selector: "confirm-dialog-title",
+                    body: body.clone(),
+                    process: &process,
+                    cancel: language.text(Message::CommonCancel),
+                    cancel_selector: "confirm-dialog-cancel",
+                    confirm: language.text(Message::CommonClose),
+                    confirm_selector: "confirm-dialog-ok",
+                },
             )
             .on_ok(move |_, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
@@ -160,22 +229,31 @@ impl NebulaWorkspace {
             self.close_tab(tab_ix, window, cx);
             return;
         };
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let tab_id = self.tab_meta[tab_ix].runtime_id.clone();
         let language = crate::gpui_shell::config::ui_language(cx);
         let body: SharedString =
             language.format(Message::WorkspaceCloseRunningProcess, &[("process", &process)]).into();
         let workspace = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, _cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let workspace = workspace.clone();
             let tab_id = tab_id.clone();
-            confirm_dialog(
+            busy_close_dialog(
                 dialog,
                 window,
-                language.text(Message::WorkspaceCloseTabTitle),
-                body.clone(),
-                language.text(Message::CommonClose),
-                language.text(Message::CommonCancel),
-                ButtonVariant::Danger,
+                cx,
+                BusyCloseDialogCopy {
+                    title: language.text(Message::WorkspaceCloseTabTitle),
+                    title_selector: "confirm-dialog-title",
+                    body: body.clone(),
+                    process: &process,
+                    cancel: language.text(Message::CommonCancel),
+                    cancel_selector: "confirm-dialog-cancel",
+                    confirm: language.text(Message::CommonClose),
+                    confirm_selector: "confirm-dialog-ok",
+                },
             )
             .on_ok(move |_, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
@@ -239,27 +317,41 @@ impl NebulaWorkspace {
         window.open_dialog(cx, move |dialog, window, cx| {
             let confirm_workspace = confirm_workspace.clone();
             let close_workspace = close_workspace.clone();
-            busy_window_dialog(dialog, window, cx, language, body.clone(), &process)
-                .on_ok(move |_, window, cx| {
-                    let _ = confirm_workspace.update(cx, |workspace, cx| {
-                        if persist_session {
-                            workspace.finish_close_window(window, cx);
-                        }
-                        workspace.window_close_confirm_open = false;
-                        // `remove_window` 是确认后的最终动作，不会重新触发
-                        // should-close，从而避免再次弹出同一确认框。
-                        if !persist_session {
-                            window.remove_window();
-                        }
-                    });
-                    true
-                })
-                .on_close(move |_, _, cx| {
-                    let _ = close_workspace.update(cx, |workspace, cx| {
-                        workspace.window_close_confirm_open = false;
-                        cx.notify();
-                    });
-                })
+            busy_close_dialog(
+                dialog,
+                window,
+                cx,
+                BusyCloseDialogCopy {
+                    title: language.text(Message::WorkspaceCloseWindowTitle),
+                    title_selector: "busy-window-title",
+                    body: body.clone(),
+                    process: &process,
+                    cancel: language.text(Message::CommonCancel),
+                    cancel_selector: "busy-window-cancel",
+                    confirm: language.text(Message::WorkspaceCloseWindowForce),
+                    confirm_selector: "busy-window-force",
+                },
+            )
+            .on_ok(move |_, window, cx| {
+                let _ = confirm_workspace.update(cx, |workspace, cx| {
+                    if persist_session {
+                        workspace.finish_close_window(window, cx);
+                    }
+                    workspace.window_close_confirm_open = false;
+                    // `remove_window` 是确认后的最终动作，不会重新触发
+                    // should-close，从而避免再次弹出同一确认框。
+                    if !persist_session {
+                        window.remove_window();
+                    }
+                });
+                true
+            })
+            .on_close(move |_, _, cx| {
+                let _ = close_workspace.update(cx, |workspace, cx| {
+                    workspace.window_close_confirm_open = false;
+                    cx.notify();
+                });
+            })
         });
         false
     }
@@ -419,5 +511,82 @@ mod tests {
                 "the prompt cannot stop a pane before durable saving"
             );
         }
+    }
+
+    #[derive(Default)]
+    struct CloseDialogProbe;
+
+    impl Render for CloseDialogProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            div().size_full().children(gpui_component::Root::render_dialog_layer(window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn busy_close_dialog_keeps_opaque_surface_and_balanced_buttons(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+            cx.set_global(crate::gpui_shell::config::Settings::load(
+                pebrel_settings::ThemeName::Nord,
+            ));
+            crate::gpui_shell::theme::apply_chrome_theme(cx);
+            let mut transparent_shell = cx.theme().background;
+            transparent_shell.a = 0.0;
+            gpui_component::Theme::global_mut(cx).tokens.background = transparent_shell.into();
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| CloseDialogProbe);
+            gpui_component::Root::new(view, window, cx)
+        });
+        let confirmed = Rc::new(Cell::new(false));
+        let cancelled = Rc::new(Cell::new(false));
+        cx.update(|window, cx| {
+            let panel = cx.theme().popover;
+            assert_eq!(panel.a, 1.0);
+            let confirmed = confirmed.clone();
+            let cancelled = cancelled.clone();
+            window.open_dialog(cx, move |dialog, window, cx| {
+                let mut dialog = busy_close_dialog(
+                    dialog,
+                    window,
+                    cx,
+                    BusyCloseDialogCopy {
+                        title: "Close this tab?",
+                        title_selector: "confirm-dialog-title",
+                        body: "codex is still running. Closing it will stop it.".into(),
+                        process: "codex",
+                        cancel: "Cancel",
+                        cancel_selector: "confirm-dialog-cancel",
+                        confirm: "Close",
+                        confirm_selector: "confirm-dialog-ok",
+                    },
+                );
+                assert_eq!(dialog.style().background, Some(panel.into()));
+                dialog
+                    .on_ok(move |_, _, _| {
+                        confirmed.set(true);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| {
+                        cancelled.set(true);
+                        true
+                    })
+            });
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let cancel = cx.debug_bounds("confirm-dialog-cancel").expect("cancel bounds");
+        let ok = cx.debug_bounds("confirm-dialog-ok").expect("confirm bounds");
+        assert!(
+            (f32::from(cancel.size.width) - f32::from(ok.size.width)).abs() <= 2.0,
+            "close dialog buttons must stay balanced: cancel={cancel:?}, ok={ok:?}"
+        );
+        cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        assert!(cancelled.get());
+        assert!(!confirmed.get());
     }
 }

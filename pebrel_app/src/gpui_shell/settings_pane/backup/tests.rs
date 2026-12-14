@@ -760,3 +760,28 @@ fn issue_1230_unlock_wrong_passphrase_clears_cache_and_shows_localized_error(
     let text = status.unwrap().text(crate::display::UiLanguage::ZhCn);
     assert!(!text.contains("backup authentication failed"), "raw English leaked: {text}");
 }
+
+#[gpui::test]
+fn backup_cards_preserve_settings_card_corner_radius(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        for (theme_name, expected_radius) in
+            [(ThemeName::Nord, px(12.0)), (ThemeName::Paper, px(10.0))]
+        {
+            cx.set_global(crate::gpui_shell::config::Settings::load(theme_name));
+            crate::gpui_shell::theme::apply_chrome_theme(cx);
+            let mut card = super::view::panel(cx);
+            let radii = &card.style().corner_radii;
+            assert_eq!(
+                radii.top_left,
+                Some(expected_radius.into()),
+                "backup card top-left radius must match settings_card for {theme_name:?}"
+            );
+            assert_eq!(
+                radii.top_right,
+                Some(expected_radius.into()),
+                "backup card top-right radius must match settings_card for {theme_name:?}"
+            );
+        }
+    });
+}
