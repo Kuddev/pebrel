@@ -804,7 +804,7 @@ pub fn selected_halo(cx: &App) -> Vec<gpui::BoxShadow> {
         return Vec::new();
     }
     vec![gpui::BoxShadow {
-        color: cx.theme().primary.opacity(0.20),
+        color: cx.theme().primary.opacity(0.20 * settings_surface_opacity(cx)),
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(0.0),
         spread_radius: px(3.0),
@@ -815,7 +815,7 @@ pub fn selected_halo(cx: &App) -> Vec<gpui::BoxShadow> {
 /// 设置导航铺在内容板上的压暗层：导航读作窗框，正文读作板。
 pub fn settings_nav_tint(cx: &App) -> Hsla {
     if resolved_skin(cx).is_light {
-        hsla(220.0 / 360.0, 0.3, 0.2, 0.045)
+        hsla(220.0 / 360.0, 0.3, 0.2, 0.045 * settings_surface_opacity(cx))
     } else {
         hsla(0.0, 0.0, 0.0, 0.18)
     }

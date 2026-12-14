@@ -218,10 +218,7 @@ pub(crate) fn resolve_shell_id(shell_id: &str) -> Result<crate::session::LaunchS
 
 /// 一次快照内的解析链：已安装 shell → 导入 profile → WSL 合成兜底。
 fn resolve_from_snapshot(requested: &str) -> Option<crate::session::LaunchSession> {
-    if let Some(detected) = crate::shell_detect::detect_shells()
-        .into_iter()
-        .find(|shell| shell.id.eq_ignore_ascii_case(requested))
-    {
+    if let Some(detected) = crate::shell_detect::detected_id_in_snapshot(requested) {
         let shell = detected.shell();
         return Some(crate::session::LaunchSession::Shell {
             name: detected.name,

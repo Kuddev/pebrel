@@ -9,6 +9,14 @@ use std::time::Duration;
 
 struct Grid(Vec<Entity<TerminalView>>);
 
+struct CursorSurface(Entity<TerminalView>);
+
+impl Render for CursorSurface {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(self.0.read(cx).palette.background).child(self.0.clone())
+    }
+}
+
 impl Render for Grid {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().bg(gpui::rgb(0x2e3440)).children(self.0.chunks(2).map(
@@ -150,4 +158,113 @@ fn native_cursor_frames_interpolate_and_settle_in_one_and_four_panes() {
         },
     );
     assert!(*after_run.lock().unwrap());
+}
+
+#[test]
+#[ignore = "requires a native desktop and isolated PEBREL_CURSOR_QA_DIR/config"]
+fn native_application_cursor_contrast_preview() {
+    let output = PathBuf::from(std::env::var_os("PEBREL_CURSOR_QA_DIR").expect("QA output"));
+    assert!(output.is_absolute());
+    assert_eq!(
+        std::env::var_os("PEBREL_CONFIG_DIR").map(PathBuf::from),
+        Some(output.join("config"))
+    );
+    assert!(!output.join("ready.json").exists(), "use a fresh fixture");
+    let theme = std::env::var("PEBREL_CURSOR_QA_THEME").unwrap_or_else(|_| "Nord".into());
+    let theme = pebrel_settings::ThemeName::from_prompt_name(&theme).expect("built-in theme");
+    let reported_surface = std::env::var_os("PEBREL_CURSOR_QA_REPORTED_SURFACE").is_some();
+    let glyph = std::env::var("PEBREL_CURSOR_QA_GLYPH").unwrap_or_else(|_| "inverse".into());
+    assert!(matches!(glyph.as_str(), "inverse" | "block"));
+    let passed = Arc::new(Mutex::new(false));
+    let after_run = passed.clone();
+    gpui_platform::application().with_assets(crate::gpui_shell::assets::NebulaAssets).run(
+        move |cx| {
+            crate::gpui_shell::register_bundled_fonts(cx);
+            gpui_component::init(cx);
+            crate::gpui_shell::scientific_render::init(cx);
+            cx.set_global(Settings::load(theme));
+            crate::gpui_shell::theme::apply_chrome_theme(cx);
+            let mut terminal = None;
+            let mut input = None;
+            let handle = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(40.0), px(60.0)), size(px(720.0), px(280.0)),
+                    ))),
+                    focus: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("Pebrel application cursor contrast QA");
+                    let view = cx.new(|cx| TerminalView::new(
+                        9911, (80, 24),
+                        TerminalLaunch::Local {
+                            cwd: Some(output.clone()),
+                            shell: Some(pebrel_terminal::tty::Shell::new(
+                                "pebrel-test-missing-shell-executable".into(), vec![],
+                            )),
+                            shell_name: None,
+                        }, window, cx,
+                    ));
+                    view.update(cx, |view, cx| {
+                        let (session, receiver) = session::test_session();
+                        input = Some(receiver);
+                        view.session = Some(session);
+                        view.error = None;
+                        view.exec_context = None;
+                        view.apply_settings(cx);
+                        if reported_surface {
+                            Arc::make_mut(&mut view.palette).background = gpui::rgb(0x50545c);
+                        }
+                    });
+                    let focus = view.read(cx).focus_handle.clone();
+                    window.focus(&focus, cx);
+                    terminal = Some(view.clone());
+                    // The terminal card supplies this surface in the product.
+                    let surface = cx.new(|_| CursorSurface(view));
+                    cx.new(|cx| gpui_component::Root::new(surface, window, cx))
+                },
+            ).unwrap();
+            let view = terminal.unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let report = cx.update_window(handle.into(), |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let cursor = if glyph == "inverse" { "\x1b[7m \x1b[0m" } else { "█" };
+                        feed(view, format!(
+                            "\x1b[2J\x1b[HCursor contrast: {theme:?} / {glyph}\r\n\r\n> {cursor}\x1b[1D\x1b[?25l"
+                        ).as_bytes());
+                        cx.notify();
+                    });
+                    window.refresh();
+                    let _ = window.draw(cx);
+                    let terminal = view.read(cx);
+                    let background = terminal.palette.background;
+                    let background_rgb = [background.r, background.g, background.b]
+                        .map(|value| (value * 255.0).round() as u8);
+                    serde_json::json!({
+                        "pid": std::process::id(), "theme": format!("{theme:?}"), "glyph": glyph,
+                        "scale": window.scale_factor(),
+                        "origin": [terminal.origin.x.as_f32(), terminal.origin.y.as_f32()],
+                        "cell": [terminal.cell_width.as_f32(), terminal.line_height.as_f32()],
+                        "cursor": [2, 2],
+                        "background": background_rgb,
+                    })
+                }).unwrap();
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                std::fs::write(output.join("ready.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+                for _ in 0..150 {
+                    if output.join("capture-complete").exists() {
+                        *passed.lock().unwrap() = true;
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                }
+                drop(input);
+                let _ = cx.update_window(handle.into(), |_, window, _| window.remove_window());
+                cx.update(|cx| cx.quit());
+            }).detach();
+        },
+    );
+    assert!(*after_run.lock().unwrap(), "native capture was not acknowledged");
 }

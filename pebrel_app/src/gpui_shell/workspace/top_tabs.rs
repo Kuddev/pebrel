@@ -36,8 +36,11 @@ const TOP_TAB_MAX_W: f32 = 220.0;
 const TOP_TAB_GAP: f32 = 4.0;
 const TOP_TAB_STATUS_W: f32 = 28.0;
 /// 标题栏中不属于 tab 视口的固定预算：左内边距、五枚 32px 操作按钮、
-/// 三枚 34px 窗口按钮，以及常规宽度下至少 72px 的可拖拽空白。
-const TOP_TAB_CHROME_W: f32 = TOP_TAB_LEFT_INSET + 32.0 * 5.0 + 34.0 * 3.0;
+/// 三枚 34px 窗口按钮和平台右边距。可拖拽空白按窗口宽度单独预留。
+const TOP_TAB_CHROME_W: f32 = TOP_TAB_LEFT_INSET
+    + 32.0 * 5.0
+    + 34.0 * 3.0
+    + crate::platform::window_chrome::RIGHT_CONTROLS_INSET;
 const TOP_TAB_DRAG_RESERVE_WIDE: f32 = 72.0;
 const TOP_TAB_DRAG_RESERVE_NARROW: f32 = 16.0;
 const TOP_TAB_NARROW_MIN_W: f32 = 96.0;
@@ -757,7 +760,8 @@ mod tests {
         let single = top_tab_strip_metrics(440.0, false, 1);
         assert!(!single.overflow);
         assert!(single.viewport_w >= TOP_TAB_NARROW_MIN_W);
-        assert!(single.viewport_w + TOP_TAB_CHROME_W <= 440.0);
+        let right_inset = crate::platform::window_chrome::RIGHT_CONTROLS_INSET;
+        assert_eq!(single.viewport_w + right_inset, 154.0);
 
         let ssh = top_tab_strip_metrics(440.0, true, 4);
         assert!(ssh.overflow);
