@@ -70,7 +70,7 @@ fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &m
         assert!(view.handle_ai_hook(&remote_hook("exited", "SessionStart", "434:2", 1), cx));
         assert!(view.session_agent().is_some());
     });
-    cx.run_until_parked();
+    window.run_until_parked();
     let after_start = identity_events.get();
     assert!(after_start >= 1, "starting an agent must checkpoint its session identity");
 
@@ -78,7 +78,7 @@ fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &m
         assert!(view.handle_ai_hook(&remote_hook("exited", "SessionEnd", "434:2", 2), cx));
         assert!(view.session_agent().is_none());
     });
-    cx.run_until_parked();
+    window.run_until_parked();
     assert!(
         identity_events.get() > after_start,
         "SessionEnd must emit SessionIdentityChanged so session.json clears the exited agent"
@@ -88,7 +88,7 @@ fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &m
     view.update(window, |view, cx| {
         assert!(view.handle_ai_hook(&remote_hook("cmd-done", "SessionStart", "434:3", 1), cx));
     });
-    cx.run_until_parked();
+    window.run_until_parked();
     let after_second_start = identity_events.get();
     assert!(after_second_start > before_command_done);
 
@@ -99,7 +99,7 @@ fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &m
         );
         assert!(view.session_agent().is_none());
     });
-    cx.run_until_parked();
+    window.run_until_parked();
     assert!(
         identity_events.get() > after_second_start,
         "CommandDone clearing an agent must emit SessionIdentityChanged"
