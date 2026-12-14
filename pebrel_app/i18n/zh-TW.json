@@ -245,7 +245,18 @@
       "grant_cancel": "取消",
       "grant_theme_library": "向主題庫新增主題（不會自動套用）",
       "broken": "這個外掛已無法載入：{error}",
-      "themes_kept": "解除安裝外掛時，它加入主題庫的主題會保留。"
+      "themes_kept": "解除安裝外掛時，它加入主題庫的主題會保留。",
+      "empty_hint": "選擇包含 plugin.toml 的本機外掛資料夾進行安裝。"
+    },
+    "nav": {
+      "workspace": "工作區",
+      "connections": "連線",
+      "system": "系統",
+      "startup": "啟動",
+      "alerts": "提醒",
+      "completion": "補全",
+      "mouse_selection": "滑鼠與選取",
+      "tabs_windows": "分頁與視窗"
     }
   },
   "provider": {
@@ -1128,5 +1139,25 @@
         "package": "主題包未通過驗證：{detail}"
       }
     }
+  },
+  "backup_flow": {
+    "storage_node": "備份儲存節點",
+    "storage_off": "尚未設定儲存位置",
+    "storage_off_hint": "可設定伺服器或資料夾，也可在下方直接匯出本機備份。",
+    "configure_node": "設定儲存位置",
+    "local_archive": "密碼與本機備份",
+    "title": "備份與還原",
+    "intro": "設定、SSH 主機與歷史紀錄會先在本機加密，儲存服務只會收到加密後的資料。",
+    "password_hint": "至少 8 個字元。密碼僅在本次執行時保留於記憶體，不會寫入磁碟；忘記後無法復原。",
+    "last_backup": "上次備份",
+    "snapshot_meta": "{count} 個項目 · {size} · {device}",
+    "connected": "連線檢查成功",
+    "connection_failed": "連線失敗",
+    "retention": "保留最近 10 份備份。上傳後會移除較舊的備份。",
+    "clear": "清除",
+    "enter": "輸入密碼…",
+    "export_hint": "將選取的內容加密為 .pebrel-backup 檔案，即可複製到其他電腦。",
+    "import_hint": "選擇 .pebrel-backup 檔案，再以原備份密碼解鎖。",
+    "choose_file": "選擇檔案…"
   }
 }

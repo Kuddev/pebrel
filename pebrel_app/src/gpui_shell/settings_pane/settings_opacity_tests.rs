@@ -15,7 +15,7 @@ fn settings_opacity_switch_supports_keyboard_mouse_and_reset(cx: &mut TestAppCon
     pane.update(&mut window, |pane, cx| {
         pane.runtime = RuntimeSettings::load();
         pane.active_section = 1;
-        pane.appearance_section = Some(AppearanceSection::Interface);
+        pane.active_nav_child = Some(NavChild::Interface);
         cx.notify();
     });
     window.simulate_resize(size(px(1100.0), px(1200.0)));
@@ -221,7 +221,7 @@ fn native_settings_opacity_preview() {
                     let pane = cx.new(|cx| {
                         let mut pane = SettingsPane::new(window, cx);
                         pane.active_section = 1;
-                        pane.appearance_section = Some(AppearanceSection::Interface);
+                        pane.active_nav_child = Some(NavChild::Interface);
                         pane
                     });
                     let view = cx.new(|_| Preview(pane, expect_shader));

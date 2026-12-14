@@ -747,10 +747,10 @@ fn appearance_parent_collapses_and_the_child_opens_its_settings(cx: &mut gpui::T
     cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
     cx.run_until_parked();
     let parent = cx.debug_bounds("settings-nav-1").unwrap().center();
-    assert!(cx.debug_bounds("settings-appearance-child-1").is_some());
+    assert!(cx.debug_bounds("settings-nav-child-1-1").is_some());
     cx.simulate_click(parent, gpui::Modifiers::default());
     cx.run_until_parked();
-    assert!(cx.debug_bounds("settings-appearance-child-1").is_none());
+    assert!(cx.debug_bounds("settings-nav-child-1-1").is_none());
     let general = cx.debug_bounds("settings-nav-0").unwrap().center();
     cx.simulate_click(general, gpui::Modifiers::default());
     cx.run_until_parked();
@@ -758,12 +758,9 @@ fn appearance_parent_collapses_and_the_child_opens_its_settings(cx: &mut gpui::T
     cx.simulate_click(parent, gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |pane, _| pane.active_section), 1);
-    let terminal = cx.debug_bounds("settings-appearance-child-1").unwrap().center();
+    let terminal = cx.debug_bounds("settings-nav-child-1-1").unwrap().center();
     cx.simulate_click(terminal, gpui::Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(
-        pane.read_with(cx, |pane, _| pane.appearance_section),
-        Some(AppearanceSection::Terminal)
-    );
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_nav_child), Some(NavChild::TerminalLook));
     assert!(cx.debug_bounds("font-family-cjk-input").is_some());
 }

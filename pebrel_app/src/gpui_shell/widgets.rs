@@ -90,8 +90,10 @@ pub(crate) fn terminal_glyph(glyph: impl Into<SharedString>, size: f32) -> gpui:
 }
 
 /// Desktop form controls keep their padding even with a small UI font.
+pub(crate) const SETTINGS_HIT_SIZE: f32 = 44.0;
+
 pub(crate) fn settings_control_height(cx: &App) -> gpui::Pixels {
-    px(f32::from(cx.theme().font_size).max(16.0) * 2.0)
+    (cx.theme().font_size * 2.0).max(px(SETTINGS_HIT_SIZE))
 }
 
 /// Transparent settings action with a restrained, neutral interaction wash.
@@ -117,7 +119,12 @@ pub(crate) fn settings_button(button: Button, outlined: bool, cx: &App) -> Butto
 
 /// Icon-only actions keep a square hit area without text-button side padding.
 pub(crate) fn settings_icon_button(button: Button, cx: &App) -> Button {
-    settings_button(button, false, cx).w(px(32.0)).h(px(32.0)).px_0()
+    settings_button(button, false, cx).w(px(SETTINGS_HIT_SIZE)).px_0()
+}
+
+/// A compact select keeps room for the text when the UI font grows.
+pub(crate) fn settings_select_height(cx: &App) -> gpui::Pixels {
+    (cx.theme().font_size + px(12.0)).max(px(30.0))
 }
 
 /// The select keeps its native popup and keyboard handling; this frame supplies
@@ -131,8 +138,8 @@ pub(crate) fn settings_select_frame(
     let edge = cx.theme().muted_foreground.opacity(0.65);
     div()
         .id(id)
-        .h(settings_control_height(cx))
-        .rounded(px(6.0))
+        .h(settings_select_height(cx))
+        .rounded(px(8.0))
         .border_1()
         .border_color(cx.theme().border)
         .text_color(cx.theme().foreground)

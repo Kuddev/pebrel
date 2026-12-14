@@ -586,7 +586,8 @@
       "grant_cancel": "取消",
       "grant_theme_library": "向主题库添加主题（不会自动应用）",
       "broken": "这个插件已无法加载：{error}",
-      "themes_kept": "卸载插件时，它加入主题库的主题会保留。"
+      "themes_kept": "卸载插件时，它加入主题库的主题会保留。",
+      "empty_hint": "选择包含 plugin.toml 的本地插件目录进行安装。"
     },
     "about": {
       "checking_for_updates": "正在检查更新…",
@@ -601,7 +602,8 @@
       "report_an_issue": "反馈问题",
       "github_repository": "GitHub 仓库",
       "release_notes": "更新内容",
-      "sponsors": "赞助商"
+      "sponsors": "赞助商",
+      "gpu_accelerated_terminal": "GPU 加速终端 · {platform}"
     },
     "option": {
       "bar": "条形（│）",
@@ -713,6 +715,16 @@
       "aiapi_headline": "感谢 AIAPI 对本项目的强力支持！",
       "aiapi_description": "AIAPI 致力于打造全网最稳定的 AI 模型中转站，面向个人开发者、技术团队与企业提供一站式统一接口。我们主打满血 Claude、满血 GPT 等顶尖模型，坚持原汁原味、绝不降智、不掺一滴水。依托动态多路调度保障高可用，性能、响应耗时与账单全程透明；配备顶级售后团队，问题极速响应、全程保驾护航。根据模型与路由策略，调用成本比官方基准价直降 40%–98%。",
       "visit": "立即访问并注册"
+    },
+    "nav": {
+      "workspace": "工作区",
+      "connections": "连接",
+      "system": "系统",
+      "startup": "启动",
+      "alerts": "提醒",
+      "completion": "补全",
+      "mouse_selection": "鼠标与选区",
+      "tabs_windows": "标签与窗口"
     }
   },
   "provider": {
@@ -1845,7 +1857,12 @@
     "auth_failed_existing": "备份密码与已有加密备份不一致。请重新输入旧密码，或勾选下方选项改用新密码继续备份。",
     "auth_failed_unlock": "备份密码不正确，无法解开这份备份，请重新输入。",
     "use_new_passphrase": "使用新密码继续备份（旧备份仍需原密码才能恢复）",
-    "use_new_passphrase_hint": "仅在你更换或忘记旧密码时勾选；勾选后将跳过旧备份校验并按新密码加密。"
+    "use_new_passphrase_hint": "仅在你更换或忘记旧密码时勾选；勾选后将跳过旧备份校验并按新密码加密。",
+    "storage_node": "备份存储节点",
+    "storage_off": "尚未配置存储",
+    "storage_off_hint": "可以配置服务器或文件夹，也可以直接在下方导出本地备份。",
+    "configure_node": "配置节点",
+    "local_archive": "密钥与本地归档"
   },
   "mobile": {
     "title": "手机远程",
@@ -2000,7 +2017,10 @@
         "integrity": "下载内容与目录登记的大小和 SHA-256 不一致，没有安装。",
         "catalog": "无法读取社区目录：{detail}",
         "package": "主题包未通过校验：{detail}"
-      }
+      },
+      "downloading": "下载中 {percent}%",
+      "preview_loading": "正在加载预览…",
+      "previewing": "正在预览"
     }
   },
   "ssh.ports.button": "端口",
