@@ -586,7 +586,8 @@
       "grant_cancel": "Cancel",
       "grant_theme_library": "Add themes to your theme library (never applied automatically)",
       "broken": "This plugin can no longer be loaded: {error}",
-      "themes_kept": "Uninstalling a plugin keeps the themes it added to your theme library."
+      "themes_kept": "Uninstalling a plugin keeps the themes it added to your theme library.",
+      "empty_hint": "Choose a folder containing plugin.toml to install an extension."
     },
     "about": {
       "checking_for_updates": "Checking for updates...",
@@ -601,7 +602,8 @@
       "report_an_issue": "Report an issue",
       "github_repository": "GitHub repository",
       "release_notes": "Release notes",
-      "sponsors": "Sponsors"
+      "sponsors": "Sponsors",
+      "gpu_accelerated_terminal": "GPU-accelerated terminal · {platform}"
     },
     "option": {
       "bar": "Bar (│)",
@@ -713,6 +715,16 @@
       "aiapi_headline": "Special thanks to AIAPI for sponsoring this project!",
       "aiapi_description": "AIAPI is dedicated to building the most stable AI model relay on the web, providing a unified API for solo developers, tech teams, and enterprises. We deliver full-power, unthrottled Claude and GPT models—zero lobotomization, zero dilution, and 100% pure native performance. Backed by dynamic multi-route scheduling for high availability, complete transparency in latency and billing, and top-tier after-sales support that always has your back, AIAPI cuts API costs by 40%–98% compared to official rates.",
       "visit": "Visit and sign up"
+    },
+    "nav": {
+      "workspace": "Workspace",
+      "connections": "Connections",
+      "system": "System",
+      "startup": "Startup",
+      "alerts": "Alerts",
+      "completion": "Completion",
+      "mouse_selection": "Mouse and selection",
+      "tabs_windows": "Tabs and windows"
     }
   },
   "provider": {
@@ -1845,7 +1857,12 @@
     "auth_failed_existing": "This passphrase does not match the latest existing backup. Re-enter the previous passphrase, or confirm below to continue with a new passphrase.",
     "auth_failed_unlock": "Incorrect backup passphrase. Re-enter the passphrase used to encrypt this backup.",
     "use_new_passphrase": "Continue with this new passphrase (older backups will still require their original passphrase)",
-    "use_new_passphrase_hint": "Only check this if you are rotating or no longer have the previous passphrase. Skips checking the latest archive."
+    "use_new_passphrase_hint": "Only check this if you are rotating or no longer have the previous passphrase. Skips checking the latest archive.",
+    "storage_node": "Backup storage node",
+    "storage_off": "No storage configured",
+    "storage_off_hint": "Configure a server or folder, or export a local archive below.",
+    "configure_node": "Configure storage",
+    "local_archive": "Password and local archives"
   },
   "mobile": {
     "title": "Phone Remote",
@@ -2000,7 +2017,10 @@
         "integrity": "The download does not match the size and SHA-256 recorded in the catalog, so it was not installed.",
         "catalog": "The community catalog could not be read: {detail}",
         "package": "The theme package was rejected: {detail}"
-      }
+      },
+      "downloading": "Downloading {percent}%",
+      "preview_loading": "Loading preview…",
+      "previewing": "Previewing"
     }
   },
   "ssh.ports.button": "Ports",
