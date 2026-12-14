@@ -22,8 +22,15 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     write_with_permissions(path, contents, true)
 }
 
-fn write_with_permissions(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
+fn parent_directory(path: &Path) -> io::Result<&Path> {
     let parent = path.parent().ok_or_else(|| io::Error::other("state path has no parent"))?;
+    // Path::parent returns an empty path for a bare filename. Opening that
+    // directory for sync after a successful rename would report NotFound.
+    Ok(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })
+}
+
+fn write_with_permissions(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
+    let parent = parent_directory(path)?;
     std::fs::create_dir_all(parent)?;
 
     let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
@@ -31,21 +38,26 @@ fn write_with_permissions(path: &Path, contents: &[u8], private: bool) -> io::Re
     let temporary =
         parent.join(format!(".{file_name}.nebula-tmp-{}-{sequence}", std::process::id()));
 
+    write_staged(path, contents, &temporary, private)
+}
+
+fn write_staged(path: &Path, contents: &[u8], temporary: &Path, private: bool) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    if private {
+        crate::platform::private_file::restrict_creation(&mut options);
+    }
+    // Only a successful exclusive create gives us a file to clean up.
+    let mut file = options.open(temporary)?;
     let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        if private {
-            crate::platform::private_file::restrict_creation(&mut options);
-        }
-        let mut file = options.open(&temporary)?;
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
-        replace(&temporary, path)
+        replace(temporary, path)
     })();
 
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(temporary);
     }
     result
 }
@@ -210,15 +222,40 @@ pub(crate) fn replace(source: &Path, destination: &Path) -> io::Result<()> {
     std::fs::rename(source, destination)?;
     // rename 只保证目录项切换是原子的；同步父目录后，掉电恢复时才不会
     // 出现“文件内容已落盘、文件名更新却丢失”的窗口。
-    if let Some(parent) = destination.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+    std::fs::File::open(parent_directory(destination)?)?.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{lock_path, try_lifetime_lock, try_lock, write};
+
+    #[test]
+    fn bare_state_file_uses_current_directory_for_staging_and_sync() {
+        use std::path::Path;
+        assert_eq!(super::parent_directory(Path::new("state.json")).unwrap(), Path::new("."));
+        let nested = Path::new("store").join("state.json");
+        assert_eq!(super::parent_directory(&nested).unwrap(), Path::new("store"));
+    }
+
+    #[test]
+    fn failed_writes_only_remove_their_own_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("state.json");
+        let temporary = dir.path().join("staging");
+        std::fs::write(&target, b"original").unwrap();
+        std::fs::write(&temporary, b"other").unwrap();
+        let error = super::write_staged(&target, b"new", &temporary, false).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert_eq!(std::fs::read(&temporary).unwrap(), b"other");
+
+        let owned = dir.path().join("owned");
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(super::write_staged(&folder, b"new", &owned, true).is_err());
+        assert!(folder.is_dir());
+        assert!(!owned.exists());
+    }
 
     #[test]
     fn lock_parent_that_is_a_file_is_an_error() {

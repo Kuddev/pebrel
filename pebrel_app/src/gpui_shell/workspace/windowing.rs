@@ -26,7 +26,9 @@ mod quick_window;
 #[cfg(not(windows))]
 #[path = "windowing/quick_window_unix.rs"]
 mod quick_window;
-pub(super) use quick_window::{observe_window_bounds, quick_terminal_bounds_changed};
+pub(super) use quick_window::{
+    observe_window_bounds, quick_terminal_bounds_changed, quick_terminal_hidden,
+};
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -419,7 +421,7 @@ fn open_workspace_window_with_visibility(
                 cx,
             )
         });
-        workspace.update(cx, |workspace, _| workspace.window_hidden = start_hidden);
+        workspace.update(cx, |workspace, cx| workspace.set_window_hidden(start_hidden, cx));
         if runtime_window_id == 1
             && let Ok(path) = std::env::var("PEBREL_GPUI_OPEN_DOC")
             && !path.is_empty()

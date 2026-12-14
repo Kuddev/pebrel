@@ -46,7 +46,7 @@ pub(crate) fn toggle_regular_window(cx: &mut App, token: Option<&str>) {
                     return false;
                 }
                 let _ = entry.workspace.update(cx, |workspace, cx| {
-                    workspace.window_hidden = true;
+                    workspace.set_window_hidden(true, cx);
                     cx.notify();
                 });
                 true

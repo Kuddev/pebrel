@@ -1,5 +1,5 @@
 //! Fair delivery of terminal and connection events to their owning view.
-use super::{session::SshPresentation, view::TerminalView};
+use super::{event_mailbox::EventReceiver, session::SshPresentation, view::TerminalView};
 use futures::StreamExt as _;
 use gpui::Context;
 use pebrel_terminal::event::Event as TermEvent;
@@ -7,8 +7,16 @@ use pebrel_terminal::event::Event as TermEvent;
 #[cfg(all(test, feature = "gpui-test-support"))]
 pub(super) mod native_fixture;
 
+const BATCH_LIMIT: usize = 128;
+
+// The awaited event already occupies the first slot. Snapshot the remainder
+// before processing so events triggered by the view stay in the next batch.
+fn batch_tail(rx: &mut EventReceiver) -> Vec<TermEvent> {
+    std::iter::from_fn(|| rx.try_recv().ok()).take(BATCH_LIMIT - 1).collect()
+}
+
 pub(super) fn attach(
-    mut rx: super::event_mailbox::EventReceiver,
+    mut rx: EventReceiver,
     mut stage_rx: futures::channel::mpsc::UnboundedReceiver<SshPresentation>,
     is_ssh: bool,
     cx: &mut Context<TerminalView>,
@@ -19,20 +27,14 @@ pub(super) fn attach(
         Err(rx) => rx,
     };
     cx.spawn(async move |this, cx| {
-        while let Some(event) = rx.next().await {
-            // 合并同一批到达的事件，避免每个 Wakeup 都独立触发一帧。
-            let mut batch = vec![event];
-            while batch.len() < 128 {
-                match rx.try_recv() {
-                    Ok(event) => batch.push(event),
-                    _ => break,
-                }
-            }
-            let full_batch = batch.len() == 128;
-            let done = batch.iter().any(|e| matches!(e, TermEvent::Exit));
+        while let Some(first) = rx.next().await {
+            let tail = batch_tail(&mut rx);
+            let full_batch = tail.len() + 1 == BATCH_LIMIT;
+            let mut done = false;
             if this
                 .update(cx, |view: &mut TerminalView, cx| {
-                    for event in batch {
+                    for event in std::iter::once(first).chain(tail) {
+                        done |= matches!(event, TermEvent::Exit);
                         view.process_event(event, cx);
                     }
                 })
@@ -67,4 +69,25 @@ pub(super) fn attach(
         })
         .detach();
     }
+}
+
+#[test]
+fn single_event_needs_no_buffer_and_full_batches_leave_the_next_event_queued() {
+    let (sender, mut rx) = super::event_mailbox::channel();
+    sender.send(TermEvent::Wakeup);
+    assert!(matches!(rx.try_recv(), Ok(TermEvent::Wakeup)));
+    assert_eq!(batch_tail(&mut rx).capacity(), 0);
+
+    sender.send(TermEvent::CommandStart);
+    for index in 1..BATCH_LIMIT {
+        sender.send(TermEvent::PtyWrite(index.to_string()));
+    }
+    sender.send(TermEvent::Exit);
+    assert!(matches!(rx.try_recv(), Ok(TermEvent::CommandStart)));
+    let tail = batch_tail(&mut rx);
+    assert_eq!(tail.len(), BATCH_LIMIT - 1);
+    for (index, event) in tail.into_iter().enumerate() {
+        assert!(matches!(event, TermEvent::PtyWrite(text) if text == (index + 1).to_string()));
+    }
+    assert!(matches!(rx.try_recv(), Ok(TermEvent::Exit)));
 }

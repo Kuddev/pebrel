@@ -2127,6 +2127,8 @@
   "session.tabs_reopened": "已重新打开 {count} 个标签。会话正在启动，启动错误会保留在对应标签中。",
   "session.tabs_reopened_after_crash": "上次未正常退出，已重新打开 {count} 个标签。会话正在启动，启动错误会保留在对应标签中。",
   "terminal.ssh_session_stopped": "会话已结束。",
+  "terminal.ssh_session_disconnected": "SSH 连接已断开",
+  "terminal.ssh_reconnect_action": "重新连接",
   "terminal.ssh_session_keys": "按 R 重新连接，按 Enter 关闭此终端。",
   "terminal.ssh_reconnecting": "正在重新连接…",
   "startup": {

@@ -36,18 +36,50 @@ const TOP_TAB_MAX_W: f32 = 220.0;
 const TOP_TAB_GAP: f32 = 4.0;
 const TOP_TAB_STATUS_W: f32 = 28.0;
 /// 标题栏中不属于 tab 视口的固定预算：左内边距、五枚 32px 操作按钮、
-/// 三枚 34px 窗口按钮，以及至少 72px 的可拖拽空白。
-const TOP_TAB_RESERVED_W: f32 = TOP_TAB_LEFT_INSET + 32.0 * 5.0 + 34.0 * 3.0 + 72.0;
+/// 三枚 34px 窗口按钮，以及常规宽度下至少 72px 的可拖拽空白。
+const TOP_TAB_CHROME_W: f32 = TOP_TAB_LEFT_INSET + 32.0 * 5.0 + 34.0 * 3.0;
+const TOP_TAB_DRAG_RESERVE_WIDE: f32 = 72.0;
+const TOP_TAB_DRAG_RESERVE_NARROW: f32 = 16.0;
+const TOP_TAB_NARROW_MIN_W: f32 = 96.0;
+const TOP_TAB_NARROW_BREAKPOINT: f32 = 560.0;
 /// 溢出翻页按钮（WT 的 TabView 在 tab 溢出时于两端给 `‹ ›`）单枚占的宽。
 const TOP_TAB_NUDGE_W: f32 = 22.0;
 /// 拖拽越界自动滚的触发带宽：指针进到视口左/右这么近就开始滚。
 const TOP_TAB_EDGE_BAND: f32 = 24.0;
 
-fn tab_width(viewport_w: f32, count: usize) -> f32 {
+#[derive(Clone, Copy, Debug)]
+struct TopTabStripMetrics {
+    tab_w: f32,
+    strip_w: f32,
+    overflow: bool,
+    viewport_w: f32,
+}
+
+fn top_tab_strip_metrics(window_w: f32, port_forward: bool, count: usize) -> TopTabStripMetrics {
+    let floor = super::windowing::startup_geometry::WINDOW_MIN_WIDTH;
+    let narrow_t = ((window_w - floor) / (TOP_TAB_NARROW_BREAKPOINT - floor)).clamp(0.0, 1.0);
+    let drag_reserve = TOP_TAB_DRAG_RESERVE_NARROW
+        + (TOP_TAB_DRAG_RESERVE_WIDE - TOP_TAB_DRAG_RESERVE_NARROW) * narrow_t;
+    let min_tab_w = TOP_TAB_NARROW_MIN_W + (TOP_TAB_MIN_W - TOP_TAB_NARROW_MIN_W) * narrow_t;
+    let port_forward_w = if port_forward { 32.0 } else { 0.0 };
+    let capacity_w = (window_w - TOP_TAB_CHROME_W - drag_reserve - port_forward_w).max(1.0);
+    let gap_w = TOP_TAB_GAP * count.saturating_sub(1) as f32;
+    let tab_w = tab_width((capacity_w - gap_w).max(min_tab_w), count, min_tab_w);
+    let strip_w = tab_strip_width(tab_w, count);
+    let overflow = strip_overflows(strip_w, capacity_w);
+    let viewport_w = if overflow {
+        (capacity_w - TOP_TAB_NUDGE_W * 2.0).max(1.0)
+    } else {
+        strip_w.min(capacity_w)
+    };
+    TopTabStripMetrics { tab_w, strip_w, overflow, viewport_w }
+}
+
+fn tab_width(viewport_w: f32, count: usize, min_tab_w: f32) -> f32 {
     if count == 0 || viewport_w <= 1.0 {
         return TOP_TAB_MAX_W;
     }
-    (viewport_w / count as f32).clamp(TOP_TAB_MIN_W, TOP_TAB_MAX_W)
+    (viewport_w / count as f32).clamp(min_tab_w, TOP_TAB_MAX_W)
 }
 
 fn tab_strip_width(tab_w: f32, count: usize) -> f32 {
@@ -151,21 +183,12 @@ impl NebulaWorkspace {
         let metadata_family = theme.mono_font_family.clone();
         let symbol_family: SharedString = crate::font_install::SYMBOL_FONT_FAMILY.into();
         let label_px = settings.map(|settings| settings.ui_font_size_px).unwrap_or(15.0);
-        let port_forward_w = if port_forward_button.is_some() { 32.0 } else { 0.0 };
-        let tab_capacity_w =
-            (f32::from(window.viewport_size().width) - TOP_TAB_RESERVED_W - port_forward_w)
-                .max(TOP_TAB_MIN_W);
-        let tab_w = tab_width(tab_capacity_w, self.top_tab_count());
-        let strip_w = tab_strip_width(tab_w, self.top_tab_count());
-        // 溢出时两端各让出一枚翻页按钮。这个反馈是单调的：`tab_w` 已被
-        // `TOP_TAB_MIN_W` 钳死，扣掉按钮宽只会让溢出更成立，不会在"画了按钮
-        // → 不溢出了 → 撤掉按钮"之间抖。
-        let overflow = strip_overflows(strip_w, tab_capacity_w);
-        let tab_viewport_w = if overflow {
-            (tab_capacity_w - TOP_TAB_NUDGE_W * 2.0).max(TOP_TAB_MIN_W)
-        } else {
-            strip_w.min(tab_capacity_w)
-        };
+        let TopTabStripMetrics { tab_w, strip_w, overflow, viewport_w: tab_viewport_w } =
+            top_tab_strip_metrics(
+                f32::from(window.viewport_size().width),
+                port_forward_button.is_some(),
+                self.top_tab_count(),
+            );
         let scroll_x = f32::from(self.top_tabs_scroll.offset().x);
         let pitch = tab_w + TOP_TAB_GAP;
         let drag = self
@@ -771,14 +794,14 @@ impl NebulaWorkspace {
         if self.tabs_position != pebrel_settings::TabsPositionName::Top {
             return;
         }
-        let capacity_w =
-            (f32::from(window.viewport_size().width) - TOP_TAB_RESERVED_W).max(TOP_TAB_MIN_W);
-        let tab_w = tab_width(capacity_w, self.top_tab_count());
-        let strip_w = tab_strip_width(tab_w, self.top_tab_count());
-        if !strip_overflows(strip_w, capacity_w) {
+        let TopTabStripMetrics { tab_w, strip_w, overflow, viewport_w } = top_tab_strip_metrics(
+            f32::from(window.viewport_size().width),
+            self.active_ready_ssh_view(cx).is_some(),
+            self.top_tab_count(),
+        );
+        if !overflow {
             return;
         }
-        let viewport_w = (capacity_w - TOP_TAB_NUDGE_W * 2.0).max(TOP_TAB_MIN_W);
         // 视口左缘 = 左内边距 + 左侧翻页按钮。
         let left = TOP_TAB_LEFT_INSET + TOP_TAB_NUDGE_W;
         let right = left + viewport_w;
@@ -799,10 +822,10 @@ mod tests {
 
     #[test]
     fn tab_width_fills_then_clamps_to_single_row_bounds() {
-        assert_eq!(tab_width(600.0, 3), 200.0);
-        assert_eq!(tab_width(1200.0, 3), TOP_TAB_MAX_W);
-        assert_eq!(tab_width(500.0, 10), TOP_TAB_MIN_W);
-        assert_eq!(tab_width(0.0, 3), TOP_TAB_MAX_W);
+        assert_eq!(tab_width(600.0, 3, TOP_TAB_MIN_W), 200.0);
+        assert_eq!(tab_width(1200.0, 3, TOP_TAB_MIN_W), TOP_TAB_MAX_W);
+        assert_eq!(tab_width(500.0, 10, TOP_TAB_MIN_W), TOP_TAB_MIN_W);
+        assert_eq!(tab_width(0.0, 3, TOP_TAB_MIN_W), TOP_TAB_MAX_W);
         assert_eq!(tab_strip_width(200.0, 3), 608.0);
     }
 
@@ -842,5 +865,22 @@ mod tests {
         // 装得下时两端同时成立——按钮本来也不画。
         assert!(at_strip_start(0.0));
         assert!(at_strip_end(0.0, 600.0, 800.0));
+    }
+
+    #[test]
+    fn narrow_window_preserves_top_tab_controls_when_tabs_overflow() {
+        let single = top_tab_strip_metrics(440.0, false, 1);
+        assert!(!single.overflow);
+        assert!(single.viewport_w >= TOP_TAB_NARROW_MIN_W);
+        assert!(single.viewport_w + TOP_TAB_CHROME_W <= 440.0);
+
+        let ssh = top_tab_strip_metrics(440.0, true, 4);
+        assert!(ssh.overflow);
+        assert!(ssh.viewport_w + TOP_TAB_NUDGE_W * 2.0 + TOP_TAB_CHROME_W + 32.0 <= 440.0);
+        let many = top_tab_strip_metrics(440.0, true, 100);
+        assert_eq!(many.tab_w, TOP_TAB_NARROW_MIN_W);
+        let multi = top_tab_strip_metrics(440.0, false, 4);
+        assert!(multi.overflow);
+        assert!(multi.viewport_w + TOP_TAB_NUDGE_W * 2.0 + TOP_TAB_CHROME_W <= 440.0);
     }
 }
