@@ -367,9 +367,6 @@ impl SettingsPane {
             .child(
                 panel(cx)
                     .debug_selector(|| "backup-dashboard".into())
-                    .border_1()
-                    .border_color(hairline)
-                    .rounded(px(8.0))
                     .child(storage)
                     .children(status)
                     .when(latest.is_some(), |card| card.child(history)),
@@ -412,48 +409,43 @@ impl SettingsPane {
             .debug_selector(|| "backup-encryption".into())
             .child(backup_group_heading(l.text(Message::BackupFlowLocalArchive), cx))
             .child(
-                panel(cx)
-                    .border_1()
-                    .border_color(hairline)
-                    .rounded(px(8.0))
-                    .child(password)
-                    .children(
-                        [
-                            (true, Message::CloudExport, Message::BackupFlowExportHint),
-                            (false, Message::CloudImport, Message::BackupFlowImportHint),
-                        ]
-                        .into_iter()
-                        .map(|(export, title, hint)| {
-                            let id = if export { "backup-export" } else { "backup-import" };
-                            backup_row(
-                                l.text(title),
-                                caption(l.text(hint), cx),
-                                backup_button(
-                                    id,
-                                    l.text(if export {
-                                        Message::CloudExport
-                                    } else {
-                                        Message::BackupFlowChooseFile
-                                    }),
-                                    cx,
-                                )
-                                .debug_selector(move || id.into())
-                                .disabled(self.backup_busy)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        if export {
-                                            this.open_backup_sheet(BackupSheet::Export, window, cx);
-                                        } else {
-                                            this.restore_backup(window, cx);
-                                        }
-                                    },
-                                )),
+                panel(cx).child(password).children(
+                    [
+                        (true, Message::CloudExport, Message::BackupFlowExportHint),
+                        (false, Message::CloudImport, Message::BackupFlowImportHint),
+                    ]
+                    .into_iter()
+                    .map(|(export, title, hint)| {
+                        let id = if export { "backup-export" } else { "backup-import" };
+                        backup_row(
+                            l.text(title),
+                            caption(l.text(hint), cx),
+                            backup_button(
+                                id,
+                                l.text(if export {
+                                    Message::CloudExport
+                                } else {
+                                    Message::BackupFlowChooseFile
+                                }),
                                 cx,
                             )
-                            .border_t_1()
-                            .border_color(hairline)
-                        }),
-                    ),
+                            .debug_selector(move || id.into())
+                            .disabled(self.backup_busy)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if export {
+                                        this.open_backup_sheet(BackupSheet::Export, window, cx);
+                                    } else {
+                                        this.restore_backup(window, cx);
+                                    }
+                                },
+                            )),
+                            cx,
+                        )
+                        .border_t_1()
+                        .border_color(hairline)
+                    }),
+                ),
             )
     }
 }
