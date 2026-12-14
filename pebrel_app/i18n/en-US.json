@@ -2127,6 +2127,8 @@
   "session.tabs_reopened": "Reopened {count} tabs. Sessions are starting; any startup errors remain in their tabs.",
   "session.tabs_reopened_after_crash": "After an unexpected exit, reopened {count} tabs. Sessions are starting; any startup errors remain in their tabs.",
   "terminal.ssh_session_stopped": "Session stopped.",
+  "terminal.ssh_session_disconnected": "SSH connection lost",
+  "terminal.ssh_reconnect_action": "Reconnect",
   "terminal.ssh_session_keys": "Press R to reconnect. Press Enter to close this terminal.",
   "terminal.ssh_reconnecting": "Reconnecting…",
   "startup": {
