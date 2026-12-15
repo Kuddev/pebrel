@@ -105,6 +105,7 @@ impl Fixture {
                 port: 22,
                 allow_prompt: false,
                 handshake: super::super::lifecycle::Handshake::default(),
+                disconnect_reason: Default::default(),
                 known_hosts_path: Some(known_hosts),
             },
         )
