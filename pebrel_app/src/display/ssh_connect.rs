@@ -140,7 +140,8 @@ impl SshConnectState {
             }
         }
         if let SshStage::Failed(message) = &stage {
-            let failed_index = *self.failed_stage_index.get_or_insert_with(|| self.stage_index());
+            let failed_index = self.failed_stage_index.unwrap_or_else(|| self.stage_index());
+            self.failed_stage_index = Some(failed_index);
             self.fill = failed_index as f32;
             self.failure = Some(message.clone());
             // 失败的原因是最该被看见的东西，直接把 Logs 展开，不让用户再点
