@@ -75,6 +75,7 @@ fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
         port: 22,
         allow_prompt: true,
         handshake: super::lifecycle::Handshake::default(),
+        disconnect_reason: Default::default(),
         known_hosts_path: Some(path.clone()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -110,6 +111,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
         port: 2200,
         allow_prompt: false,
         handshake: super::lifecycle::Handshake::default(),
+        disconnect_reason: Default::default(),
         known_hosts_path: Some(path.clone()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -466,4 +468,63 @@ fn all_keys_failing_locally_is_not_reported_as_server_rejection() {
     let partial = super::auth_failure(SshAuthMode::PublicKey, 2, &errors);
     assert!(partial.contains("服务器拒绝"), "实际文案: {partial}");
     assert!(partial.contains("本地密钥问题"), "实际文案: {partial}");
+}
+
+#[test]
+fn parses_auth_directives_from_resolved_and_fallback_ssh_config() {
+    use super::config::SshConfigAuthKind;
+
+    let resolved_text = "\
+user admin
+hostname nas.local
+port 22
+identitiesonly yes
+pubkeyauthentication no
+preferredauthentications gssapi-with-mic,password,publickey
+identityfile ~/.ssh/id_ed25519
+";
+    let resolved = parse_resolved_config("nas", resolved_text).unwrap();
+    assert!(resolved.auth_config.identities_only);
+    assert!(!resolved.auth_config.pubkey_authentication);
+    assert_eq!(
+        resolved.auth_config.preferred_authentications,
+        Some(vec![SshConfigAuthKind::Password, SshConfigAuthKind::PublicKey])
+    );
+
+    let fallback_text = "\
+Host nas
+    HostName nas.local
+    User admin
+    IdentitiesOnly yes
+    PubkeyAuthentication no
+    PreferredAuthentications password
+";
+    let fallback = resolve_from_ssh_config_text("nas", fallback_text).unwrap().unwrap();
+    assert!(fallback.auth_config.identities_only);
+    assert!(!fallback.auth_config.pubkey_authentication);
+    assert_eq!(
+        fallback.auth_config.preferred_authentications,
+        Some(vec![SshConfigAuthKind::Password])
+    );
+
+    let plan = super::authentication_plan_for_config(
+        SshAuthMode::Auto,
+        &[],
+        &resolved.identity_files,
+        &resolved.auth_config,
+    );
+    assert_eq!(plan, vec![AuthMethod::StoredPassword, AuthMethod::PromptPassword]);
+}
+
+#[test]
+fn attach_disconnect_reason_replaces_generic_channel_error() {
+    let reason = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        "Too many authentication failures".to_owned(),
+    )));
+    let error: super::SessionError = "Unable to receive more messages from the channel".into();
+    let surfaced = super::attach_disconnect_reason(error, &reason);
+    assert!(
+        surfaced.to_string().contains("Too many authentication failures"),
+        "expected server disconnect reason, got: {surfaced}"
+    );
 }

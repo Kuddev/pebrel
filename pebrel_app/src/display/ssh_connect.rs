@@ -88,6 +88,9 @@ pub(crate) struct SshConnectState {
     /// 填充条的当前进度（0..3 的连续值）。向 `stage_index` 插值，避免阶段
     /// 推进时轨道瞬移。
     fill: f32,
+    /// 失败发生时所处的真实阶段下标；快速失败（< REVEAL_DELAY）时动画尚未推进，
+    /// 必须保留真实阶段而非依赖滞后的 `fill`。
+    failed_stage_index: Option<usize>,
     /// 失败原因；`Some` 时卡片停止动画并转为可读的错误态。
     failure: Option<String>,
     /// 当前悬停的部位。
@@ -108,6 +111,7 @@ impl SshConnectState {
             started: Instant::now(),
             phase: 0.0,
             fill: 0.0,
+            failed_stage_index: None,
             failure: None,
             hover: SshConnectHit::None,
             logs_open: false,
@@ -136,10 +140,15 @@ impl SshConnectState {
             }
         }
         if let SshStage::Failed(message) = &stage {
+            let failed_index = self.failed_stage_index.unwrap_or_else(|| self.stage_index());
+            self.failed_stage_index = Some(failed_index);
+            self.fill = failed_index as f32;
             self.failure = Some(message.clone());
             // 失败的原因是最该被看见的东西，直接把 Logs 展开，不让用户再点
             // 一次才发现真正的线索。
             self.logs_open = true;
+        } else {
+            self.failed_stage_index = None;
         }
         self.stage = stage;
     }
@@ -201,7 +210,9 @@ impl SshConnectState {
             SshStage::Authenticate => 2,
             SshStage::OpenShell | SshStage::Ready => 3,
             // 失败停在它失败的那一格；解析阶段就失败的情况归到第 0 格。
-            SshStage::Failed(_) => self.fill.round().clamp(0.0, 3.0) as usize,
+            SshStage::Failed(_) => self
+                .failed_stage_index
+                .unwrap_or_else(|| self.fill.round().clamp(0.0, 3.0) as usize),
         }
     }
 
@@ -1296,6 +1307,30 @@ mod tests {
         assert!(covers(VIEW, 5.0, 5.0));
         assert!(covers(VIEW, 999.0, 799.0));
         assert!(!covers(VIEW, 1001.0, 400.0));
+    }
+
+    #[test]
+    fn fast_failure_before_animation_preserves_the_stage_where_it_failed() {
+        for (stages, expected_index) in [
+            (&[][..], 0usize),
+            (&[SshStage::Connect][..], 1),
+            (&[SshStage::Connect, SshStage::Authenticate][..], 2),
+            (&[SshStage::Connect, SshStage::Authenticate, SshStage::OpenShell][..], 3),
+        ] {
+            let mut state = SshConnectState::new("root@lan-host".into());
+            for stage in stages {
+                state.set_stage(stage.clone());
+            }
+            // No animation frames stepped (< REVEAL_DELAY): fill is still 0.0.
+            assert_eq!(state.fill_now(), 0.0);
+            state.set_stage(SshStage::Failed("Too many authentication failures".into()));
+            assert_eq!(state.stage_index(), expected_index);
+            assert_eq!(state.fill_now(), expected_index as f32);
+            // A duplicate Failed report must not lose the original failed stage.
+            state.set_stage(SshStage::Failed("duplicate".into()));
+            assert_eq!(state.stage_index(), expected_index);
+            assert_eq!(state.fill_now(), expected_index as f32);
+        }
     }
 
     #[test]
