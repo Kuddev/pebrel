@@ -28,6 +28,7 @@ struct Files {
     data: Vec<u8>,
     short_reads: bool,
     reject_writes: bool,
+    first_write_sizes: Vec<usize>,
     cancel_after_read: Option<Arc<Progress>>,
 }
 
@@ -102,6 +103,9 @@ impl russh_sftp::server::Handler for Peer {
         }
         assert!(data.len() <= TRANSFER_CHUNK);
         let mut files = self.files.lock().unwrap();
+        if files.first_write_sizes.len() < crate::ssh_sftp::limits::UPLOAD_WINDOW {
+            files.first_write_sizes.push(data.len());
+        }
         if files.reject_writes {
             return Err(StatusCode::PermissionDenied);
         }
@@ -240,5 +244,21 @@ fn buffered_upload_still_propagates_server_write_errors() {
         assert!(upload_stream(&session, &source, "remote", &Progress::default()).await.is_err());
         assert!(files.lock().unwrap().data.is_empty());
         session.close().await.unwrap();
+    });
+}
+
+#[test]
+fn first_upload_window_leaves_room_for_ssh_terminal_input() {
+    run(async {
+        let (files, session) = peer().await;
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("upload");
+        let data = vec![42; 3 * 1024 * 1024];
+        std::fs::write(&source, &data).unwrap();
+        upload_stream(&session, &source, "remote", &Progress::default()).await.unwrap();
+        let files = files.lock().unwrap();
+        assert_eq!(files.first_write_sizes.len(), crate::ssh_sftp::limits::UPLOAD_WINDOW);
+        assert!(files.first_write_sizes.iter().sum::<usize>() <= 16 * 1024);
+        assert_eq!(files.data, data);
     });
 }

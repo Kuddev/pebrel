@@ -37,3 +37,9 @@ threads-required = 'num-test-threads'
 [[profile.default.overrides]]
 filter = 'test(=tty::windows::test::bash_input::git_bash_wrapped_input_can_be_fully_erased_in_byte_and_utf8_locales)'
 threads-required = 'num-test-threads'
+
+# 此会话语义夹具要求真实磁盘探测在产品的 200 ms 期限内完成；Windows 并发
+# 负载下首次主会话验证曾失败。只预留此完整名称，超时/队列满保护用例继续并发。
+[[profile.default.overrides]]
+filter = 'test(=ai_hook::native_events::subagent_tests::antigravity_in_process_subagents_never_hijack_primary_conversation_or_turn)'
+threads-required = 'num-test-threads'

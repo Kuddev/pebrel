@@ -493,7 +493,7 @@ fn selector_order_is_explicit_then_resolved_and_other_identities_stay_stable() {
             std::fs::write(public_selector(path), identity.public_key().to_openssh().unwrap())
                 .unwrap();
         }
-        let preferred = preferred_keys(paths.iter()).await;
+        let preferred = preferred_keys(paths.iter(), false).await;
         let mut identities = [
             Identity::plain(other.clone()),
             Identity::plain(resolved.clone()),
@@ -560,5 +560,108 @@ fn endpoint_fallback_order_and_duplicate_identity_suppression() {
         .unwrap();
         assert_eq!(result, Attempt::Rejected { available: 2, attempted: 1 });
         assert_eq!(fixture.stats.offered.lock().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn auto_auth_deduplicates_agent_and_disk_keys_and_skips_unsupported_kbd_interactive() {
+    check(async {
+        let shared = key();
+        let mut fixture = Fixture::new(ServerOptions {
+            password: Some("synology-secret".into()),
+            methods: Some([MethodKind::PublicKey, MethodKind::Password].as_slice().into()),
+            max_auth_attempts: Some(6),
+            ..Default::default()
+        })
+        .await;
+        let disk_path = fixture.directory.path().join("id_ed25519");
+        std::fs::write(
+            &disk_path,
+            shared.to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap().as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(public_selector(&disk_path), shared.public_key().to_openssh().unwrap())
+            .unwrap();
+        fixture.route.destination.identity_files.push(disk_path);
+
+        let agent = Agent::new(vec![
+            Identity::plain(shared),
+            Identity::plain(key()),
+            Identity::plain(key()),
+            Identity::plain(key()),
+        ]);
+        with_factory(move |_, _| Ok(agent.connect()), async {
+            assert!(fixture.test(Some("wrong-password")).await.is_err());
+            assert_eq!(
+                fixture.stats.offered.lock().unwrap().len(),
+                4,
+                "duplicate local key already tried via agent must not be sent again"
+            );
+            assert_eq!(
+                fixture.stats.kbd_interactive.load(Ordering::SeqCst),
+                0,
+                "keyboard-interactive must be skipped when absent from remaining_methods"
+            );
+            assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 1);
+
+            fixture.test(Some("synology-secret")).await.unwrap();
+        })
+        .await;
+        assert_eq!(fixture.stats.offered.lock().unwrap().len(), 8);
+        assert_eq!(fixture.stats.kbd_interactive.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
+fn identities_only_and_pubkey_no_limit_agent_attempts() {
+    check(async {
+        let allowed = key();
+        let mut fixture = Fixture::new(ServerOptions {
+            password: Some("secret".into()),
+            methods: Some([MethodKind::PublicKey, MethodKind::Password].as_slice().into()),
+            max_auth_attempts: Some(3),
+            ..Default::default()
+        })
+        .await;
+        let allowed_path = fixture.directory.path().join("allowed-key");
+        std::fs::write(
+            &allowed_path,
+            allowed.to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap().as_bytes(),
+        )
+        .unwrap();
+        fixture.route.destination.identity_files.push(allowed_path);
+        fixture.route.destination.auth_config.identities_only = true;
+
+        let agent = Agent::new(vec![
+            Identity::plain(key()),
+            Identity::plain(key()),
+            Identity::plain(allowed),
+            Identity::plain(key()),
+        ]);
+        with_factory(move |_, _| Ok(agent.connect()), fixture.test(Some("secret"))).await.unwrap();
+        assert_eq!(
+            fixture.stats.offered.lock().unwrap().len(),
+            1,
+            "IdentitiesOnly yes must only offer keys matching configured identity files"
+        );
+        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 1);
+
+        // PubkeyAuthentication no skips agent and disk keys altogether.
+        let mut no_pubkey = Fixture::new(ServerOptions {
+            password: Some("secret".into()),
+            methods: Some([MethodKind::PublicKey, MethodKind::Password].as_slice().into()),
+            ..Default::default()
+        })
+        .await;
+        no_pubkey.route.destination.auth_config.pubkey_authentication = false;
+        with_factory(
+            |_, _| panic!("PubkeyAuthentication no must not query the agent"),
+            no_pubkey.test(Some("secret")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(no_pubkey.stats.offered.lock().unwrap().len(), 0);
+        assert_eq!(no_pubkey.stats.passwords.load(Ordering::SeqCst), 1);
     });
 }

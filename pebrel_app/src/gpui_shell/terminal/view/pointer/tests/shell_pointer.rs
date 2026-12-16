@@ -34,6 +34,10 @@ fn fixture_with_owner(
     owner: &str,
 ) -> (Entity<TerminalView>, VisualTestContext, Receiver<Msg>) {
     let (view, mut window, receiver) = link_fixture(cx, b"");
+    // 先提交夹具的真实视口；启动宽限期中的 resize 会合法地撤销在途指针请求。
+    view.update(&mut window, |view, _| view.mark_structural_resize());
+    draw(&mut window);
+    view.read_with(&window, |view, _| assert!(view.grid_synced));
     view.update(&mut window, |view, cx| {
         view.suggest.suggest_env = crate::display::SuggestEnv::Local;
         report(view, "pebrel_shell", owner, cx);

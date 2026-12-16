@@ -449,21 +449,54 @@ pub(super) fn agent_delegate_connection(
         Ok(target) => target,
         Err(error) => return write_response(stream, &ApiResponse::failure(request.id, error)),
     };
-    let mut delegation = match hub.begin_delegation(params.origin_pane_id, &target) {
-        Ok(delegation) => delegation,
-        Err(error) => return write_response(stream, &ApiResponse::failure(request.id, error)),
+    let response = match delegate_task(params.origin_pane_id, None, &target, params.text, sink, hub)
+    {
+        Ok(result) => ApiResponse::success(request.id, result),
+        Err(error) => ApiResponse::failure(request.id, error),
     };
+    write_response(stream, &response)
+}
+
+pub(super) fn validate_delegated_turn(kind: &str, text: &str) -> Result<(), ApiError> {
+    if crate::ai_hook::lifecycle::is_local_command(kind, text) {
+        return Err(ApiError::invalid_params(
+            "a delegated task must start a model turn; use agent.prompt for local commands",
+        ));
+    }
+    Ok(())
+}
+
+/// 普通委派与新启动 Agent 的首任务共用同一次登记、提交和失败回收。
+pub(super) fn delegate_task(
+    origin_pane_id: u64,
+    expected_origin: Option<&RuntimeAgent>,
+    target: &RuntimeManagedAgent,
+    text: String,
+    sink: &EventSink,
+    hub: &RuntimeHub,
+) -> Result<Value, ApiError> {
+    validate_delegated_turn(&target.kind, &text)?;
+    let mut delegation = hub.begin_delegation(origin_pane_id, target)?;
+    if expected_origin
+        .is_some_and(|expected| !delegation_endpoint_matches(&delegation.origin, expected))
+    {
+        hub.cancel_unsubmitted_delegation(&delegation.task_id);
+        return Err(ApiError::new(
+            "origin_identity_changed",
+            "the calling Agent changed while the worker was starting",
+        ));
+    }
     info!(
-        "runtime agent.delegate request_id={} task_id={} origin_pane={} target_agent={} generation={}",
-        request.id, delegation.task_id, params.origin_pane_id, target.agent_id, target.generation
+        "runtime agent.delegate task_id={} origin_pane={} target_agent={} generation={}",
+        delegation.task_id, origin_pane_id, target.agent_id, target.generation
     );
     let command = RuntimeCommand::DelegationPrompt {
         agent: target.agent_id.clone(),
         generation: Some(target.generation),
-        text: params.text,
+        text,
         task_id: delegation.task_id.clone(),
     };
-    let response = match dispatch_runtime_command(command, sink, hub) {
+    match dispatch_runtime_command(command, sink, hub) {
         Ok(mut result) => {
             delegation.status = "submitted".to_owned();
             if let Some(object) = result.as_object_mut() {
@@ -474,14 +507,13 @@ pub(super) fn agent_delegate_connection(
             } else {
                 result = json!({ "result": result, "delegation": delegation });
             }
-            ApiResponse::success(request.id, result)
+            Ok(result)
         },
         Err(error) => {
             hub.cancel_unsubmitted_delegation(&delegation.task_id);
-            ApiResponse::failure(request.id, error)
+            Err(error)
         },
-    };
-    write_response(stream, &response)
+    }
 }
 
 pub(super) fn agent_wait_connection(

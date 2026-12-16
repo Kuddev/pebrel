@@ -1083,3 +1083,26 @@ pub(crate) fn parse_svn_revision(info: &str) -> Option<String> {
         (!value.is_empty()).then_some(value.to_owned())
     })
 }
+
+/// 沿祖先目录找 Git 顶层：`.git` 是目录（普通仓库）或文件（worktree、子模块）。
+/// 只在快照工人线程调用，不进渲染路径。
+pub(super) fn git_toplevel(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find(|dir| dir.join(".git").exists()).map(Path::to_path_buf)
+}
+
+/// 工作区改动优先于暂存区：同一文件既暂存又有新修改时，显示还没暂存的那份。
+/// 冲突覆盖一切。未跟踪的 `?` 显示为 `U`（与常见编辑器一致），冲突用 `!`，
+/// 避免与 Git 自己的 `U`（unmerged）混读。
+pub(super) fn git_marks(info: &GitInfo) -> HashMap<PathBuf, char> {
+    let Some(top) = info.toplevel.as_deref() else { return Default::default() };
+    let mut marks = HashMap::new();
+    let key = |rel: &str| top.join(rel.trim_end_matches('/'));
+    for (status, rel) in info.staged.iter().chain(&info.unstaged) {
+        let mark = if *status == '?' { 'U' } else { *status };
+        marks.insert(key(rel), mark);
+    }
+    for (_, rel) in &info.conflicts {
+        marks.insert(key(rel), '!');
+    }
+    marks
+}

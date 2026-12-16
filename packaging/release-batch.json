@@ -1,0 +1,121 @@
+{
+  "base": "v2.6.7",
+  "main": "b0f2e132413f2e656262aeca8fea2d1a28b62efb",
+  "fixes": [
+    {
+      "id": "powershell51-git-branch-utf8",
+      "commit": "51f6217c7a390d92824561b98b7323b4c4e0a549",
+      "verification": "UTF-8 branch names under code page 936. PR #1235 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48920199078"
+    },
+    {
+      "id": "windows-low-integrity-hook",
+      "commit": "51f6217c7a390d92824561b98b7323b4c4e0a549",
+      "verification": "Same-user hook delivery from a low-integrity process. PR #1235 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48920199078"
+    },
+    {
+      "id": "omp-package-launch",
+      "commit": "bd2d8c503ae3b5ecd718c79d3163e3ffbb8617c1",
+      "verification": "Scoped package launches and unrelated package commands. PR #1239 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48930692918"
+    },
+    {
+      "id": "claude-superseded-prompt",
+      "commit": "fdfc45596760cc301e476947883a77c2bd625ec4",
+      "verification": "Delayed events from an earlier prompt. PR #1240 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48935877239"
+    },
+    {
+      "id": "delegation-worker-exit",
+      "commit": "bac6fff02cdf32b62b0c9d9ac89b131a200ae4a5",
+      "verification": "Interrupted workers and the original caller. PR #1241 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48937844711"
+    },
+    {
+      "id": "ssh-concurrent-host-confirmation",
+      "commit": "0abc3dc33be5ac4c716e93e5b79958217803f083",
+      "verification": "Concurrent changes to host keys during confirmation. PR #1242 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48941688728"
+    },
+    {
+      "id": "completion-invalidated-request",
+      "commit": "1dbe44b4ece75d88ca10ebb9e38e4411422fbfaa",
+      "verification": "Discarding cancelled completions. PR #1243 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48948473176"
+    },
+    {
+      "id": "ssh-canonical-hashed-host",
+      "commit": "395d553e06ac8be5a07c38b3f56c4d95bcbc8626",
+      "verification": "OpenSSH hashed names and port boundaries. PR #1246 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48954576690"
+    },
+    {
+      "id": "scroll-region-viewport",
+      "commit": "e1267bc8c14fe2ec66a84a5d2bc8c04acd504317",
+      "verification": "Reading position during lower-region scrolling. PR #1251 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48960741060"
+    },
+    {
+      "id": "reverse-scroll-selection",
+      "commit": "eaa51bbfa70a3db478849edd3ab517bea2420e53",
+      "verification": "Selections on lines outside the scrolled region. PR #1251 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48960741060"
+    },
+    {
+      "id": "conpty-grow-history",
+      "commit": "031a36fdcc39b20604c63e77155552dcd2351b32",
+      "verification": "Growing a ConPTY grid with a full scrollback buffer. PR #1251 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48960741060"
+    },
+    {
+      "id": "settings-duplicate-entry",
+      "commit": "0bd04f090fdf6850362ba0b44013b9b1ceefdf41",
+      "verification": "Saved values with repeated preference keys. PR #1252 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48962003656"
+    },
+    {
+      "id": "keybind-save-unreadable-file",
+      "commit": "c17765f75fcd0112a229316388d8b5ac30a72feb",
+      "verification": "Preserving unreadable shortcut preferences. PR #1252 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48962003656"
+    },
+    {
+      "id": "command-history-corrupt-record",
+      "commit": "ffadb8ca8741cd48d8f56221654fb7fcc6ae55a5",
+      "verification": "Valid commands surrounding damaged input. PR #1254 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48965866353"
+    },
+    {
+      "id": "delegation-late-session",
+      "commit": "5ad93852febfab06ce6e5b111389db49a3cefedf",
+      "verification": "Conflicting worker session IDs learned after submission. PR #1255 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48967171398"
+    },
+    {
+      "id": "sync-local-history-retention",
+      "commit": "fbd1ebf0470882fef5e5e213cec052dd3489e4cd",
+      "verification": "Keeping local history beyond the transfer window. PR #1257 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48971182976"
+    },
+    {
+      "id": "sync-stale-local-input",
+      "commit": "771c6f35e0659f4f504502aef43197ccbd83c0ad",
+      "verification": "Unreadable inputs and edits before writeback. PR #1257 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48971182976"
+    },
+    {
+      "id": "sync-settings-file-time",
+      "commit": "c6a55f7c5d3dfe0b1c0ad9e640a3ac3f56512e66",
+      "verification": "Comparing setting changes by modification time. PR #1262 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/48983805202"
+    },
+    {
+      "id": "command-history-unterminated-tail",
+      "commit": "fd3be3e9f0371f5a9436653a633dcc2b5fc47584",
+      "verification": "Appending commands after a complete record without a trailing newline. PR #1271 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/49190238222"
+    },
+    {
+      "id": "unix-path-executable-aliases",
+      "commit": "6b85b8a12d91162cc67a22ca1e5ca2b155e09df7",
+      "verification": "PATH aliases to executable files remain available for completion. PR #1271 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/49190238222"
+    },
+    {
+      "id": "powershell-discovery-timeout",
+      "commit": "16ea74aadd4f2d2a471a748496a21ff73f28f858",
+      "verification": "PowerShell discovery preserves PATH on failure and respects its deadline. PR #1271 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/49190238222"
+    },
+    {
+      "id": "atomic-state-temporary-ownership",
+      "commit": "c83a3eb9cfc97a4ff2345eef0e2f4ffb326d11c4",
+      "verification": "A failed exclusive create keeps the existing temporary file. PR #1271 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/49190238222"
+    },
+    {
+      "id": "osc8-unique-file-repair",
+      "commit": "d3ce0979ecb977a42541d5e5f60b4db7e427c4db",
+      "verification": "Reject ambiguous local file link repairs. PR #1271 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/49190238222"
+    }
+  ]
+}

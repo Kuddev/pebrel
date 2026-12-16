@@ -282,7 +282,7 @@ fn env_inner(options: EnvOptions) -> Result<(), Box<dyn Error>> {
     let pane_id = std::env::var(crate::agent_env::PANE_ENV).ok().and_then(|id| id.parse().ok());
     let runtime = probe_runtime(timeout);
     let reachable = runtime.get("reachable").and_then(Value::as_bool).unwrap_or(false);
-    let response = ApiResponse::success(
+    let mut response = ApiResponse::success(
         "env",
         json!({
             "inside_nebula": std::env::var("TERM_PROGRAM").as_deref()
@@ -304,7 +304,33 @@ fn env_inner(options: EnvOptions) -> Result<(), Box<dyn Error>> {
             "commands": command_catalog(),
         }),
     );
+    if options.brief
+        && let Some(result) = response.result.as_mut()
+    {
+        brief_environment(result);
+    }
     print_response(&response, options.output.pretty)
+}
+
+/// Keep the routing identity while leaving verbose discovery available on demand.
+fn brief_environment(result: &mut Value) {
+    if let Some(object) = result.as_object_mut() {
+        object.remove("commands");
+    }
+    let retain = |value: &mut Value, keys: &[&str]| {
+        if let Some(object) = value.as_object_mut() {
+            object.retain(|key, _| keys.contains(&key.as_str()));
+        }
+    };
+    if let Some(description) = result.pointer_mut("/runtime/describe") {
+        retain(description, &["app_version", "protocol", "protocol_version"]);
+    }
+    if let Some(pane) = result.get_mut("self") {
+        retain(pane, &["id", "cwd", "branch", "task_state", "state_change_seq", "agent"]);
+        if let Some(agent) = pane.get_mut("agent") {
+            retain(agent, &["agent_id", "generation", "kind", "session_id"]);
+        }
+    }
 }
 
 /// 探测控制面。三种结果都要能区分：通、没通、通了但拒绝。
@@ -1026,6 +1052,61 @@ mod tests {
             }),
         );
         assert_eq!(dispatched_state_change_seq(&pane, None, None), Some(42));
+    }
+
+    #[test]
+    fn brief_environment_keeps_routing_identity_without_discovery_noise() {
+        let full = json!({
+            "inside_nebula": true, "pane_id": 7, "cli": "/opt/pebrel", "remote": false,
+            "runtime": {
+                "reachable": true,
+                "describe": {
+                    "app_version": "2.6.7", "protocol": PROTOCOL_NAME,
+                    "protocol_version": PROTOCOL_VERSION,
+                    "capabilities": ["x".repeat(5000)], "methods": ["y".repeat(5000)]
+                }
+            },
+            "self": {
+                "id": 7, "cwd": "/projects/中文 folder", "branch": "work",
+                "task_state": "running", "state_change_seq": 23,
+                "agent": {"agent_id": "caller", "generation": 4, "kind": "codex",
+                    "session_id": "session", "display_name": "long display name"},
+                "last_run": {"command_line": "private command history"}
+            },
+            "commands": command_catalog()
+        });
+        let mut brief = full.clone();
+        brief_environment(&mut brief);
+        assert_eq!(brief["runtime"]["reachable"], true);
+        assert_eq!(brief["runtime"]["describe"]["protocol_version"], PROTOCOL_VERSION);
+        assert_eq!(brief["self"]["cwd"], full["self"]["cwd"]);
+        assert_eq!(brief["self"]["state_change_seq"], 23);
+        assert_eq!(brief["self"]["agent"]["generation"], 4);
+        assert_eq!(brief["self"]["agent"]["session_id"], "session");
+        assert!(brief.get("commands").is_none());
+        assert!(brief["runtime"]["describe"].get("capabilities").is_none());
+        assert!(brief["self"].get("last_run").is_none());
+        let serialized = serde_json::to_string(&brief).unwrap();
+        assert!(!serialized.contains('\n'));
+        assert!(serialized.len() < 1024, "orientation should fit in a short response");
+        assert!(full.get("commands").is_some(), "full discovery remains available");
+    }
+
+    #[test]
+    fn brief_environment_preserves_unavailable_and_rejected_runtime_errors() {
+        for reachable in [false, true] {
+            let mut result = json!({
+                "pane_id": null, "remote": true, "self": null,
+                "runtime": {"reachable": reachable,
+                    "error": {"code": "fixture_error", "message": "cannot reach the runtime"}},
+                "commands": command_catalog()
+            });
+            let runtime = result["runtime"].clone();
+            brief_environment(&mut result);
+            assert_eq!(result["runtime"], runtime);
+            assert!(result["self"].is_null());
+            assert_eq!(result["remote"], true);
+        }
     }
 
     #[test]

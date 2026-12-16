@@ -17,6 +17,10 @@ use pebrel_settings::{RawSettings, RuntimeSettings, ThemeDefinition, ThemeName};
 mod background_tests;
 #[path = "theme_community_tests.rs"]
 mod community_tests;
+#[path = "theme_effects_tests.rs"]
+mod effects_tests;
+#[path = "settings_layout_tests.rs"]
+mod layout_tests;
 #[path = "settings_opacity_tests.rs"]
 mod opacity_tests;
 #[path = "theme_package_tests.rs"]
@@ -24,50 +28,6 @@ mod package_tests;
 #[cfg(feature = "shader-background")]
 #[path = "terminal_effect_tests.rs"]
 mod terminal_effect_tests;
-
-#[gpui::test]
-fn settings_scrollbars_drag_in_the_wide_track_and_release_outside(cx: &mut TestAppContext) {
-    let _fixture_guard = lock_theme_studio();
-    let (pane, mut window) = open_settings(cx);
-    window.simulate_resize(size(px(1000.0), px(400.0)));
-    draw(&mut window);
-    for (region, selector) in [
-        (scrollbar::Region::Navigation, "settings-nav-scrollbar"),
-        (scrollbar::Region::Content, "settings-content-scrollbar"),
-    ] {
-        let track = window.debug_bounds(selector).unwrap();
-        assert_eq!(track.size.width, px(16.0), "thin drawing keeps the full pointer target");
-        let (initial, maximum) = pane.read_with(&window, |pane, _| {
-            let handle = match region {
-                scrollbar::Region::Navigation => &pane.nav_scroll,
-                scrollbar::Region::Content => &pane.content_scroll,
-            };
-            (handle.offset(), handle.max_offset())
-        });
-        assert!(maximum.y > px(0.0), "fixture must overflow");
-        let start = gpui::point(track.left() + px(1.0), track.top() + px(5.0));
-        window.simulate_mouse_move(start, None, Modifiers::default());
-        draw(&mut window);
-        window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
-        draw(&mut window);
-        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_some()));
-        let outside = gpui::point(track.left() - px(60.0), track.bottom() + px(30.0));
-        window.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
-        draw(&mut window);
-        pane.read_with(&window, |pane, _| {
-            let handle = match region {
-                scrollbar::Region::Navigation => &pane.nav_scroll,
-                scrollbar::Region::Content => &pane.content_scroll,
-            };
-            assert!(handle.offset().y < initial.y);
-            assert!(handle.offset().y >= -handle.max_offset().y);
-            assert_eq!(handle.offset().x, initial.x);
-        });
-        window.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
-        draw(&mut window);
-        assert!(pane.read_with(&window, |pane, _| pane.settings_scroll_drag.is_none()));
-    }
-}
 
 const TEST_SETTINGS: &str =
     "theme=Nord\nfollow_system_theme=0\napp_icon=graphite-violet\nfont_size=15\n";
@@ -85,66 +45,6 @@ struct PaletteSnapshot(Vec<u32>);
 
 fn test_runtime() -> RuntimeSettings {
     RuntimeSettings::from_raw(&RawSettings::from_text(TEST_SETTINGS))
-}
-
-#[gpui::test]
-fn settings_cards_fit_the_window_and_keep_wrapped_controls_inside(cx: &mut TestAppContext) {
-    let _fixture_guard = lock_theme_studio();
-    let (_, mut window) = open_settings(cx);
-    click("settings-nav-1", &mut window);
-    let title = window.read(|cx| {
-        let language = crate::gpui_shell::config::ui_language(cx);
-        language.text(crate::i18n::Message::CommonTheme)
-    });
-    let card_selector = format!("settings-group-card-{title}");
-    let row_selector = format!("settings-row-{title}");
-    for (width, wraps) in [(1400.0, false), (620.0, true)] {
-        window.simulate_resize(size(px(width), px(1000.0)));
-        draw(&mut window);
-        let area = window.debug_bounds("settings-content-area").unwrap();
-        let column = window.debug_bounds("settings-content-column").unwrap();
-        let card =
-            window.update(|window, _| window.debug_bounds_for_selector(&card_selector)).unwrap();
-        let theme_picker = window.debug_bounds("open-theme-picker").unwrap();
-        let toggle = window.debug_bounds("nebula-switch-follow_system_theme").unwrap();
-        assert_eq!(column.size.width, area.size.width.min(px(design::CONTENT_MAX_WIDTH)));
-        assert!((f32::from(column.center().x - area.center().x)).abs() < 1.0);
-        assert_eq!(card.left() - column.left(), px(design::CONTENT_PAD_X));
-        assert_eq!(column.right() - card.right(), px(design::CONTENT_PAD_X));
-        for control in [theme_picker, toggle] {
-            assert!(control.left() >= card.left() && control.right() <= card.right());
-            assert!(control.top() >= card.top() && control.bottom() <= card.bottom());
-        }
-        let theme_row =
-            window.update(|window, _| window.debug_bounds_for_selector(&row_selector)).unwrap();
-        assert_eq!(theme_picker.center().y - theme_row.center().y > px(12.0), wraps);
-    }
-}
-
-#[gpui::test]
-fn modified_setting_reset_works_away_from_hover(cx: &mut TestAppContext) {
-    let _fixture_guard = lock_theme_studio();
-    let _settings_guard = SettingsBytesGuard::capture();
-    let (pane, mut window) = open_settings(cx);
-    click("settings-nav-6", &mut window);
-    let default = SettingsPane::factory_defaults().copy_on_select;
-    window.update(|window, cx| {
-        pane.update(cx, |pane, cx| pane.toggle("copy_on_select", !default, window, cx));
-    });
-    window.simulate_mouse_move(gpui::point(px(2.0), px(2.0)), None, Modifiers::default());
-    draw(&mut window);
-    let selector = window.read(|cx| {
-        let language = crate::gpui_shell::config::ui_language(cx);
-        format!("setting-reset-{}", language.pick("选中即复制", "Copy on select"))
-    });
-    let reset = window
-        .update(|window, _| window.debug_bounds_for_selector(&selector))
-        .expect("modified setting has a reset button outside row hover");
-    assert_eq!(reset.size, size(px(32.0), px(32.0)));
-    click_point(gpui::point(reset.center().x, reset.top() + px(1.0)), &mut window);
-    assert_eq!(pane.read_with(&window, |pane, _| pane.runtime.copy_on_select), default);
-    assert_eq!(RuntimeSettings::load().copy_on_select, default);
-    assert!(window.update(|window, _| window.debug_bounds_for_selector(&selector)).is_none());
 }
 
 #[gpui::test]

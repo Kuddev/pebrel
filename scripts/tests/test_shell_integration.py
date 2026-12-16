@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import select
 import shutil
@@ -188,6 +189,36 @@ class ShellIntegrationTests(unittest.TestCase):
     def test_bash_command_status_and_utf8_cwd(self) -> None:
         self.check_protocol("bash")
 
+    def test_wsl_bash_reports_command_start_once_and_preserves_literal_cwd(self) -> None:
+        program = shutil.which("bash")
+        if not program:
+            self.skipTest("requires Bash")
+        version = subprocess.check_output([program, "-c", "printf '%s' \"$BASH_VERSION\""], text=True)
+        if tuple(int(part) for part in version.split(".")[:2]) < (4, 4):
+            self.skipTest("WSL command capture uses Bash 4.4 PS0")
+        source = (SCRIPTS.parents[1] / "src/shell_detect.rs").read_text(encoding="utf-8")
+        report = re.search(r'const REPORT: &str = r#"(.*?)"#;', source, re.S).group(1)
+        tty = SCRIPTS.parents[2] / "pebrel_terminal/src/tty"
+        hooks = "\n".join((tty / name).read_text(encoding="utf-8") for name in
+                          ("connection.sh", "completion.sh", "pointer.sh", "command.sh"))
+        report = report.replace("__PEBREL_CONNECTION_HOOK__", hooks)
+        session = ShellSession(program, self.home, ["--noprofile", "--norc", "-i"],
+                               {"PROMPT_COMMAND": report, "WSL_DISTRO_NAME": "Debian",
+                                "PS0": "USER_PS0", "HISTFILE": os.devnull})
+        self.addCleanup(session.close)
+        first = session.wait(b"\x1b]133;A\x07")
+        self.assertNotIn(b"\x1b]133;C\x07", first)
+        for command, status in [("false", 1), ("true", 0), ("(exit 7)", 7)]:
+            output = session.command(command, b"\x1b]133;A\x07")
+            self.assertEqual(output.count(b"\x1b]133;C\x07"), 1)
+            self.assertEqual(output.count(f"\x1b]133;D;{status}\x07".encode()), 1)
+            self.assertIn(b"USER_PS0", output)
+            self.assertLess(output.index(b"SetUserVar=pebrel_command="), output.index(b"\x1b]133;C\x07"))
+        directory = self.home / "目录 %20 # space"
+        directory.mkdir()
+        output = session.command(f"cd '{directory}'", b"\x1b]133;A\x07")
+        self.assertIn(f"\x1b]1337;CurrentDir={directory}\x07".encode(), output)
+
     def test_zsh_command_status_and_utf8_cwd(self) -> None:
         self.check_protocol("zsh")
 
@@ -280,13 +311,33 @@ class ShellIntegrationTests(unittest.TestCase):
 
     def test_bash_clears_mouse_reporting_after_a_killed_foreground_command(self) -> None:
         session = self.start("bash", "PROMPT_COMMAND='printf \"STATUS=%s_END\" \"$?\"'\n")
-        output = session.command(r"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -KILL $$'""",
-                                 b"\x1b]133;D;137\x07")
         reset = b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
-        self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
-        self.assertIn(reset, output)
-        self.assertLess(output.index(reset), output.index(b"STATUS=137_END"))
+        for sig, code in (("KILL", 137), ("TERM", 143)):
+            output = session.command(
+                rf"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -{sig} $$'""",
+                f"\x1b]133;D;{code}\x07".encode(),
+            )
+            self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
+            self.assertIn(reset, output)
+            self.assertLess(output.index(reset), output.index(f"STATUS={code}_END".encode()))
         self.assertNotIn(reset, session.command("false", b"\x1b]133;D;1\x07"))
+
+    def test_zsh_clears_mouse_reporting_after_a_killed_foreground_command(self) -> None:
+        session = self.start(
+            "zsh",
+            "autoload -Uz add-zsh-hook\n_user_precmd() { printf 'STATUS=%s_END' \"$?\"; }\n"
+            "add-zsh-hook precmd _user_precmd\n",
+        )
+        reset = b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
+        for sig, code in (("KILL", 137), ("TERM", 143)):
+            output = session.command(
+                rf"""sh -c 'printf "\033[?1000h\033[?1006h"; kill -{sig} $$'""",
+                f"STATUS={code}_END".encode(),
+            )
+            self.assertIn(b"\x1b[?1000h\x1b[?1006h", output)
+            self.assertIn(reset, output)
+            self.assertLess(output.index(reset), output.index(f"STATUS={code}_END".encode()))
+        self.assertNotIn(reset, session.command("false", b"STATUS=1_END"))
 
     def test_bash_does_not_replace_user_debug_trap(self) -> None:
         session = self.start("bash", "trap 'printf USER_DEBUG' DEBUG\n")

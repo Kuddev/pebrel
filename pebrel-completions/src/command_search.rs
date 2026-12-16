@@ -11,6 +11,7 @@ pub struct CommandQuery {
     words: Vec<(String, Atom)>,
     matcher: Matcher,
     buffer: Vec<char>,
+    ascii_folded: String,
     valid: bool,
 }
 
@@ -38,11 +39,27 @@ impl CommandQuery {
         };
         let mut config = Config::DEFAULT;
         config.prefer_prefix = true;
-        Self { words, matcher: Matcher::new(config), buffer: Vec::new(), valid }
+        Self {
+            words,
+            matcher: Matcher::new(config),
+            buffer: Vec::new(),
+            ascii_folded: String::new(),
+            valid,
+        }
     }
 
     pub fn score(&mut self, text: &str) -> Option<u32> {
         self.score_fields(&[text])
+    }
+
+    /// History ranks by use, so it needs only fuzzy admission, not the
+    /// case-folded strings and prefix tiers used by scored results.
+    pub fn matches(&mut self, text: &str) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let text = Utf32Str::new(text, &mut self.buffer);
+        self.words.iter().all(|(_, atom)| atom.score(text, &mut self.matcher).is_some())
     }
 
     /// Earlier fields have priority (for example, a saved name before its body).
@@ -56,8 +73,18 @@ impl CommandQuery {
             for (index, text) in fields.iter().enumerate() {
                 let haystack = Utf32Str::new(text, &mut self.buffer);
                 let Some(fuzzy) = atom.score(haystack, &mut self.matcher) else { continue };
-                let folded = text.to_lowercase();
-                let tier = if folded == *word {
+                let unicode;
+                let folded = if text.is_ascii() {
+                    self.ascii_folded.clear();
+                    self.ascii_folded.push_str(text);
+                    self.ascii_folded.make_ascii_lowercase();
+                    &self.ascii_folded
+                } else {
+                    // Full string folding handles context-sensitive Unicode mappings.
+                    unicode = text.to_lowercase();
+                    &unicode
+                };
+                let tier = if folded == word {
                     4
                 } else if folded.starts_with(word.as_str()) {
                     3
@@ -97,6 +124,29 @@ mod tests {
         assert!(CommandQuery::new("docker missing").score("docker compose").is_none());
         assert!(CommandQuery::new("-xyz").score("docker compose").is_none());
         assert!(CommandQuery::new(&"a".repeat(2049)).score("anything").is_none());
+    }
+
+    #[test]
+    fn filtering_agrees_with_single_field_scores() {
+        for input in ["", "DCK cmp", "环境 -n", "foo!", "naive", &"x".repeat(2049)] {
+            let mut query = CommandQuery::new(input);
+            for text in ["Docker Compose", "创建环境 -n demo", "foo", "foo!", "naïve", ""] {
+                assert_eq!(query.matches(text), query.score(text).is_some(), "{input:?} {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn scoring_reuses_ascii_storage_without_carrying_over_other_fields() {
+        let mut query = CommandQuery::new("git");
+        assert!(query.score("Git-Checkout").is_some());
+        let capacity = query.ascii_folded.capacity();
+        assert!(capacity >= "Git-Checkout".len());
+        for fields in [["GIT", "run git"], ["git 显示", "GitK"], ["ls", "git"]] {
+            assert_eq!(query.score_fields(&fields), CommandQuery::new("git").score_fields(&fields));
+            assert_eq!(query.ascii_folded.capacity(), capacity);
+        }
+        assert_eq!(query.score("GIT"), CommandQuery::new("git").score("git"));
     }
 
     #[test]

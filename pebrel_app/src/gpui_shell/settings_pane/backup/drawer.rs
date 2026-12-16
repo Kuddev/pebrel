@@ -73,7 +73,10 @@ impl SettingsPane {
                 )
                 .child(self.backup_content_picker(false, false, cx))
                 .child(caption(l.text(Message::BackupFlowExcluded), cx))
-                .when(!cached, |d| d.child(self.backup_password_field(cx))),
+                .when(!cached, |d| d.child(self.backup_password_field(cx)))
+                .when(sheet == BackupSheet::Backup && self.backup_ui.passphrase_mismatch, |d| {
+                    d.child(self.backup_new_passphrase_option(cx))
+                }),
             BackupSheet::Restore => {
                 let source = match &self.backup_ui.source {
                     Some(RestoreSource::File(path)) => {
@@ -102,9 +105,12 @@ impl SettingsPane {
                     )
                 }
             },
-            BackupSheet::Password => body.child(self.backup_password_field(cx)),
+            BackupSheet::Password => body
+                .child(self.backup_password_field(cx))
+                .when(self.backup_ui.passphrase_mismatch, |d| {
+                    d.child(self.backup_new_passphrase_option(cx))
+                }),
         };
-        body = body.children(self.backup_status_view(cx));
         let disabled = self.backup_busy
             || match sheet {
                 BackupSheet::Backup | BackupSheet::Export => self.backup_selection.is_empty(),
@@ -181,6 +187,10 @@ impl SettingsPane {
                             )
                         },
                     )
+                    .children(
+                        self.backup_status_view(cx)
+                            .map(|status| status.debug_selector(|| "backup-drawer-status".into())),
+                    )
                     .child(
                         h_flex()
                             .justify_end()
@@ -225,11 +235,7 @@ impl SettingsPane {
                                                 this.restore_selected_backup(window, cx)
                                             },
                                             BackupSheet::Password => {
-                                                if let Some(pass) = this.backup_passphrase(cx) {
-                                                    cx.set_global(BackupPassword(Some(pass)));
-                                                    this.close_backup_sheet(window, cx);
-                                                    this.clear_backup_inputs(window, cx);
-                                                }
+                                                this.save_backup_passphrase(window, cx)
                                             },
                                         },
                                     )),
@@ -271,10 +277,30 @@ impl SettingsPane {
     fn backup_password_field(&self, cx: &App) -> gpui::Div {
         let l = crate::gpui_shell::config::ui_language(cx);
         v_flex()
+            .debug_selector(|| "backup-pass-input".into())
             .w_full()
             .gap_2()
             .child(l.text(Message::CloudPassphrase))
             .child(Input::new(&self.backup_pass_input).h(px(34.0)).disabled(self.backup_busy))
             .child(caption(l.text(Message::BackupFlowPasswordHint), cx))
+    }
+
+    fn backup_new_passphrase_option(&self, cx: &mut Context<Self>) -> Checkbox {
+        let l = crate::gpui_shell::config::ui_language(cx);
+        Checkbox::new("backup-allow-new-passphrase")
+            .debug_selector(|| "backup-allow-new-passphrase".into())
+            .w_full()
+            .py_2()
+            .px_2()
+            .rounded_md()
+            .hover(|d| d.bg(cx.theme().muted))
+            .label(l.text(Message::BackupFlowUseNewPassphrase))
+            .checked(self.backup_ui.allow_new_passphrase)
+            .disabled(self.backup_busy)
+            .child(caption(l.text(Message::BackupFlowUseNewPassphraseHint), cx))
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.backup_ui.allow_new_passphrase = *checked;
+                cx.notify();
+            }))
     }
 }

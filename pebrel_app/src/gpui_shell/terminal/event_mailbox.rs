@@ -11,9 +11,29 @@ use pebrel_terminal::event::Event;
 #[derive(Clone)]
 pub(super) struct EventSender {
     sender: mpsc::UnboundedSender<Event>,
-    wake_pending: Arc<AtomicBool>,
-    status_pending: Arc<AtomicBool>,
+    pending: Arc<Pending>,
     pub(super) native_prompt: NativePromptState,
+}
+
+#[derive(Default)]
+struct Pending {
+    wake: AtomicBool,
+    status: AtomicBool,
+    mouse: AtomicBool,
+    blink: AtomicBool,
+}
+
+impl Pending {
+    // Only notifications whose consumers read the latest state can share a queue slot.
+    fn flag(&self, event: &Event) -> Option<&AtomicBool> {
+        match event {
+            Event::Wakeup => Some(&self.wake),
+            Event::ProgramStatusChanged => Some(&self.status),
+            Event::MouseCursorDirty => Some(&self.mouse),
+            Event::CursorBlinkingChange => Some(&self.blink),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -29,22 +49,19 @@ pub(super) struct NativePrompt {
 
 pub(super) struct EventReceiver {
     receiver: mpsc::UnboundedReceiver<Event>,
-    wake_pending: Arc<AtomicBool>,
-    status_pending: Arc<AtomicBool>,
+    pending: Arc<Pending>,
 }
 
 pub(super) fn channel() -> (EventSender, EventReceiver) {
     let (sender, receiver) = mpsc::unbounded();
-    let wake_pending = Arc::new(AtomicBool::new(false));
-    let status_pending = Arc::new(AtomicBool::new(false));
+    let pending = Arc::<Pending>::default();
     (
         EventSender {
             sender,
-            wake_pending: wake_pending.clone(),
-            status_pending: status_pending.clone(),
+            pending: pending.clone(),
             native_prompt: NativePromptState::default(),
         },
-        EventReceiver { receiver, wake_pending, status_pending },
+        EventReceiver { receiver, pending },
     )
 }
 
@@ -153,11 +170,7 @@ impl EventSender {
         {
             self.native_prompt.observe_prompt();
         }
-        let pending = match &event {
-            Event::Wakeup => Some(&self.wake_pending),
-            Event::ProgramStatusChanged => Some(&self.status_pending),
-            _ => None,
-        };
+        let pending = self.pending.flag(&event);
         if pending.is_some_and(|flag| flag.swap(true, Ordering::AcqRel)) {
             return;
         }
@@ -171,13 +184,10 @@ impl EventSender {
 
 impl EventReceiver {
     fn acknowledge(&self, event: &Event) {
-        if matches!(event, Event::ProgramStatusChanged) {
-            self.status_pending.store(false, Ordering::Release);
-        }
-        if matches!(event, Event::Wakeup) {
+        if let Some(flag) = self.pending.flag(event) {
             // Clear before processing: output arriving during UI work must
             // still enqueue a subsequent repaint, even on an inactive tab.
-            self.wake_pending.store(false, Ordering::Release);
+            flag.store(false, Ordering::Release);
         }
     }
 
@@ -243,6 +253,47 @@ mod tests {
         ] {
             assert!(!preserves_native_prompt(input.as_bytes()), "{input:?}");
         }
+    }
+
+    #[test]
+    fn cursor_flood_keeps_one_of_each_invalidation_and_every_ordered_edge() {
+        use futures::{FutureExt as _, StreamExt as _};
+
+        let (sender, mut receiver) = channel();
+        let other = sender.clone();
+        sender.send(Event::CommandStart);
+        for i in 0..10_000 {
+            sender.send(Event::CursorBlinkingChange);
+            other.send(Event::MouseCursorDirty);
+            if i == 5_000 {
+                other.send(Event::AiHookEnvelope(b"done".to_vec()));
+            }
+        }
+        sender.send(Event::PtyWrite("first".into()));
+        sender.send(Event::PtyWrite("second".into()));
+        assert!(matches!(receiver.try_recv().unwrap(), Event::CommandStart));
+        assert!(matches!(
+            receiver.next().now_or_never().unwrap().unwrap(),
+            Event::CursorBlinkingChange
+        ));
+        // The blink slot is free, but mouse is still pending.
+        other.send(Event::CursorBlinkingChange);
+        sender.send(Event::MouseCursorDirty);
+        assert!(matches!(receiver.try_recv().unwrap(), Event::MouseCursorDirty));
+        sender.send(Event::MouseCursorDirty);
+        other.send(Event::Exit);
+        assert!(
+            matches!(receiver.try_recv().unwrap(), Event::AiHookEnvelope(data) if data == b"done")
+        );
+        for expected in ["first", "second"] {
+            assert!(
+                matches!(receiver.try_recv().unwrap(), Event::PtyWrite(data) if data == expected)
+            );
+        }
+        assert!(matches!(receiver.try_recv().unwrap(), Event::CursorBlinkingChange));
+        assert!(matches!(receiver.try_recv().unwrap(), Event::MouseCursorDirty));
+        assert!(matches!(receiver.try_recv().unwrap(), Event::Exit));
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

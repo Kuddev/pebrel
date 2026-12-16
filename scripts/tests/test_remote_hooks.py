@@ -26,6 +26,18 @@ def module(name):
     return result
 
 
+def wait_for_provider(pid, deadline):
+    # Closing the last slave fd can signal PTY EOF before the child is waitable.
+    while True:
+        waited, status = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.01, remaining))
+
+
 @unittest.skipUnless(os.name == "posix", "remote adapter targets POSIX SSH hosts")
 class RemoteHooksTests(unittest.TestCase):
     def setUp(self):
@@ -41,6 +53,33 @@ class RemoteHooksTests(unittest.TestCase):
         self.environment = patch.dict(os.environ, env, clear=True)
         self.environment.start()
         self.addCleanup(self.environment.stop)
+
+    def test_disabled_ssh_snapshot_skips_other_files_and_probes_only_for_automatic_setup(self):
+        adapter = module("remote_files")
+        root, paths = adapter.locations()
+        root.mkdir(parents=True)
+        paths["disabled"].touch()
+        paths["codex_config"].parent.mkdir()
+        paths["codex_config"].write_bytes(b"\xff")
+        with patch.object(adapter, "find_program") as find, patch.object(adapter, "capture") as capture:
+            result = adapter.snapshot(automatic=True)
+            self.assertEqual(list(result["files"]), ["disabled"])
+            self.assertEqual(result["providers"], {})
+            find.assert_not_called()
+            capture.assert_not_called()
+            with self.assertRaises(UnicodeDecodeError):
+                adapter.snapshot()
+            paths["codex_config"].unlink()
+            self.assertTrue(adapter.snapshot()["providers"]["codex"])
+            find.assert_called_once_with("codex")
+
+    def test_ssh_without_codex_configuration_skips_launcher_search(self):
+        adapter = module("remote_files")
+        with patch.object(adapter, "find_program", return_value=None) as find:
+            self.assertFalse(adapter.snapshot(automatic=True)["providers"]["codex"])
+            find.assert_not_called()
+            self.assertFalse(adapter.snapshot(detect_codex=True)["providers"]["codex"])
+            find.assert_called_once_with("codex")
 
     def test_detached_claude_hook_returns_one_authenticated_terminal_sequence(self):
         for event in ["PermissionRequest", "StopFailure"]:
@@ -93,6 +132,16 @@ class RemoteHooksTests(unittest.TestCase):
             write.assert_called_once_with(42, b"\x07")
             self.assertEqual(output.getvalue(), "")
 
+    def test_pty_eof_waits_for_exit_status_within_the_original_deadline(self):
+        with patch.object(os, "waitpid", side_effect=[(0, 0), (42, 256)]), patch.object(
+            time, "monotonic", return_value=5
+        ), patch.object(time, "sleep"):
+            self.assertEqual(wait_for_provider(42, 6), 256)
+        with patch.object(os, "waitpid", return_value=(0, 0)), patch.object(
+            time, "monotonic", return_value=6
+        ), patch.object(time, "sleep", side_effect=AssertionError("deadline exceeded")):
+            self.assertIsNone(wait_for_provider(42, 6))
+
     @unittest.skipUnless(sys.platform == "linux", "requires Linux procfs and a devpts terminal")
     def test_detached_claude_session_end_reaches_its_foreground_terminal(self):
         import pty
@@ -119,6 +168,7 @@ class RemoteHooksTests(unittest.TestCase):
                 if pid == 0:
                     os.execv(sys.executable, [sys.executable, str(provider), mode])
                 output = bytearray()
+                status = None
                 try:
                     deadline = time.monotonic() + 6
                     while time.monotonic() < deadline:
@@ -132,16 +182,17 @@ class RemoteHooksTests(unittest.TestCase):
                             if not part:
                                 break
                             output.extend(part)
-                    waited, status = os.waitpid(pid, os.WNOHANG)
-                    self.assertEqual(waited, pid, "provider did not finish within the PTY budget")
+                    status = wait_for_provider(pid, deadline)
+                    self.assertIsNotNone(status, "provider did not finish within the PTY budget")
                     self.assertEqual(status, 0, output)
                 finally:
                     os.close(master)
-                    try:
-                        os.kill(pid, 9)
+                    if status is None:
+                        try:
+                            os.kill(pid, 9)
+                        except ProcessLookupError:
+                            pass
                         os.waitpid(pid, 0)
-                    except ProcessLookupError:
-                        pass
                 frames = re.findall(
                     rb"\x1b\]777;nebula-hook;" + TOKEN.encode() + rb";([^\x07]+)\x07", output
                 )
@@ -193,6 +244,20 @@ class RemoteHooksTests(unittest.TestCase):
             preferred.chmod(0o700)
             with patch.dict(os.environ, {"PATH": str(configured)}):
                 self.assertEqual(files.find_program("codex"), str(preferred))
+
+    def test_initial_wsl_codex_launch_is_detected_before_its_config_directory_exists(self):
+        adapter = module("remote_files")
+        binary = self.root / "bin/codex"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$1\"\n")
+        binary.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": str(binary.parent)}):
+            self.assertFalse(adapter.snapshot()["providers"]["codex"])
+            first = adapter.snapshot(detect_codex=True)
+            self.assertTrue(first["providers"]["codex"])
+            self.assertEqual(first["codex_version"], "--version\n")
+            self.assertEqual(first["codex_features"], "features\n")
+        self.assertFalse((self.root / ".codex").exists())
 
     def test_compare_and_swap_does_not_overwrite_concurrent_user_edit(self):
         files = module("remote_files")
@@ -331,8 +396,57 @@ class RemoteHooksTests(unittest.TestCase):
                         self.assertEqual(body[field], value)
                     if fits:
                         self.assertEqual(body.get(key), answer)
+                        self.assertNotIn("pebrel_truncated_output", body)
                     else:
                         self.assertNotIn(key, body)
+                        self.assertEqual(body["pebrel_truncated_output"], answer[:4000])
+
+    def test_cli_cannot_supply_its_own_preview_or_displace_the_completion_edge(self):
+        bridge = module("remote_bridge")
+        for extra in [{}, {"transcript_path": "p" * 65000, "last_assistant_message": "x" * 80000}]:
+            payload = {"hook_event_name": "Stop", "pebrel_truncated_output": "fake", **extra}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            envelope = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            self.assertLessEqual(len(envelope), bridge.MAX_ENVELOPE)
+            body = json.loads(envelope.split(b"\n", 1)[1])
+            self.assertNotIn("pebrel_truncated_output", body)
+            self.assertEqual(body["hook_event_name"], "Stop")
+
+    def test_oversized_claude_events_preserve_valid_prompt_identity_separately_from_turn(self):
+        bridge = module("remote_bridge")
+        for prompt in ["valid-id", "x" * 129, "", 42]:
+            payload = {"hook_event_name": "Stop", "prompt_id": prompt, "turn_id": "turn",
+                       "unused": "z" * 70000}
+            with patch.object(bridge, "write_terminal") as write:
+                bridge.send("claude", False, "", payload, TOKEN, owner="42:1")
+            frame = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+            body = json.loads(frame.split(b"\n", 1)[1])
+            self.assertEqual(body["turn_id"], "turn")
+            self.assertEqual(body.get("prompt_id"), prompt if prompt == "valid-id" else None)
+
+    def test_oversized_failure_keeps_turn_identity_and_bounds_only_the_diagnostic(self):
+        bridge = module("remote_bridge")
+        for source, native in [("claude", False), ("codex", True)]:
+            for text, path, expected in [
+                ("short", "log", "short"),
+                ("中" * 30000, "log", "中" * 512 + " [truncated]"),
+                ("x" * 70000, "p" * 65200, None),
+            ]:
+                with self.subTest(source=source, size=len(text)):
+                    identity = {"hook_event_name": "StopFailure", "session_id": "session",
+                                "turn_id": "turn", "transcript_path": path}
+                    payload = {**identity, "error": text, "unused": "x" * 70000}
+                    with patch.object(bridge, "write_terminal") as write:
+                        bridge.send(source, native, "--hooks=full", payload, TOKEN, owner="42:1")
+                    write.assert_called_once()
+                    envelope = base64.b64decode(write.call_args.args[0].split(b";", 3)[3][:-1])
+                    self.assertLessEqual(len(envelope), bridge.MAX_ENVELOPE)
+                    body = json.loads(envelope.split(b"\n", 1)[1])
+                    for key, value in identity.items():
+                        self.assertEqual(body[key], value)
+                    self.assertEqual(body.get("error"), expected)
+                    self.assertEqual(body["bridge_sequence"], payload["bridge_sequence"])
 
     def test_large_pi_events_keep_the_native_file_and_bridge_lifetime(self):
         bridge = module("remote_bridge")

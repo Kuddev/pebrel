@@ -119,6 +119,84 @@ fn working_directory_copy_preserves_prompt_selection_and_utf8(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn hidden_history_compaction_is_opt_in_cancelable_and_keeps_the_session(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, window, receiver) = open(cx);
+    let original = view.update(window, |view, cx| {
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::Off;
+        view.set_output_visible(false, cx);
+        assert!(view.history_compaction.is_none());
+        view.set_output_visible(true, cx);
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::FiveMinutes;
+        feed(view, &b"scrollback\r\n".repeat(40));
+        feed(view, b"\x1b[?2004h");
+        view.set_output_visible(false, cx);
+        assert!(view.history_compaction.is_some());
+        Arc::downgrade(&view.session.as_ref().unwrap().term)
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(299));
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        assert!(view.history_compaction.is_some());
+        view.set_output_visible(true, cx);
+        assert!(view.history_compaction.is_none());
+        view.set_output_visible(false, cx);
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(300));
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_secs(1));
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        assert!(view.history_compaction.is_none());
+        feed(view, b"background");
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(view.history_compaction.is_some());
+        view.set_output_visible(true, cx);
+        assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &view.session.as_ref().unwrap().term));
+        view.runtime_paste("resume".into(), false, InputOrigin::Program, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+                if bytes.as_ref() == b"\x1b[200~resume\x1b[201~"));
+    });
+}
+
+#[gpui::test]
+fn hidden_compaction_retries_a_busy_terminal_without_polling_indefinitely(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, window, _receiver) = open(cx);
+    let terminal = view.update(window, |view, cx| {
+        cx.global_mut::<Settings>().tab_sleep = pebrel_settings::TabSleep::FiveMinutes;
+        // Two batches at 80 columns, with no more output to reschedule a missed pass.
+        feed(view, &b"scrollback\r\n".repeat(80));
+        view.session.as_ref().unwrap().term.clone()
+    });
+    let pending =
+        |view: &mut TerminalView, _: &mut Context<TerminalView>| view.history_compaction.is_some();
+    for hold_lock in [false, true] {
+        view.update(window, |view, cx| view.set_output_visible(false, cx));
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(299));
+        window.run_until_parked();
+        let mut guard = Some(terminal.lock());
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert!(view.update(window, pending), "one missed lock must not abandon the pass");
+        if !hold_lock {
+            drop(guard.take());
+        }
+        for retry in 1..=3 {
+            window.executor().advance_clock(Duration::from_millis(2));
+            window.run_until_parked();
+            let finished_at = if hold_lock { 3 } else { 2 };
+            assert_eq!(view.update(window, pending), retry < finished_at);
+        }
+        drop(guard);
+        view.update(window, |view, cx| view.set_output_visible(true, cx));
+    }
+}
+
+#[gpui::test]
 fn hidden_output_keeps_the_latest_grid_without_notifying_observers(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     window.run_until_parked();
@@ -160,6 +238,49 @@ fn hidden_output_keeps_the_latest_grid_without_notifying_observers(cx: &mut Test
     assert_eq!(notifications.get(), 1, "reveal invalidates even after output has stopped");
     view.update(window, |view, cx| view.process_event(TermEvent::Wakeup, cx));
     assert_eq!(notifications.get(), 2, "visible output resumes invalidation");
+}
+
+#[gpui::test]
+fn hidden_cursor_updates_do_not_schedule_ticks_or_redraws(cx: &mut TestAppContext) {
+    let (view, window, _receiver) = open(cx);
+    window.run_until_parked();
+    view.update(window, |view, cx| {
+        view.cursor_window_active = true;
+        view.cursor_pane_focused = true;
+        feed(view, b"\x1b[1 q");
+        view.process_event(TermEvent::CursorBlinkingChange, cx);
+        assert!(view.cursor_blink_tick.is_some());
+        view.set_output_visible(false, cx);
+        assert!(view.cursor_blink_tick.is_none());
+        view.cursor_blink_paused = true;
+    });
+    let notifications = Rc::new(Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let notifications = notifications.clone();
+        cx.observe(&view, move |_, _| notifications.set(notifications.get() + 1))
+    });
+    for _ in 0..32 {
+        view.update(window, |view, cx| {
+            view.process_event(TermEvent::Wakeup, cx);
+            view.process_event(TermEvent::CursorBlinkingChange, cx);
+            view.process_event(TermEvent::MouseCursorDirty, cx);
+            assert!(view.cursor_blink_tick.is_none());
+        });
+    }
+    window.executor().advance_clock(TerminalView::CURSOR_BLINK_INTERVAL);
+    window.run_until_parked();
+    assert_eq!(notifications.get(), 0);
+    view.update(window, |view, cx| view.set_output_visible(true, cx));
+    window.run_until_parked();
+    assert_eq!(notifications.get(), 1);
+    view.update(window, |view, _| {
+        assert!(view.cursor_visible);
+        assert!(view.cursor_blink_tick.is_some());
+        assert!(!view.cursor_blink_paused);
+    });
+    window.executor().advance_clock(TerminalView::CURSOR_BLINK_INTERVAL);
+    window.run_until_parked();
+    assert!(!view.update(window, |view, _| view.cursor_visible));
 }
 
 #[gpui::test]
@@ -285,4 +406,28 @@ fn remote_zmodem_offer_is_cancelled_on_the_pty_and_reported_once(cx: &mut TestAp
         assert_eq!(written, pebrel_terminal::zmodem::ABORT_SEQUENCE.as_bytes());
     });
     assert_eq!(reported.get(), 1);
+}
+
+#[gpui::test]
+fn automatic_sleep_only_counts_uninterrupted_hidden_idle_time(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, window, receiver) = open(cx);
+    let timeout = Duration::from_secs(300);
+    view.update(window, |view, cx| {
+        view.sleep_idle_since = std::time::Instant::now() - timeout;
+        assert!(!view.has_been_idle_for(timeout));
+        view.set_output_visible(false, cx);
+        assert!(!view.has_been_idle_for(timeout));
+        view.sleep_idle_since = std::time::Instant::now() - timeout;
+        assert!(view.has_been_idle_for(timeout));
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(!view.has_been_idle_for(timeout));
+        view.sleep_idle_since = std::time::Instant::now() - timeout;
+        feed(view, b"\x1b[?2004h");
+        view.runtime_paste("draft".into(), false, InputOrigin::Program, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"\x1b[200~draft\x1b[201~"));
+        assert!(!view.has_been_idle_for(timeout));
+        assert!(view.sleep_candidate().is_none());
+    });
 }

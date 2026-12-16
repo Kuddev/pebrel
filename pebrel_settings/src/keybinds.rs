@@ -1,6 +1,8 @@
 //! Key binding text parsing and persistence.
 
-use crate::{settings_dir, settings_path};
+use std::path::Path;
+
+use crate::{settings_path, update_settings_file};
 
 /// [`keybind_pairs`] 的纯文本解析，单测锁定。
 pub fn keybind_pairs_from_text(text: &str) -> Vec<(String, String)> {
@@ -24,11 +26,11 @@ pub fn keybind_pairs_from_text(text: &str) -> Vec<(String, String)> {
 /// 原样保留（注释、未知键、行序）。键位编辑器的提交路径——逐行增删的
 /// 语义由调用方（keymap.rs）先算好整表再落盘。
 pub fn persist_keybinds(pairs: &[(String, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let updated = apply_keybinds(&text, pairs);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
+    persist_keybinds_at(&settings_path(), pairs)
+}
+
+fn persist_keybinds_at(path: &Path, pairs: &[(String, String)]) -> std::io::Result<()> {
+    update_settings_file(path, |text| apply_keybinds(text, pairs))
 }
 
 /// [`persist_keybinds`] 的纯文本变换，单测锁定。
@@ -55,6 +57,26 @@ pub fn apply_keybinds(text: &str, pairs: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keybind_save_creates_missing_files_but_never_replaces_unreadable_preferences() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("pebrel-keys-{}-{stamp}", std::process::id()));
+        let path = root.join("pebrel_settings.txt");
+        let pairs = [("ctrl+x".to_owned(), "Copy".to_owned())];
+        persist_keybinds_at(&path, &pairs).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keybind=ctrl+x:Copy\n");
+
+        let invalid = b"other=keep\n\xff\xfe\n";
+        fs::write(&path, invalid).unwrap();
+        let error = persist_keybinds_at(&path, &pairs).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn keybind_pairs_parse_and_rewrite() {
