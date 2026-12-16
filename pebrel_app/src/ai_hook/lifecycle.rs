@@ -3,6 +3,8 @@
 //! Hook events are facts; screen matches are observations with limited authority.
 //! Command ownership ends at the shell boundary, never because output goes quiet.
 
+use std::collections::VecDeque;
+
 use crate::ai_agents::{AgentStatus, AgentStatusSource, Detection};
 
 use super::{AiHookEvent, AiHookKind, AttentionKind};
@@ -10,6 +12,23 @@ use super::{AiHookEvent, AiHookKind, AttentionKind};
 /// A stop from these sources proves nothing about the answer unless it carries a result, so
 /// an unclassified one returns the pane to idle instead of announcing completion.
 const UNPROVEN_STOP: [&str; 6] = ["pi", "omp", "cursor", "copilot", "antigravity", "opencode"];
+const MAX_CLAUDE_PROMPTS: usize = 64;
+
+/// Only known, single-line built-ins that do not start a model turn.
+/// Custom slash commands and /compact can produce real completions.
+pub(crate) fn is_local_command(program: &str, text: &str) -> bool {
+    let text = text.trim();
+    if !text.starts_with('/') || text.contains(['\n', '\r']) {
+        return false;
+    }
+    let command = text.split_whitespace().next().unwrap_or_default();
+    match program {
+        "codex" => matches!(text, "/plan" | "/clear" | "/new") || command == "/model",
+        "claude" => matches!(command, "/model" | "/clear" | "/new" | "/reset"),
+        "antigravity" => text == "/new",
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum HookCoverage {
@@ -37,6 +56,8 @@ pub(crate) struct AgentActivity {
     source: AgentStatusSource,
     rule: Option<String>,
     attention_kind: AttentionKind,
+    pending_question: Option<AttentionKind>,
+    task_title: Option<String>,
     coverage: HookCoverage,
     owner: Option<Owner>,
     idle_samples: u8,
@@ -54,6 +75,8 @@ pub(crate) struct AgentActivity {
     /// Removing a title marker cannot manufacture a completion or approval.
     native_title: Option<AgentStatus>,
     turn_id: Option<String>,
+    /// Newest confirmed prompt at the back. Only known superseded IDs are stale.
+    claude_prompts: VecDeque<String>,
     last_remote_sequence: Option<u64>,
     /// Reject title snapshots captured before a newer submission or Hook.
     last_activity_at: Option<std::time::Instant>,
@@ -66,6 +89,8 @@ impl Default for AgentActivity {
             source: AgentStatusSource::Unknown,
             rule: None,
             attention_kind: AttentionKind::Unknown,
+            pending_question: None,
+            task_title: None,
             coverage: HookCoverage::None,
             owner: None,
             idle_samples: 0,
@@ -78,6 +103,7 @@ impl Default for AgentActivity {
             native_codex: false,
             native_title: None,
             turn_id: None,
+            claude_prompts: VecDeque::new(),
             last_remote_sequence: None,
             last_activity_at: None,
         }
@@ -85,13 +111,40 @@ impl Default for AgentActivity {
 }
 
 impl AgentActivity {
+    pub(crate) fn task_title(&self) -> Option<&str> {
+        self.task_title.as_deref()
+    }
+    pub(crate) fn set_antigravity_annotation(&mut self, title: Option<&str>) -> bool {
+        if self.owner.as_ref().is_some_and(|owner| owner.source != "antigravity") {
+            return false;
+        }
+        let title = title.and_then(super::payload::task_title);
+        if self.task_title == title {
+            return false;
+        }
+        self.task_title = title;
+        true
+    }
     pub fn status(&self) -> AgentStatus {
-        self.native_title.unwrap_or(self.status)
+        if self.pending_question.is_some() {
+            AgentStatus::Blocked
+        } else {
+            self.native_title.unwrap_or(self.status)
+        }
     }
     pub fn source(&self) -> AgentStatusSource {
-        if self.native_title.is_some() { AgentStatusSource::Title } else { self.source }
+        if self.pending_question.is_some() {
+            AgentStatusSource::Hook
+        } else if self.native_title.is_some() {
+            AgentStatusSource::Title
+        } else {
+            self.source
+        }
     }
     pub fn rule(&self) -> Option<&str> {
+        if self.pending_question.is_some() {
+            return Some("codex.question.pending");
+        }
         match self.native_title {
             Some(AgentStatus::Blocked) => Some("codex.title.action_required"),
             Some(AgentStatus::Working) => Some("codex.title.working"),
@@ -99,6 +152,9 @@ impl AgentActivity {
         }
     }
     pub fn attention_kind(&self) -> Option<AttentionKind> {
+        if self.pending_question.is_some() {
+            return self.pending_question;
+        }
         (self.status == AgentStatus::Blocked).then_some(match self.source {
             AgentStatusSource::Hook => self.attention_kind,
             _ => AttentionKind::Unknown,
@@ -182,6 +238,7 @@ impl AgentActivity {
     /// A concrete runtime submission or accepted confirmation starts work. The
     /// previous input frame must not manufacture a completion before work starts.
     pub fn submitted(&mut self) {
+        self.pending_question = None;
         self.native_title = None;
         self.status = AgentStatus::Working;
         self.source = AgentStatusSource::Process;
@@ -195,11 +252,7 @@ impl AgentActivity {
     }
 
     pub fn submitted_text(&mut self, program: &str, text: &str) {
-        // Codex /plan 只切换交互模式，不触发任务 hook；若先制造 Running，
-        // 对话输入会一直等一个不存在的完成事件。Antigravity /new 同理只切新会话。
-        if (program == "codex" && text.trim() == "/plan")
-            || (program == "antigravity" && text.trim() == "/new")
-        {
+        if is_local_command(program, text) {
             self.input_sent();
         } else {
             self.submitted();
@@ -227,6 +280,13 @@ impl AgentActivity {
             return false;
         }
         if event.legacy_attention {
+            return false;
+        }
+        if !matches!(event.kind, AiHookKind::SessionStart | AiHookKind::SessionEnd)
+            && let Some(id) = event.prompt_id.as_ref()
+            && self.claude_prompts.back() != Some(id)
+            && self.claude_prompts.contains(id)
+        {
             return false;
         }
         // Both bridges stay installed for old clients and pending hook trust.
@@ -306,6 +366,37 @@ impl AgentActivity {
             .map(super::native_events::AntigravityForegroundLease::acquire)
     }
 
+    /// Synchronize a verified presence-lock probe with an existing Antigravity hook owner.
+    ///
+    /// Returns `false` when another agent owns the lifecycle, the probed PID does not
+    /// match the recorded primary process, or a primary Antigravity turn is still active,
+    /// so mid-turn work can never be hijacked. Does not fabricate hook coverage when no
+    /// hook has fired yet.
+    pub(crate) fn sync_probed_antigravity_session(&mut self, pid: u32, session_id: &str) -> bool {
+        let Some(owner) = &self.owner else {
+            return true;
+        };
+        if owner.source != "antigravity" {
+            return false;
+        }
+        if owner.session.as_deref() == Some(session_id) {
+            return true;
+        }
+        if owner.pid.is_some_and(|primary| primary != pid)
+            || matches!(self.status(), AgentStatus::Working | AgentStatus::Blocked)
+        {
+            return false;
+        }
+        let remote = owner.remote_process.is_some();
+        if let Some(owner) = &mut self.owner {
+            owner.session = Some(session_id.to_owned());
+            self.task_title = None;
+            owner.antigravity_lease = (!remote)
+                .then(|| super::native_events::AntigravityForegroundLease::acquire(session_id));
+        }
+        true
+    }
+
     fn record_owner(&mut self, event: &AiHookEvent) {
         if let Some(owner) = &mut self.owner {
             owner.pid = owner.pid.or(event.agent_pid);
@@ -340,7 +431,40 @@ impl AgentActivity {
         if !self.accepts_hook(event) {
             return false;
         }
+        if event.kind == AiHookKind::SessionStart
+            && !event.session_compacted
+            && self.owner.as_ref().and_then(|owner| owner.session.as_deref())
+                != event.session_id.as_deref()
+        {
+            self.task_title = None;
+        }
+        if let Some(title) = event.task_title.as_ref() {
+            self.task_title = Some(title.clone());
+        }
         self.record_owner(event);
+        if event.kind == AiHookKind::SessionStart && !event.session_compacted {
+            self.claude_prompts.clear();
+        } else if let Some(id) = event.prompt_id.as_ref()
+            && !matches!(event.kind, AiHookKind::SessionStart | AiHookKind::SessionEnd)
+            && (event.kind == AiHookKind::PromptSubmit || self.claude_prompts.is_empty())
+            && self.claude_prompts.back() != Some(id)
+        {
+            if self.claude_prompts.len() == MAX_CLAUDE_PROMPTS {
+                self.claude_prompts.pop_front();
+            }
+            self.claude_prompts.push_back(id.clone());
+        }
+        // 异步提问工具立即返回；后续工具完成和 Stop 都不代表用户已回答。
+        if event.kind == AiHookKind::PromptSubmit
+            || (event.kind == AiHookKind::SessionStart && !event.session_compacted)
+        {
+            self.pending_question = None;
+        } else if event.source == "codex"
+            && let Some(attention) = event.attention.as_ref()
+            && attention.permission_or_tool.as_deref() == Some("request_user_input_async")
+        {
+            self.pending_question = Some(attention.kind);
+        }
         self.native_title = None;
         self.native_codex |= event.codex_hooks.is_some();
         if event.remote_process.is_some() && event.bridge_sequence.is_some() {

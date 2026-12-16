@@ -23,13 +23,13 @@ pub(super) async fn prepare(session: &SharedSession, token: &str) -> Option<Prep
         let raw = exec::capture(
             channel,
             PYTHON,
-            &remote::request(&json!({"action":"snapshot"})),
+            &remote::request(&json!({"action":"snapshot", "automatic":true})),
             BUDGET,
             "hook setup",
         )
         .await?;
         let snapshot: Snapshot = serde_json::from_value(remote::response(&raw)?)?;
-        let Some(files) = snapshot.plan(Action::Automatic)? else { return Ok(None) };
+        let Some(files) = snapshot.plan(Action::OpenShell)? else { return Ok(None) };
         if !files.is_empty() {
             let channel = session.channel_open_session().await?;
             let raw = exec::capture(

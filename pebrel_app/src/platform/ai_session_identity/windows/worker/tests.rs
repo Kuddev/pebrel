@@ -27,7 +27,7 @@ fn worker_helper() {
     let result = if matches!(mode, "oversized" | "partial" | "exit") {
         output.write_all(READY).unwrap();
         output.flush().unwrap();
-        input.read_exact(&mut [0; 12]).unwrap();
+        input.read_exact(&mut [0; REQUEST_BYTES]).unwrap();
         match mode {
             "oversized" => output.write_all(&(MAX_PROBE_OUTPUT as u32 + 1).to_le_bytes()),
             "partial" => {
@@ -39,11 +39,11 @@ fn worker_helper() {
             _ => std::process::exit(7),
         }
     } else {
-        serve(&mut input, &mut output, |pid, created| {
+        serve(&mut input, &mut output, |kind, pid, created| {
             if mode == "stall" {
                 std::thread::sleep(Duration::from_secs(30));
             }
-            collect_records(pid, created)
+            collect_records(kind, pid, created)
         })
     };
     output.flush().unwrap();
@@ -64,12 +64,12 @@ fn process_id(worker: &Worker) -> u32 {
 fn repeated_requests_reuse_the_native_worker_and_drop_reaps_it() {
     let (pid, created) = root_identity();
     let mut slot = None;
-    query_slot(&mut slot, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
+    query_slot(&mut slot, ProbeKind::Codex, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
     let worker_id = process_id(slot.as_ref().unwrap());
     assert_ne!(worker_id, 0);
     let owned = slot.as_ref().unwrap().process.try_clone().unwrap();
-    for _ in 0..12 {
-        query_slot(&mut slot, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
+    for kind in [ProbeKind::Codex, ProbeKind::Antigravity].into_iter().cycle().take(12) {
+        query_slot(&mut slot, kind, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
         assert_eq!(process_id(slot.as_ref().unwrap()), worker_id);
     }
     drop(slot);
@@ -86,12 +86,19 @@ fn failed_or_incomplete_replies_discard_the_worker_before_the_next_request() {
         let owned = worker.process.try_clone().unwrap();
         let mut slot = Some(worker);
         let started = Instant::now();
-        let error = query_slot(&mut slot, pid, created, started + Duration::from_millis(150));
+        let error = query_slot(
+            &mut slot,
+            ProbeKind::Codex,
+            pid,
+            created,
+            started + Duration::from_millis(150),
+        );
         assert!(error.is_err(), "{mode}");
         assert!(started.elapsed() < Duration::from_secs(3), "{mode}");
         assert!(slot.is_none(), "failed channels cannot be reused or automatically replayed");
         assert_eq!(unsafe { WaitForSingleObject(owned.as_raw_handle(), 1000) }, WAIT_OBJECT_0);
-        query_slot(&mut slot, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
+        query_slot(&mut slot, ProbeKind::Codex, pid, created, Instant::now() + PROBE_TIMEOUT)
+            .unwrap();
     }
 }
 
@@ -100,7 +107,7 @@ fn worker_owner_helper() {
     let Some(ready) = std::env::var_os("PEBREL_TEST_WORKER_OWNER_READY") else { return };
     let (pid, created) = root_identity();
     let mut slot = None;
-    query_slot(&mut slot, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
+    query_slot(&mut slot, ProbeKind::Codex, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
     std::fs::write(ready, process_id(slot.as_ref().unwrap()).to_string()).unwrap();
     io::stdin().read_exact(&mut [0]).unwrap();
     // Do not run Rust destructors: process termination itself must close the job.
@@ -165,17 +172,22 @@ fn parent_exit_reaps_the_worker_without_running_rust_destructors() {
 #[test]
 fn server_frames_requests_independently_and_bounds_each_response() {
     let mut input = Vec::new();
-    for (pid, created) in [(7_u32, 8_u64), (9, 10), (11, 12)] {
+    for (kind, pid, created) in [
+        (ProbeKind::Codex, 7_u32, 8_u64),
+        (ProbeKind::Antigravity, 9, 10),
+        (ProbeKind::Antigravity, 11, 12),
+    ] {
+        input.push(kind as u8);
         input.extend_from_slice(&pid.to_le_bytes());
         input.extend_from_slice(&created.to_le_bytes());
     }
     let mut output = Vec::new();
-    serve(&mut input.as_slice(), &mut output, |pid, created| {
-        (pid != 9).then(|| format!("{pid}:{created}"))
+    serve(&mut input.as_slice(), &mut output, |kind, pid, created| {
+        (pid != 9).then(|| format!("{}:{pid}:{created}", kind as u8))
     })
     .unwrap();
     let mut frames = &output[READY.len()..];
-    for expected in ["7:8", "", "11:12"] {
+    for expected in ["1:7:8", "", "2:11:12"] {
         let length = u32::from_le_bytes(frames[..4].try_into().unwrap()) as usize;
         frames = &frames[4..];
         assert_eq!(&frames[..length], expected.as_bytes());
@@ -183,10 +195,17 @@ fn server_frames_requests_independently_and_bounds_each_response() {
     }
     assert!(frames.is_empty());
     assert!(
-        serve(&mut input.as_slice(), &mut Vec::new(), |_, _| {
+        serve(&mut input.as_slice(), &mut Vec::new(), |_, _, _| {
             Some("x".repeat(MAX_PROBE_OUTPUT + 1))
         })
         .is_err()
+    );
+    let mut invalid_kind = vec![99_u8];
+    invalid_kind.extend_from_slice(&7_u32.to_le_bytes());
+    invalid_kind.extend_from_slice(&8_u64.to_le_bytes());
+    assert!(
+        serve(&mut invalid_kind.as_slice(), &mut Vec::new(), |_, _, _| Some(String::new()))
+            .is_err()
     );
 }
 
@@ -232,7 +251,14 @@ fn native_cursor_feedback_comparison() {
         let mut workers = std::collections::BTreeSet::new();
         for _ in 0..12 {
             if mode == "reused-worker" {
-                query_slot(&mut slot, pid, created, Instant::now() + PROBE_TIMEOUT).unwrap();
+                query_slot(
+                    &mut slot,
+                    ProbeKind::Codex,
+                    pid,
+                    created,
+                    Instant::now() + PROBE_TIMEOUT,
+                )
+                .unwrap();
                 workers.insert(process_id(slot.as_ref().unwrap()));
             } else {
                 let command = super::super::helper_command(pid, created).unwrap();

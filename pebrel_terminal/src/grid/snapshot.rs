@@ -1,6 +1,6 @@
 //! 安全显示数据快照：不保存终端协议、链接动作或运行状态。
 
-use super::{Dimensions, Grid};
+use super::{Dimensions, Grid, GridCell as _};
 use crate::index::{Column, Line};
 use crate::term::cell::{Cell, Flags};
 
@@ -31,7 +31,10 @@ impl DisplaySnapshot {
                 (0..columns)
                     .map(|column| {
                         let mut cell = grid[Line(line)][Column(column)].clone();
-                        cell.set_hyperlink(None);
+                        cell.discard();
+                        if cell.hyperlink().is_some() {
+                            cell.set_hyperlink(None);
+                        }
                         cell
                     })
                     .collect()
@@ -79,6 +82,8 @@ impl DisplaySnapshot {
                 row.len() != self.columns
                     || row.iter().any(|cell| {
                         (cell.c.is_control() && cell.c != '\t')
+                            || cell.image().is_some()
+                            || cell.inline_marker().is_some()
                             || cell.hyperlink().is_some()
                             || cell
                                 .zerowidth()
@@ -270,6 +275,54 @@ mod tests {
             assert!(snapshot.restore_scrollback(&mut target).is_err());
             assert_eq!(target.history_size(), 0);
         }
+    }
+
+    #[test]
+    fn in_memory_snapshot_releases_live_owners_and_preserves_text_attributes() {
+        use std::sync::Arc;
+
+        use crate::inline_content::{Marker, Packet, Registry};
+        use crate::inline_image::{ImageCell, ImageIdentity};
+
+        let mut source = Grid::<Cell>::new(2, 4, 10);
+        let surface = Registry::default()
+            .apply(Packet::Begin {
+                wire_id: 3,
+                rows: 2,
+                mime: "text/plain".into(),
+                title: "fixture".into(),
+            })
+            .unwrap();
+        let image = ImageIdentity::new();
+        let pixels = Arc::downgrade(&image);
+        let marker = Arc::downgrade(&surface);
+        let color = ansi::Color::Named(ansi::NamedColor::Red);
+        let cell = &mut source[Line(0)][Column(0)];
+        cell.c = 'e';
+        cell.push_zerowidth('\u{301}');
+        cell.set_underline_color(Some(color));
+        cell.set_inline_marker(Marker { surface, row: 0 });
+        cell.set_image(ImageCell { image, column: 0, row: 0, placement: None });
+
+        let mut target = Grid::<Cell>::new(2, 4, 10);
+        let invalid = DisplaySnapshot { columns: 1, rows: vec![vec![cell.clone()]] };
+        assert!(invalid.restore_scrollback(&mut target).is_err());
+        assert_eq!(target.history_size(), 0);
+        drop(invalid);
+
+        let snapshot = DisplaySnapshot::capture(&source, Line(0)..Line(1), 4);
+        assert!(source[Line(0)][Column(0)].image().is_some());
+        assert!(source[Line(0)][Column(0)].inline_marker().is_some());
+        drop(source);
+        assert!(pixels.upgrade().is_none());
+        assert!(marker.upgrade().is_none());
+
+        snapshot.restore_scrollback(&mut target).unwrap();
+        let cell = &target[Line(-1)][Column(0)];
+        assert_eq!(cell.c, 'e');
+        assert_eq!(cell.zerowidth(), Some(&['\u{301}'][..]));
+        assert_eq!(cell.underline_color(), Some(color));
+        assert!(cell.image().is_none() && cell.inline_marker().is_none());
     }
 
     #[test]

@@ -285,9 +285,13 @@ pub struct AiHookEvent {
     /// Authenticated remote pane/foreground/connection scope, never provider JSON.
     pub(crate) remote_context: Option<String>,
     pub(crate) turn_id: Option<String>,
+    /// Claude prompt identity; a prompt may span several provider turns.
+    pub(crate) prompt_id: Option<String>,
     /// Compaction starts hooks inside an existing turn; it is not an idle edge.
     pub(crate) session_compacted: bool,
     pub answer: Option<crate::assistant_answer::AssistantAnswer>,
+    /// Remote worker output for delegation only. Never a complete assistant answer.
+    pub(crate) truncated_output: Option<String>,
     pub answer_cwd: Option<std::path::PathBuf>,
     /// Pane hosting the CLI (from `NEBULA_PANE_ID`); `None` falls back to the
     /// focused pane (only happens when the env was stripped along the way).
@@ -299,6 +303,8 @@ pub struct AiHookEvent {
     /// Human text when the event carries one (claude's notification message,
     /// codex's last assistant message).
     pub message: Option<String>,
+    /// Bounded provider task text, used only when no native task title is available.
+    pub(crate) task_title: Option<String>,
     /// Native resumable conversation identity. Codex uses its transcript's
     /// thread UUID or legacy notify's `thread-id`, not a hook session/group ID.
     pub session_id: Option<String>,

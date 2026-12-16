@@ -2,6 +2,8 @@
 
 ## Status
 
+Source-selection policy superseded by [complete main release source](2026-12-01-complete-main-release-source.md).
+
 Accepted for the stable release series beginning with 2.6.0.
 
 ## Context

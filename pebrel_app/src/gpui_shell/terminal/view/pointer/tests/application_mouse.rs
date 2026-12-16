@@ -49,10 +49,12 @@ fn application_drag_keeps_ownership_when_shift_changes(cx: &mut TestAppContext) 
 fn foreign_drag_and_release_do_not_reach_application(cx: &mut TestAppContext) {
     let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
     let end = cell(&view, &window, 6);
-    window.simulate_mouse_down(point(end.x, px(10.0)), MouseButton::Left, Modifiers::default());
-    window.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
-    window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-    assert!(input(&receiver).is_empty(), "an application must first receive a press");
+    for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+        window.simulate_mouse_down(point(end.x, px(10.0)), button, Modifiers::default());
+        window.simulate_mouse_move(end, Some(button), Modifiers::default());
+        window.simulate_mouse_up(end, button, Modifiers::default());
+        assert!(input(&receiver).is_empty(), "{button:?} needs a press in this application");
+    }
 }
 
 #[gpui::test]
@@ -234,29 +236,38 @@ fn application_drag_stays_with_the_original_pane(cx: &mut TestAppContext) {
     });
     let mut window = window.clone();
     window.simulate_resize(gpui::size(px(800.0), px(400.0)));
+    // The fixture creates a split immediately; settle its grid before testing
+    // the press so the startup grace period cannot change the expected column.
+    for pane in &panes {
+        pane.update(&mut window, |view, _| view.mark_structural_resize());
+    }
     window.update(|window, _| window.activate_window());
     draw(&mut window);
     for (source, target) in [(0, 1), (1, 0)] {
-        let start = cell(&panes[source], &window, 2);
-        let end = cell(&panes[target], &window, 5);
-        let last_column =
-            panes[source].read_with(&window, |view, _| if source == 0 { view.cols } else { 1 });
-        window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
-        draw(&mut window);
-        window.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
-        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-        assert!(
-            input(&receivers[target]).is_empty(),
-            "the neighbouring app received a foreign gesture"
-        );
-        assert_eq!(
-            input(&receivers[source]),
-            vec![
-                b"\x1b[<0;3;1M".to_vec(),
-                format!("\x1b[<32;{last_column};1M").into_bytes(),
-                format!("\x1b[<0;{last_column};1m").into_bytes(),
-            ]
-        );
+        for (button, code) in
+            [(MouseButton::Left, 0), (MouseButton::Middle, 1), (MouseButton::Right, 2)]
+        {
+            let start = cell(&panes[source], &window, 2);
+            window.simulate_mouse_down(start, button, Modifiers::default());
+            draw(&mut window);
+            let end = cell(&panes[target], &window, 5);
+            let last_column =
+                panes[source].read_with(&window, |view, _| if source == 0 { view.cols } else { 1 });
+            window.simulate_mouse_move(end, Some(button), Modifiers::default());
+            window.simulate_mouse_up(end, button, Modifiers::default());
+            assert!(
+                input(&receivers[target]).is_empty(),
+                "the neighbouring app received a foreign {button:?} gesture"
+            );
+            assert_eq!(
+                input(&receivers[source]),
+                vec![
+                    format!("\x1b[<{code};3;1M").into_bytes(),
+                    format!("\x1b[<{};{last_column};1M", code + 32).into_bytes(),
+                    format!("\x1b[<{code};{last_column};1m").into_bytes(),
+                ]
+            );
+        }
     }
 }
 
@@ -337,4 +348,118 @@ fn scrollback_during_application_drag_keeps_a_valid_release(cx: &mut TestAppCont
         vec![b"\x1b[<0;2;1M".to_vec(), b"\x1b[<0;2;1m".to_vec()],
         "scrollback has no application coordinates, but the original press still needs its release"
     );
+}
+
+#[gpui::test]
+fn secondary_button_gesture_keeps_release_across_modifiers_and_other_buttons(
+    cx: &mut TestAppContext,
+) {
+    let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
+    let start = cell(&view, &window, 1);
+    let end = cell(&view, &window, 6);
+    let modifiers = Modifiers { shift: true, control: true, ..Modifiers::default() };
+    for (button, code) in [(MouseButton::Middle, 1), (MouseButton::Right, 2)] {
+        window.simulate_mouse_down(start, button, Modifiers::default());
+        // A different button's release must not terminate the owning gesture.
+        window.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        window.simulate_mouse_move(end, Some(button), modifiers);
+        window.simulate_mouse_up(end, button, modifiers);
+        assert_eq!(
+            input(&receiver),
+            vec![
+                format!("\x1b[<{code};2;1M").into_bytes(),
+                format!("\x1b[<{};7;1M", code + 32 + 20).into_bytes(),
+                format!("\x1b[<{};7;1m", code + 20).into_bytes(),
+            ]
+        );
+        window.simulate_mouse_up(end, button, Modifiers::default());
+        assert!(input(&receiver).is_empty(), "late release must not be duplicated");
+    }
+}
+
+#[gpui::test]
+fn context_menu_click_does_not_release_into_the_application(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
+    let start = cell(&view, &window, 1);
+    window.simulate_mouse_down(
+        start,
+        MouseButton::Right,
+        Modifiers { control: true, ..Modifiers::default() },
+    );
+    window.simulate_mouse_up(start, MouseButton::Right, Modifiers::default());
+    assert!(input(&receiver).is_empty(), "the app did not receive the context-menu press");
+}
+
+#[gpui::test]
+fn all_motion_hover_survives_secondary_button_capture(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = link_fixture(cx, b"\x1b[?1049h\x1b[?1003h\x1b[?1006hhello");
+    let start = cell(&view, &window, 1);
+    let end = cell(&view, &window, 6);
+    window.simulate_mouse_move(start, None, Modifiers::default());
+    window.simulate_mouse_move(start, None, Modifiers::default());
+    assert_eq!(input(&receiver), vec![b"\x1b[<35;2;1M".to_vec()]);
+    window.simulate_mouse_down(start, MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_move(end, Some(MouseButton::Right), Modifiers::default());
+    window.simulate_mouse_up(end, MouseButton::Right, Modifiers::default());
+    assert_eq!(
+        input(&receiver),
+        vec![b"\x1b[<2;2;1M".to_vec(), b"\x1b[<34;7;1M".to_vec(), b"\x1b[<2;7;1m".to_vec()]
+    );
+    window.simulate_mouse_move(start, None, Modifiers::default());
+    assert_eq!(input(&receiver), vec![b"\x1b[<35;2;1M".to_vec()]);
+}
+
+#[gpui::test]
+fn secondary_button_gestures_expire_on_mode_change_and_focus_loss(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
+    let start = cell(&view, &window, 1);
+    for (button, code) in [(MouseButton::Middle, 1), (MouseButton::Right, 2)] {
+        window.simulate_mouse_down(start, button, Modifiers::default());
+        assert_eq!(input(&receiver).len(), 1);
+        view.update(&mut window, |view, _| {
+            super::super::super::startup_tests::feed(view, b"\x1b[?1002l\x1b[?1002h")
+        });
+        window.simulate_mouse_up(start, button, Modifiers::default());
+        assert!(input(&receiver).is_empty(), "old {button:?} gesture crossed a mode reset");
+
+        window.simulate_mouse_down(start, button, Modifiers::default());
+        window.deactivate_window();
+        window.run_until_parked();
+        assert_eq!(
+            input(&receiver),
+            vec![
+                format!("\x1b[<{code};2;1M").into_bytes(),
+                format!("\x1b[<{code};2;1m").into_bytes(),
+            ]
+        );
+        window.simulate_mouse_up(start, button, Modifiers::default());
+        assert!(input(&receiver).is_empty());
+        window.update(|window, _| window.activate_window());
+    }
+}
+
+#[gpui::test]
+fn secondary_application_click_preserves_shift_selection(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
+    let start = cell(&view, &window, 0);
+    let end = cell(&view, &window, 5);
+    let shift = Modifiers { shift: true, ..Modifiers::default() };
+    window.simulate_mouse_down(start, MouseButton::Left, shift);
+    window.simulate_mouse_move(end, Some(MouseButton::Left), shift);
+    window.simulate_mouse_up(end, MouseButton::Left, shift);
+    let selected = view.read_with(&window, |view, _| {
+        view.session.as_ref().unwrap().term.lock().selection_to_string().unwrap()
+    });
+    assert!(!selected.is_empty());
+    for button in [MouseButton::Middle, MouseButton::Right] {
+        window.simulate_mouse_down(end, button, Modifiers::default());
+        window.simulate_mouse_up(end, button, Modifiers::default());
+        assert_eq!(input(&receiver).len(), 2);
+        view.read_with(&window, |view, _| {
+            assert_eq!(
+                view.session.as_ref().unwrap().term.lock().selection_to_string(),
+                Some(selected.clone())
+            );
+        });
+    }
 }

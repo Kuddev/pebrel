@@ -1,4 +1,5 @@
-//! Windows administrator update storage. No ordinary profile file grants authority.
+//! Protected Windows state shared by administrator state and workspace adapters.
+//! Separate roots preserve ownership; ordinary profile bytes never grant authority.
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
@@ -32,18 +33,31 @@ struct Root {
     _pins: Vec<File>,
 }
 
-static ROOT: OnceLock<Result<Root, String>> = OnceLock::new();
+pub(crate) enum Namespace {
+    Updates,
+    Workspaces,
+}
 
-pub(super) fn directory(relative: &Path) -> io::Result<PathBuf> {
+static UPDATE_ROOT: OnceLock<Result<Root, String>> = OnceLock::new();
+static WORKSPACE_ROOT: OnceLock<Root> = OnceLock::new();
+
+pub(crate) fn directory(namespace: Namespace, relative: &Path) -> io::Result<PathBuf> {
     if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
-        return Err(denied("Invalid administrator update subdirectory"));
+        return Err(denied("Invalid administrator state subdirectory"));
     }
-    let root = ROOT.get_or_init(|| Root::open().map_err(|error| error.to_string()));
-    let root = root.as_ref().map_err(|error| io::Error::other(error.clone()))?;
+    let root = match namespace {
+        Namespace::Updates => UPDATE_ROOT
+            .get_or_init(|| Root::open("PebrelAdminUpdates").map_err(|error| error.to_string()))
+            .as_ref()
+            .map_err(|error| io::Error::other(error.clone()))?,
+        Namespace::Workspaces => {
+            prepare_successfully(&WORKSPACE_ROOT, || Root::open("PebrelAdminWorkspaces"))?
+        },
+    };
     let mut identity = Sha256::new();
     identity.update(root.user.as_bytes());
     for path in [std::env::current_exe()?, pebrel_settings::settings_dir()] {
-        let path = super::canonical(&path)?;
+        let path = super::local_paths::canonical(&path)?;
         let units: Vec<_> = path.as_os_str().encode_wide().collect();
         identity.update((units.len() as u64).to_le_bytes());
         for unit in units {
@@ -62,12 +76,24 @@ pub(super) fn directory(relative: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+fn prepare_successfully<T, E>(
+    cell: &OnceLock<T>,
+    prepare: impl FnOnce() -> Result<T, E>,
+) -> Result<&T, E> {
+    if let Some(value) = cell.get() {
+        return Ok(value);
+    }
+    let value = prepare()?;
+    let _ = cell.set(value);
+    Ok(cell.get().expect("a successful preparation initializes the store"))
+}
+
 impl Root {
-    fn open() -> io::Result<Self> {
-        let path = super::canonical(&program_data()?)?;
+    fn open(name: &str) -> io::Result<Self> {
+        let path = super::local_paths::canonical(&program_data()?)?;
         persistent_acls(&path)?;
         let mut pins = pin_ancestors(&path)?;
-        let path = path.join("PebrelAdminUpdates");
+        let path = path.join(name);
         pins.push(secure_directory(&path, &Descriptor::parse(POLICY)?)?);
         Ok(Self { path, user: current_user()?, _pins: pins })
     }
@@ -163,7 +189,7 @@ fn persistent_acls(path: &Path) -> io::Result<()> {
         }
     }
     if flags & FILE_PERSISTENT_ACLS == 0 {
-        return Err(denied("Administrator updates require a filesystem with persistent ACLs"));
+        return Err(denied("Administrator states require a filesystem with persistent ACLs"));
     }
     Ok(())
 }
@@ -173,7 +199,7 @@ fn pin_ancestors(path: &Path) -> io::Result<Vec<File>> {
         if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
         || !path.is_absolute()
     {
-        return Err(denied("Administrator update storage must be on a local volume"));
+        return Err(denied("Administrator state storage must be on a local volume"));
     }
     path.ancestors()
         .collect::<Vec<_>>()
@@ -194,7 +220,7 @@ fn pin_directory(path: &Path, set_label: bool) -> io::Result<File> {
     let attributes = file.metadata()?.file_attributes();
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
     {
-        return Err(denied("Administrator update storage cannot contain reparse points"));
+        return Err(denied("Administrator state storage cannot contain reparse points"));
     }
     Ok(file)
 }
@@ -251,7 +277,7 @@ fn secure_directory(path: &Path, descriptor: &Descriptor) -> io::Result<File> {
     if created {
         // 先核对实际对象，不能替在创建与打开之间被置换的目录修权限。
         if !has_access_policy(&security_descriptor(&file)?) {
-            return Err(denied("New administrator update directory has an untrusted owner or ACL"));
+            return Err(denied("New administrator state directory has an untrusted owner or ACL"));
         }
         let mut present = 0;
         let mut defaulted = 0;
@@ -273,7 +299,7 @@ fn secure_directory(path: &Path, descriptor: &Descriptor) -> io::Result<File> {
             );
             if error != 0 {
                 return Err(io::Error::other(format!(
-                    "Could not label administrator update directory: {}",
+                    "Could not label administrator state directory: {}",
                     io::Error::from_raw_os_error(error as i32)
                 )));
             }
@@ -282,7 +308,7 @@ fn secure_directory(path: &Path, descriptor: &Descriptor) -> io::Result<File> {
     let actual = security_descriptor(&file)?;
     if !has_policy(&actual) {
         return Err(denied(&format!(
-            "Administrator update directory has an untrusted owner or permissions: {}",
+            "Administrator state directory has an untrusted owner or permissions: {}",
             path.display()
         )));
     }
@@ -402,6 +428,16 @@ unsafe fn access_ace(acl: *const ACL, index: u32, kind: u32) -> Option<*mut ACCE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_root_preparation_retries_after_transient_failure() {
+        let cell = OnceLock::new();
+        let first = prepare_successfully(&cell, || Err::<u8, _>("temporary failure"));
+        assert_eq!(first, Err("temporary failure"));
+        assert!(cell.get().is_none());
+        assert_eq!(prepare_successfully(&cell, || Ok::<_, &str>(7)), Ok(&7));
+        assert_eq!(prepare_successfully(&cell, || Err("must reuse success")), Ok(&7));
+    }
 
     #[test]
     fn private_directory_policy_rejects_user_grants_owners_and_lower_integrity() {

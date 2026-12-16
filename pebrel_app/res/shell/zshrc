@@ -57,6 +57,10 @@ _nebula_preexec() {
 
 _nebula_precmd() {
     local status_code=$?
+    # A killed TUI cannot turn mouse reporting off before ZLE takes input again.
+    if (( status_code > 128 && status_code <= 192 )) && [[ -t 1 ]]; then
+        printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l'
+    fi
     printf '\e]1337;SetUserVar=pebrel_shell=%s\a' "$__pebrel_shell_token"
     if typeset -f __pebrel_editor_ready_report >/dev/null; then __pebrel_editor_ready_report; fi
     if [[ ${_nebula_command_running:-0} == 1 ]]; then

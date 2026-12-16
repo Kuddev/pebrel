@@ -182,9 +182,10 @@ fn shell_pointer_expired_reply_does_not_edit_or_exhaust_future_requests(
             delete_requested: true,
             screen: screen(),
         };
-        let expired = request(20000, Instant::now() - Duration::from_secs(2));
-        let fresh = request(20001, Instant::now());
-        let lost = request(20002, Instant::now() - Duration::from_secs(2));
+        let now = cx.background_executor().now();
+        let expired = request(20000, now - Duration::from_secs(2));
+        let fresh = request(20001, now);
+        let lost = request(20002, now - Duration::from_secs(2));
         view.shell_pointer.pending = Some(lost);
         assert!(view.delete_shell_pointer_selection("backspace", cx));
         assert!(view.shell_pointer.pending.is_none());

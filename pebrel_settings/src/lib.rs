@@ -15,12 +15,17 @@
 
 use std::collections::HashMap;
 
+mod command_history;
+mod keybinds;
+pub use keybinds::{apply_keybinds, keybind_pairs_from_text, persist_keybinds};
 mod config_defaults;
 pub use config_defaults::{UiValueKind, install_config_defaults, ui_value_kind};
 mod agent_hooks;
 pub use agent_hooks::AgentHook;
 mod app_icon;
 pub use app_icon::{AppIconName, AppIconPalette};
+mod window_effects;
+pub use window_effects::BlurModeName;
 mod background_media;
 pub use background_media::BackgroundMediaKind;
 mod background_effects;
@@ -42,6 +47,8 @@ pub use custom_theme::{
 mod language;
 mod ligatures;
 pub use ligatures::Ligatures;
+mod text_antialiasing;
+pub use text_antialiasing::TextAntialiasing;
 mod notifications;
 pub use notifications::NotificationDuration;
 mod prompt_suggestions;
@@ -52,6 +59,8 @@ pub use scrolling::{
     DEFAULT_SCROLL_SPEED, DEFAULT_SCROLLBACK_LINES, MAX_SCROLL_SPEED, MIN_SCROLL_SPEED,
     SCROLL_SPEED_STEP, SCROLLBACK_VALUES, ScrollbarVisibility, normalize_scroll_speed,
 };
+mod tab_sleep;
+pub use tab_sleep::TabSleep;
 mod themes;
 pub use language::{LanguageInfo, LanguagePref};
 pub use quick_terminal::{QuickTerminalMode, QuickTerminalSize};
@@ -60,8 +69,8 @@ mod reset;
 pub use reset::restore_default_settings;
 mod paths;
 pub use paths::{
-    adopt_legacy_data_file, canonical_data_file_name, is_migration_artifact, legacy_data_file_name,
-    migrate_legacy_data, settings_dir, settings_path,
+    adopt_legacy_data_file, canonical_data_file_name, default_settings_dir, is_migration_artifact,
+    legacy_data_file_name, migrate_legacy_data, settings_dir, settings_dir_override, settings_path,
 };
 
 /// `nebula_settings.txt` 的键值视图。行格式 `key=value`；键大小写不敏感，
@@ -91,7 +100,10 @@ impl RawSettings {
         Self {
             values: values
                 .into_iter()
-                .map(|(key, value)| (key.to_ascii_lowercase(), value))
+                .map(|(mut key, value)| {
+                    key.make_ascii_lowercase();
+                    (key, value)
+                })
                 .collect(),
         }
     }
@@ -107,14 +119,12 @@ impl RawSettings {
     }
 
     pub fn value(&self, key: &str) -> Option<&str> {
-        self.values
-            .get(&key.to_ascii_lowercase())
-            .map(String::as_str)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn command_history_persists(&self) -> bool {
-        self.bool_on("command_history_persist").unwrap_or(true)
+        let value = if key.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            self.values.get(&key.to_ascii_lowercase())
+        } else {
+            self.values.get(key)
+        }?;
+        (!value.is_empty()).then_some(value.as_str())
     }
 
     pub fn f32(&self, key: &str) -> Option<f32> {
@@ -123,10 +133,13 @@ impl RawSettings {
 
     /// `1/true/yes/on` → true；`0/false/no/off` → false；其余 `None`。
     pub fn bool_on(&self, key: &str) -> Option<bool> {
-        match self.value(key)?.to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => Some(true),
-            "0" | "false" | "no" | "off" => Some(false),
-            _ => None,
+        let value = self.value(key)?;
+        if ["1", "true", "yes", "on"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(true)
+        } else if ["0", "false", "no", "off"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+            Some(false)
+        } else {
+            None
         }
     }
 }
@@ -135,15 +148,23 @@ impl RawSettings {
 /// 未知键与原样格式），缺失键追加到尾部。全量读-改-写；与旧壳的全量覆盖
 /// 写并存时后写者胜——与旧壳多窗口的既有语义一致。
 pub fn persist_keys(updates: &[(&str, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = match std::fs::read_to_string(&path) {
+    update_settings_file(&settings_path(), |text| apply_updates(text, updates))
+}
+
+fn update_settings_file(
+    path: &std::path::Path,
+    update: impl FnOnce(&str) -> String,
+) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
-    let updated = apply_updates(&text, updates);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
+    let updated = update(&text);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, updated)
 }
 
 /// `nebula_settings.txt` 里的 `keybind=combo:Action` 行（行序即优先级，
@@ -155,81 +176,38 @@ pub fn keybind_pairs() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// [`keybind_pairs`] 的纯文本解析，单测锁定。
-pub fn keybind_pairs_from_text(text: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if !key.trim().eq_ignore_ascii_case("keybind") {
-            continue;
-        }
-        let Some((combo, action)) = value.split_once(':') else { continue };
-        let (combo, action) = (combo.trim(), action.trim());
-        if combo.is_empty() || action.is_empty() {
-            continue;
-        }
-        pairs.push((combo.to_owned(), action.to_owned()));
-    }
-    pairs
-}
-
-/// 整表替换全部 `keybind=` 行（删除旧行、按给定顺序追加到尾部），其余行
-/// 原样保留（注释、未知键、行序）。键位编辑器的提交路径——逐行增删的
-/// 语义由调用方（keymap.rs）先算好整表再落盘。
-pub fn persist_keybinds(pairs: &[(String, String)]) -> std::io::Result<()> {
-    let path = settings_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let updated = apply_keybinds(&text, pairs);
-    std::fs::create_dir_all(settings_dir())?;
-    std::fs::write(&path, updated)
-}
-
-/// [`persist_keybinds`] 的纯文本变换，单测锁定。
-pub fn apply_keybinds(text: &str, pairs: &[(String, String)]) -> String {
-    let mut out = String::with_capacity(text.len() + 64);
-    for line in text.lines() {
-        let is_keybind =
-            line.split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("keybind"));
-        if !is_keybind {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    for (combo, action) in pairs {
-        out.push_str("keybind=");
-        out.push_str(combo);
-        out.push(':');
-        out.push_str(action);
-        out.push('\n');
-    }
-    out
-}
-
 /// [`persist_keys`] 的纯文本变换，单测锁定行为。
 pub fn apply_updates(text: &str, updates: &[(&str, String)]) -> String {
-    let mut pending: Vec<(usize, &(&str, String))> = updates.iter().enumerate().collect();
+    let mut written = vec![false; updates.len()];
     let mut out = String::with_capacity(text.len() + 64);
 
     for line in text.lines() {
-        let key = line.split_once('=').map(|(key, _)| key.trim().to_ascii_lowercase());
-        let hit = key
-            .as_deref()
-            .and_then(|key| pending.iter().position(|(_, (k, _))| k.eq_ignore_ascii_case(key)));
-        match hit {
-            Some(ix) => {
-                let (_, (key, value)) = pending.remove(ix);
-                out.push_str(key);
-                out.push('=');
-                out.push_str(value);
-            },
-            None => out.push_str(line),
+        let hit = line.split_once('=').and_then(|(key, _)| {
+            let key = key.trim();
+            updates.iter().rposition(|(name, _)| name.eq_ignore_ascii_case(key))
+        });
+        if let Some(index) = hit {
+            // Some shell readers take the first entry, RawSettings takes the last.
+            // Keep a single value at the original position for each updated scalar.
+            if written[index] {
+                continue;
+            }
+            written[index] = true;
+            let (key, value) = &updates[index];
+            out.push_str(key);
+            out.push('=');
+            out.push_str(value);
+        } else {
+            out.push_str(line);
         }
         out.push('\n');
     }
 
     // 追加缺失键，保持调用方给出的次序。
-    pending.sort_by_key(|(order, _)| *order);
-    for (_, (key, value)) in pending {
+    for (index, (key, value)) in updates.iter().enumerate() {
+        if written[index] || updates[index + 1..].iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            continue;
+        }
         out.push_str(key);
         out.push('=');
         out.push_str(value);
@@ -886,73 +864,6 @@ impl BellModeName {
     }
 }
 
-/// 窗口背景模糊材质：关 / Mica 系列 / Aero / Acrylic。
-///
-/// 五档对应不同的 DWM 成本模型，落点在
-/// `gpui_shell::wallpaper::apply_windows_accent_policy`：
-/// - `None`：AccentPolicy 全零 + `DWMSBT_NONE`，透明交换链直接按内容 alpha 合成。
-/// - `Mica` / `MicaAlt`：系统合成器提供壁纸 backdrop、模糊和色调，
-///   Nebula 不读取壁纸文件，也不在客户区仿画材质；不逐帧采样其他窗口。
-/// - `Aero`：实时 BlurBehind + 半透明深色玻璃色调。
-/// - `Acrylic`：`ACCENT_ENABLE_ACRYLICBLURBEHIND`。DWM 对窗口后方**实时
-///   内容**逐帧高斯模糊 + 噪点 + 饱和度。观感最好，也是唯一能透出后方其他
-///   窗口的档位；2026-08-22 实测这一档把 dwm.exe 顶到 28% 均值。
-///
-/// # 缺省为什么是 Mica 而不是 Acrylic
-///
-/// 2026-08-22 用户实测：3K@165Hz 下 Acrylic 档 `nebula.exe` 22.7% +
-/// `dwm.exe` 28.3%，关掉模糊后卡顿立刻好转。默认档必须是性能安全的那个，
-/// 想要实时透视的用户显式选高质量。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-/// 窗口背景材质。**按 DWM 每帧成本递增排列**，不是质量递进——五者是五套成本
-/// 模型，不存在"越靠后越好"：
-///
-/// - `None`：无材质。窗口按不透明度直接透出后方内容，不模糊。
-/// - `Mica`：Windows 系统壁纸 backdrop；由 DWM 合成，不含后方其他窗口。
-/// - `MicaAlt`：Mica 的更强色调变体，适合带标签栏的窗口。
-/// - `Aero`：实时模糊窗口**后方的真实内容**，并叠加 Win32 深色玻璃色调。
-/// - `Acrylic`：实时模糊 + tint/噪点/饱和度，最贵。
-pub enum BlurModeName {
-    #[default]
-    None,
-    Mica,
-    MicaAlt,
-    Aero,
-    Acrylic,
-}
-
-impl BlurModeName {
-    pub fn from_settings(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "none" | "off" | "0" | "false" | "no" => Some(Self::None),
-            "mica" => Some(Self::Mica),
-            "mica-alt" => Some(Self::MicaAlt),
-            "aero" | "blurbehind" => Some(Self::Aero),
-            "acrylic" => Some(Self::Acrylic),
-            // 旧壳的布尔开关：`blur=1` 只表达"我要模糊"，并不表达要哪种材质。
-            // 迁到 Mica 而非 Acrylic——本次改动的初衷就是降 GPU 占用，把存量
-            // 用户留在最贵的那一档等于没修。想要实时透视的人显式改成 aero。
-            "1" | "true" | "yes" | "on" => Some(Self::Mica),
-            _ => None,
-        }
-    }
-
-    pub fn settings_value(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Mica => "mica",
-            Self::MicaAlt => "mica-alt",
-            Self::Aero => "aero",
-            Self::Acrylic => "acrylic",
-        }
-    }
-
-    /// 是否需要窗口内容保留透明像素（除 `None` 外都要，否则材质被自己盖住）。
-    pub fn enabled(self) -> bool {
-        !matches!(self, Self::None)
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum CellWidthModeName {
     #[default]
@@ -1028,6 +939,7 @@ pub struct RuntimeSettings {
     pub automatic_command_views: bool,
     /// Enabled by default; explicit theme mode follows the selected theme.
     pub ligatures: Ligatures,
+    pub text_antialiasing: TextAntialiasing,
     pub cursor_shape: Option<CursorShapeName>,
     pub cursor_blink: Option<bool>,
     pub cursor_motion: CursorMotion,
@@ -1091,6 +1003,7 @@ pub struct RuntimeSettings {
     /// Optional background package download; never grants install permission.
     pub auto_download_updates: bool,
     pub keep_session: bool,
+    pub tab_sleep: TabSleep,
     /// Start the first window hidden when a system tray is available and enabled.
     pub silent_start: bool,
     pub restore_session: bool,
@@ -1099,6 +1012,9 @@ pub struct RuntimeSettings {
     pub tray: bool,
     pub blur: BlurModeName,
     pub opacity: f32,
+    /// Opt in to fading Settings navigation and cards with window opacity.
+    /// Existing configurations keep their readable surfaces.
+    pub settings_follow_opacity: bool,
     /// File-only overrides shared by sidebar and top tab layouts.
     pub tab_bar_material: TabBarMaterial,
     /// Whether the corresponding material value was explicitly present in
@@ -1135,6 +1051,8 @@ pub struct RuntimeSettings {
     pub ssh_proxy_url: String,
     pub ssh_proxy_no_proxy: String,
     pub quick_terminal_hotkey: String,
+    /// Global recall/hide of an existing workspace; empty disables registration.
+    pub window_toggle_hotkey: String,
     pub quick_terminal_mode: QuickTerminalMode,
     /// Remembered logical size; independent of monitor DPI.
     pub quick_terminal_size: Option<QuickTerminalSize>,
@@ -1235,6 +1153,10 @@ impl RuntimeSettings {
                 .value("ligatures")
                 .and_then(Ligatures::from_settings)
                 .unwrap_or_default(),
+            text_antialiasing: raw
+                .value(TextAntialiasing::KEY)
+                .and_then(TextAntialiasing::from_settings)
+                .unwrap_or_default(),
             cursor_shape: raw.value("cursor_shape").and_then(CursorShapeName::from_settings),
             cursor_blink: raw.bool_on("cursor_blink"),
             cursor_motion: raw
@@ -1300,12 +1222,14 @@ impl RuntimeSettings {
             auto_check_updates: raw.bool_on("auto_check_updates").unwrap_or(true),
             auto_download_updates: raw.bool_on("auto_download_updates").unwrap_or(false),
             keep_session: raw.bool_on("keep_session").unwrap_or(false),
+            tab_sleep: TabSleep::from_raw(raw),
             silent_start: raw.bool_on("silent_start").unwrap_or(false),
             restore_session: raw.bool_on("restore_session").unwrap_or(true),
             resume_ai: raw.bool_on("resume_ai").unwrap_or(true),
             tray: raw.bool_on("tray").unwrap_or(true),
             blur,
             opacity,
+            settings_follow_opacity: raw.bool_on("settings_follow_opacity").unwrap_or(false),
             tab_bar_material: TabBarMaterial::from_raw(raw),
             opacity_explicit,
             blur_explicit,
@@ -1344,6 +1268,11 @@ impl RuntimeSettings {
                 .unwrap_or_default(),
             ssh_proxy_url: raw.value("ssh_proxy_url").unwrap_or_default().to_owned(),
             ssh_proxy_no_proxy: raw.value("ssh_proxy_no_proxy").unwrap_or_default().to_owned(),
+            window_toggle_hotkey: raw
+                .values
+                .get("window_toggle_hotkey")
+                .cloned()
+                .unwrap_or_default(),
             quick_terminal_mode: raw
                 .value("quick_terminal_mode")
                 .and_then(QuickTerminalMode::from_settings)
@@ -1412,6 +1341,7 @@ pub fn format_hex_rgb(rgb: Rgb8) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn environment_refresh_defaults_and_round_trips() {
         for text in ["", "refresh_environment=\n", "refresh_environment=invalid\n"] {
@@ -1452,16 +1382,6 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn empty_quick_terminal_hotkey_is_distinct_from_an_unset_preference() {
-        let unset = RuntimeSettings::from_raw(&RawSettings::from_text("theme=Nord\n"));
-        let cleared =
-            RuntimeSettings::from_raw(&RawSettings::from_text("quick_terminal_hotkey=\n"));
-        assert_eq!(unset.quick_terminal_hotkey, DEFAULT_QUICK_TERMINAL_HOTKEY);
-        assert_eq!(cleared.quick_terminal_hotkey, "");
-    }
-    use super::*;
 
     #[test]
     fn app_icon_defaults_and_unknown_values_use_titanium() {
@@ -1754,84 +1674,6 @@ mod tests {
     }
 
     #[test]
-    fn blur_mode_parses_mica_alt_and_migrates_legacy_bool() {
-        assert_eq!(BlurModeName::from_settings("none"), Some(BlurModeName::None));
-        assert_eq!(BlurModeName::from_settings("off"), Some(BlurModeName::None));
-        assert_eq!(BlurModeName::from_settings("mica"), Some(BlurModeName::Mica));
-        assert_eq!(BlurModeName::from_settings("mica-alt"), Some(BlurModeName::MicaAlt));
-        assert_eq!(BlurModeName::from_settings("aero"), Some(BlurModeName::Aero));
-        // 未公开 API 的名字（`ACCENT_ENABLE_BLURBEHIND`）也认，手改配置的人
-        // 可能照着实现名写。
-        assert_eq!(BlurModeName::from_settings("blurbehind"), Some(BlurModeName::Aero));
-        assert_eq!(BlurModeName::from_settings("acrylic"), Some(BlurModeName::Acrylic));
-        assert_eq!(BlurModeName::from_settings("frosted"), None);
-        // 大小写与空白由 from_settings 归一（设置文件是手改的）。
-        assert_eq!(BlurModeName::from_settings("  Acrylic "), Some(BlurModeName::Acrylic));
-        assert_eq!(BlurModeName::from_settings(" AERO "), Some(BlurModeName::Aero));
-
-        // 旧壳布尔值迁移：关保持关，开落到 Mica（不是最贵的 Acrylic）。
-        assert_eq!(BlurModeName::from_settings("0"), Some(BlurModeName::None));
-        assert_eq!(BlurModeName::from_settings("false"), Some(BlurModeName::None));
-        assert_eq!(BlurModeName::from_settings("1"), Some(BlurModeName::Mica));
-        assert_eq!(BlurModeName::from_settings("true"), Some(BlurModeName::Mica));
-        assert_eq!(
-            RuntimeSettings::from_raw(&RawSettings::from_text("blur=1\nopacity=1.00\n")).opacity,
-            1.0
-        );
-        assert_eq!(
-            RuntimeSettings::from_raw(&RawSettings::from_text("blur=mica\nopacity=1.00\n")).opacity,
-            1.0
-        );
-
-        // 认不出的值回落到默认关闭，不主动启用系统材质。
-        assert_eq!(
-            RuntimeSettings::from_raw(&RawSettings::from_text("blur=frosted\n")).blur,
-            BlurModeName::None
-        );
-        assert_eq!(
-            RuntimeSettings::from_raw(&RawSettings::from_text("blur=acrylic\n")).blur,
-            BlurModeName::Acrylic
-        );
-
-        // settings_value 与 from_settings 必须互为逆运算，否则设置页存盘后
-        // 重开会掉档。
-        for mode in [
-            BlurModeName::None,
-            BlurModeName::Mica,
-            BlurModeName::MicaAlt,
-            BlurModeName::Aero,
-            BlurModeName::Acrylic,
-        ] {
-            assert_eq!(BlurModeName::from_settings(mode.settings_value()), Some(mode));
-        }
-
-        assert!(!BlurModeName::None.enabled());
-        assert!(BlurModeName::Mica.enabled());
-        assert!(BlurModeName::MicaAlt.enabled());
-        assert!(BlurModeName::Aero.enabled());
-        assert!(BlurModeName::Acrylic.enabled());
-    }
-
-    #[test]
-    fn opacity_defaults_to_opaque_and_preserves_explicit_values_for_every_material() {
-        for blur in ["none", "mica", "mica-alt", "aero", "acrylic", "1", "true"] {
-            let raw = format!("blur={blur}\n");
-            let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&raw));
-            assert_eq!(runtime.opacity, 1.0, "{blur}");
-            assert_eq!(Some(runtime.blur), BlurModeName::from_settings(blur));
-            for opacity in [0.0, 0.65, 1.0] {
-                let raw = format!("blur={blur}\nopacity={opacity}\n");
-                let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&raw));
-                assert_eq!(runtime.opacity, opacity, "{raw}");
-            }
-        }
-        let invalid =
-            RuntimeSettings::from_raw(&RawSettings::from_text("blur=unknown\nopacity=invalid\n"));
-        assert_eq!(invalid.blur, BlurModeName::None);
-        assert_eq!(invalid.opacity, 1.0);
-    }
-
-    #[test]
     fn tabs_position_parses_supported_values_and_defaults_to_sidebar() {
         assert_eq!(TabsPositionName::from_settings("sidebar"), Some(TabsPositionName::Sidebar));
         assert_eq!(TabsPositionName::from_settings("TOP"), Some(TabsPositionName::Top));
@@ -1959,6 +1801,47 @@ mod tests {
     }
 
     #[test]
+    fn scalar_lookup_keeps_ascii_case_folding_and_boolean_aliases() {
+        for (values, expected) in [
+            (["1", "TrUe", "yES", "ON"], Some(true)),
+            (["0", "FALSE", "No", "oFF"], Some(false)),
+            (["", "2", "enabled", "on!"], None),
+        ] {
+            for value in values {
+                let raw = RawSettings::from_values([("MixedCase".into(), value.into())]);
+                assert_eq!(raw.bool_on("mixedcase"), expected);
+                assert_eq!(raw.bool_on("MIXEDCASE"), expected);
+                assert_eq!(raw.value("MixedCase"), (!value.is_empty()).then_some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn saving_scalars_cannot_leave_a_later_override_in_effect() {
+        let text = "tab_sleep_minutes=0\nkeybind=ctrl+x:Copy\n# keep\n TAB_SLEEP_MINUTES = 0\n\
+                    command_history_persist=1\nkeybind=ctrl+y:Paste\nCOMMAND_HISTORY_PERSIST=on\n\
+                    custom=first\nCUSTOM=second\n";
+        let updates = [("tab_sleep_minutes", "15".into()), ("command_history_persist", "0".into())];
+        let saved = apply_updates(text, &updates);
+        assert_eq!(
+            saved,
+            "tab_sleep_minutes=15\nkeybind=ctrl+x:Copy\n# keep\n\
+             command_history_persist=0\nkeybind=ctrl+y:Paste\ncustom=first\nCUSTOM=second\n"
+        );
+        let loaded = RuntimeSettings::from_raw(&RawSettings::from_text(&saved));
+        assert_eq!(loaded.tab_sleep, TabSleep::FifteenMinutes);
+        assert!(!loaded.command_history_persist);
+        assert_eq!(apply_updates(&saved, &updates), saved);
+    }
+
+    #[test]
+    fn last_requested_value_wins_for_both_existing_and_missing_keys() {
+        let updates = [("RESUME_AI", "1".into()), ("tray", "0".into()), ("resume_ai", "0".into())];
+        assert_eq!(apply_updates("resume_ai=1\n", &updates), "resume_ai=0\ntray=0\n");
+        assert_eq!(apply_updates("", &updates), "tray=0\nresume_ai=0\n");
+    }
+
+    #[test]
     fn apply_updates_replaces_in_place_and_appends_missing() {
         let text = "language=system\ntheme=Nebula\nshell=powershell\n";
         let updated =
@@ -1967,20 +1850,6 @@ mod tests {
             updated,
             "language=system\ntheme=SilverLight\nshell=powershell\ncursor_blink=1\n"
         );
-    }
-
-    #[test]
-    fn keybind_pairs_parse_and_rewrite() {
-        let text = "theme=Nebula\nkeybind=ctrl+x:Copy\n# comment\nkeybind=alt+f1:SplitRight\n";
-        assert_eq!(
-            keybind_pairs_from_text(text),
-            vec![
-                ("ctrl+x".to_owned(), "Copy".to_owned()),
-                ("alt+f1".to_owned(), "SplitRight".to_owned()),
-            ]
-        );
-        let rewritten = apply_keybinds(text, &[("ctrl+y".to_owned(), "Paste".to_owned())]);
-        assert_eq!(rewritten, "theme=Nebula\n# comment\nkeybind=ctrl+y:Paste\n");
     }
 
     #[test]

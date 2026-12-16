@@ -57,6 +57,15 @@ impl TerminalView {
             event.source == "codex" && event.session_file.is_none() && self.ai_session_from_probe;
         let target = event.session_id.as_ref().filter(|_| !keep_native_identity).map(|id| {
             crate::session::AgentSession {
+                launch_options: self
+                    .active_launch_options
+                    .as_ref()
+                    .and_then(|o| o.for_cli(&event.source)),
+                codex_profile: if event.source == "codex" {
+                    self.active_codex_profile.clone()
+                } else {
+                    None
+                },
                 permission_mode: (event.source == "claude")
                     .then_some(event.permission_mode)
                     .flatten()
@@ -77,6 +86,15 @@ impl TerminalView {
                 event.source
             );
             return false;
+        }
+        if event.source == "antigravity"
+            && event.kind == AiHookKind::SessionStart
+            && self.ai_session.as_ref().is_some_and(|previous| {
+                previous.source == "antigravity"
+                    && Some(previous.session_id.as_str()) != event.session_id.as_deref()
+            })
+        {
+            self.title = "shell".into();
         }
         self.agent_activity.apply_hook(event);
         self.observe_agent_image_lifetime(event, cx);
@@ -101,7 +119,9 @@ impl TerminalView {
                 event.source == "pi" && event.kind != AiHookKind::SessionEnd,
             );
         }
-        if let Some(target) = target {
+        if event.kind != AiHookKind::SessionEnd
+            && let Some(target) = target
+        {
             let previous = self.recovery.target.clone();
             self.recovery.confirm(target);
             if previous != self.recovery.target {
@@ -131,6 +151,7 @@ impl TerminalView {
         if event.kind == AiHookKind::SessionEnd {
             self.clear_foreground_agent_state(cx);
         } else {
+            self.command_child_observed = true;
             self.running_program = Some(event.source.clone());
             if let Some(id) = event.session_id.as_deref().filter(|_| !keep_native_identity) {
                 self.ai_session_from_probe = false;
@@ -160,6 +181,7 @@ impl TerminalView {
                 }));
             }
         } else if event.kind == AiHookKind::TurnDone
+            && status != AgentStatus::Blocked
             && let Some(notification) =
                 crate::notify::Notification::from_ai_hook(event, event.message.clone(), false)
         {
@@ -167,7 +189,10 @@ impl TerminalView {
         }
         // An unaddressed native hook can update the focused pane, but cannot
         // identify a delegated worker. The OSC parser supplies its receiving pane.
-        if event.kind == AiHookKind::TurnDone && event.pane == Some(self.pane_id) {
+        if event.kind == AiHookKind::TurnDone
+            && status != AgentStatus::Blocked
+            && event.pane == Some(self.pane_id)
+        {
             cx.emit(TerminalViewEvent::AiTurnDone(std::sync::Arc::new(event.clone())));
         }
         cx.emit(TerminalViewEvent::TitleChanged);
@@ -198,7 +223,7 @@ impl TerminalView {
         }
         self.reconcile_shell_activity(cx);
         self.on_native_cmd_prompt(cx);
-        self.probe_missing_codex_session(cx);
+        self.probe_missing_ai_session(cx);
         let Some(session) = &self.session else { return };
         let (prompt_restored, screen) = {
             let term = session.term.lock();

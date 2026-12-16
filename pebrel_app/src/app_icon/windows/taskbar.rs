@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::SHStrDupW;
 use windows::core::{GUID, HSTRING};
 
 mod shortcuts;
-pub(crate) use shortcuts::refresh_pinned;
+pub(crate) use shortcuts::{prepare, refresh_pinned};
 
 const APP_USER_MODEL: GUID = GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3);
 const RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY { fmtid: APP_USER_MODEL, pid: 2 };
@@ -83,9 +83,12 @@ fn set_string(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows
 }
 
 fn apply(hwnd: HWND, icon: &Path, executable: &Path) -> windows::core::Result<()> {
+    // Inherit the process identity registered with the Start menu shortcut.
+    // A window-level identity gives Explorer another source for the group icon.
+    if shortcuts::registered() {
+        return Ok(());
+    }
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd)? };
-    // Explorer requires all three relaunch properties, even when only the icon
-    // differs. Keep the product launch mode and executable path intact.
     set_string(&store, &RELAUNCH_COMMAND, &format!("\"{}\" --gpui", executable.display()))?;
     set_string(&store, &RELAUNCH_NAME, crate::brand::NAME)?;
     set_string(&store, &RELAUNCH_ICON, &format!("{},0", icon.display()))?;

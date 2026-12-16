@@ -18,6 +18,8 @@ impl Render for NebulaWorkspace {
         let card_style = crate::gpui_shell::theme::PaneCardStyle::current(cx);
         let window_backdrop = self.window_backdrop.clone();
         let draw_file_divider = self.side_panel.open;
+        self.dismiss_hidden_sidebar_group_menu(window, cx);
+        self.cancel_hidden_split_drag(cx);
         let sidebar_logo_target_px =
             (TAB_LABEL_ICON_SIZE * window.scale_factor()).round().max(1.0) as u32;
         if let Some(images) = logos::poll_sidebar_logo_images(self, sidebar_logo_target_px, cx) {
@@ -31,6 +33,7 @@ impl Render for NebulaWorkspace {
         self.clear_stale_reader_focus(cx);
         self.sync_document_activity(window, cx);
         self.sync_terminal_activity(cx);
+        self.sync_automatic_tab_sleep(window, cx);
         self.sync_document_details(cx);
         if !self.sidebar_collapsed {
             self.sidebar_closing_width = None;
@@ -41,6 +44,7 @@ impl Render for NebulaWorkspace {
                 .map(|(view, _)| gpui::IntoElement::into_any_element(view.clone()))
         } else {
             match self.tabs.get(self.active) {
+                Some(WorkspaceTab::Sleeping(saved)) => Some(self.render_sleeping_tab(saved, cx)),
                 Some(WorkspaceTab::Terminal { .. }) => {
                     Some(self.render_terminal_tab(self.active, cx))
                 },
@@ -63,7 +67,7 @@ impl Render for NebulaWorkspace {
         let settings_content = settings_active
             || matches!(self.tabs.get(self.active), Some(WorkspaceTab::Settings { .. }));
         let content_background = if settings_content {
-            crate::gpui_shell::theme::settings_content_bg(cx)
+            gpui::transparent_black()
         } else {
             crate::gpui_shell::theme::card_content_bg(cx)
         };
@@ -72,12 +76,14 @@ impl Render for NebulaWorkspace {
                 .settings_surface
                 .as_ref()
                 .is_some_and(|(pane, _)| pane.read(cx).wallpaper_peeking());
+        let settings_wallpaper =
+            settings_content && crate::gpui_shell::wallpaper::settings_wallpaper_visible(cx);
         let top_tabs = self.tabs_position == pebrel_settings::TabsPositionName::Top;
         let reader_focus = self.reader_focus_active(cx);
         let sidebar_collapsed =
             self.settings_restore_sidebar_collapsed.unwrap_or(self.sidebar_collapsed);
-        let wallpaper_sidebar =
-            (!top_tabs && !reader_focus && !sidebar_collapsed).then_some(self.sidebar_width);
+        let wallpaper_sidebar = (!top_tabs && !reader_focus && !sidebar_collapsed)
+            .then(|| self.effective_sidebar_width(window));
         let workspace_strip = self
             .window_backdrop
             .wallpaper
@@ -97,9 +103,18 @@ impl Render for NebulaWorkspace {
             .flex()
             .flex_col()
             .relative()
-            // 旧壳每个像素只画一次：整窗先透明清屏，再分别画标题栏、侧栏、
-            // 卡外壳与卡底。根节点不能再铺一张半透明底。
-            .bg(gpui::transparent_black())
+            // 统一底图承担窗口透明度，避免标题栏和正文重复叠底而露出桌面。
+            .bg(if settings_wallpaper && !wallpaper_peek {
+                if cx.theme().is_dark() { gpui::black() } else {
+                    crate::gpui_shell::theme::settings_panel_bg(cx)
+                }
+            } else if crate::gpui_shell::wallpaper::unified_workspace_backdrop(cx) {
+                let mut base = crate::gpui_shell::theme::settings_panel_bg(cx);
+                base.a = crate::gpui_shell::wallpaper::window_opacity(cx);
+                base
+            } else {
+                gpui::transparent_black()
+            })
             .font(crate::gpui_shell::typography::ui_font(cx))
             .text_color(cx.theme().foreground)
             .can_drop({
@@ -208,6 +223,9 @@ impl Render for NebulaWorkspace {
                 let _ = this.split_focused(SplitDirection::TopBottom, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameActiveTab, window, cx| {
+                if this.begin_remote_rename_from_selection(window, cx) {
+                    return;
+                }
                 let ix = this.active;
                 this.begin_rename(ix, window, cx);
             }))
@@ -273,7 +291,18 @@ impl Render for NebulaWorkspace {
             .child(if wallpaper_peek {
                 crate::gpui_shell::wallpaper::peek_layer(workspace_strip.clone(), cx).into_any_element()
             } else {
-                crate::gpui_shell::wallpaper::window_layer(workspace_strip.clone(), cx).into_any_element()
+                crate::gpui_shell::wallpaper::window_layer(settings_wallpaper, workspace_strip.clone(), cx).into_any_element()
+            })
+            .when(settings_wallpaper && !wallpaper_peek && !cx.theme().is_dark(), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(54.0))
+                        .bg(crate::gpui_shell::theme::settings_wallpaper_header_fade(cx)),
+                )
             })
             .child(
                 self.render_window_title_bar(
@@ -293,7 +322,7 @@ impl Render for NebulaWorkspace {
                         row.child(self.render_sidebar_slot(window, cx))
                     })
                     .child(if settings_active {
-                        div().flex_1().min_w_0().children(content)
+                        div().flex_1().min_w_0().children(content).into_any_element()
                     } else {
                         // 终端卡（一体化外壳）：唯一的结构分界。圆角、卡缝、投影、
                         // 竖线四项全部来自 `PaneCardStyle`（主题默认叠用户覆盖），
@@ -346,12 +375,12 @@ impl Render for NebulaWorkspace {
                                     card.shadow(vec![crate::gpui_shell::theme::card_shadow(cx)])
                                 })
                                 .overflow_hidden()
-                                .child(
+                                .when(!settings_content, |card| card.child(
                                     // 壁纸层（卡底色之上、内容之下，覆盖整卡含
                                     // 内边距带）：卡模式按卡定位；拓展模式由
                                     // 窗口底层统一绘图，此处不覆盖原有衬底。
                                     crate::gpui_shell::wallpaper::card_layer(workspace_strip, cx),
-                                )
+                                ))
                                 .children(content),
                         )
                             .child(
@@ -367,6 +396,7 @@ impl Render for NebulaWorkspace {
                                 .absolute()
                                 .inset_0(),
                             )
+                            .into_any_element()
                     })
                     .when(!settings_active && !reader_focus, |row| {
                         row.child(self.render_side_panel_slot(window, cx))
@@ -432,7 +462,7 @@ impl Render for NebulaWorkspace {
                         ),
                 )
             })
-            .children(self.render_left_sidebar_resize_handle(cx))
+            .children(self.render_left_sidebar_resize_handle(window, cx))
             .children(self.render_details_panel_resize_handle(window, cx))
             .children(self.render_details_panel_resize_overlay(cx))
             .children(self.tabs_scrollbar_drag_overlay(cx))
@@ -447,32 +477,17 @@ impl Render for NebulaWorkspace {
                 // 兜底。详见 render_pointer_drag_capture 的注释。
                 root.child(self.render_pointer_drag_capture(cx))
             })
-            .when_some(
-                self.split_drag.as_ref().map(|drag| drag.direction),
-                |root, direction| {
-                    // 分隔条拖拽罩层（同 tab_drag 的指针捕获模式）：整窗
-                    // 保持 resize 光标，移动喂预览、松开提交/关闭。
-                    root.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .map(|mask| match direction {
-                                SplitDirection::LeftRight => mask.cursor_col_resize(),
-                                SplitDirection::TopBottom => mask.cursor_row_resize(),
-                            })
-                            .on_mouse_move(cx.listener(|this, event, window, cx| {
-                                this.update_split_drag(event, window, cx);
-                            }))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
-                                    this.finish_split_drag(event.position, window, cx);
-                                }),
-                            ),
-                    )
-                },
-            )
+            .when(self.split_capture_needed(), |root| {
+                root.child(self.render_split_drag_capture(cx))
+            })
+            .when_some(self.split_drag.as_ref().map(|drag| drag.direction), |root, direction| {
+                root.child(
+                    div().absolute().inset_0().occlude().map(|mask| match direction {
+                        SplitDirection::LeftRight => mask.cursor_col_resize(),
+                        SplitDirection::TopBottom => mask.cursor_row_resize(),
+                    }),
+                )
+            })
             .when(self.command_palette_open, |root| {
                 root.child(self.render_command_palette(window, cx))
             })
@@ -483,7 +498,11 @@ impl Render for NebulaWorkspace {
             .when_some(self.render_file_tree_context_menu(), |root, menu| {
                 root.child(menu)
             })
+            .when_some(self.render_remote_files_context_menu(), |root, menu| {
+                root.child(menu)
+            })
             .when_some(self.render_tab_context_menu(), |root, menu| root.child(menu))
+            .children(self.render_sidebar_group_menu(cx))
             .when_some(self.render_launcher_context_menu(), |root, menu| root.child(menu))
             .when_some(self.render_selection_context_menu(), |root, menu| {
                 root.child(menu)

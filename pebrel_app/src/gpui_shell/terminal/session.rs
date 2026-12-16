@@ -45,6 +45,11 @@ pub(super) fn automatic_command_views(cx: &mut gpui::App) -> Arc<AtomicBool> {
     current
 }
 
+pub(super) enum SshPresentation {
+    Stage(crate::ssh_session::SshStage),
+    HostIcon(Option<String>),
+}
+
 /// 把 PTY/SSH 线程发出的终端事件转投到 GPUI 前台的异步通道。本地与 SSH
 /// 会话共用同一形状：`stages` 只有 SSH 业务层会写（连接阶段横幅的数据
 /// 源），本地会话的这条通道保持沉默——统一类型让 `Term<EventProxy>` 在
@@ -52,7 +57,7 @@ pub(super) fn automatic_command_views(cx: &mut gpui::App) -> Arc<AtomicBool> {
 #[derive(Clone)]
 pub struct EventProxy {
     events: super::event_mailbox::EventSender,
-    stages: UnboundedSender<crate::ssh_session::SshStage>,
+    stages: UnboundedSender<SshPresentation>,
     remote_connection: Arc<std::sync::Mutex<Option<crate::ssh_session::PaneConnection>>>,
     resume_target: Arc<std::sync::Mutex<Option<crate::ssh_session::ResumeTarget>>>,
     tmux_activity: Arc<std::sync::Mutex<Option<crate::ssh_session::TmuxActivity>>>,
@@ -63,8 +68,7 @@ pub struct EventProxy {
 impl EventProxy {
     fn channel(
         automatic_command_views: Arc<AtomicBool>,
-    ) -> (Self, super::event_mailbox::EventReceiver, UnboundedReceiver<crate::ssh_session::SshStage>)
-    {
+    ) -> (Self, super::event_mailbox::EventReceiver, UnboundedReceiver<SshPresentation>) {
         let (events, receiver) = super::event_mailbox::channel();
         let (stages, stage_receiver) = unbounded();
         let proxy = Self {
@@ -127,7 +131,11 @@ impl crate::ssh_session::SshEventHost for EventProxy {
         }
     }
     fn ssh_stage(&self, stage: crate::ssh_session::SshStage) {
-        let _ = self.stages.unbounded_send(stage);
+        let _ = self.stages.unbounded_send(SshPresentation::Stage(stage));
+    }
+
+    fn ssh_host_icon(&self, icon: Option<String>) {
+        let _ = self.stages.unbounded_send(SshPresentation::HostIcon(icon));
     }
 }
 
@@ -223,11 +231,8 @@ pub(super) fn test_session_with_command_views(
 
 /// 一次会话 spawn 的完整出口：会话句柄 + 终端事件流 + SSH 阶段流
 /// （本地会话的阶段流永远安静，接收端可以直接丢弃）。
-pub type SpawnedSession = (
-    TerminalSession,
-    super::event_mailbox::EventReceiver,
-    UnboundedReceiver<crate::ssh_session::SshStage>,
-);
+pub type SpawnedSession =
+    (TerminalSession, super::event_mailbox::EventReceiver, UnboundedReceiver<SshPresentation>);
 
 /// 启动一个本地 shell 会话。尺寸随后由首帧 prepaint 按真实布局重设；
 /// `term_config` 携带运行时设置（默认光标形状/闪烁等）。
@@ -303,6 +308,7 @@ pub fn spawn(
     term_config: Config,
     options: tty::Options,
     automatic_command_views: Arc<AtomicBool>,
+    scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> std::io::Result<SpawnedSession> {
     let (proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
 
@@ -313,7 +319,11 @@ pub fn spawn(
     let term = Arc::new(FairMutex::new(Term::new(term_config, &grid, proxy.clone())));
 
     tty::setup_env();
-    let pty = tty::new(&options, window_size, 0)?;
+    let pty = if scrollback.is_some() {
+        tty::new_with_required_directory(&options, window_size, 0)?
+    } else {
+        tty::new(&options, window_size, 0)?
+    };
     let shell_pid = pty.child_pid().unwrap_or(0);
 
     // PEBREL_PTY_RECORD=1 复用 ref_test 的 conout 录制（./nebula.recording），
@@ -323,6 +333,9 @@ pub fn spawn(
     let remote_connection = proxy.remote_connection.clone();
     let mut event_loop =
         EventLoop::new(Arc::clone(&term), proxy, pty, options.drain_on_exit, record)?;
+    if let Some(scrollback) = scrollback.and_then(Option::take) {
+        term.lock().seed_scrollback(scrollback);
+    }
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
         event_loop.set_remote_hook_token(token.clone());
     }

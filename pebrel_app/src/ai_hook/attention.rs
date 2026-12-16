@@ -53,7 +53,8 @@ pub(super) fn from_payload(
     let tool = payload.get("tool_name").and_then(Value::as_str);
     let question = event == Some("PreToolUse")
         && (claude_style(source) && tool == Some("AskUserQuestion")
-            || source == "codex" && tool == Some("request_user_input"));
+            || source == "codex"
+                && matches!(tool, Some("request_user_input" | "request_user_input_async")));
     if question {
         return question_kind(payload);
     }
@@ -71,6 +72,7 @@ pub(super) fn from_payload(
 }
 
 fn question_kind(payload: &Value) -> AttentionKind {
+    let asynchronous = payload["tool_name"] == "request_user_input_async";
     let Some(questions) = payload
         .get("tool_input")
         .and_then(|input| input.get("questions"))
@@ -82,23 +84,28 @@ fn question_kind(payload: &Value) -> AttentionKind {
     let mut kind = AttentionKind::Input;
     for question in questions {
         if !question
-            .get("question")
+            .get(if asynchronous { "title" } else { "question" })
             .and_then(Value::as_str)
             .is_some_and(|text| !text.trim().is_empty())
         {
             return AttentionKind::Unknown;
         }
         let Some(options) = question.get("options").and_then(Value::as_array) else {
+            if asynchronous && question.get("options").is_none() {
+                continue;
+            }
             return AttentionKind::Unknown;
         };
         if options.is_empty() {
             continue; // An explicit empty options array establishes free input.
         }
         if !options.iter().all(|option| {
-            option
-                .get("label")
-                .and_then(Value::as_str)
-                .is_some_and(|label| !label.trim().is_empty())
+            (if asynchronous {
+                option.as_str()
+            } else {
+                option.get("label").and_then(Value::as_str)
+            })
+            .is_some_and(|label| !label.trim().is_empty())
         }) {
             return AttentionKind::Unknown;
         }

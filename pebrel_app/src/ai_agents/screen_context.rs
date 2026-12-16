@@ -97,6 +97,16 @@ mod tests {
     }
 
     #[test]
+    fn codex_startup_update_prompt_requests_input_without_claiming_a_conversation() {
+        let prompt = "Update available · 0.170.0 → 0.173.0\n\
+            › 1. Update now (runs `npm install -g @openai/codex`)\n\
+            2. Skip\n3. Skip until next version\nenter continue · esc skip";
+        assert_eq!(detect("codex", prompt).unwrap().status, AgentStatus::Blocked);
+        let expired = format!("{prompt}\n› Ask Codex to do anything\ngpt-6 max · /project");
+        assert_eq!(detect("codex", &expired).unwrap().status, AgentStatus::Idle);
+    }
+
+    #[test]
     fn real_current_forms_still_require_attention() {
         for (agent, form) in [
             ("codex", "Allow command?\n› 1. Yes\n2. No\nPress enter to confirm or esc to cancel"),

@@ -40,14 +40,7 @@ pub(super) fn set_enabled(enabled: bool) -> io::Result<()> {
 
 fn linux_launcher(executable: &Path, image: Option<&Path>, appdir: Option<&Path>) -> PathBuf {
     // AppImage 的挂载路径只对本次进程有效；登录项必须指向原始包。
-    if let (Some(image), Some(appdir)) = (image, appdir)
-        && image.is_absolute()
-        && image.is_file()
-        && std::fs::canonicalize(executable)
-            .ok()
-            .zip(std::fs::canonicalize(appdir).ok())
-            .is_some_and(|(executable, root)| executable.starts_with(root))
-    {
+    if let Some(image) = crate::platform::appimage::image_for(executable, image, appdir) {
         return image.to_owned();
     }
     // 解包便携版仍经 AppRun 设置动态库路径，不能直启 usr/bin 内的裸二进制。

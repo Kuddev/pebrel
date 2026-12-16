@@ -131,6 +131,15 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         context_string(&payload, &["event_id", "eventId"]).map(|id| truncate(&id, ID_MAX_CHARS));
     let turn_id =
         context_string(&payload, &["turn_id", "turn-id"]).map(|id| truncate(&id, ID_MAX_CHARS));
+    let prompt_id = payload
+        .get("prompt_id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            source == "claude"
+                && (1..=128).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .map(str::to_owned);
     // 旧字段名保留：用户机器上可能还装着上一版 bridge，它写的是
     // `provider_sequence`。字段来源始终是 bridge，不是 provider 原生顺序。
     let bridge_sequence = context_u64(
@@ -185,15 +194,27 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
             Some("UserPromptSubmit") => (AiHookKind::PromptSubmit, None),
             Some("PermissionRequest") => (AiHookKind::NeedsAttention, attention_message(&payload)),
             Some("PreToolUse")
-                if payload.get("tool_name").and_then(Value::as_str)
-                    == Some("request_user_input") =>
+                if matches!(
+                    payload.get("tool_name").and_then(Value::as_str),
+                    Some("request_user_input" | "request_user_input_async")
+                ) =>
             {
+                let field = if payload["tool_name"] == "request_user_input_async" {
+                    "title"
+                } else {
+                    "question"
+                };
                 let question = payload
                     .get("tool_input")?
                     .get("questions")?
                     .as_array()?
                     .iter()
-                    .find_map(|question| question.get("question").and_then(Value::as_str))?
+                    .find_map(|question| {
+                        question
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.trim().is_empty())
+                    })?
                     .trim();
                 if question.is_empty() {
                     return None;
@@ -338,29 +359,65 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
         raw_context: sanitized_raw_context(&payload),
     });
     let answer = crate::assistant_answer::AssistantAnswer::from_hook(&source, &payload);
+    let truncated_output = if !local_transport
+        && kind == AiHookKind::TurnDone
+        && message.is_none()
+        && match source.as_str() {
+            "claude" | "codex" => {
+                matches!(answer, Some(crate::assistant_answer::AssistantAnswer::Missing))
+            },
+            "opencode" | "pi" => payload.get("message").is_none(),
+            _ => false,
+        } {
+        payload
+            .get("pebrel_truncated_output")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty() && text.chars().count() <= TURN_RESULT_MAX_CHARS)
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let answer_cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
         .filter(|path| path.len() <= 4096 && !path.chars().any(char::is_control))
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute());
+    let task_title = (source == "antigravity")
+        .then(|| {
+            let annotation = if local_transport {
+                session_id.as_deref().and_then(super::native_events::local_antigravity_title)
+            } else {
+                None
+            };
+            annotation.as_deref().and_then(super::payload::task_title).or_else(|| {
+                payload
+                    .get("lastUserInput")
+                    .and_then(Value::as_str)
+                    .and_then(super::payload::task_title)
+            })
+        })
+        .flatten();
     Some(AiHookEvent {
         codex_hooks,
         remote_process: None,
         remote_context: None,
         turn_id,
+        prompt_id,
         session_compacted: kind == AiHookKind::SessionStart
             && payload.get("source").and_then(Value::as_str) == Some("compact"),
         legacy_attention: claude_style(&source)
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Notification")
             && context_string(&payload, &["notificationType", "notification_type"]).is_none(),
         answer,
+        truncated_output,
         answer_cwd,
         pane,
         source,
         kind,
         turn_outcome,
         message,
+        task_title,
         session_id,
         session_file,
         bridge_instance: payload

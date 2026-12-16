@@ -23,10 +23,15 @@ fn probe_helper() {
 fn hold_rollouts() {
     let Ok(paths) = std::env::var("PEBREL_TEST_ROLLOUT_FILES") else { return };
     let paths: Vec<String> = serde_json::from_str(&paths).unwrap();
+    let writable = std::env::var_os("PEBREL_TEST_ROLLOUT_WRITE").is_some();
     let mut files: Vec<_> = paths
         .iter()
         .map(|path| {
-            let mut file = std::fs::File::open(path).unwrap();
+            let mut file = if writable {
+                std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap()
+            } else {
+                std::fs::File::open(path).unwrap()
+            };
             file.seek(SeekFrom::Start(7)).unwrap();
             file
         })
@@ -157,9 +162,15 @@ fn native_shells_bind_only_their_own_open_rollout_and_keep_the_id_and_file_curso
         assert_eq!(Path::new(&found.session_file), file);
         assert_eq!(found.cwd.as_deref(), temp.path().to_str());
         let shell = open_process(fixture.child.id(), PROCESS_QUERY_INFORMATION).unwrap();
-        let output = collect_records(fixture.child.id(), creation_time(shell.0).unwrap()).unwrap();
+        let output =
+            collect_records(ProbeKind::Codex, fixture.child.id(), creation_time(shell.0).unwrap())
+                .unwrap();
         assert!(!output.contains("do not"));
-        assert_eq!(collect_records(fixture.child.id(), 1), None, "reject recycled shell identity");
+        assert_eq!(
+            collect_records(ProbeKind::Codex, fixture.child.id(), 1),
+            None,
+            "reject recycled shell identity"
+        );
         let updated = serde_json::json!({"type":"session_meta", "payload": {
             "id": ID, "cwd": root.path(), "source": "cli", "thread_source": "user",
         }});
@@ -202,4 +213,83 @@ fn native_helper_is_terminated_at_the_probe_deadline() {
     let started = Instant::now();
     assert!(run_probe_command(command).is_none());
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn native_shells_bind_antigravity_presence_lock_within_trusted_home() {
+    // Isolate USERPROFILE in a child test process so the shared probe worker
+    // reads our temporary home without touching the host's Antigravity state.
+    if std::env::var_os("PEBREL_TEST_ANTIGRAVITY_HOME").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "platform::ai_session_identity::windows::tests::native_shells_bind_antigravity_presence_lock_within_trusted_home",
+                "--nocapture",
+            ])
+            .env("USERPROFILE", home.path())
+            .env("PEBREL_TEST_ANTIGRAVITY_HOME", "1")
+            .env("PEBREL_TEST_ROLLOUT_WRITE", "1");
+        let output = crate::platform::process::hidden_command(&mut command).output().unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let presence = crate::platform::dirs::home_dir()
+        .unwrap()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("presence");
+    std::fs::create_dir_all(&presence).unwrap();
+    let active = presence.join(format!("{ID}.lock"));
+    let second = presence.join(format!("{OTHER}.lock"));
+    std::fs::write(&active, b"").unwrap();
+    std::fs::write(&second, b"").unwrap();
+
+    let decoy_root = tempfile::tempdir().unwrap();
+    let decoy_dir = decoy_root.path().join("presence");
+    std::fs::create_dir_all(&decoy_dir).unwrap();
+    let decoy = decoy_dir.join(format!("{OTHER}.lock"));
+    std::fs::write(&decoy, b"").unwrap();
+
+    let temp = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
+    let executable = temp.path().join("agy.exe");
+    std::fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
+
+    let unrelated_root = tempfile::tempdir().unwrap();
+    let unrelated = Fixture::launch(unrelated_root.path(), &executable, &[&second], false);
+    for powershell in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = Fixture::launch(root.path(), &executable, &[&active, &decoy], powershell);
+        let found = probe_antigravity(fixture.child.id())
+            .and_then(AntigravityPresence::unique)
+            .expect("read unique presence lock while ignoring decoy outside USERPROFILE");
+        assert_eq!(found.session_id, ID);
+        assert_eq!(
+            collect_records(ProbeKind::Antigravity, fixture.child.id(), 1),
+            None,
+            "reject recycled shell identity"
+        );
+        fixture.finish();
+    }
+
+    let multi_root = tempfile::tempdir().unwrap();
+    let multi = Fixture::launch(multi_root.path(), &executable, &[&active, &second], false);
+    let presence_multi =
+        probe_antigravity(multi.child.id()).expect("both owned presence locks are visible");
+    assert_eq!(presence_multi.unique(), None, "multiple distinct locks fail closed");
+    multi.finish();
+
+    let decoy_only_root = tempfile::tempdir().unwrap();
+    let decoy_only = Fixture::launch(decoy_only_root.path(), &executable, &[&decoy], false);
+    assert_eq!(probe_antigravity(decoy_only.child.id()), None);
+    decoy_only.finish();
+
+    unrelated.finish();
 }

@@ -129,6 +129,7 @@ mod scientific_corpus;
 mod scrollbar;
 mod serial_session;
 mod session;
+mod shell_command;
 mod shell_detect;
 mod ssh;
 mod ssh_credentials;
@@ -241,10 +242,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         // `--shell <id>`（右键菜单「在 Pebrel 中打开（Ubuntu）」用它）一路带到
         // 首个标签；缺省仍然用设置里的默认 shell。
         let shell_id = terminal_options.shell_id();
-        let requested_shell = terminal_options.command().map(Into::into).or_else(|| {
-            crate::gpui_shell::workspace::shell_launch::startup_shell(shell_id.clone())
-        });
         let initial_cwd = terminal_options.resolved_working_directory().and_then(|path| {
+            let requested_shell = terminal_options.command().map(Into::into).or_else(|| {
+                crate::gpui_shell::workspace::shell_launch::startup_shell(shell_id.clone())
+            });
             platform::launch_directory::validate(
                 path,
                 platform::launch_directory::is_wsl(requested_shell.as_ref()),
@@ -310,6 +311,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Subcommands::View(options)) => std::process::exit(native_view_cli::run(options)),
         #[cfg(windows)]
         Some(Subcommands::NotifyTest) => std::process::exit(crate::notify::notify_test()),
+        Some(Subcommands::PrepareWslHooks { args }) => {
+            crate::platform::wsl_hooks::prepare_nested(&args);
+        },
         Some(Subcommands::SetupAi(options)) => {
             #[cfg(windows)]
             if let Some(distro) = &options.wsl {
@@ -622,8 +626,9 @@ fn resident_launch_directory(
 ) -> Option<std::path::PathBuf> {
     #[cfg(feature = "gpui-shell")]
     let shell = options.command().map(Into::into).or_else(|| {
-        crate::gpui_shell::workspace::shell_launch::startup_shell(
-            options.shell_id().or_else(|| settings.shell.clone()),
+        crate::gpui_shell::workspace::shell_launch::startup_shell_in(
+            options.shell_id().as_deref(),
+            settings,
         )
     });
     #[cfg(not(feature = "gpui-shell"))]

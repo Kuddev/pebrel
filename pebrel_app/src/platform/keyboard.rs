@@ -3,6 +3,9 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use tests::write_input as write_conpty_test_input;
+
 /// Recover native character data without changing keyboard composition state.
 /// GPUI filters control text out of `key_char`, including Ctrl+C's ETX.
 pub(crate) fn native_character(

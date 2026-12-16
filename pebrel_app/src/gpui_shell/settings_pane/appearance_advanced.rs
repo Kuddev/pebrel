@@ -13,7 +13,7 @@ impl SettingsPane {
         let wallpaper_opacity: SharedString =
             format!("{:.0}%", self.runtime.background_image_opacity * 100.0).into();
         let custom_background = self
-            .group(language.text(crate::i18n::Message::SettingsAppearanceCustomBackground), cx)
+            .nav_group(NavChild::Background, cx)
             .child(self.background_color_row(cx))
             .child(self.select_row(
                 "background_media_kind",
@@ -59,7 +59,7 @@ impl SettingsPane {
             ))
             .child(self.custom_effect_settings(window, cx));
         let cursor = self
-            .group(language.text(crate::i18n::Message::CommonCursor), cx)
+            .nav_group(NavChild::Cursor, cx)
             .child(self.select_row(
                 "cursor_motion",
                 language.text(crate::i18n::Message::SettingsCursorMotionTitle),
@@ -80,7 +80,7 @@ impl SettingsPane {
                 cx,
             ));
         let interface = self
-            .group(language.text(crate::i18n::Message::ThemeEditorPreviewInterface), cx)
+            .nav_group(NavChild::Interface, cx)
             .child(self.row(
                 language.text(crate::i18n::Message::SettingsFontUiFamily),
                 language.text(crate::i18n::Message::SettingsFontUiFamilyDescription),
@@ -114,11 +114,24 @@ impl SettingsPane {
                 help("density", language),
                 cx,
             ))
-            .child(self.slider_row(
+            .child(self.slider_row_with_reset(
                 language.text(crate::i18n::Message::SettingsOpacityTitle),
                 help("opacity", language),
+                (self.runtime.opacity - 1.0).abs() > 1e-4,
+                |this, window, cx| {
+                    this.slider_persist = None;
+                    this.persist(&[("opacity", "1.00".to_owned())], cx);
+                    this.sync_appearance_controls(window, cx);
+                },
                 &self.opacity_slider,
                 opacity,
+                cx,
+            ))
+            .child(self.switch_row(
+                "settings_follow_opacity",
+                language.text(crate::i18n::Message::SettingsOpacityFollow),
+                language.text(crate::i18n::Message::SettingsOpacityFollowDescription),
+                self.runtime.settings_follow_opacity,
                 cx,
             ))
             .child(self.select_row(
@@ -128,7 +141,7 @@ impl SettingsPane {
                 cx,
             ));
         let terminal = self
-            .group(language.text(crate::i18n::Message::SettingsAppearanceTerminalAppearance), cx)
+            .nav_group(NavChild::TerminalLook, cx)
             .child(self.row(
                 language.text(crate::i18n::Message::SettingsFontEnglish),
                 help("font_family", language),
@@ -192,17 +205,10 @@ impl SettingsPane {
         v_flex()
             .w_full()
             .gap(px(GROUP_GAP))
-            .children(
-                self.show_appearance_section(AppearanceSection::Terminal, cx).then_some(terminal),
-            )
-            .children(self.show_appearance_section(AppearanceSection::Cursor, cx).then_some(cursor))
-            .children(
-                self.show_appearance_section(AppearanceSection::Interface, cx).then_some(interface),
-            )
-            .children(
-                self.show_appearance_section(AppearanceSection::Background, cx)
-                    .then_some(custom_background),
-            )
+            .child(terminal)
+            .child(cursor)
+            .child(interface)
+            .child(custom_background)
     }
 
     pub(super) fn custom_effect_settings(

@@ -78,7 +78,7 @@ pub const CAPABILITIES: Capabilities = {
             system_font_enumeration: true,
             credential_store: true,
             shell_context_menu: true,
-            restore_directory_window_size: false,
+            restore_directory_window_size: true,
             native_shell_clipboard: false,
             local_kitty_keyboard: true,
         }
@@ -122,7 +122,7 @@ mod tests {
             assert!(CAPABILITIES.ai_hook_server);
             assert!(CAPABILITIES.quick_terminal_hotkey);
             assert!(CAPABILITIES.shell_context_menu);
-            assert!(!CAPABILITIES.restore_directory_window_size);
+            assert!(CAPABILITIES.restore_directory_window_size);
             assert!(!CAPABILITIES.native_shell_clipboard);
         }
     }

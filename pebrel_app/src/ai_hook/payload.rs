@@ -58,6 +58,14 @@ pub(super) fn attention_message(payload: &Value) -> Option<String> {
         .map(|message| truncate(&message, MESSAGE_MAX_CHARS))
 }
 
+pub(super) fn task_title(text: &str) -> Option<String> {
+    // 标题只保留一行有界文本；控制字符不能成为终端标题或布局指令。
+    let cleaned: String =
+        text.chars().filter(|ch| !ch.is_control() || ch.is_whitespace()).take(4096).collect();
+    let title = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then(|| truncate(&title, 120))
+}
+
 /// A notification requires an explicit blocking type. Neither its prose nor
 /// the presence of an active turn establishes a permission or input request.
 /// Do not read `type`/`kind`: those carry other providers' lifecycle events.
