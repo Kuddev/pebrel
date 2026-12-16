@@ -134,7 +134,7 @@ fn ssh_split_launch(
 
 pub(super) fn split_launch(
     view: &crate::gpui_shell::terminal::view::TerminalView,
-    remote_browser: &super::remote_files::RemoteFileBrowser,
+    remote_browser: &super::remote_files::RemoteBrowser,
     pane_id: u64,
     cx: &gpui::App,
 ) -> crate::gpui_shell::terminal::view::TerminalLaunch {
