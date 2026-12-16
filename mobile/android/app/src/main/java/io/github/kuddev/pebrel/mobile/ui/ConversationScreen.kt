@@ -54,7 +54,7 @@ fun ConversationScreen(desktop: DesktopWorkspace, pane: DesktopPane, identity: C
     )
     ConversationView(client, host, repository, onTerminal) { onImmersive ->
         TerminalHeader(pane.displayTitle, "${desktop.host.name} · ${desktop.transport}", desktop.status,
-            onTerminal, onTabs, conversationActive = true, standalone = false, onImmersive = onImmersive)
+            onTerminal, onTabs, conversationActive = true, onConversation = onTerminal, standalone = false, onImmersive = onImmersive)
     }
 }
 
@@ -99,7 +99,10 @@ internal fun ConversationView(client: ConversationSource, host: ConversationHost
     val style = remember(colors.primary, colors.onSurface, terminalFont, imageLabel) {
         ChatMarkdownStyle(colors.primary, colors.onSurface.copy(alpha = .08f), terminalFont, imageLabel)
     }
-    val builder = remember(style) { ConversationTimelineBuilder(style) }
+    val userInk = userMessageInk(colors.primary)
+    val builder = remember(style, userInk) {
+        ConversationTimelineBuilder(style, style.copy(link = userInk, codeBackground = userInk.copy(alpha = .08f)))
+    }
     // Parsing runs off the main thread; unchanged messages reuse their parsed documents.
     val items by produceState(emptyList<ChatItem>(), page.messages, page.state, builder) {
         value = withContext(Dispatchers.Default) { builder.build(page.messages, page.state) }
@@ -193,7 +196,7 @@ internal fun ConversationView(client: ConversationSource, host: ConversationHost
     val actions = remember(clipboard) { ChatActions(clipboard, onReader = { reader = it }, onTerminal = { terminalTarget.value() }) }
     val tail = Triple(items.size, items.lastOrNull(), working)
 
-    GlassPage(
+    LiquidPage(
         topBar = {
             // Immersive reading keeps only a way back; the system bars are hidden too.
             if (immersive) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.End) {
@@ -257,7 +260,7 @@ internal fun ConversationView(client: ConversationSource, host: ConversationHost
                 })
         } },
     ) { padding, source ->
-        val contentPadding = PaddingValues(start = 16.dp, end = 16.dp,
+        val contentPadding = PaddingValues(start = 20.dp, end = 20.dp,
             top = padding.calculateTopPadding() + 12.dp, bottom = padding.calculateBottomPadding() + 12.dp)
         // Follow new output, a growing composer or a resized viewport, unless the user scrolled away or is selecting.
         val following = follow && !toolbar.selecting

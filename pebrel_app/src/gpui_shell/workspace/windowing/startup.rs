@@ -60,6 +60,51 @@ pub(crate) fn open_initial_window(
     // The Runtime can accept subscriptions during boot. Publish once after
     // all initial windows are registered, including when startup stays quiet.
     publish_runtime_snapshot(cx);
+    if !hold && !crate::platform::startup::instance::explicitly_requested() {
+        open_updated_release_notes(cx);
+    }
+}
+
+fn open_updated_release_notes(cx: &mut App) {
+    let Some(entry) = cx
+        .global::<WindowRegistry>()
+        .entries
+        .iter()
+        .find(|entry| entry.role == WindowRole::Regular)
+    else {
+        return;
+    };
+    let handle = entry.handle;
+    let workspace = entry.workspace.clone();
+    let updated = crate::update_download::handoff::restored_upgrade();
+    let prepare = cx
+        .background_executor()
+        .spawn(async move { crate::update_check::release_notes::prepare(updated) });
+    cx.spawn(async move |cx| {
+        let pending = match prepare.await {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return,
+            Err(error) => {
+                log::warn!("Could not prepare update release notes: {error}");
+                return;
+            },
+        };
+        let opened = cx
+            .update_window(handle, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_document_at_startup(pending.path.clone(), window, cx);
+                })
+            })
+            .is_ok_and(|result| result.is_ok());
+        if opened {
+            if let Err(error) =
+                cx.background_executor().spawn(async move { pending.acknowledge() }).await
+            {
+                log::warn!("Could not acknowledge update release notes: {error}");
+            }
+        }
+    })
+    .detach();
 }
 
 fn initial_window_hidden(

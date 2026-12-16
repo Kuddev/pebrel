@@ -1,6 +1,5 @@
 use std::cmp::max;
 use std::mem;
-use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut};
 
 #[cfg(feature = "serde")]
@@ -146,17 +145,18 @@ impl<T> Storage<T> {
     where
         T: GridCell,
     {
-        if self.may_have_transient_content {
-            for logical in self.len - shrinkage..self.len {
+        let old_len = self.len;
+        self.len -= shrinkage;
+
+        if self.inner.len() > self.len + self.cache_size() {
+            // Dropping rows releases all their owners. Visiting their cells first
+            // would expand the entire cold history just before freeing it.
+            self.truncate();
+        } else if self.may_have_transient_content {
+            for logical in self.len..old_len {
                 let index = (self.zero + logical) % self.inner.len();
                 self.inner[index].discard();
             }
-        }
-        self.len -= shrinkage;
-
-        // Free memory.
-        if self.inner.len() > self.len + self.cache_size() {
-            self.truncate();
         }
     }
 
@@ -196,37 +196,11 @@ impl<T> Storage<T> {
         self.visible_lines.clamp(MIN_CACHE_SIZE, MAX_CACHE_SIZE)
     }
 
-    /// Swap implementation for Row<T>.
-    ///
-    /// Exploits the known size of Row<T> to produce a slightly more efficient
-    /// swap than going through slice::swap.
-    ///
-    /// The default implementation from swap generates 8 movups and 4 movaps
-    /// instructions. This implementation achieves the swap in only 8 movups
-    /// instructions.
+    #[inline]
     pub fn swap(&mut self, a: Line, b: Line) {
-        debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * 4);
-
         let a = self.compute_index(a);
         let b = self.compute_index(b);
-
-        unsafe {
-            // Cast to a qword array to opt out of copy restrictions and avoid
-            // drop hazards. Byte array is no good here since for whatever
-            // reason LLVM won't optimized it.
-            let a_ptr = self.inner.as_mut_ptr().add(a) as *mut MaybeUninit<usize>;
-            let b_ptr = self.inner.as_mut_ptr().add(b) as *mut MaybeUninit<usize>;
-
-            // Copy 1 qword at a time.
-            //
-            // The optimizer unrolls this loop and vectorizes it.
-            let mut tmp: MaybeUninit<usize>;
-            for i in 0..4 {
-                tmp = *a_ptr.offset(i);
-                *a_ptr.offset(i) = *b_ptr.offset(i);
-                *b_ptr.offset(i) = tmp;
-            }
-        }
+        self.inner.swap(a, b);
     }
 
     /// Rotate the grid, moving all lines up/down in history.

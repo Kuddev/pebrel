@@ -13,32 +13,60 @@ use pebrel_terminal::tty;
 use serde_json::json;
 
 use crate::ai_hook::remote::{self, Action, Snapshot};
+use crate::shell_detect::{WslDistribution, WslOptions};
 
 const BUDGET: Duration = Duration::from_secs(8);
 const MAX_OUTPUT: usize = 20 * 1024 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum Distribution {
+    Name(String),
+    Id(String),
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Target {
-    distro: Option<String>,
+    distro: Distribution,
     user: Option<String>,
 }
 
 impl Target {
     fn from_shell(shell: &tty::Shell) -> Option<Self> {
-        crate::shell_detect::is_wsl_launcher(shell.program()).then(|| Self {
-            distro: crate::shell_detect::wsl_launch_distro(shell.program(), shell.args())
-                .map(str::to_owned),
-            user: crate::shell_detect::wsl_launch_user(shell.program(), shell.args())
-                .map(str::to_owned),
-        })
+        let launch = crate::shell_detect::wsl_launch(shell.program(), shell.args())?;
+        Self::from_launch(&launch, crate::platform::shell::default_wsl_distro)
+    }
+
+    fn from_launch(
+        launch: &WslOptions<'_>,
+        default: impl FnOnce() -> Option<String>,
+    ) -> Option<Self> {
+        let distro = match launch.distribution {
+            WslDistribution::Id(id) => Distribution::Id(id.to_owned()),
+            _ => Distribution::Name(launch.spawn_distro(default)?),
+        };
+        Some(Self { distro, user: launch.user.map(str::to_owned) })
+    }
+
+    fn nested(args: &[String], default_distro: impl FnOnce() -> Option<String>) -> Option<Self> {
+        let launch = crate::shell_detect::wsl_launch("wsl.exe", args)?;
+        if let Some(command) = launch.command {
+            let name = command.rsplit('/').next()?;
+            if !crate::process_tree::is_shell_executable(name)
+                && !matches!(name, "claude" | "codex")
+            {
+                return None;
+            }
+        }
+        Self::from_launch(&launch, default_distro)
     }
 
     fn command(&self) -> Command {
         let mut command = Command::new("wsl.exe");
-        if let Some(distro) = &self.distro {
-            command.args(["--distribution", distro]);
-        }
+        match &self.distro {
+            Distribution::Name(name) => command.args(["--distribution", name]),
+            Distribution::Id(id) => command.args(["--distribution-id", id]),
+        };
         if let Some(user) = &self.user {
             command.args(["--user", user]);
         }
@@ -61,7 +89,10 @@ impl Target {
 
     fn install(&self, action: Action) -> Result<(), String> {
         let deadline = Instant::now() + BUDGET;
-        let raw = self.exchange(&remote::request(&json!({"action":"snapshot"})), deadline)?;
+        let raw = self.exchange(
+            &remote::request(&json!({"action":"snapshot", "detect_codex":true})),
+            deadline,
+        )?;
         let snapshot: Snapshot = serde_json::from_value(remote::response(&raw)?)
             .map_err(|_| "invalid WSL integration snapshot")?;
         let Some(files) = snapshot.for_wsl().plan(action)? else { return Ok(()) };
@@ -79,11 +110,10 @@ impl Target {
     }
 }
 
-/// Called during local PTY preparation. Guest I/O belongs to one setup worker;
-/// the caller checks the local preference and prepares the pane environment.
-pub(crate) fn prepare(options: &mut tty::Options) {
-    let Some(target) = options.shell.as_ref().and_then(Target::from_shell) else { return };
-    if pebrel_settings::RawSettings::load().bool_on("ai_hooks") == Some(false) {
+/// A Windows pane can enter WSL after startup. Its stream parser must already own
+/// the token forwarded to the guest, even when the initial process is PowerShell.
+fn prepare_pane(options: &mut tty::Options, enabled: bool) {
+    if !enabled {
         return;
     }
     let token = match remote::new_token() {
@@ -94,16 +124,32 @@ pub(crate) fn prepare(options: &mut tty::Options) {
         },
     };
     options.env.insert(remote::TOKEN_ENV.into(), token);
-    let wslenv = options.env.entry("WSLENV".into()).or_default();
-    if !wslenv.split(':').any(|entry| entry.split('/').next() == Some(remote::TOKEN_ENV)) {
-        if !wslenv.is_empty() {
-            wslenv.push(':');
-        }
-        wslenv.push_str(remote::TOKEN_ENV);
-    }
+    crate::shell_detect::append_wslenv(
+        options.env.entry("WSLENV".into()).or_default(),
+        remote::TOKEN_ENV,
+    );
+    let Some(target) = options.shell.as_ref().and_then(Target::from_shell) else { return };
     match worker().and_then(|tx| tx.try_send(target).ok()) {
         Some(()) => {},
         None => log::warn!("ai_hook: WSL setup queue unavailable; retry with setup-ai --wsl"),
+    }
+}
+
+pub(crate) fn prepare(options: &mut tty::Options) {
+    prepare_pane(options, pebrel_settings::RawSettings::load().bool_on("ai_hooks") != Some(false));
+}
+
+/// Runs in the short-lived helper called by PowerShell, before the real guest
+/// command starts. Automatic setup honors the guest's removal/opt-out receipt.
+pub(crate) fn prepare_nested(args: &[String]) {
+    if pebrel_settings::RawSettings::load().bool_on("ai_hooks") == Some(false) {
+        return;
+    }
+    let Some(target) = Target::nested(args, crate::platform::shell::default_wsl_distro) else {
+        return;
+    };
+    if let Err(error) = target.install(Action::Automatic) {
+        log::warn!("ai_hook: nested WSL integration unavailable: {error}");
     }
 }
 
@@ -141,7 +187,8 @@ fn worker() -> Option<&'static mpsc::SyncSender<Target>> {
 }
 
 pub(crate) fn setup_cli(distro: &str, user: Option<&str>, remove: bool) -> i32 {
-    let target = Target { distro: Some(distro.into()), user: user.map(str::to_owned) };
+    let target =
+        Target { distro: Distribution::Name(distro.into()), user: user.map(str::to_owned) };
     match target.install(if remove { Action::Remove } else { Action::Install }) {
         Ok(()) => {
             println!(
@@ -164,6 +211,114 @@ pub(crate) fn setup_cli(distro: &str, user: Option<&str>, remove: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn powershell_panes_forward_distinct_hook_tokens_before_entering_wsl() {
+        let mut options = tty::Options {
+            shell: Some(tty::Shell::new("pwsh.exe".into(), vec![])),
+            ..Default::default()
+        };
+        options.env.insert("WSLENV".into(), "OTHER/p".into());
+        prepare_pane(&mut options, false);
+        assert!(!options.env.contains_key(remote::TOKEN_ENV));
+        assert_eq!(options.env["WSLENV"], "OTHER/p");
+        prepare_pane(&mut options, true);
+        let first = options.env[remote::TOKEN_ENV].clone();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
+        prepare_pane(&mut options, true);
+        assert_ne!(options.env[remote::TOKEN_ENV], first);
+        assert_eq!(options.env["WSLENV"], format!("OTHER/p:{}", remote::TOKEN_ENV));
+    }
+
+    #[test]
+    fn nested_setup_follows_the_launched_guest_and_skips_management_commands() {
+        use clap::Parser as _;
+        let id = "{e63d9aa1-1234-4fac-8cdb-0123456789ab}";
+        for (arguments, expected) in [
+            (vec![], Some(("Default", None))),
+            (
+                vec!["--distribution", "Dev Guest", "-u", "alice"],
+                Some(("Dev Guest", Some("alice"))),
+            ),
+            (
+                vec!["--distribution=Dev", "--user=guest", "--exec", "/bin/codex", "-d", "other"],
+                Some(("Dev", Some("guest"))),
+            ),
+            (vec!["-e", "/bin/bash", "-lc", "codex"], Some(("Default", None))),
+            (vec!["--exec", "true"], None),
+            (vec!["--list", "--verbose"], None),
+            (vec!["--shutdown"], None),
+            (vec!["--unregister", "Old"], None),
+            (vec!["--distribution-id", id], Some((id, None))),
+            (vec!["--system"], None),
+        ] {
+            let parsed = crate::cli::Options::try_parse_from(
+                ["pebrel", "prepare-wsl-hooks", "--"].into_iter().chain(arguments.iter().copied()),
+            )
+            .unwrap();
+            let Some(crate::cli::Subcommands::PrepareWslHooks { args }) = parsed.subcommands else {
+                panic!("unexpected command")
+            };
+            assert_eq!(args, arguments);
+            let target = Target::nested(&args, || Some("Default".into()));
+            assert_eq!(
+                target.as_ref().map(|t| {
+                    let (Distribution::Name(value) | Distribution::Id(value)) = &t.distro;
+                    (value.as_str(), t.user.as_deref())
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn direct_setup_handles_management_system_and_distribution_ids_before_background_install() {
+        let shell = |args: &[&str]| {
+            tty::Shell::new("wsl.exe".into(), args.iter().copied().map(str::to_owned).collect())
+        };
+        let id = "{e63d9aa1-1234-4fac-8cdb-0123456789ab}";
+        for args in [
+            &["--shutdown"][..],
+            &["--list", "--verbose"],
+            &["-d", "Dev", "--terminate", "Other"],
+            &["--system", "-d", "Dev"],
+            &["-d", "Dev", "--system", "--exec", "codex"],
+            &["--distribution-id"],
+        ] {
+            assert!(Target::from_shell(&shell(args)).is_none(), "{args:?}");
+            assert!(Target::nested(shell(args).args(), || panic!("unexpected default")).is_none());
+        }
+        for args in [
+            vec!["--distribution-id", id, "-u", "alice"],
+            vec![id, "~", "--user=alice", "--exec", "codex", "--shutdown"],
+        ] {
+            let shell = shell(&args);
+            for target in [
+                Target::from_shell(&shell),
+                Target::nested(shell.args(), || panic!("unexpected default")),
+            ] {
+                let command = target.unwrap().command();
+                let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+                assert_eq!(
+                    args,
+                    [
+                        "--distribution-id",
+                        id,
+                        "--user",
+                        "alice",
+                        "--exec",
+                        "sh",
+                        "-lc",
+                        "exec python3 -"
+                    ]
+                );
+            }
+        }
+        let custom = shell(&["-d", "Team", "--exec", "custom", "--system"]);
+        assert_eq!(Target::from_shell(&custom).unwrap().distro, Distribution::Name("Team".into()));
+        assert!(Target::nested(custom.args(), || panic!("unexpected default")).is_none());
+    }
 
     #[test]
     fn setup_targets_the_same_distribution_and_user_without_changing_the_shell() {
@@ -198,7 +353,7 @@ mod tests {
         assert_eq!(shell.args()[4..], ["--cd", "/work/my project"]);
         assert!(Target::from_shell(&tty::Shell::new("pwsh.exe".into(), vec![])).is_none());
         // Same detector as every other WSL rule: an unquoted spaced path is still WSL.
-        let spaced = tty::Shell::new(r"C:\Program Files\WSL\wsl.exe".into(), vec![]);
+        let spaced = tty::Shell::new(r"C:\Program Files\WSL\wsl.exe".into(), shell.args().to_vec());
         assert!(Target::from_shell(&spaced).is_some());
     }
 }

@@ -325,9 +325,15 @@ for mode in 0 1; do
     export LC_ALL=C
     __nebula_precmd >/dev/null
     [[ $PS1 == *'> '* && $PS1 != *'❯'* && $LC_ALL == C ]] || exit 61
+    if [[ $mode == 1 ]]; then
+        [[ $PS1 == '> ' ]] || exit 64
+    else
+        [[ $PS1 == '\w > ' ]] || exit 65
+    fi
     export LC_ALL=C.UTF-8
     __nebula_precmd >/dev/null
     [[ $PS1 == *'❯ '* && $LC_ALL == C.UTF-8 ]] || exit 62
+    [[ $PS1 == *'\[\033[35m\]'* ]] || exit 66
 done
 export LC_ALL=C
 __nebula_user_ps1=1

@@ -1037,6 +1037,12 @@ fn antigravity_task_fallback_respects_native_titles_and_static_tabs(cx: &mut Tes
         assert_eq!(view.tab_label(cx), "project");
         assert!(view.tab_tooltip("project").contains("修复 中文标题"));
         cx.global_mut::<Settings>().static_tab_titles = false;
+        if crate::platform::Platform::current() == crate::platform::Platform::Windows {
+            for noise in [r"C:\Program Files\PowerShell\7\pwsh.exe", "chrome-devtools-mcp"] {
+                view.process_event(Event::Title(noise.into()), cx);
+                assert_eq!(view.tab_label(cx), "修复 中文标题");
+            }
+        }
         view.process_event(Event::Title("Provider summary".into()), cx);
         assert_eq!(view.tab_label(cx), "Provider summary");
         view.finish_foreground_command(Some(0), cx);

@@ -18,7 +18,7 @@ use super::{
 pub(crate) struct SuggestSources<'a> {
     pub history: HistorySource<'a>,
     pub directories: &'a crate::directory_history::DirectoryHistory,
-    pub commands: &'a std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub commands: Option<&'a std::sync::OnceLock<Vec<String>>>,
     pub enabled: bool,
     pub style: CompletionStyle,
 }
@@ -315,13 +315,13 @@ pub(crate) fn suggest_update_with_cancel(
 
     // 命令目录由后台 PowerShell 探针填充；目录从 0 变为完整集合时，即使
     // 用户没有继续输入，也必须让上一帧的“无候选”缓存失效。
-    let command_generation = sources.commands.lock().map(|commands| commands.len()).unwrap_or(0);
+    let generation = command_generation(sources.commands);
     // 远端目录是异步拉回来的，那一刻 cwd 与行都没变——少了这个代际，拉到的
     // 条目要等用户再多打一个字符才会显形。
     let key = suggestion_key(
         &Input { cwd: &state.cwd, env: &state.suggest_env, line: &line },
         sources.style,
-        command_generation,
+        generation,
     );
     if state.completion_suppressed_line.as_deref() == Some(line.as_str()) {
         state.suggestion_key = key;
@@ -412,7 +412,7 @@ pub(crate) fn calculate(
     // WSL/SSH 的 shell 没继承这个 PATH，那边走 [`POSIX_COMMANDS`]。
     if nebula_is_command_position(line) {
         let hinted = if input.env.is_this_machine() {
-            sources.commands.lock().ok().and_then(|commands| {
+            sources.commands.and_then(|commands| commands.get()).and_then(|commands| {
                 nebula_command_hint(commands.as_slice(), line).map(str::to_owned)
             })
         } else {
@@ -436,6 +436,10 @@ pub(crate) fn calculate(
     result = semantic_candidates(line, sources.style, paths);
     result.pending_remote_dir = pending;
     result
+}
+
+pub(crate) fn command_generation(commands: Option<&std::sync::OnceLock<Vec<String>>>) -> usize {
+    commands.and_then(|commands| commands.get()).map_or(0, Vec::len)
 }
 
 /// 输入、环境和后台数据代际共同标识候选；异步适配器也用它拒绝过期结果。
@@ -595,11 +599,10 @@ fn suggest_collect(
     // 的进程 PATH；WSL/SSH 的 shell 没继承它，走 [`POSIX_COMMANDS`]。
     if nebula_is_command_position(line) {
         let local = input.env.is_this_machine();
-        let guard = local.then(|| sources.commands.lock().ok()).flatten();
-        let commands: &[String] = match guard.as_deref() {
-            Some(commands) => commands,
-            None if local => &[],
-            None => posix_commands(),
+        let commands: &[String] = if local {
+            sources.commands.and_then(|commands| commands.get()).map_or(&[], Vec::as_slice)
+        } else {
+            posix_commands()
         };
         for command in nebula_command_hints(commands, line, POPUP_LIMIT) {
             // 精确命令也必须成为可接受项；补一个空格既给用户明确反馈，
@@ -643,6 +646,34 @@ mod tests {
     use super::*;
     use crate::directory_history::DirectoryHistory;
     use crate::nebula_history::NebulaHistory;
+
+    #[test]
+    fn publishing_commands_refreshes_an_unchanged_query_in_both_styles() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_string_lossy().into_owned();
+        for style in [CompletionStyle::Inline, CompletionStyle::Popup] {
+            let fixture = Fixture { commands: Default::default(), ..Fixture::new() };
+            let sources = fixture.sources(style);
+            let mut state = NebulaPaneState {
+                cwd: cwd.clone(),
+                suggest_env: SuggestEnv::Local,
+                ..Default::default()
+            };
+            let line = "pebrel-snapshot-";
+            suggest_update(&sources, &mut state, Some(line.into()));
+            assert!(state.suggestion.is_empty() && state.completion_items.is_empty());
+            let pending_key = state.suggestion_key.clone();
+
+            fixture.commands.set(vec!["pebrel-snapshot-ready".into()]).unwrap();
+            suggest_update(&sources, &mut state, Some(line.into()));
+            assert_ne!(state.suggestion_key, pending_key);
+            if style == CompletionStyle::Inline {
+                assert_eq!(state.suggestion, "ready");
+            } else {
+                assert!(state.completion_items.iter().any(|item| item.insert == "ready"));
+            }
+        }
+    }
 
     #[test]
     fn filesystem_completion_does_not_hold_the_shared_history_lock() {
@@ -799,7 +830,7 @@ mod tests {
     struct Fixture {
         history: NebulaHistory,
         directories: DirectoryHistory,
-        commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        commands: std::sync::OnceLock<Vec<String>>,
     }
 
     impl Fixture {
@@ -809,10 +840,10 @@ mod tests {
             Self {
                 history: NebulaHistory::default(),
                 directories: DirectoryHistory::empty(),
-                commands: std::sync::Arc::new(std::sync::Mutex::new(vec![
+                commands: std::sync::OnceLock::from(vec![
                     "notepad.exe".to_owned(),
                     "grepwin.exe".to_owned(),
-                ])),
+                ]),
             }
         }
 
@@ -820,7 +851,7 @@ mod tests {
             SuggestSources {
                 history: HistorySource::Borrowed(&self.history),
                 directories: &self.directories,
-                commands: &self.commands,
+                commands: Some(&self.commands),
                 enabled: true,
                 style,
             }

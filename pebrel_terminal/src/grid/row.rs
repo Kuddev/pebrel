@@ -11,6 +11,9 @@ use crate::grid::GridCell;
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
 
+mod cold;
+use cold::Cells;
+
 /// Avoid reallocating on every column while still releasing materially oversized rows.
 const MIN_RECLAIMABLE_CELLS: usize = 32;
 
@@ -18,7 +21,7 @@ const MIN_RECLAIMABLE_CELLS: usize = 32;
 #[derive(Default, Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Row<T> {
-    inner: Vec<T>,
+    inner: Cells<T>,
 
     /// Maximum number of occupied entries.
     ///
@@ -55,7 +58,7 @@ impl<T: Default> Row<T> {
             inner.set_len(columns);
         }
 
-        Row { inner, occ: 0 }
+        Row { inner: Cells::Live(inner), occ: 0 }
     }
 
     /// Increase the number of columns in the row.
@@ -163,7 +166,7 @@ impl<T> Row<T> {
 
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ }
+        Row { inner: Cells::Live(vec), occ }
     }
 
     #[inline]
@@ -196,7 +199,7 @@ impl<T> Row<T> {
         self.occ += vec.len();
 
         vec.append(&mut self.inner);
-        self.inner = vec;
+        self.inner = Cells::Live(vec);
     }
 
     /// Check if all cells in the row are empty.

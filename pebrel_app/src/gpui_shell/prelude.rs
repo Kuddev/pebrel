@@ -43,17 +43,60 @@ pub use gpui_component::WindowExt as _;
 pub use gpui_component::{ActiveTheme, Colorize};
 
 use gpui::{
-    InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px,
-    relative,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px, relative,
 };
 use gpui_component::dialog::{CancelDialog, ConfirmDialog};
 
-const CONFIRM_DIALOG_WIDTH: f32 = 480.0;
-const CONFIRM_DIALOG_HORIZONTAL_PADDING: f32 = 26.0;
-const CONFIRM_DIALOG_TOP_PADDING: f32 = 26.0;
-const CONFIRM_DIALOG_BOTTOM_PADDING: f32 = 20.0;
-const CONFIRM_DIALOG_BASE_HEIGHT: f32 = 130.0;
-const CONFIRM_DIALOG_BODY_LINE_HEIGHT: f32 = 24.0;
+const CONFIRM_DIALOG_WIDTH: f32 = 420.0;
+const CONFIRM_DIALOG_HORIZONTAL_PADDING: f32 = 22.0;
+const CONFIRM_DIALOG_TOP_PADDING: f32 = 20.0;
+const CONFIRM_DIALOG_BOTTOM_PADDING: f32 = 18.0;
+const CONFIRM_DIALOG_BASE_HEIGHT: f32 = 118.0;
+const CONFIRM_DIALOG_BODY_FONT_SIZE: f32 = 13.5;
+const CONFIRM_DIALOG_BODY_LINE_HEIGHT: f32 = 21.0;
+
+#[derive(gpui::IntoElement)]
+struct DialogKeycap {
+    label: &'static str,
+    variant: Option<ButtonVariant>,
+}
+
+impl RenderOnce for DialogKeycap {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (bg, border, fg) = match self.variant {
+            Some(ButtonVariant::Danger) => {
+                let ink = theme.danger_foreground;
+                (ink.opacity(0.16), ink.opacity(0.28), ink.opacity(0.92))
+            },
+            Some(ButtonVariant::Primary) => {
+                let ink = theme.button_primary_foreground;
+                (ink.opacity(0.12), ink.opacity(0.24), ink.opacity(0.88))
+            },
+            _ => (theme.foreground.opacity(0.05), theme.border, theme.muted_foreground),
+        };
+        div()
+            .px(px(5.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_color(fg)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(10.5))
+            .line_height(relative(1.0))
+            .child(self.label)
+    }
+}
+
+pub(crate) fn dialog_keycap(
+    label: &'static str,
+    variant: Option<ButtonVariant>,
+) -> impl IntoElement {
+    DialogKeycap { label, variant }
+}
 
 fn modal_dialog_width(window: &Window) -> f32 {
     CONFIRM_DIALOG_WIDTH.min((f32::from(window.viewport_size().width) - 32.0).max(240.0))
@@ -67,7 +110,7 @@ fn confirm_body_height(description: SharedString, window: &Window) -> f32 {
         .text_system()
         .shape_text(
             description.clone(),
-            px(16.0),
+            px(CONFIRM_DIALOG_BODY_FONT_SIZE),
             &[text_style.to_run(description.len())],
             Some(px(available_width)),
             None,
@@ -86,7 +129,7 @@ fn confirm_body_height(description: SharedString, window: &Window) -> f32 {
 }
 
 /// gpui-component 0.5.2 默认把 Dialog 放在视口高度的 1/10；旧 GPUI 壳则
-/// 使用 480px 内容宽度并垂直居中。这里集中恢复旧壳几何，同时保留窄窗口限幅。
+/// 使用居中模态几何。这里集中维持统一圆角和居中定位，同时保留窄窗口限幅。
 pub fn center_modal_dialog(dialog: Dialog, window: &Window, estimated_height: f32) -> Dialog {
     let viewport = window.viewport_size();
     let width = modal_dialog_width(window);
@@ -95,6 +138,7 @@ pub fn center_modal_dialog(dialog: Dialog, window: &Window, estimated_height: f3
     dialog
         .width(px(width))
         .margin_top(px(margin_top))
+        .rounded(px(12.0))
         .pt(px(CONFIRM_DIALOG_TOP_PADDING))
         .pb(px(CONFIRM_DIALOG_BOTTOM_PADDING))
         .px(px(CONFIRM_DIALOG_HORIZONTAL_PADDING))
@@ -126,23 +170,40 @@ pub fn confirm_dialog(
         // 新 Dialog 的遮罩点击与 Esc 共用 on_cancel 合同，不能为了旧版几何
         // 关闭这项交互，否则业务取消回调也不会执行。
         .overlay_closable(true)
-        .title(div().text_lg().font_semibold().line_height(relative(1.0)).child(title))
+        .title(div().text_size(px(15.0)).font_semibold().line_height(relative(1.3)).child(title))
         .content(move |content, _, _| {
             content.child(
                 DialogDescription::new()
-                    .text_base()
-                    .line_height(relative(1.5))
+                    .text_size(px(CONFIRM_DIALOG_BODY_FONT_SIZE))
+                    .line_height(relative(1.55))
                     .child(content_description.clone()),
             )
         })
         .footer(
             DialogFooter::new()
                 .w_full()
+                .gap(px(10.0))
                 .child(
                     Button::new("confirm-cancel")
                         .debug_selector(|| "confirm-dialog-cancel".to_owned())
+                        .aria_label(cancel_text.clone())
                         .flex_1()
-                        .label(format!("{cancel_text}  ⎋"))
+                        .min_w_0()
+                        .h(px(34.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .with_variant(ButtonVariant::Secondary)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_size(px(13.0))
+                                .font_medium()
+                                .line_height(relative(1.0))
+                                .child(cancel_text.clone())
+                                .child(dialog_keycap("Esc", None)),
+                        )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CancelDialog), cx);
                         }),
@@ -150,9 +211,24 @@ pub fn confirm_dialog(
                 .child(
                     Button::new("confirm-ok")
                         .debug_selector(|| "confirm-dialog-ok".to_owned())
+                        .aria_label(ok_text.clone())
                         .flex_1()
-                        .label(format!("{ok_text}  ↵"))
+                        .min_w_0()
+                        .h(px(34.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
                         .with_variant(ok_variant)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_size(px(13.0))
+                                .font_medium()
+                                .line_height(relative(1.0))
+                                .child(ok_text.clone())
+                                .child(dialog_keycap("↵", Some(ok_variant))),
+                        )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(ConfirmDialog), cx);
                         }),

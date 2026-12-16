@@ -1,49 +1,39 @@
 <p align="center">
-  <img src="extra/logo/nebula.png" alt="Pebrel Titanium のアイコン" width="148" height="148" />
+  <img src="extra/logo/nebula.png" alt="Pebrel アイコン" width="128" height="128" />
 </p>
 
 <h1 align="center">Pebrel</h1>
 
 <p align="center">
-  <strong>GPU アクセラレーションに対応したターミナル、SSH ワークスペース、そして AI CLI セッションの拠点です。</strong>
+  <strong>高速で GPU アクセラレーションに対応した、クロスプラットフォームのターミナル・SSH ワークスペース・ネイティブ AI CLI ハブ。</strong>
 </p>
 
 <p align="center">
-  Rust と GPUI で開発され、Windows、macOS、Linux で動作します。<br />
-  分割ターミナル · SSH &amp; SFTP · Claude Code &amp; Codex のワークフロー · ネイティブのドキュメントリーダー
+  Rust と GPUI で構築され、Windows、macOS、Linux、Android で動作します。
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="250" height="55" /></a>
-</p>
-
-<p align="center">
-  <a href="https://pebrel.com"><img src="https://img.shields.io/badge/%E5%85%AC%E5%BC%8F%E3%82%B5%E3%82%A4%E3%83%88-pebrel.com-2f81f7?style=flat-square&logo=googlechrome&logoColor=white" alt="公式サイト：pebrel.com" /></a>
-  <img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" />
-  <a href="https://atomgit.com/kettys/pebrel"><img src="https://atomgit.com/kettys/pebrel/star/badge.svg" alt="AtomGitStars" /></a>
-  <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
-  <img src="https://img.shields.io/github/forks/Kuddev/pebrel?style=flat-square&color=8957e5&logo=github" alt="Forks" />
-  <img src="https://img.shields.io/github/last-commit/Kuddev/pebrel?style=flat-square&color=3fb950" alt="Last commit" />
-  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://github.com/Kuddev/pebrel/releases/latest"><img src="https://img.shields.io/github/v/release/Kuddev/pebrel?style=flat-square&color=2f81f7&logo=github" alt="最新リリース" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/pebrel?style=flat-square&color=3fb950" alt="ライセンス" /></a>
+  <a href="https://github.com/Kuddev/pebrel/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" /></a>
+  <a href="https://pebrel.com/docs/"><img src="https://img.shields.io/badge/Docs-pebrel.com-0969da?style=flat-square&logo=readthedocs&logoColor=white" alt="ドキュメント" /></a>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
+</p>
+
+<p align="center">
+  <a href="#ダウンロード"><strong>ダウンロード</strong></a> ·
+  <a href="https://pebrel.com/docs/"><strong>ドキュメント</strong></a> ·
+  <a href="CHANGELOG.md"><strong>変更履歴</strong></a> ·
+  <a href="CONTRIBUTING.md"><strong>コントリビュート</strong></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong>
 </p>
 
----
-
 <p align="center">
   <img src="docs/screenshots/nebula-top-tabs.png" alt="Pebrel のターミナルタブ" width="1040" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/nebula-claude-session.png" alt="Pebrel で動作する Claude Code" width="1040" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/split-ai-workflows.png" alt="分割ペインで動作する OpenCode、Claude Code、Codex" width="1040" />
 </p>
 
 ## 💖 スポンサー
@@ -69,239 +59,172 @@
 </p>
 
 <p align="center">
-  <a href="extra/community/wechat-group-2026-12-03.jpg"><img src="extra/community/wechat-group-2026-12-03.jpg" alt="Pebrel の WeChat グループの QR コード（2026 年 12 月 3 日以降は無効）" width="300" /></a>
+  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel の WeChat グループの QR コード（2026 年 12 月 16 日以降は無効）" width="300" /></a>
 </p>
 
 <p align="center">
-  2026 年 12 月 3 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
+  2026 年 12 月 16 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
 </p>
 
-## ひとつのワークスペース
+## 主な特徴
 
-Pebrel（旧称 Nebula）は、ローカルのシェル、リモートホスト、ファイル、AI のコマンドライン
-ツールを、ネイティブのデスクトップワークスペースにまとめます。ターミナルをタブや分割で配置し、
-各エージェントの動きを追いかけ、アプリケーションを離れることなくその出力を読めます。
+Pebrel（旧称 Nebula）は、ローカルのシェル、リモートの SSH/SFTP ホスト、プロジェクトファイル、AI コマンドラインツールを、デスクトップと Android にまたがる GPU アクセラレーション対応のネイティブワークスペースに統合します。
 
-### ターミナルとセッション
+- **ネイティブ GPU ワークスペース** — Rust と GPUI による描画、サイドバー／上部タブ、ドラッグ可能な分割ペイン、レイアウト保存、フロスト／半透明テーマ、Windows でのバックグラウンド常駐、11 の UI 言語に対応（[ワークスペース](https://pebrel.com/docs/workspace/)、[テーマ](https://pebrel.com/docs/themes/)）。
+- **ファーストクラスの AI CLI ハブ** — 専用アイコンとアクティビティ表示、フック連携による進捗・注意シグナル、発生元ペインに紐付いた通知、クリップボード画像の貼り付け、WebView を使わないネイティブの Markdown／LaTeX 回答リーダー（[AI ワークフロー](https://pebrel.com/docs/agents/)、[ドキュメント](https://pebrel.com/docs/documents/)）。
+- **プラグイン不要のインテリジェント補完** — シェルプラグインや AI リクエストなしで、Git ブランチ、プロジェクトスクリプト、SSH エイリアス、WSL ディストリビューション、カレントディレクトリのファイルを自動検出。Inline・List・Hybrid モードを選択可能（[補完](https://pebrel.com/docs/completions/)）。
+- **組み込みの SSH・SFTP・バージョン管理** — 複数項目での SSH ホスト検索、SSH config エイリアス、踏み台・プロキシ、SFTP 閲覧・転送、ローカルファイルツリー、統合 Git/SVN 操作（[SSH](https://pebrel.com/docs/ssh/)、[SFTP](https://pebrel.com/docs/sftp/)、[VCS](https://pebrel.com/docs/vcs/)）。
+- **デスクトップ + Android コンパニオン** — OpenSSH/SFTP、tmux、セルフホストリレー経由の QR ペアリングを備えたネイティブ Android プレビューアプリ（[モバイル](https://pebrel.com/docs/mobile/)）。
+- **Lua 設定と自動化対応** — 検証とライブリロードを備えた Lua 設定（既存の TOML 設定も互換維持）と、自動化向けの CLI ランタイム制御（[設定](https://pebrel.com/docs/configuration/)、[Runtime](https://pebrel.com/docs/runtime/)）。
 
-- サイドバーまたは上部のタブ、ドラッグできる分割ペイン、ペインごとの作業ディレクトリ。
-- ワークスペースのレイアウトの保存と、オプションの AI 会話の復元。WSL と Linux では、
-  フックが ID を報告していない場合に、Codex のセッションのメタデータから ID を補えます。
-- ネイティブ Windows の Codex のアイデンティティの更新では、起動時のカーソルフィードバックを
-  無効にしたバックグラウンドのヘルパーを共有します。各更新は現在のメタデータを読み取り、
-  時間の上限内に収まります。停止したヘルパーは、後続の更新が代わりを作成する前に停止されます。
-- Windows では、オプションのバックグラウンド常駐によって、ウィンドウを閉じても実行中の
-  セッションが維持されます。プロセスの終了後に会話を復元するのは別の機能であり、
-  対応している CLI と利用可能なセッションのアイデンティティが必要です。
-- コンテキストに応じた補完と履歴の補完、設定可能なキーバインド、統合されたシェルプロンプト。
-- 保存済みコマンドの管理では、チェックボックスで選択し、まとめて 1 回の確認で削除できるため、
-  コマンドを 1 つずつ繰り返し削除する必要がありません。選択モードでコマンドが実行されることは
-  なく、検索やフォルダーを変えると選択は解除されます。**Select results** は、ビューポートより
-  下の行も含め、現在の絞り込み結果のコマンドを選択します。
-  **Manage → Delete all commands** は、現在の検索やフォルダーに関係なく、カスタムコマンドと、
-  すべてのプラットフォームの現在の組み込みレシピを消去します。フォルダーは残ります。
-  組み込みの消去には、別のフォルダーに移動したレシピも含まれます。空になった組み込みの
-  フォルダーは消え、**Manage → Restore built-in commands** を使うと、削除したレシピが
-  既定のフォルダーに復元されます。カスタムコマンドの削除はここでは元に戻せません。
-  カスタムフォルダーの削除には確認が必要で、そのコマンドは Ungrouped に残ります。
-  一括変更には、既存のロック付きで最新化されたアトミックなストアのトランザクションを再利用します。
-  保存ファイルの形式は変わらず、古い選択が無関係な編集を上書きすることもありません。
-- ターミナルのショートカットを割り当て直したり無効にしたりしても、テキストフィールドの
-  ネイティブの貼り付けキーは維持されます。既定に戻すと、再起動せずに既存のウィンドウにも
-  反映されます。実行時の上書きは以前のルールを置き換えるため、追記のみの方式で生じていた
-  古い無効化バインドが残ることはありません。保存される設定の形式は変わりません。
-  詳しくは[ショートカットの所有に関する決定](architecture/notes/pebrel_app/gpui_shell/workspace/2026-10-07-keyboard-override-sources.md)をご覧ください。
-- ローカルの Windows PowerShell のプロンプトでは、複数行のクリップボードの貼り付けを
-  PSReadLine 内に留めて確認できます。Enter で送信し、1 回の Undo で貼り付け全体を取り消せます。
-  これには、シェル統合が有効で、管理対象の貼り付けショートカットにユーザーのバインドがないことが必要です。
-  PSReadLine は CRLF を正規化し、タブを 4 つのスペースに展開します。その他のエディターは、
-  ネゴシエートされた貼り付けや既存の確認動作をそのまま保ちます。詳しくは
-  [クリップボードの貼り付けの契約](architecture/notes/pebrel_app/gpui_shell/terminal/view/2026-10-23-powershell-clipboard-paste.md)をご覧ください。
+## ダウンロード
 
-### インテリジェントな補完
+**[最新のリリース](https://github.com/Kuddev/pebrel/releases/latest)** からお使いの環境に合ったパッケージを選んでください。
 
-現在の Git リポジトリ、プロジェクトのスクリプト、SSH の設定、ファイルシステムから候補を
-提示します。一度も実行したことのないコマンドでも補完できます。Windows では、
-登録済みの WSL ディストリビューションも補完します。これらの候補は Pebrel 独自の補完エンジンから
-提供されるもので、シェルの補完プラグインも AI へのリクエストも使いません。
+| プラットフォーム | アーキテクチャ | パッケージ | チャネル |
+| --- | --- | --- | --- |
+| Windows 10 1809+ / 11 | `x64`, `ARM64` | インストーラー（`-setup.exe`）、ポータブル版 `.zip` | Stable |
+| macOS 14+ *（CI は macOS 15 で検証）* | Apple Silicon (`arm64`), Intel (`x64`) | `.dmg` | Preview |
+| Linux（`glibc 2.35+`） | `x64` | `.AppImage`, `.deb`, ポータブル版 `.tar.gz` | Preview |
+| Android | ユニバーサル（`arm64-v8a`, `x86_64`） | `.apk` | Preview |
+| セルフホストリレー | Linux（`x86_64`, `aarch64`） | `Pebrel-v<version>-relay-manual.tar.gz` | Preview |
 
-実際の Windows/PowerShell ターミナルでの 5 つのコマンド：Git のブランチ、npm のスクリプト、
-SSH のエイリアス、WSL のディストリビューション、そして `cat` での引用符付きのファイル名です。
-組み込みの Powerline プロンプトを使い、1 文字ずつ入力しています。
+- **Windows**：`-setup.exe` を実行するか、`.zip` を展開して同梱ディレクトリごと保持したまま `pebrel.exe` を起動してください。
+- **macOS**：`.dmg` を開いて Pebrel を「アプリケーション」にドラッグしてください。アドホック署名のプレビュー版では初回起動時に **システム設定 → プライバシーとセキュリティ** で **このまま開く** が必要な場合があります。
+- **Linux**：`.deb` をインストールするか、`.AppImage` に実行権限を付与、または `.tar.gz` を展開してください。
+- **Android とリレー**：スマートフォンに `.apk` をインストールします。セルフホストリレー経由でデスクトップとペアリングするには、モバイルアプリ側で SSH ホストを設定してリレーをインストールした後、デスクトップの **Settings → Phone connection → Relay** で同じホストを選んでペアリング QR コードをスキャンしてください。詳しくは [モバイルガイド](https://pebrel.com/docs/mobile/) と [オフラインリレー導入手順](mobile/relay-native/INSTALL.md) をご覧ください。
+
+詳細なシステム要件、ネイティブトレイ／ショートカット連携、旧 Nebula からのアップグレード手順は [INSTALL.md](INSTALL.md) および [インストールガイド](https://pebrel.com/docs/installation/) を参照してください。
+
+## 機能ハイライト
+
+### AI CLI ワークフローと分割ペイン
+
+Claude Code、Codex、OpenCode、ローカルシェルを並べて同時に操作できます。ペインごとの作業ディレクトリ、フックによるアクティビティ表示、ペイン連動通知、オプションのセッション復元、ローカル／WSL／SSH へのクリップボード PNG 画像貼り付けに対応しています。
+
+<p align="center">
+  <img src="docs/screenshots/split-ai-workflows.png" alt="分割ペインで動作する OpenCode、Claude Code、Codex" width="1040" />
+</p>
+
+<details>
+<summary>AI アクティビティサイドバーのプレビュー</summary>
+
+<p align="center">
+  <img src="docs/screenshots/ai-sidebar.png" alt="AI アクティビティのサイドバー" width="300" />
+</p>
+
+</details>
+
+### プラグイン不要のインテリジェント補完
+
+Git リポジトリ、npm／プロジェクトスクリプト、SSH 設定、WSL ディストリビューション、カレントディレクトリから候補をリアルタイムに提示します。初回入力から機能し、シェル補完プラグインや AI 呼び出しは不要です。設定で **Inline**、**List**、**Hybrid** から選べます。
 
 <p align="center">
   <img src="docs/screenshots/intelligent-completion.gif" alt="Pebrel での Git、npm、SSH、WSL、cat の初回使用時の補完" width="960" />
 </p>
 
-設定で、**Inline**（Tab で候補を確定）、**List**（Tab で選択中の候補を確定）、
-**Hybrid**（→ でインラインの候補を確定し、Tab で一覧を開く）のいずれかを
-選べます。
-
 <details>
-<summary>履歴の補完との違い</summary>
+<summary>履歴補完との違い</summary>
 
-履歴の補完は、すでに実行したことのあるコマンドを呼び出します。ここでは、`echo dep` が
-初回の実行後に `echo deployment finished` を呼び出しています。上の 5 つの例は、
-以前のコマンドと照合することなく、現在の環境から候補を見つけています。
+履歴補完はすでに実行したコマンドを呼び出します（例：`echo dep` → `echo deployment finished`）。上のインテリジェント補完は過去の履歴に頼らず、現在の環境から直接候補を発見します。
 
 <p align="center">
-  <img src="docs/screenshots/history-completion.gif" alt="履歴の補完で以前に実行したコマンドを呼び出しているところ" width="960" />
+  <img src="docs/screenshots/history-completion.gif" alt="履歴補完で以前に実行したコマンドを呼び出している様子" width="960" />
 </p>
 
 </details>
 
-### SSH とファイル
+### ネイティブ SSH・SFTP とドキュメント組版
 
-- ホストライブラリ、ランチャー、コマンドパレット、Quick Jump で、名前、アドレス、グループ、
-  タグ、メモから SSH ホストを検索できます。スペースで区切ったキーワードはすべて一致する必要があり、
-  大文字と小文字は区別されません。ランチャーもホストライブラリと同じメタデータを使うようになりました。
-- 保存済みのホスト、SSH の設定のエイリアス、プロキシと踏み台ホストのオプション、秘密鍵と
-  キーボードインタラクティブ認証、ホスト鍵の検証。
-- SFTP の閲覧、アップロードとダウンロード、フォルダーの転送、進捗表示、キャンセル。
-- ターミナルと並べて使える、ローカルファイルの閲覧と Git の操作。
-- 複製した WSL や SSH のタブは、既知の作業ディレクトリを引き継ぎます。
+保存済みホスト、SSH config エイリアス、踏み台、プロキシ、秘密鍵／対話認証、ホスト鍵検証をネイティブに備えています。リモート SFTP の閲覧・転送に加え、WebView を使わないネイティブの Markdown／数式組版やライト・ダーク・半透明テーマを切り替えられます。
 
 <p align="center">
   <img src="docs/screenshots/ssh.gif" alt="ネイティブの SSH セッション" width="1040" />
 </p>
 
-### AI CLI のワークフロー
-
-- Claude Code、Codex、その他の認識された CLI には、それぞれ専用のアイコンとアクティビティの
-  状態があります。対応しているフックのイベントによって、より正確な進捗と注意を促すシグナルが得られます。
-- 通知は発生元のペインに紐付いており、クリックするとそのターミナルに戻ります。
-- 取得した Claude Code と Codex の回答は、Markdown、数式、ソーステキスト、ローカル画像の
-  プレビューに対応したリーダーで開きます。リーダーの操作や通知は選択した言語に従い、
-  Copy source では元の回答全体がそのまま保たれます。詳しくは
-  [リーダーの言語の動作](docs/answer-reader-language.md)をご覧ください。
-- クリップボードの画像は PNG ファイルとして保存され、そのパスがローカル、WSL、SSH の
-  セッションに挿入されます。ターミナル内での画像表示には、CLI が対応している
-  OSC 1337 プロトコルを出力する必要があります。画像の添付のプレビューは CLI 自体に依存します。
-
 <p align="center">
-  <img src="docs/screenshots/ai-sidebar.png" alt="AI のアクティビティのサイドバー" width="300" />
-</p>
-
-### ネイティブで設定可能なインターフェース
-
-- GPU アクセラレーションに対応した GPUI のインターフェース、ライトテーマとダークテーマ、背景、不透明度の調整。
-- アプリケーションのアイコンのパレットと、11 の UI 言語の選択肢。未翻訳のテキストは
-  英語で表示されます。
-- ワークスペースのダイアログ、コマンドのフィードバック、Git/SVN の操作、既定の通知は、
-  選択した言語に従います。言語を切り替えても、コマンドの検索テキストと選択は保たれます。
-  詳しくは[国際化](docs/internationalization.md)をご覧ください。
-- 検索可能な設定、コマンドパレット、検証とライブリロードに対応した Lua の設定。
-  既存の TOML の設定も引き続きサポートされます。
-- Markdown のドキュメントタブと、WebView を使わないネイティブの数式組版。
-
-<p align="center">
-  <img src="docs/screenshots/native-math-rendering.png" alt="ネイティブの数式レンダリング" width="1040" />
+  <img src="docs/screenshots/native-math-rendering.png" alt="WebView を使わないネイティブの Markdown と数式レンダリング" width="1040" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/themes.png" alt="アプリケーションのテーマ" width="1040" />
+  <img src="docs/screenshots/themes.png" alt="Pebrel のアプリケーションテーマ" width="1040" />
 </p>
 
-## ダウンロード
+## 設定とビルド
 
-**[最新のリリース](https://github.com/Kuddev/pebrel/releases/latest)** からパッケージを選んでください。
-
-| システム | アーキテクチャ | パッケージ |
-| --- | --- | --- |
-| Windows 10 1809+ / 11 | x64 | インストーラー `.exe`、ポータブル版 `.zip` |
-| Linux プレビュー版、glibc 2.35+ | x64 | `.AppImage`、`.deb`、ポータブル版 `.tar.gz` |
-| macOS プレビュー版、デプロイメントターゲット 14+ | Apple Silicon / arm64 | `.dmg` |
-| macOS プレビュー版、デプロイメントターゲット 14+ | Intel / x64 | `.dmg` |
-
-パッケージ名は `Pebrel-v<version>-<system>-<architecture>` の形式です。Windows には、
-`-setup.exe` で終わる安定版のインストーラーとポータブル版の ZIP があります。Linux と macOS は
-プレビュー版のビルドで、拡張子の前に `-preview` が付きます。古い自動アップデートのクライアント向けに、
-旧名称の Windows インストーラーも提供しています。
-
-Windows では、インストーラーを実行するか、ZIP を展開して `pebrel.exe` を起動してください。
-同梱のディレクトリは一緒にしておいてください。Linux では、DEB をインストールするか、AppImage に
-実行権限を付けてください。macOS では、対応する DMG を開いて Pebrel をアプリケーションにドラッグしてください。
-アドホック署名の macOS ビルドでは、初回起動時に **システム設定 >
-プライバシーとセキュリティ** で **このまま開く** を選ぶ必要がある場合があります。macOS のネイティブ CI は
-macOS 15 で実行されています。デプロイメントターゲットだけでは、それより古いすべての OS バージョンで
-検証されていることにはなりません。
-
-Pebrel 2.1 では、ネイティブのトレイの操作、クイックターミナルのショートカット、ログイン時の起動、
-ローカルの AI フックのセットアップが、Windows、macOS、Linux で使えるようになりました。Linux のトレイ統合には
-ステータスノーティファイアーを使い、Wayland のショートカットにはデスクトップポータルを使います。Windows と
-macOS ではネイティブのアップデートのインストールに対応しています。Linux のアップグレードには、パッケージマネージャー
-か新しいパッケージを使います。プラットフォームの要件と、既存の Nebula のインストールからのアップグレードについては、
-[インストールの詳細](INSTALL.md)をご覧ください。
-
-## セルフホストのリレー
-
-スマートフォンで、パスワード認証または秘密鍵認証の SSH ホストを保存し、リレーのセットアップでその
-ホストを選択します。鍵認証の場合、認証情報の欄には秘密鍵のパスフレーズを入力します。暗号化されていない
-鍵の場合は空のままにしてください。これはリレーのパスワードではありません。インストール後、デスクトップの
-**Settings → Phone connection → Relay** で SSH ホストを選択し、スマートフォンのペアリング用の QR コードを生成します。
-
-サーバーの要件、検証、管理については、[オフラインのリレーのインストール](mobile/relay-native/INSTALL.md)をご覧ください。
-元の v2.1.1 のリリースアセットには、オフラインのリレーのキットは含まれていませんでした。そのインストーラーを
-含むソースのチェックアウトでは、`mobile/tools/package_manual_relay.py` を使って、検証済みの APK から 2 つの
-アーキテクチャ向けの Linux のキットと SHA256 のサイドカーを生成できます。このツールは実行ファイルをダウンロード
-したり、リリースアセットを公開したり置き換えたりはしません。
-古い APK では、対応するソースから収集した Cargo の依存関係の通知も必要です。
-インストールガイドにそのためのコマンドが記載されています。
-
-## 設定
+### Lua による設定
 
 ```sh
 pebrel config init --language en-US
 pebrel config check
 ```
 
-生成される Lua の設定では、`require 'pebrel'` と `pebrel.config_builder()` を使います。
-無効なリロードが行われた場合は、最後に有効だった設定が保持されます。
-設定項目と例については、[Lua の設定ガイド](docs/lua-configuration.md)をご覧ください。
+Lua 設定は `require 'pebrel'` と `pebrel.config_builder()` を使用し、ライブリロードとエラー時の前回有効設定への自動フォールバックを備えています。既存の TOML 設定も引き続きサポートされます。詳しくは [docs/lua-configuration.md](docs/lua-configuration.md) と [設定ドキュメント](https://pebrel.com/docs/configuration/) をご覧ください。
 
-**Settings → Terminal → Alerts** の **Notification duration** では、**Use defaults**、
-5、10、30、90 秒、または **Until dismissed** を選べます。既定値では従来の表示時間が保たれます：
-短いトーストは 5 秒、メッセージバナーは 90 秒表示され、アップデートの通知は閉じるまで
-表示されたままです。保存された設定は、AI トーストの表示スイッチとは独立して、新たに表示または
-更新されるすべてのアプリ内カードに適用されます。
-保持されるのは最新の 3 枚のカードだけで、新しいカードは古いカードの操作を実行することなく置き換えます。
-これは表示し続けるモードでも同じです。
-カードを非表示にしても、リクエストが承認や拒否されたり、タスクの状態が変わったりすることはありません。
-リクエストはそれぞれのターミナルで、アップデートは設定で引き続き利用できます。システムの通知は
-変わりません。保存されるキーは `notification_duration` で、値は `default`、
-`5`、`10`、`30`、`90`、`persistent` のいずれかです。
-[通知の表示時間のメニュー](docs/screenshots/notification-duration.png)をご覧ください。
+### ソースからのビルド
 
-## ビルド
-
-固定された Rust ツールチェーンとプラットフォームの依存関係をインストールした状態で、次を実行します：
+固定された Rust ツールチェーンと各プラットフォームの依存関係を導入した状態で（[INSTALL.md](INSTALL.md) を参照）実行します：
 
 ```sh
 cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
 ```
 
-内部の Cargo パッケージの名前は今も `nebula` ですが、アプリケーションとコマンドの名前は
-`pebrel` です。製品のインターフェースは GPUI です。旧来のレンダラーは、明示的な
-`legacy-shell` フィーチャーを通じてのみ利用できます。
+`gpui-shell` が既定の製品インターフェースです。旧レンダラーは明示的な `legacy-shell` フィーチャーを指定した場合のみビルドされます。
+
+## ドキュメント
+
+詳細なガイドは **[pebrel.com/docs](https://pebrel.com/docs/)** で公開しています：
+
+| トピック | ガイド |
+| --- | --- |
+| はじめに | [クイックスタート](https://pebrel.com/docs/quickstart/) · [インストール](https://pebrel.com/docs/installation/) |
+| ターミナルと AI | [ワークスペース](https://pebrel.com/docs/workspace/) · [AI ワークフロー](https://pebrel.com/docs/agents/) · [補完](https://pebrel.com/docs/completions/) · [Runtime](https://pebrel.com/docs/runtime/) |
+| リモートとモバイル | [SSH](https://pebrel.com/docs/ssh/) · [SFTP](https://pebrel.com/docs/sftp/) · [Android とリレー](https://pebrel.com/docs/mobile/) |
+| カスタマイズとヘルプ | [設定](https://pebrel.com/docs/configuration/) · [テーマ](https://pebrel.com/docs/themes/) · [トラブルシューティング](https://pebrel.com/docs/troubleshooting/) |
+| 開発・設計 | [アーキテクチャ](docs/architecture.md) · [国際化](docs/internationalization.md) |
 
 ## 連絡先
 
-Discord: [discord.gg/VFn4rcxmhn](https://discord.gg/VFn4rcxmhn)
+<p>
+  <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Pebrel Discord に参加" /></a>
+  <a href="https://github.com/Kuddev/pebrel/issues"><img src="https://img.shields.io/badge/GitHub-Issues-24292f?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Issues" /></a>
+  <a href="https://pebrel.com"><img src="https://img.shields.io/badge/Website-pebrel.com-2f81f7?style=for-the-badge&logo=googlechrome&logoColor=white" alt="pebrel.com" /></a>
+</p>
+
+<p>
+  <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
+</p>
+
+<p>
+  <a href="https://atomgit.com/kettys/pebrel"><img src="https://atomgit.com/kettys/pebrel/star/badge.svg" alt="AtomGit Stars" /></a>
+  <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
+</p>
+
+## コミュニティ
+
+- **[linux.do](https://linux.do)** - 活気ある開発者コミュニティです。
+
+## コントリビュートとセキュリティ
+
+- Pull Request を歓迎します。提出前に [CONTRIBUTING.md](CONTRIBUTING.md) と [docs/architecture.md](docs/architecture.md) をお読みください。
+- 脆弱性の非公開報告については [SECURITY.md](SECURITY.md) を参照してください。
+
+<a href="https://github.com/Kuddev/pebrel/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Kuddev/pebrel" alt="Pebrel コントリビューター" />
+</a>
 
 ## 謝辞
 
-Pebrel には、サードパーティのターミナル、インターフェース、フォントのコンポーネントが含まれています。
-それらの出所、著作権、ライセンスの表示は、
-[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) と [licenses/](licenses/) に保存されています。
+Pebrel はオープンソースのターミナル、UI、フォントコンポーネントの上に構築されています。出所、著作権、ライセンスの表示は [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) と [licenses/](licenses/) に保存されています。
 
 <p>Pebrel の開発に追加のサポートを提供してくださっている <a href="https://molchuan.com/"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="extra/logo/acknowledgement_1molchuan_dark.png">
   <img alt="1molchuan" src="extra/logo/acknowledgement_1molchuan_light.png" width="120">
 </picture></a> に感謝します。</p>
 
-## コミュニティ
+## ライセンス
 
-- **[linux.do](https://linux.do)** - 活気ある開発者コミュニティです。
+Pebrel は **[GNU General Public License v3.0](LICENSE)**（`GPL-3.0-or-later`）の下で公開されています。
 
 ## ⭐ スターの推移
 

@@ -236,14 +236,3 @@ internal fun GlassSheet(
         }
     }
 }
-
-/** The session list: every local, SSH and computer session, plus entries to open a new one. */
-@Composable
-internal fun SessionSwitcherSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    GlassSheet(onDismiss) {
-        Text(stringResource(R.string.all_sessions), style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 6.dp).semantics { heading() })
-        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp).padding(bottom = 16.dp), content = content)
-    }
-}

@@ -7,10 +7,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use russh::MethodKind;
 use russh::client::AuthResult;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_key::{Certificate, PublicKey};
+use russh::{MethodKind, MethodSet};
 use tokio::io::AsyncReadExt as _;
 
 use super::{ClientSession, SessionError, SshDestination, lifecycle};
@@ -36,8 +36,18 @@ pub(super) async fn authenticate(
     session: &mut ClientSession,
     destination: &SshDestination,
     explicit_keys: &[PathBuf],
+    offered: &mut HashSet<Vec<u8>>,
+    remaining_methods: &mut Option<MethodSet>,
 ) -> Result<Attempt, SessionError> {
-    authenticate_with_endpoints(session, destination, explicit_keys, ENDPOINTS).await
+    authenticate_with_endpoints(
+        session,
+        destination,
+        explicit_keys,
+        ENDPOINTS,
+        offered,
+        remaining_methods,
+    )
+    .await
 }
 
 async fn authenticate_with_endpoints(
@@ -45,18 +55,26 @@ async fn authenticate_with_endpoints(
     destination: &SshDestination,
     explicit_keys: &[PathBuf],
     endpoints: &[Endpoint],
+    offered: &mut HashSet<Vec<u8>>,
+    remaining_methods: &mut Option<MethodSet>,
 ) -> Result<Attempt, SessionError> {
+    if remaining_methods.as_ref().is_some_and(|methods| !methods.contains(&MethodKind::PublicKey)) {
+        return Ok(Attempt::Rejected { available: 0, attempted: 0 });
+    }
+    let identities_only = destination.auth_config.identities_only;
     let preferred = tokio::time::timeout(
         SELECTOR_BUDGET,
-        preferred_keys(explicit_keys.iter().chain(&destination.identity_files)),
+        preferred_keys(explicit_keys.iter().chain(&destination.identity_files), identities_only),
     )
     .await
     .unwrap_or_default();
+    if identities_only && preferred.is_empty() {
+        return Ok(Attempt::Rejected { available: 0, attempted: 0 });
+    }
     let mut remaining = DISCOVERY_TOTAL;
     let mut available = 0;
     let mut attempted = 0;
     let mut reachable = false;
-    let mut offered = HashSet::new();
 
     for &endpoint in endpoints {
         if remaining.is_zero() {
@@ -76,12 +94,18 @@ async fn authenticate_with_endpoints(
             },
         };
         reachable = true;
+        if identities_only {
+            identities.retain(|identity| {
+                preferred.iter().any(|key| key.key_data() == identity.public_key().key_data())
+            });
+        }
         available += identities.len();
         log::debug!("SSH agent {endpoint:?} returned {} identities", identities.len());
         rank_identities(&mut identities, &preferred);
         for identity in identities {
-            // The same key may be exposed by both Windows endpoints. Certificates
-            // retain their full blob, since a certificate and a raw key are distinct.
+            // The same key may be exposed by both Windows endpoints or also exist
+            // as an IdentityFile on disk. Certificates retain their full blob,
+            // since a certificate and a raw key are distinct.
             let blob = identity_blob(&identity)?;
             if !offered.insert(blob) {
                 continue;
@@ -114,14 +138,15 @@ async fn authenticate_with_endpoints(
             log::debug!("SSH agent {endpoint:?}: offered {attempted} of {available} identities");
             match response {
                 AuthResult::Success => return Ok(Attempt::Authenticated),
-                AuthResult::Failure { remaining_methods, partial_success } => {
+                AuthResult::Failure { remaining_methods: methods, partial_success } => {
+                    *remaining_methods = Some(methods.clone());
                     if session.is_closed() {
                         return Err(fatal("SSH session closed during agent authentication".into()));
                     }
                     if partial_success {
                         return Ok(Attempt::PartialSuccess { available, attempted });
                     }
-                    if !remaining_methods.contains(&MethodKind::PublicKey) {
+                    if !methods.contains(&MethodKind::PublicKey) {
                         return Ok(Attempt::Rejected { available, attempted });
                     }
                 },
@@ -159,11 +184,22 @@ async fn connect(endpoint: Endpoint, _destination: &str) -> Result<DynamicAgent,
     }
 }
 
-async fn preferred_keys<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<PublicKey> {
+pub(super) async fn read_public_key_blob(path: &Path) -> Option<Vec<u8>> {
+    read_public_selector(&public_selector(path)).await.and_then(|key| key.to_bytes().ok())
+}
+
+async fn preferred_keys<'a>(
+    paths: impl Iterator<Item = &'a PathBuf>,
+    allow_unencrypted_private_fallback: bool,
+) -> Vec<PublicKey> {
     let mut preferred = Vec::new();
     for path in paths {
         if let Some(key) = read_public_selector(&public_selector(path)).await {
             preferred.push(key);
+        } else if allow_unencrypted_private_fallback
+            && let Ok(key) = russh::keys::load_secret_key(path, None)
+        {
+            preferred.push(key.public_key().clone());
         }
     }
     preferred

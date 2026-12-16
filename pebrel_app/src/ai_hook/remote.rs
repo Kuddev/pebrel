@@ -73,6 +73,7 @@ struct Notify {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Automatic,
+    OpenShell,
     Install,
     Remove,
 }
@@ -159,7 +160,9 @@ impl Snapshot {
         if self.version != 1 || !self.root.starts_with('/') || !self.python.starts_with('/') {
             return Err("unsupported remote integration environment".into());
         }
-        if action == Action::Automatic && self.raw("disabled")?.is_some() {
+        if matches!(action, Action::Automatic | Action::OpenShell)
+            && self.raw("disabled")?.is_some()
+        {
             return Ok(None);
         }
         let mut manifest: Manifest = self
@@ -175,7 +178,16 @@ impl Snapshot {
         if action == Action::Remove {
             self.remove(&mut manifest, &mut edits)?;
         } else {
-            self.install(&mut manifest, &mut edits)?;
+            let current = self.install_assets(&mut manifest, &mut edits)?;
+            if let Err(error) = self.install_providers(&mut manifest, &mut edits) {
+                // Only SSH can run an existing shell without updating hook configuration.
+                // Discard every pending provider edit, including any successful earlier merge.
+                if action == Action::OpenShell && current {
+                    log::debug!("Using current SSH shell without updating remote hooks: {error}");
+                    return Ok(Some(Vec::new()));
+                }
+                return Err(error);
+            }
             self.edit(&mut edits, "disabled", None)?;
             manifest.version = 1;
             self.edit(
@@ -202,7 +214,11 @@ impl Snapshot {
         Ok(())
     }
 
-    fn install(&self, manifest: &mut Manifest, edits: &mut Vec<Edit>) -> Result<(), String> {
+    fn install_providers(
+        &self,
+        manifest: &mut Manifest,
+        edits: &mut Vec<Edit>,
+    ) -> Result<(), String> {
         let helper = &self.file("pebrel-hook")?.path;
         if self.present("claude") {
             let command = format!("{} claude", quote(helper));
@@ -214,6 +230,14 @@ impl Snapshot {
         if self.present("codex") {
             self.install_codex(manifest, edits, helper)?;
         }
+        Ok(())
+    }
+
+    fn install_assets(
+        &self,
+        manifest: &mut Manifest,
+        edits: &mut Vec<Edit>,
+    ) -> Result<bool, String> {
         let launcher = format!(
             "#!/bin/sh\nexec {} {} \"$@\"\n",
             quote(&self.python),
@@ -245,17 +269,22 @@ impl Snapshot {
         if self.present("pi") {
             assets.push(("pi", bridges::PI_EXTENSION_TS));
         }
+        let mut current = manifest.version == 1;
         for (name, content) in assets {
             let file = self.file(name)?;
+            let hash = digest(content);
+            current &= file.content.as_deref() == Some(content)
+                && file.sha256.as_ref() == Some(&hash)
+                && manifest.assets.get(name) == Some(&hash);
             if file.content.as_deref().is_some_and(|raw| raw != content)
                 && file.sha256.as_ref() != manifest.assets.get(name)
             {
                 return Err(format!("edited remote {name} preserved"));
             }
             self.edit(edits, name, Some(content.into()))?;
-            manifest.assets.insert(name.into(), digest(content));
+            manifest.assets.insert(name.into(), hash);
         }
-        Ok(())
+        Ok(current)
     }
 
     fn install_codex(

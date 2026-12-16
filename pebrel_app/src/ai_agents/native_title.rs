@@ -27,6 +27,48 @@ pub(crate) fn activity(program: Option<&str>, title: &str) -> Option<AgentStatus
     .then_some(AgentStatus::Working)
 }
 
+/// ConPTY may forward a shell executable or the name of an MCP child as the window title.
+pub(crate) fn windows_process_title(title: &str) -> bool {
+    let bytes = title.as_bytes();
+    let rooted_path = title.starts_with(r"\\")
+        || title.starts_with("//")
+        || matches!(bytes, [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    let command =
+        bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let exe = title
+        .get(title.len().saturating_sub(4)..)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".exe"));
+    exe && (rooted_path || command)
+        || command && (title.ends_with("-mcp") || title.starts_with("mcp-server-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conpty_titles_do_not_consume_provider_summaries_containing_a_command() {
+        for process in [
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"\\server\bin\Tool.EXE",
+            "node.exe",
+            "chrome-devtools-mcp",
+            "mcp-server-git",
+        ] {
+            assert!(windows_process_title(process), "{process}");
+        }
+        for summary in [
+            "Debug chrome-devtools-mcp",
+            "Package bin/tool.exe",
+            r"排查 C:\Windows\tool.exe",
+            "Release plan",
+            "改名",
+        ] {
+            assert!(!windows_process_title(summary), "{summary}");
+        }
+    }
+}
+
 pub(crate) fn task_name(agent: AgentKind, title: &str) -> &str {
     let title = title.trim();
     let title =

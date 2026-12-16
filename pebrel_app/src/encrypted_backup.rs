@@ -212,6 +212,12 @@ pub(crate) fn open(packet: &[u8], passphrase: &str) -> Result<BackupArchive, Str
     Ok(archive)
 }
 
+pub(crate) const AUTH_FAILED_ERROR: &str = "backup authentication failed";
+
+pub(crate) fn is_auth_failed_error(error: &str) -> bool {
+    error == AUTH_FAILED_ERROR
+}
+
 fn decrypt_bytes(packet: &[u8], passphrase: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     validate_passphrase(passphrase)?;
     let header_len = MAGIC.len() + SALT_LEN + NONCE_LEN;
@@ -226,7 +232,7 @@ fn decrypt_bytes(packet: &[u8], passphrase: &str) -> Result<zeroize::Zeroizing<V
             &Nonce::try_from(nonce).map_err(|_| "invalid backup nonce".to_owned())?,
             Payload { msg: &packet[header_len..], aad: MAGIC },
         )
-        .map_err(|_| "backup authentication failed".to_owned())?;
+        .map_err(|_| AUTH_FAILED_ERROR.to_owned())?;
     Ok(zeroize::Zeroizing::new(plaintext))
 }
 

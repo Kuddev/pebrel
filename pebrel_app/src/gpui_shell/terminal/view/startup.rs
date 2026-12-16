@@ -31,6 +31,17 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::start(pane_id, spawn_grid, launch, None, window, cx)
+    }
+
+    pub(in crate::gpui_shell) fn start(
+        pane_id: u64,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
         // nebula_settings.txt，bootstrap 时装载为全局 Settings）。
@@ -152,7 +163,9 @@ impl TerminalView {
                         .and_then(crate::shell_detect::resolve_id)
                         .map(|detected| detected.shell())
                 });
-                startup_intro = !literal_argv && accepts_startup_intro(effective.as_ref());
+                startup_intro = !literal_argv
+                    && scrollback.is_none()
+                    && accepts_startup_intro(effective.as_ref());
                 let snapshot_shell = crate::platform::shell::snapshot_shell(effective.clone());
                 // The WSL distribution is resolved once, at spawn, and pinned into
                 // the spawn while `session_launch` stays as configured.
@@ -231,8 +244,13 @@ impl TerminalView {
                 } else {
                     crate::runtime_exec::PaneExecContext::from_pty_options(&options)
                 };
-                let spawned =
-                    session::spawn(initial, term_config, options, automatic_command_views);
+                let spawned = session::spawn(
+                    initial,
+                    term_config,
+                    options,
+                    automatic_command_views,
+                    scrollback,
+                );
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
@@ -286,6 +304,9 @@ impl TerminalView {
                 session::spawn_serial(&destination, initial, term_config, automatic_command_views),
             ),
         };
+        let shell_artwork = exec_context.as_ref().and_then(|context| {
+            super::tab_identity::shell_artwork(context, intro_shell_name.as_deref())
+        });
         let is_ssh = ssh_destination.is_some();
         let (session, error) = match spawned {
             Ok((session, rx, stage_rx)) => {
@@ -294,8 +315,10 @@ impl TerminalView {
                 // 出生网格裁定双列/堆叠版式；bash/WSL id 走 fastfetch 回退
                 // 链，其余按 PowerShell 智能双列脚本。SSH 会话不注入本地
                 // 欢迎屏（远端 shell 有自己的首屏）。
-                let runtime = pebrel_settings::RuntimeSettings::load();
-                if runtime.fetch && !is_ssh && startup_intro {
+                if let Some(runtime) = (!is_ssh && startup_intro)
+                    .then(pebrel_settings::RuntimeSettings::load)
+                    .filter(|runtime| runtime.fetch)
+                {
                     use pebrel_terminal::event::Notify as _;
                     let id = intro_shell_name
                         .as_deref()
@@ -438,11 +461,15 @@ impl TerminalView {
             pending_shell_command_epoch: 0,
             recovery: startup_command::SessionRecovery::default(),
             session_launch,
+            shell_artwork,
             inline_images: super::super::inline_image::InlineImageStore::default(),
             image_paste: image_paste::ImagePasteState::default(),
             native_clipboard: native_clipboard::NativeClipboard::default(),
             shell_pointer: shell_pointer::Pointer::default(),
             path_drop: path_drop::PathDropState::default(),
+            ssh_host_icon: ssh_destination
+                .as_ref()
+                .map(|_| crate::display::ui::os_icons::resolve(None)),
             ssh_destination,
             port_forwards: Vec::new(),
             port_forward_task: None,
@@ -494,11 +521,15 @@ impl TerminalView {
             cursor_visible: true,
             cursor_animation: Default::default(),
             cursor_blink_epoch: 0,
+            cursor_blink_tick: None,
             cursor_blink_last_activity: std::time::Instant::now(),
             cursor_blink_paused: false,
             cursor_window_active,
             cursor_pane_focused,
             output_visible: true,
+            history_compaction: None,
+            sleep_idle_since: std::time::Instant::now(),
+            power_shell_sleep_epoch: None,
             last_output_frame: None,
             output_trailing_frame: None,
             _cursor_blink_subscriptions: cursor_blink_subscriptions,

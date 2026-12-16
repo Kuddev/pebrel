@@ -26,7 +26,9 @@ mod quick_window;
 #[cfg(not(windows))]
 #[path = "windowing/quick_window_unix.rs"]
 mod quick_window;
-pub(super) use quick_window::{observe_window_bounds, quick_terminal_bounds_changed};
+pub(super) use quick_window::{
+    observe_window_bounds, quick_terminal_bounds_changed, quick_terminal_hidden,
+};
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -419,7 +421,7 @@ fn open_workspace_window_with_visibility(
                 cx,
             )
         });
-        workspace.update(cx, |workspace, _| workspace.window_hidden = start_hidden);
+        workspace.update(cx, |workspace, cx| workspace.set_window_hidden(start_hidden, cx));
         if runtime_window_id == 1
             && let Ok(path) = std::env::var("PEBREL_GPUI_OPEN_DOC")
             && !path.is_empty()
@@ -1249,7 +1251,7 @@ pub(crate) fn focus_notification(pane_id: Option<u64>, cx: &mut App) {
             if let Some(meta) = workspace.tab_meta.get_mut(tab_ix) {
                 meta.has_bell = false;
             }
-            workspace.reveal_active_tab();
+            workspace.reveal_active_tab(cx);
             workspace.focus_active(window, cx);
             workspace.sync_side_panel_to_active(true, cx);
             cx.notify();
@@ -1584,7 +1586,7 @@ impl NebulaWorkspace {
                     if source.tabs.is_empty() && source.settings_tab_open {
                         source.open_settings(source_window, cx);
                     }
-                    source.reveal_active_tab();
+                    source.reveal_active_tab(cx);
                     source.focus_active(source_window, cx);
                     source.sync_side_panel_to_active(true, cx);
                     cx.notify();
@@ -1674,7 +1676,7 @@ impl NebulaWorkspace {
             self.active = at;
         }
         self.cross_window_dock = None;
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         self.focus_active(window, cx);
         self.sync_side_panel_to_active(true, cx);
         cx.notify();

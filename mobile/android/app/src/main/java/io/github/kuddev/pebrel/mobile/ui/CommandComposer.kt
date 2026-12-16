@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -146,7 +147,7 @@ fun CommandComposer(
     if (editShortcuts) ShortcutEditor(repository.shortcuts) { editShortcuts = false }
     // One mutually exclusive slot. Animating two independently visible surfaces
     // left an empty toolbar under the editor and retained two input targets.
-    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
         .animateContentSize(motion.contentSizeSpec())) {
         if (direct) {
             ComposerToolbar(
@@ -161,6 +162,28 @@ fun CommandComposer(
                     if (keyboardVisible) keyboard?.hide() else onKeyboard?.invoke()
                 },
             )
+        } else if (conversation) {
+            Row(Modifier.fillMaxWidth().testTag("composer-editor").liquidGlass()
+                .clip(RoundedCornerShape(26.dp)).padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (onAttach != null) ComposerIconButton(R.drawable.ic_plus, stringResource(R.string.composer_attach),
+                    enabled = enabled && !attachmentBusy, busy = attachmentBusy, onClick = onAttach)
+                BasicTextField(draft, { if (it.length <= 8192) updateDraft(it) },
+                    Modifier.weight(1f).heightIn(min = 48.dp, max = 126.dp).focusRequester(focusRequester).padding(vertical = 14.dp),
+                    textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp, lineHeight = 21.sp),
+                    cursorBrush = SolidColor(colors.primary), maxLines = 5,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    decorationBox = { inner ->
+                        if (draft.isEmpty()) Text(stringResource(R.string.chat_compose), fontSize = 14.sp, color = colors.onSurfaceVariant)
+                        inner()
+                    })
+                ComposerVoiceButton(voice, voiceState, enabled && !sending)
+                ComposerIconButton(R.drawable.ic_send_up, stringResource(R.string.send),
+                    enabled = enabled && !sending && draft.isNotBlank(), tint = colors.primary,
+                    busy = sending, circular = true, onClick = ::requestSend)
+            }
+            voiceState.error?.let { VoiceErrorText(it) }
+            if (voiceTooLong) Text(stringResource(R.string.composer_voice_too_long), color = colors.error)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
@@ -176,7 +199,7 @@ fun CommandComposer(
                     Column(
                         Modifier.fillMaxWidth().testTag("composer-editor")
                             .animateContentSize(motion.contentSizeSpec())
-                            .glass(editorShape, GlassTier.Heavy, if (conversation) GlassLift.Floating else GlassLift.Raised)
+                            .liquidGlass(RoundedCornerShape(26.dp))
                             .border(2.dp, outline, editorShape)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {

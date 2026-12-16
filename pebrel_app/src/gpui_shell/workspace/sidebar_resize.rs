@@ -34,7 +34,16 @@ impl ResizeDrag {
     }
 }
 
+/// Limit the displayed rail without changing the user's saved width.
+pub(super) fn sidebar_width_for_viewport(preferred: f32, viewport: f32) -> f32 {
+    preferred.min((viewport - 220.0).max(pebrel_settings::MIN_SIDEBAR_WIDTH))
+}
+
 impl NebulaWorkspace {
+    pub(super) fn effective_sidebar_width(&self, window: &Window) -> f32 {
+        sidebar_width_for_viewport(self.sidebar_width, f32::from(window.viewport_size().width))
+    }
+
     pub(super) fn subscribe_sidebar_resize_cancel(
         window: &Window,
         cx: &mut Context<Self>,
@@ -57,6 +66,7 @@ impl NebulaWorkspace {
 
     pub(super) fn render_left_sidebar_resize_handle(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         if self.sidebar_collapsed
@@ -67,6 +77,7 @@ impl NebulaWorkspace {
         {
             return None;
         }
+        let sidebar_w = self.effective_sidebar_width(window);
         Some(
             div()
                 .id("sidebar-resize-handle")
@@ -74,7 +85,7 @@ impl NebulaWorkspace {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(self.sidebar_width + sidebar_resize_visual_offset(cx)
+                .left(px(sidebar_w + sidebar_resize_visual_offset(cx)
                     - SIDEBAR_RESIZE_HANDLE_WIDTH * 0.5))
                 .w(px(SIDEBAR_RESIZE_HANDLE_WIDTH))
                 .occlude()
@@ -120,9 +131,11 @@ impl NebulaWorkspace {
         if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let raw = drag.start_width + f32::from(event.position.x) - drag.start_x;
-        self.sidebar_width =
-            drag.width(raw, pebrel_settings::MIN_SIDEBAR_WIDTH, pebrel_settings::MAX_SIDEBAR_WIDTH);
+        let viewport = f32::from(window.viewport_size().width);
+        let initial = sidebar_width_for_viewport(drag.start_width, viewport);
+        let raw = initial + f32::from(event.position.x) - drag.start_x;
+        let maximum = sidebar_width_for_viewport(pebrel_settings::MAX_SIDEBAR_WIDTH, viewport);
+        self.sidebar_width = drag.width(raw, pebrel_settings::MIN_SIDEBAR_WIDTH, maximum);
         cx.notify();
     }
 
@@ -201,6 +214,15 @@ pub(super) fn collapse_hint(left: bool, width: f32, cx: &App) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::ResizeDrag;
+
+    #[test]
+    fn narrow_sidebars_leave_terminal_space_without_changing_the_saved_width() {
+        let preferred = 320.0;
+        assert_eq!(super::sidebar_width_for_viewport(preferred, 440.0), 220.0);
+        assert_eq!(super::sidebar_width_for_viewport(preferred, 500.0), 280.0);
+        assert_eq!(super::sidebar_width_for_viewport(preferred, 1000.0), preferred);
+        assert_eq!(super::sidebar_width_for_viewport(0.0, 440.0), 0.0);
+    }
 
     #[test]
     fn minimum_detent_precedes_close_and_reversing_cancels_it() {
