@@ -163,7 +163,7 @@ fun CommandComposer(
                 },
             )
         } else if (conversation) {
-            Row(Modifier.fillMaxWidth().testTag("composer-editor").liquidGlass()
+            Row(Modifier.fillMaxWidth().testTag("composer-editor").liquidGlass(chromaticAberration = false)
                 .clip(RoundedCornerShape(26.dp)).padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (onAttach != null) ComposerIconButton(R.drawable.ic_plus, stringResource(R.string.composer_attach),
@@ -199,7 +199,7 @@ fun CommandComposer(
                     Column(
                         Modifier.fillMaxWidth().testTag("composer-editor")
                             .animateContentSize(motion.contentSizeSpec())
-                            .liquidGlass(RoundedCornerShape(26.dp))
+                            .liquidGlass(RoundedCornerShape(26.dp), chromaticAberration = false)
                             .border(2.dp, outline, editorShape)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
