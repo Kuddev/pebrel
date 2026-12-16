@@ -169,6 +169,15 @@ pub extern "system" fn Java_io_github_kuddev_pebrel_ssh_NativeSsh_openPtyExec(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kuddev_pebrel_ssh_NativeSsh_probe(
+    mut env: JNIEnv,
+    _object: JObject,
+    id: jlong,
+) {
+    invoke(&mut env, |_| runtime().block_on(session::get(id)?.probe()));
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_kuddev_pebrel_ssh_NativeSsh_query(
     mut env: JNIEnv,
     _object: JObject,

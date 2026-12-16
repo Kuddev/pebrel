@@ -1,9 +1,9 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "2.5.0"
+  #define AppVersion "2.6.81"
 #endif
 
 #ifndef NumericVersion
-  #define NumericVersion "2.5.0.0"
+  #define NumericVersion "2.6.81.0"
 #endif
 
 #ifndef Configuration
@@ -53,6 +53,8 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableDirPage=no
 DisableReadyPage=no
+; 终端子进程需要访问普通用户创建的 junction 和符号链接，不能继承安装器限制。
+RedirectionGuard=no
 PrivilegesRequired=lowest
 #if Architecture == "arm64"
 ArchitecturesAllowed=arm64
@@ -61,7 +63,7 @@ ArchitecturesAllowed=x64compatible
 #endif
 MinVersion=10.0.17763
 LicenseFile={#RepoRoot}\LICENSE
-SetupIconFile={#RepoRoot}\nebula_app\windows\nebula.ico
+SetupIconFile={#RepoRoot}\pebrel_app\windows\nebula.ico
 UninstallDisplayIcon={app}\pebrel.exe
 OutputDir={#RepoRoot}\dist
 OutputBaseFilename={#PackageBrand}-v{#AppVersion}-windows-{#Architecture}-setup

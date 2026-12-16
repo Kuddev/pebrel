@@ -347,7 +347,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Kuddev <Kuddev@users.noreply.github.com>
 Installed-Size: $installed_size
-Depends: $dependencies
+Depends: $dependencies, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
 Recommends: libsecret-tools, gnome-keyring
 Homepage: https://github.com/Kuddev/pebrel
 Description: $package_description

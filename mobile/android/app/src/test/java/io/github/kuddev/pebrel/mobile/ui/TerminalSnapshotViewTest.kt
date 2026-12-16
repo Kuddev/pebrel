@@ -40,6 +40,20 @@ import java.io.File
 @Config(sdk = [28])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalSnapshotViewTest {
+    @Test fun floatingComposerKeepsTheCursorAboveItsInset() {
+        val view = view(*Array(30) { row("abcd") }, height = 200)
+        val frame = TerminalFrame(Array(30) { row("abcd") }, intArrayOf(4, 30, 0, 29, 1, background, red, 2))
+        view.frame = frame
+        view.bottomOverlayInset = 72
+        val cellHeight = TerminalSnapshotView::class.java.getDeclaredField("cellHeight").apply { isAccessible = true }.getFloat(view)
+        val offset = TerminalSnapshotView::class.java.getDeclaredField("offsetY").apply { isAccessible = true }.getFloat(view)
+        assertTrue((frame.cursorY + 1) * cellHeight - offset <= 128.01f)
+        assertSame(frame, view.frame)
+        view.bottomOverlayInset = 0
+        val restored = TerminalSnapshotView::class.java.getDeclaredField("offsetY").apply { isAccessible = true }.getFloat(view)
+        assertTrue((frame.cursorY + 1) * cellHeight - restored <= 200.01f)
+    }
+
     @Test fun pagingKeepsTheSamePhysicalCellVisibleWithAndWithoutPhoneReflow() {
         for (wrapped in listOf(false, true)) {
             val view = view(*Array(200) { row("abcd") }, width = 39, height = 160)

@@ -1,0 +1,11 @@
+if [[ -n ${PEBREL_BASH_LOGIN_INIT-} ]]; then
+    __pebrel_login_init=$PEBREL_BASH_LOGIN_INIT
+    unset PEBREL_BASH_LOGIN_INIT
+    export -n PROMPT_COMMAND
+    builtin source "$__pebrel_login_init" --after-login-profile
+    unset __pebrel_login_init
+    if declare -F _nebula_precmd >/dev/null; then
+        _nebula_last_status=0
+        _nebula_precmd
+    fi
+fi

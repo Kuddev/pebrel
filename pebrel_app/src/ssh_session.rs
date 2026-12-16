@@ -1,0 +1,1367 @@
+//! 由 SSH 通道直接驱动的远端终端会话。
+//!
+//! 远端 Pane 不创建本地伪终端，但继续使用统一的输入、缩放和关闭消息协议，
+//! 从而让渲染与键盘处理保持传输层无关。
+
+use std::borrow::Cow;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use log::{info, warn};
+use pebrel_terminal::event::{Event as TerminalEvent, WindowSize};
+use pebrel_terminal::event_loop::{EventLoopSender, StreamProcessor};
+use pebrel_terminal::sync::FairMutex;
+use pebrel_terminal::term::Term;
+use russh::client;
+use russh::keys::ssh_key;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+#[cfg(feature = "legacy-shell")]
+use crate::event::EventProxy;
+use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
+
+mod agent;
+mod auth;
+#[cfg(test)]
+use auth::{
+    AuthMethod, auth_failure, authentication_plan, authentication_plan_for_config,
+    is_password_prompt, key_needs_passphrase,
+};
+use auth::{attach_disconnect_reason, authenticate, rsa_hash_for, test_authenticate};
+pub(crate) mod completion;
+mod config;
+pub(crate) use config::parse_resolved_config;
+mod exec;
+mod forward;
+mod host_key;
+mod integration;
+mod lifecycle;
+mod pane_connection;
+mod pool;
+mod remote_os;
+mod resume;
+mod route;
+mod sftp;
+pub(crate) use forward::{LocalForward, open_local_forward};
+pub(crate) use integration::setup_cli as setup_ai_cli;
+pub use pane_connection::PaneConnection;
+#[cfg(test)]
+use pool::PooledSession;
+use pool::{connection_pool, evict_pooled_session};
+pub use resume::{ResumeTarget, TmuxActivity};
+use route::{ResolvedRoute, RouteTransport};
+
+/// Direct SSH carries enhanced keyboard input without ConPTY's translation, handshake
+/// or host row anchoring, regardless of the desktop's operating system.
+pub(crate) fn terminal_config(
+    mut config: pebrel_terminal::term::Config,
+) -> pebrel_terminal::term::Config {
+    config.conpty_resize = false;
+    config.kitty_keyboard = true;
+    config
+}
+
+type SessionError = Box<dyn std::error::Error + Send + Sync>;
+type ClientSession = client::Handle<ClientHandler>;
+type SharedSession = Arc<ClientSession>;
+
+struct AcquiredSession {
+    key: String,
+    session: SharedSession,
+    reused: bool,
+    jump_sessions: Vec<SharedSession>,
+}
+
+struct OpenedTransport {
+    session: ClientSession,
+    jump_sessions: Vec<SharedSession>,
+    disconnect_reason: Arc<Mutex<Option<String>>>,
+}
+
+/// 直连 SSH 会话的宿主回调抽象：终端事件泵（[`EventListener`]）+ 连接
+/// 阶段上报。旧壳 `EventProxy`（winit 事件循环）与 GPUI 会话代理都实现
+/// 它，[`spawn_session`] 因此对 UI 壳无感——同一条 russh 业务路径服务
+/// 两个壳，不产生第二套连接语义。
+///
+/// [`EventListener`]: pebrel_terminal::event::EventListener
+pub trait SshEventHost:
+    pebrel_terminal::event::EventListener + Clone + Send + Sync + 'static
+{
+    /// Access is scoped to this pane's live authenticated transport.
+    fn ssh_pane_connection(&self, _connection: Option<PaneConnection>) {}
+
+    fn ssh_host_icon(&self, _icon: Option<String>) {}
+
+    /// Last positively identified target survives transport loss; only a confirmed shell clears it.
+    fn ssh_resume_target(&self, _target: Option<ResumeTarget>) {}
+
+    /// An observation belongs to this channel's currently active remote pane.
+    fn ssh_tmux_activity(&self, _activity: Option<TmuxActivity>) {}
+
+    /// A terminal multiplexer client owns this channel's PTY, whether or not
+    /// its server can be queried from the authenticated account.
+    fn ssh_multiplexer_client(&self, _present: bool) {}
+
+    /// 连接阶段变化（连接卡片/横幅的数据源）。默认丢弃。
+    fn ssh_stage(&self, stage: SshStage) {
+        let _ = stage;
+    }
+}
+
+#[cfg(feature = "legacy-shell")]
+impl SshEventHost for EventProxy {
+    fn ssh_stage(&self, stage: SshStage) {
+        // [`EventProxy`] 自带 `tab_id`，后台 runtime 不需要知道 pane id
+        // 或 window id（固有 `send_event(EventType)`，非 trait 方法）。
+        self.send_event(crate::event::EventType::SshConnect(stage));
+    }
+}
+
+#[derive(Clone)]
+struct NoopSshEventHost;
+
+impl pebrel_terminal::event::EventListener for NoopSshEventHost {}
+impl SshEventHost for NoopSshEventHost {}
+
+/// 直连 SSH 会话的连接阶段。
+///
+/// 这些取值不是估算的进度百分比——因为我们用 russh 自己实现客户端，而不是
+/// spawn `ssh.exe` 再解析 `-v` 输出，每个阶段都对应一个真实的调用点：
+/// [`SshDestination::resolve`] → [`client::connect`] → [`authenticate`] →
+/// `channel_open_session` + `request_pty` + `request_shell`。
+///
+/// 连接池命中时 [`authenticated_session`] 直接返回既有连接，`Connect` 与
+/// `Authenticate` 都不会上报：复用是瞬时的，连接卡片也就不会浮出来。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshStage {
+    /// 正在解析地址（含 `ssh -G` 读 `~/.ssh/config`）。
+    Resolve,
+    /// 正在建立 TCP 连接并完成协议握手/密钥交换。
+    Connect,
+    /// 正在认证。
+    Authenticate,
+    /// 正在打开 channel、申请 pty 与 shell。
+    OpenShell,
+    /// 会话已就绪：卡片让位给真实终端。
+    Ready,
+    /// 连接失败，附带面向用户的原因。
+    Failed(String),
+}
+
+/// 向拥有该 pane 的窗口上报连接阶段（[`SshEventHost::ssh_stage`]）。
+fn report_stage<H: SshEventHost>(progress: Option<&H>, stage: SshStage) {
+    if let Some(proxy) = progress {
+        proxy.ssh_stage(stage);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshDestination {
+    pub original: String,
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+    identity_files: Vec<PathBuf>,
+    proxy_jump: Option<String>,
+    proxy_command: Option<config::ProxyCommand>,
+    auth_config: config::SshAuthConfig,
+}
+
+impl SshDestination {
+    #[cfg(test)]
+    pub(crate) fn has_identity_files(&self) -> bool {
+        !self.identity_files.is_empty()
+    }
+
+    pub fn parse(value: &str) -> io::Result<Self> {
+        let original = value.trim().to_owned();
+        let address = original.strip_prefix("ssh://").unwrap_or(&original).to_owned();
+        let (user, host_port) = address.rsplit_once('@').ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "SSH 地址需要包含 user@host")
+        })?;
+        if user.is_empty() || host_port.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "SSH 地址不完整"));
+        }
+
+        let (host, port) = parse_host_port(host_port)?;
+        Ok(Self {
+            original,
+            user: user.to_owned(),
+            host,
+            port,
+            identity_files: Vec::new(),
+            proxy_jump: None,
+            proxy_command: None,
+            auth_config: config::SshAuthConfig::default(),
+        })
+    }
+
+    /// 使用系统 SSH 的离线配置展开能力解析别名、用户名、端口和 IdentityFile。
+    /// 这能保持用户现有 `~/.ssh/config` 行为，同时网络连接仍完全由 Rust 传输层承担。
+    fn resolve(value: &str) -> io::Result<Self> {
+        let path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+        let profiles = crate::ssh_profiles::SshProfiles::load(&path)?;
+        Self::resolve_profile(value, &profiles)
+    }
+
+    fn resolve_profile(
+        value: &str,
+        profiles: &crate::ssh_profiles::SshProfiles,
+    ) -> io::Result<Self> {
+        let identity = value.trim();
+        let mut resolved = Self::resolve_address(profiles.connection_destination(identity))?;
+        // 连接目标展开后仍保留独立身份，使密码、连接池与断线恢复继续指向该副本。
+        resolved.original = identity.to_owned();
+        Ok(resolved)
+    }
+
+    fn resolve_address(value: &str) -> io::Result<Self> {
+        let original = value.trim().to_owned();
+        crate::ssh_profiles::validate_ssh_destination(&original)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+        if original.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "SSH 地址为空"));
+        }
+
+        // OpenSSH 不把裸 `user@host:port` 识别为端口语法，而会原样输出成
+        // `hostname host:port`。后续把它交给 socket 就会在 Windows 上得到
+        // WSAHOST_NOT_FOUND。只规范化配置探测参数，保留 original 作为列表、
+        // Profile 与凭据的稳定身份。
+        let output = ssh_config_output(&original);
+        if let Ok(output) = output {
+            let text = String::from_utf8_lossy(&output);
+            if let Some(destination) = parse_resolved_config(&original, &text) {
+                return Ok(destination);
+            }
+        }
+
+        match config::resolve_from_ssh_config(&original) {
+            Ok(Some(destination)) => return Ok(destination),
+            Ok(None) => {},
+            Err(message) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+            },
+        }
+
+        if let Ok(destination) = Self::parse(&original) {
+            return Ok(destination);
+        }
+
+        let address = original.strip_prefix("ssh://").unwrap_or(&original);
+        let (host, port) = parse_host_port(address)?;
+        let user = std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "无法确定 SSH 用户名"))?;
+        Ok(Self {
+            original,
+            user,
+            host,
+            port,
+            identity_files: default_identity_files(),
+            proxy_jump: None,
+            proxy_command: None,
+            auth_config: config::SshAuthConfig::default(),
+        })
+    }
+
+    fn pool_key(&self) -> String {
+        format!("{}@{}:{}", self.user, self.host.to_ascii_lowercase(), self.port)
+    }
+}
+
+/// 给 `ssh -G` 的离线配置探测目标。Nebula 历史存盘格式允许
+/// `user@host:port`，而 OpenSSH 只会从 `ssh://user@host:port` URI 中拆出
+/// 端口。URI 用户名需编码内部 @ 和字面 %；original 仍是未经编码的身份。
+/// 无显式端口的裸地址保持原样，避免改变 Host 匹配。
+pub(crate) fn ssh_config_probe_target(value: &str) -> Cow<'_, str> {
+    let uri = value.starts_with("ssh://");
+    let address = value.strip_prefix("ssh://").unwrap_or(value);
+    let (username, host_port) = address
+        .rsplit_once('@')
+        .map_or((None, address), |(username, host_port)| (Some(username), host_port));
+    let has_explicit_port = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split_once(']')
+            .and_then(|(_, suffix)| suffix.strip_prefix(':'))
+            .is_some_and(|port| port.parse::<u16>().is_ok())
+    } else if let Some((host, port)) = host_port.rsplit_once(':') {
+        !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok()
+    } else {
+        false
+    };
+
+    if !uri && !has_explicit_port {
+        return Cow::Borrowed(value);
+    }
+    if let Some(username) = username {
+        let encoded = encode_ssh_uri_username(username);
+        if !uri || encoded != username {
+            return Cow::Owned(format!("ssh://{encoded}@{host_port}"));
+        }
+    }
+    if uri { Cow::Borrowed(value) } else { Cow::Owned(format!("ssh://{value}")) }
+}
+
+fn encode_ssh_uri_username(username: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(username.len());
+    for byte in username.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            // Encode raw UTF-8 bytes once, including %, rather than decoding
+            // existing escapes: the application's username is literal text.
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// Some system OpenSSH versions reject bracketed IPv6 URIs and non-ASCII
+/// command-line users. A literal User option preserves Match user and %r on
+/// clients accepting those bytes; newer native validation may still reject
+/// them. Expansion-bearing users keep their existing args.
+pub(crate) fn ssh_config_probe_args(value: &str) -> Vec<String> {
+    let address = value.strip_prefix("ssh://").unwrap_or(value);
+    let (username, host_port) = address
+        .rsplit_once('@')
+        .map_or((None, address), |(username, host_port)| (Some(username), host_port));
+    let literal_user = username.is_some_and(|user| {
+        !user.is_ascii()
+            && !user.contains('%')
+            && !user.contains("${")
+            && !user.starts_with('-')
+            && !user.ends_with('\\')
+            && !user.contains(['(', ')', '{', '}'])
+            && crate::ssh_profiles::validate_ssh_destination(value).is_ok()
+    });
+    if let Ok((host, port)) = parse_host_port_optional(host_port)
+        && (host.parse::<std::net::Ipv6Addr>().is_ok() || literal_user)
+    {
+        let mut args = Vec::new();
+        if let Some(username) = username {
+            args.extend(if literal_user {
+                ["-o".to_owned(), format!("User={username}")]
+            } else {
+                ["-l".to_owned(), username.to_owned()]
+            });
+        }
+        if let Some(port) = port {
+            args.extend(["-p".to_owned(), port.to_string()]);
+        }
+        args.extend(["--".to_owned(), host]);
+        return args;
+    }
+    vec!["--".to_owned(), ssh_config_probe_target(value).into_owned()]
+}
+
+fn parse_host_port(host_port: &str) -> io::Result<(String, u16)> {
+    let (host, port) = parse_host_port_optional(host_port)?;
+    Ok((host, port.unwrap_or(22)))
+}
+
+fn parse_host_port_optional(host_port: &str) -> io::Result<(String, Option<u16>)> {
+    let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+        let (host, suffix) = rest
+            .split_once(']')
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "无效的 IPv6 SSH 地址"))?;
+        let port = suffix
+            .strip_prefix(':')
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "无效的 SSH 端口"))?;
+        (host.to_owned(), port)
+    } else if let Some((host, port)) = host_port.rsplit_once(':') {
+        if host.contains(':') {
+            (host_port.to_owned(), None)
+        } else {
+            let port = port
+                .parse()
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "无效的 SSH 端口"))?;
+            (host.to_owned(), Some(port))
+        }
+    } else {
+        (host_port.to_owned(), None)
+    };
+    if host.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "SSH 主机为空"));
+    }
+    Ok((host, port))
+}
+
+fn find_ssh() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let path = PathBuf::from(root).join("System32").join("OpenSSH").join("ssh.exe");
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from("ssh")
+}
+
+/// Run OpenSSH's config-only probe without attaching a console window.
+///
+/// Nebula is a Windows GUI process (`windows_subsystem = "windows"`). Starting
+/// `ssh.exe -G` without `CREATE_NO_WINDOW` briefly creates a conhost window;
+/// SFTP used to run this probe on every directory change, which made the black
+/// flash particularly visible. Other platforms keep the ordinary process
+/// flags.
+fn ssh_config_output(target: &str) -> io::Result<Vec<u8>> {
+    config::read_probe(ssh_config_command(target, crate::ssh::ssh_config_path().as_deref()))
+}
+
+fn ssh_config_command(target: &str, config: Option<&Path>) -> Command {
+    let mut command = Command::new(find_ssh());
+    // Use the same per-user config as the SSH host list, including portable
+    // Windows installs whose OpenSSH environment may differ from the shell.
+    if let Some(path) = config {
+        command.arg("-F").arg(path);
+    }
+    command.arg("-G").args(ssh_config_probe_args(target));
+    crate::platform::process::hidden_command(&mut command);
+    command
+}
+
+fn expand_home(value: &str) -> PathBuf {
+    let value = value.trim_matches(|character| matches!(character, '"' | '\''));
+    if value == "~" {
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            return PathBuf::from(home);
+        }
+    }
+    if let Some(rest) = value.strip_prefix("~/").or_else(|| value.strip_prefix("~\\")) {
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(value)
+}
+
+fn default_identity_files() -> Vec<PathBuf> {
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join(".ssh").join(name))
+        })
+        .collect()
+}
+
+struct ClientHandler {
+    host: String,
+    port: u16,
+    allow_prompt: bool,
+    handshake: lifecycle::Handshake,
+    disconnect_reason: Arc<Mutex<Option<String>>>,
+    #[cfg(test)]
+    known_hosts_path: Option<PathBuf>,
+}
+
+impl ClientHandler {
+    fn trust_path(&self) -> Result<PathBuf, russh::keys::Error> {
+        #[cfg(test)]
+        if let Some(path) = &self.known_hosts_path {
+            return Ok(path.clone());
+        }
+        std::env::home_dir()
+            .map(|home| home.join(".ssh").join("known_hosts"))
+            .ok_or(russh::keys::Error::NoHomeDir)
+    }
+
+    fn verify_host_key(&self, key: &ssh_key::PublicKey) -> Result<bool, russh::keys::Error> {
+        host_key::verify(&self.trust_path()?, &self.host, self.port, key)
+    }
+
+    async fn confirm_unknown_key(
+        &self,
+        key: &ssh_key::PublicKey,
+        confirmation: impl std::future::Future<Output = bool>,
+    ) -> bool {
+        if !self.allow_prompt || !self.handshake.confirm(confirmation).await {
+            return false;
+        }
+        let result = self
+            .trust_path()
+            .and_then(|path| host_key::remember(&path, &self.host, self.port, key));
+        if let Err(error) = result {
+            warn!("Could not save trusted SSH host key: {error}");
+            return false;
+        }
+        true
+    }
+}
+
+impl client::Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &ssh_key::PublicKey,
+    ) -> Result<bool, Self::Error> {
+        match self.verify_host_key(server_public_key) {
+            Ok(true) => Ok(true),
+            Ok(false) => Ok(self
+                .confirm_unknown_key(
+                    server_public_key,
+                    confirm_new_host(&self.host, self.port, server_public_key),
+                )
+                .await),
+            Err(err) => {
+                warn!("SSH 主机密钥验证失败: {err}");
+                // Return the verification error to the terminal/test status. A blocking
+                // native message box here stalls the async handshake and hides the cause.
+                Err(err.into())
+            },
+        }
+    }
+
+    // A pane only sees its channel vanish; keep the transport cause
+    // (keepalive timeout, socket error, server disconnect) in the log.
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(info) => {
+                info!("SSH 连接 {}:{} 已关闭: {info:?}", self.host, self.port);
+                let message = info.message.trim();
+                let detail = if message.is_empty() {
+                    format!("{:?}", info.reason_code)
+                } else {
+                    message.to_owned()
+                };
+                if let Ok(mut guard) = self.disconnect_reason.lock() {
+                    *guard = Some(detail);
+                }
+                Ok(())
+            },
+            client::DisconnectReason::Error(error) => {
+                warn!("SSH 连接 {}:{} 异常断开: {error:?}", self.host, self.port);
+                Err(error)
+            },
+        }
+    }
+}
+
+pub(crate) fn runtime() -> io::Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RUNTIME.get_or_init(|| {
+        let workers =
+            std::thread::available_parallelism().map(|count| count.get().clamp(2, 4)).unwrap_or(2);
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(workers)
+            .thread_name("nebula-ssh")
+            .build()
+            .map_err(|err| err.to_string())
+    }) {
+        Ok(runtime) => Ok(runtime),
+        Err(err) => Err(io::Error::other(format!("SSH Runtime 初始化失败: {err}"))),
+    }
+}
+
+/// 启动 SSH Pane。地址解析和认证在共享 Runtime 中执行，避免阻塞窗口线程。
+pub fn spawn_session<H: SshEventHost>(
+    destination: String,
+    initial_size: WindowSize,
+    terminal: Arc<FairMutex<Term<H>>>,
+    event_proxy: H,
+) -> io::Result<EventLoopSender> {
+    spawn_session_at(destination, None, initial_size, terminal, event_proxy)
+}
+
+/// Start an SSH pane and optionally move its fresh interactive shell to a
+/// known remote working directory. The directory is sent only after the shell
+/// channel is ready; it never participates in address parsing or authentication.
+pub fn spawn_session_at<H: SshEventHost>(
+    destination: String,
+    initial_remote_cwd: Option<String>,
+    initial_size: WindowSize,
+    terminal: Arc<FairMutex<Term<H>>>,
+    event_proxy: H,
+) -> io::Result<EventLoopSender> {
+    spawn_session_resuming(
+        destination,
+        initial_remote_cwd,
+        None,
+        initial_size,
+        terminal,
+        event_proxy,
+    )
+}
+
+pub fn spawn_session_resuming<H: SshEventHost>(
+    destination: String,
+    initial_remote_cwd: Option<String>,
+    resume_target: Option<ResumeTarget>,
+    initial_size: WindowSize,
+    terminal: Arc<FairMutex<Term<H>>>,
+    event_proxy: H,
+) -> io::Result<EventLoopSender> {
+    let (sender, receiver) = EventLoopSender::standalone()?;
+    runtime()?.spawn(lifecycle::run(
+        destination,
+        initial_remote_cwd,
+        resume_target,
+        initial_size,
+        terminal,
+        event_proxy,
+        receiver,
+    ));
+    Ok(sender)
+}
+
+/// Build one shell-safe `cd` command for a path learned from OSC 7 or SFTP.
+/// Relative and control-character-bearing values are rejected: a duplicated
+/// tab must never turn terminal metadata into an arbitrary command stream.
+fn initial_remote_cd_command(path: Option<&str>) -> Option<Vec<u8>> {
+    let path = path?;
+    if !path.starts_with('/') || path.len() > 16 * 1024 || path.chars().any(char::is_control) {
+        return None;
+    }
+    let quoted = path.replace('\'', "'\\''");
+    Some(format!("cd '{quoted}'\r").into_bytes())
+}
+
+async fn authenticated_session<H: SshEventHost>(
+    destination: &SshDestination,
+    profile: &crate::ssh_profiles::SshProfileAuth,
+    progress: Option<&H>,
+) -> Result<SharedSession, SessionError> {
+    let route = resolve_connection_route(destination, profile, 0, None).await?;
+    Ok(authenticated_route(&route, progress, false, true).await?.session)
+}
+
+async fn resolve_connection_route(
+    destination: &SshDestination,
+    profile: &crate::ssh_profiles::SshProfileAuth,
+    depth: u8,
+    proxy_password: Option<String>,
+) -> Result<ResolvedRoute, SessionError> {
+    let destination = destination.clone();
+    let profile = profile.clone();
+    tokio::task::spawn_blocking(move || {
+        let global = crate::ssh_proxy::SshProxyConfig::load_global();
+        let path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+        let profiles = crate::ssh_profiles::SshProfiles::load(&path)
+            .map_err(|err| format!("读取 SSH 主机配置失败: {err}"))?;
+        route::resolve_route_with(
+            destination,
+            profile,
+            &global,
+            depth,
+            proxy_password.as_deref(),
+            &mut |spec| {
+                let destination = SshDestination::resolve(spec)
+                    .map_err(|err| format!("解析跳板地址失败: {err}"))?;
+                Ok((destination, profiles.for_destination(spec)))
+            },
+            &mut |target| {
+                crate::ssh_credentials::load_generic_secret(target)
+                    .map_err(|err| format!("读取代理凭据失败，请重新保存代理密码: {err}"))
+            },
+        )
+    })
+    .await
+    .map_err(|err| format!("解析 SSH 连接路径任务失败: {err}"))?
+    .map_err(Into::into)
+}
+
+async fn authenticated_route<H: SshEventHost>(
+    route: &ResolvedRoute,
+    progress: Option<&H>,
+    unattended: bool,
+    allow_host_key_prompt: bool,
+) -> Result<AcquiredSession, SessionError> {
+    let key = route.pool_key();
+    if !unattended && let Some(cached) = pool::cached(&key).await {
+        return Ok(cached);
+    }
+    let fresh = fresh_route(route, progress, unattended, allow_host_key_prompt, key).await?;
+    if !unattended && let Some(cached) = pool::publish(&fresh, &route.destination.original).await {
+        return Ok(cached);
+    }
+    Ok(fresh)
+}
+
+async fn fresh_route<H: SshEventHost>(
+    route: &ResolvedRoute,
+    progress: Option<&H>,
+    unattended: bool,
+    allow_host_key_prompt: bool,
+    key: String,
+) -> Result<AcquiredSession, SessionError> {
+    // Same budget as the managed OpenSSH launch. 15 s × 3 ended idle panes
+    // after one minute of server silence that OpenSSH survives (#816).
+    let config = Arc::new(client::Config {
+        inactivity_timeout: None,
+        keepalive_interval: Some(crate::ssh::SERVER_ALIVE_INTERVAL),
+        keepalive_max: crate::ssh::SERVER_ALIVE_COUNT_MAX,
+        ..Default::default()
+    });
+    report_stage(progress, SshStage::Connect);
+    let mut transport = open_transport(route, config, unattended, allow_host_key_prompt).await?;
+    report_stage(progress, SshStage::Authenticate);
+    if unattended {
+        let request = SshTestRequest {
+            request_id: 0,
+            destination: route.destination.original.clone(),
+            auth: route.profile.auth,
+            private_keys: route.profile.private_keys.clone(),
+            password: None,
+            connection: route.profile.connection.clone(),
+            proxy_password: None,
+        };
+        test_authenticate(&mut transport.session, &route.destination, &request)
+            .await
+            .map_err(|err| attach_disconnect_reason(err, &transport.disconnect_reason))?;
+    } else {
+        authenticate(&mut transport.session, &route.destination, &route.profile)
+            .await
+            .map_err(|err| attach_disconnect_reason(err, &transport.disconnect_reason))?;
+    }
+
+    Ok(AcquiredSession {
+        key,
+        session: Arc::new(transport.session),
+        reused: false,
+        jump_sessions: transport.jump_sessions,
+    })
+}
+
+#[cfg(test)]
+fn resolve_network_proxy(
+    global: &crate::ssh_proxy::SshProxyConfig,
+    destination: &SshDestination,
+) -> Result<Option<crate::ssh_proxy::ProxyLink>, String> {
+    global.resolve(destination.proxy_jump.as_deref(), &destination.host)
+}
+
+async fn open_transport(
+    route: &ResolvedRoute,
+    config: Arc<client::Config>,
+    unattended: bool,
+    allow_host_key_prompt: bool,
+) -> Result<OpenedTransport, SessionError> {
+    let destination = &route.destination;
+    let handshake = lifecycle::Handshake::default();
+    let disconnect_reason = Arc::new(Mutex::new(None));
+    let handler = ClientHandler {
+        host: destination.host.clone(),
+        port: destination.port,
+        allow_prompt: allow_host_key_prompt,
+        handshake: handshake.clone(),
+        disconnect_reason: disconnect_reason.clone(),
+        #[cfg(test)]
+        known_hosts_path: route.known_hosts_path.clone(),
+    };
+    let mut jump_sessions = Vec::new();
+    let session = match &route.transport {
+        RouteTransport::Server(server) => {
+            info!("经代理 {} 连接 {}:{}", server.display(), destination.host, destination.port);
+            let stream = lifecycle::network(
+                "proxy connection",
+                crate::ssh_proxy::connect(server, &destination.host, destination.port),
+            )
+            .await
+            .map_err(|err| format!("经代理 {} 连接失败: {err}", server.display()))?;
+            handshake.connect(client::connect_stream(config, stream, handler)).await?
+        },
+        RouteTransport::Jump(jump) => {
+            let spec = &jump.destination.original;
+            info!("经跳板 {spec} 连接 {}:{}", destination.host, destination.port);
+            let acquired = Box::pin(authenticated_route(
+                jump,
+                None::<&NoopSshEventHost>,
+                unattended,
+                allow_host_key_prompt,
+            ))
+            .await
+            .map_err(|err| format!("连接跳板 {spec} 失败: {err}"))?;
+            let channel = lifecycle::network(
+                "jump channel",
+                acquired.session.channel_open_direct_tcpip(
+                    destination.host.clone(),
+                    u32::from(destination.port),
+                    "127.0.0.1",
+                    0,
+                ),
+            )
+            .await
+            .map_err(|err| {
+                format!(
+                    "经跳板 {spec} 转发到 {}:{} 失败: {err}",
+                    destination.host, destination.port
+                )
+            })?;
+            jump_sessions = acquired.jump_sessions;
+            jump_sessions.push(acquired.session);
+            handshake
+                .connect(client::connect_stream(config, channel.into_stream(), handler))
+                .await?
+        },
+        RouteTransport::Command(command) => {
+            info!("经自定义命令连接 {}:{}", destination.host, destination.port);
+            let stream = lifecycle::network(
+                "proxy command",
+                crate::ssh_proxy::connect_command(command, &destination.host, destination.port),
+            )
+            .await
+            .map_err(|err| format!("自定义代理命令启动失败: {err}"))?;
+            handshake.connect(client::connect_stream(config, stream, handler)).await?
+        },
+        RouteTransport::ConfigCommand(command) => {
+            let stream = lifecycle::network(
+                "SSH ProxyCommand",
+                crate::ssh_proxy::connect_prepared_command(command),
+            )
+            .await?;
+            handshake.connect(client::connect_stream(config, stream, handler)).await?
+        },
+        RouteTransport::Direct => {
+            let stream = lifecycle::network(
+                "TCP connection",
+                crate::platform::tcp::connect(&destination.host, destination.port),
+            )
+            .await?;
+            stream.set_nodelay(true)?;
+            handshake.connect(client::connect_stream(config, stream, handler)).await?
+        },
+    };
+    Ok(OpenedTransport { session, jump_sessions, disconnect_reason })
+}
+
+/// 在目标主机上跑一条命令并收集它的标准输出，脚本经标准输入送入。
+///
+/// 走连接池里已认证的传输，所以不会触发第二次认证或 MFA；开的是独立 exec
+/// 通道，交互终端里**不会**出现任何回显——用户看不到我们在后台问了什么。
+///
+/// `script` 作为被执行程序的标准输入。这样命令行里就不必嵌任何引号，脚本
+/// 含 `'`、`$` 都无需转义（拼命令行做两层转义，错一个字符就是难查的静默
+/// 失败）。
+///
+/// `budget` 到点即放弃：远端可能因为负载或磁盘卡住不回话，而调用方是 UI，
+/// 不能无限等。超时返回错误而不是空字符串——"问不到"和"答案是空"必须分开。
+pub(crate) async fn exec_capture(
+    raw_destination: &str,
+    command: &str,
+    script: &[u8],
+    budget: Duration,
+) -> Result<String, SessionError> {
+    let channel = open_exec_channel(raw_destination).await?;
+    exec::capture(channel, command, script, budget, raw_destination).await
+}
+
+/// 中转配置含访问令牌，复用既有认证连接，但不把任何远端输出写入日志。
+pub(crate) async fn exec_private(
+    raw_destination: &str,
+    command: &str,
+    budget: Duration,
+) -> Result<Vec<u8>, SessionError> {
+    tokio::time::timeout(budget, async {
+        let channel = open_exec_channel(raw_destination).await?;
+        exec::capture_private(channel, command).await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "private_exec_timeout"))?
+}
+
+async fn open_exec_channel(
+    raw_destination: &str,
+) -> Result<russh::Channel<russh::client::Msg>, SessionError> {
+    let profiles_path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+    let raw = raw_destination.to_owned();
+    let (destination, profile) = tokio::task::spawn_blocking(move || {
+        let destination = SshDestination::resolve(&raw)?;
+        let profiles = crate::ssh_profiles::SshProfiles::load(&profiles_path)
+            .unwrap_or_else(|_| crate::ssh_profiles::SshProfiles::default());
+        Ok::<_, io::Error>((destination, profiles.for_destination(&raw)))
+    })
+    .await
+    .map_err(|err| format!("SSH 地址解析任务失败: {err}"))??;
+
+    let session = authenticated_session(&destination, &profile, None::<&NoopSshEventHost>).await?;
+    Ok(lifecycle::network("exec channel", session.channel_open_session()).await?)
+}
+
+/// 在现有认证连接上打开独立 SFTP 子系统；连接池和认证策略仍只有一份。
+pub(crate) async fn open_sftp(
+    raw_destination: &str,
+) -> Result<russh_sftp::client::SftpSession, SessionError> {
+    let profiles_path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+    let raw = raw_destination.to_owned();
+    let (destination, profile) = tokio::task::spawn_blocking(move || {
+        let destination = SshDestination::resolve(&raw)?;
+        let profiles = crate::ssh_profiles::SshProfiles::load(&profiles_path)?;
+        Ok::<_, io::Error>((destination, profiles.for_destination(&raw)))
+    })
+    .await
+    .map_err(|err| format!("SSH 地址解析任务失败: {err}"))??;
+
+    if let Some(proxy_jump) = destination.proxy_jump.as_deref() {
+        info!("SFTP 将经跳板 {proxy_jump} 建立");
+    }
+
+    // SFTP 面板自己有加载态，不参与终端 pane 的连接卡片。
+    let route = resolve_connection_route(&destination, &profile, 0, None).await?;
+    sftp::open_on_route(&route).await
+}
+
+async fn sftp_on_session(
+    session: &ClientSession,
+) -> Result<russh_sftp::client::SftpSession, SessionError> {
+    sftp::open(session).await
+}
+
+// ---- 「测试连接」（SSH 编辑器页脚，spec ui-redesign 稿一） ----
+
+/// 编辑器草稿的连通性测试请求。带草稿密码/密钥而不是磁盘 profile——
+/// 测试要回答「保存后能不能连上」，不是「上次保存的配置行不行」。
+#[derive(Clone)]
+pub struct SshTestRequest {
+    /// Window-local monotonic id. The editor may be changed and tested again
+    /// while an older network task is still finishing, so address equality is
+    /// not sufficient to associate a result with its request.
+    pub request_id: u64,
+    pub destination: String,
+    pub auth: crate::ssh_profiles::SshAuthMode,
+    pub private_keys: Vec<PathBuf>,
+    /// 密码框里的未保存草稿；`None`/空 = 只用密钥与已存凭据。
+    pub password: Option<String>,
+    pub connection: crate::ssh_profiles::SshConnectionOptions,
+    pub proxy_password: Option<String>,
+}
+
+impl std::fmt::Debug for SshTestRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SshTestRequest")
+            .field("request_id", &self.request_id)
+            .field("destination", &self.destination)
+            .field("auth", &self.auth)
+            .field("private_keys", &self.private_keys)
+            .field("connection", &self.connection)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .field("proxy_password", &self.proxy_password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// 一次草稿测试的完成数据。旧 winit 壳与 GPUI 设置页共用它：业务层只负责
+/// 解析、代理和认证，具体 UI 决定怎样把结果投递回自己的事件循环。
+#[derive(Debug, Clone)]
+pub struct SshTestResult {
+    pub request_id: u64,
+    pub destination: String,
+    pub ok: bool,
+    pub message: String,
+    pub elapsed_ms: u64,
+}
+
+/// 执行一次草稿测试。认证不弹 AskPass：草稿/已存密码可以回答明确的
+/// keyboard-interactive 密码问题；未知主机密钥仍须用户在确认对话框中明确信任。
+async fn run_test(request: SshTestRequest) -> SshTestResult {
+    let started = std::time::Instant::now();
+    let request_id = request.request_id;
+    let raw = request.destination.clone();
+    // Keep the short budget for local resolution; host-key confirmation is
+    // user driven and therefore intentionally outside it.
+    let route_outcome = tokio::time::timeout(TEST_TIMEOUT, async {
+        let resolved = tokio::task::spawn_blocking({
+            let raw = raw.clone();
+            move || SshDestination::resolve(&raw)
+        })
+        .await
+        .map_err(|err| -> SessionError {
+            format!("SSH 地址解析任务失败: {err}").into()
+        })??;
+        let profile = crate::ssh_profiles::SshProfileAuth {
+            destination: request.destination.clone(),
+            auth: request.auth,
+            private_keys: request.private_keys.clone(),
+            label: None,
+            icon: None,
+            connection: request.connection.clone(),
+        };
+        let route =
+            resolve_connection_route(&resolved, &profile, 0, request.proxy_password.clone())
+                .await?;
+        Ok::<_, SessionError>(route)
+    })
+    .await;
+    let (ok, message) = match route_outcome {
+        Ok(Ok(route)) => match test_connect(&route, &request).await {
+            Ok(()) => (true, String::new()),
+            Err(err) => (false, err.to_string()),
+        },
+        Ok(Err(err)) => (false, err.to_string()),
+        Err(_) => (false, format!("连接超时（{} 秒无响应）", TEST_TIMEOUT.as_secs())),
+    };
+    SshTestResult {
+        request_id,
+        destination: raw,
+        ok,
+        message,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+/// 启动测试并交给调用方异步等待结果。GPUI 没有旧壳的 winit `EventLoopProxy`，
+/// 所以它通过这个 receiver 把结果安全地回写到自己的 Entity；网络与认证仍然
+/// 完全复用同一条 Tokio SSH runtime。
+pub fn start_test(
+    request: SshTestRequest,
+) -> io::Result<tokio::sync::oneshot::Receiver<SshTestResult>> {
+    let (mut sender, receiver) = tokio::sync::oneshot::channel();
+    runtime()?.spawn(async move {
+        tokio::select! {
+            biased;
+            _ = sender.closed() => {},
+            result = run_test(request) => { let _ = sender.send(result); },
+        }
+    });
+    Ok(receiver)
+}
+
+/// 旧 winit 壳的事件投递适配器。测试实现本身在 [`run_test`]，避免两个壳
+/// 各自维护解析、代理和认证的近似副本。
+#[cfg(feature = "legacy-shell")]
+pub fn spawn_test(
+    request: SshTestRequest,
+    proxy: winit::event_loop::EventLoopProxy<crate::event::Event>,
+    window_id: winit::window::WindowId,
+) -> io::Result<()> {
+    runtime()?.spawn(async move {
+        let result = run_test(request).await;
+        let _ = proxy.send_event(crate::event::Event::new(
+            crate::event::EventType::SshTestDone {
+                request_id: result.request_id,
+                destination: result.destination,
+                ok: result.ok,
+                message: result.message,
+                elapsed_ms: result.elapsed_ms,
+            },
+            window_id,
+        ));
+    });
+    Ok(())
+}
+
+// ---- 设置→网络：真实出网测试 ----
+
+const NETWORK_TEST_HOST: &str = "example.com";
+const NETWORK_TEST_PORT: u16 = 80;
+
+trait NetworkTestStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> NetworkTestStream for T {}
+
+struct RetainedNetworkStream {
+    stream: Box<dyn NetworkTestStream>,
+    _jump_sessions: Vec<SharedSession>,
+}
+
+impl AsyncRead for RetainedNetworkStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(self.stream.as_mut()).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for RetainedNetworkStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(self.stream.as_mut()).poll_write(context, buffer)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(self.stream.as_mut()).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(self.stream.as_mut()).poll_shutdown(context)
+    }
+}
+
+/// 一次出网测试的完成数据。旧 winit 壳经事件投递；GPUI 设置页走 oneshot，
+/// 握手与 HTTP 探测仍是 [`proxy_test_once`] 这一条路径。
+fn proxy_test_pair(
+    outcome: Result<Result<ProxyTestRoute, ProxyTestFailure>, tokio::time::error::Elapsed>,
+) -> ProxyTestOutcome {
+    match outcome {
+        Ok(Ok(route)) => ProxyTestOutcome::Success(route),
+        Ok(Err(error)) => ProxyTestOutcome::Failed(error),
+        Err(_) => {
+            ProxyTestOutcome::Failed(ProxyTestFailure::Timeout { seconds: TEST_TIMEOUT.as_secs() })
+        },
+    }
+}
+
+async fn run_proxy_test(request_id: u64) -> ProxyTestResult {
+    let started = std::time::Instant::now();
+    let outcome = proxy_test_pair(tokio::time::timeout(TEST_TIMEOUT, proxy_test_once()).await);
+    ProxyTestResult { request_id, outcome, elapsed_ms: started.elapsed().as_millis() as u64 }
+}
+
+/// 启动出网测试并交给调用方异步等待。GPUI 没有 winit `EventLoopProxy`，
+/// 所以通过这个 receiver 把结果回写到设置页 Entity；握手逻辑仍在
+/// [`proxy_test_once`]。
+pub fn start_proxy_test(
+    request_id: u64,
+) -> io::Result<tokio::sync::oneshot::Receiver<ProxyTestResult>> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    runtime()?.spawn(async move {
+        let _ = sender.send(run_proxy_test(request_id).await);
+    });
+    Ok(receiver)
+}
+
+/// 使用与 SSH 新连接相同的全局配置解析和代理握手建立字节流，再请求一个
+/// 真实 HTTP 页面。只探测代理端口并不能证明代理有出网能力，所以这里必须
+/// 收到目标站点的 HTTP 状态行才算成功。
+#[cfg(feature = "legacy-shell")]
+pub fn spawn_proxy_test(
+    request_id: u64,
+    proxy: winit::event_loop::EventLoopProxy<crate::event::Event>,
+    window_id: winit::window::WindowId,
+) -> io::Result<()> {
+    runtime()?.spawn(async move {
+        let result = run_proxy_test(request_id).await;
+        let _ = proxy.send_event(crate::event::Event::new(
+            crate::event::EventType::ProxyTestDone {
+                request_id: result.request_id,
+                outcome: result.outcome,
+                elapsed_ms: result.elapsed_ms,
+            },
+            window_id,
+        ));
+    });
+    Ok(())
+}
+
+async fn proxy_test_once() -> Result<ProxyTestRoute, ProxyTestFailure> {
+    let global = tokio::task::spawn_blocking(crate::ssh_proxy::SshProxyConfig::load_global)
+        .await
+        .map_err(|error| ProxyTestFailure::LoadSettings(error.to_string()))?;
+    let link = global
+        .resolve(None, NETWORK_TEST_HOST)
+        .map_err(|error| ProxyTestFailure::InvalidSettings(error.to_string()))?;
+    let route = match &link {
+        Some(crate::ssh_proxy::ProxyLink::Server(server)) => {
+            ProxyTestRoute::ProxyServer(server.display())
+        },
+        Some(crate::ssh_proxy::ProxyLink::Jump(target)) => ProxyTestRoute::SshJump(target.clone()),
+        Some(crate::ssh_proxy::ProxyLink::Command(_)) => ProxyTestRoute::CustomCommand,
+        None if global.mode == crate::ssh_proxy::ProxyMode::Custom => ProxyTestRoute::DirectAddress,
+        None => ProxyTestRoute::Direct,
+    };
+    let mut stream = proxy_test_stream(link.as_ref()).await?;
+    stream
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\nUser-Agent: Nebula-Network-Test\r\n\r\n",
+        )
+        .await
+        .map_err(|error| ProxyTestFailure::SendRequest(error.to_string()))?;
+    stream.flush().await.map_err(|error| ProxyTestFailure::SendRequest(error.to_string()))?;
+
+    let mut response = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    while response.len() < 2048 && !response.windows(2).any(|part| part == b"\r\n") {
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|error| ProxyTestFailure::ReadResponse(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+    }
+    let head = String::from_utf8_lossy(&response);
+    let status_line = head.lines().next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| ProxyTestFailure::InvalidHttpStatusLine(status_line.to_owned()))?;
+    if !(200..500).contains(&status) {
+        return Err(ProxyTestFailure::HttpStatus { status });
+    }
+    Ok(route)
+}
+
+async fn proxy_test_stream(
+    link: Option<&crate::ssh_proxy::ProxyLink>,
+) -> Result<Box<dyn NetworkTestStream>, ProxyTestFailure> {
+    use crate::ssh_proxy::ProxyLink;
+    match link {
+        Some(ProxyLink::Server(server)) => {
+            crate::ssh_proxy::connect(server, NETWORK_TEST_HOST, NETWORK_TEST_PORT)
+                .await
+                .map(|stream| Box::new(stream) as Box<dyn NetworkTestStream>)
+                .map_err(|error| ProxyTestFailure::ProxyServer {
+                    server: server.display(),
+                    error: error.to_string(),
+                })
+        },
+        Some(ProxyLink::Command(command)) => {
+            crate::ssh_proxy::connect_command(command, NETWORK_TEST_HOST, NETWORK_TEST_PORT)
+                .await
+                .map(|stream| Box::new(stream) as Box<dyn NetworkTestStream>)
+                .map_err(|error| ProxyTestFailure::CustomCommand(error.to_string()))
+        },
+        Some(ProxyLink::Jump(spec)) => {
+            let (jump_destination, jump_profile) = tokio::task::spawn_blocking({
+                let spec = spec.clone();
+                move || {
+                    let destination = SshDestination::resolve(&spec).map_err(|error| {
+                        ProxyTestFailure::JumpResolve {
+                            target: spec.clone(),
+                            error: error.to_string(),
+                        }
+                    })?;
+                    let path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+                    let profile = crate::ssh_profiles::SshProfiles::load(&path)
+                        .map_err(|error| ProxyTestFailure::JumpResolve {
+                            target: spec.clone(),
+                            error: format!("读取 SSH 主机配置失败: {error}"),
+                        })?
+                        .for_destination(&spec);
+                    Ok::<_, ProxyTestFailure>((destination, profile))
+                }
+            })
+            .await
+            .map_err(|error| ProxyTestFailure::JumpTask(error.to_string()))??;
+            let route = resolve_connection_route(&jump_destination, &jump_profile, 1, None)
+                .await
+                .map_err(|error| ProxyTestFailure::JumpConnect {
+                target: spec.clone(),
+                error: error.to_string(),
+            })?;
+            let jump = authenticated_route(&route, None::<&NoopSshEventHost>, true, false)
+                .await
+                .map_err(|error| ProxyTestFailure::JumpConnect {
+                    target: spec.clone(),
+                    error: error.to_string(),
+                })?;
+            let channel = jump
+                .session
+                .channel_open_direct_tcpip(
+                    NETWORK_TEST_HOST,
+                    u32::from(NETWORK_TEST_PORT),
+                    "127.0.0.1",
+                    0,
+                )
+                .await
+                .map_err(|error| ProxyTestFailure::JumpChannel {
+                    target: spec.clone(),
+                    error: error.to_string(),
+                })?;
+            let mut sessions = jump.jump_sessions;
+            sessions.push(jump.session);
+            Ok(Box::new(RetainedNetworkStream {
+                stream: Box::new(channel.into_stream()),
+                _jump_sessions: sessions,
+            }))
+        },
+        None => tokio::net::TcpStream::connect((NETWORK_TEST_HOST, NETWORK_TEST_PORT))
+            .await
+            .map(|stream| Box::new(stream) as Box<dyn NetworkTestStream>)
+            .map_err(|error| ProxyTestFailure::Direct(error.to_string())),
+    }
+}
+
+async fn test_connect(route: &ResolvedRoute, request: &SshTestRequest) -> Result<(), SessionError> {
+    let config = Arc::new(client::Config {
+        inactivity_timeout: None,
+        keepalive_interval: None,
+        keepalive_max: 3,
+        ..Default::default()
+    });
+    let mut transport = open_transport(route, config, true, true).await?;
+    test_authenticate(&mut transport.session, &route.destination, request)
+        .await
+        .map_err(|err| attach_disconnect_reason(err, &transport.disconnect_reason))
+}
+
+fn remote_hook_token() -> io::Result<String> {
+    crate::ai_hook::remote::new_token()
+}
+
+fn render_error<H: SshEventHost>(
+    terminal: &Arc<FairMutex<Term<H>>>,
+    event_proxy: &H,
+    message: &str,
+) {
+    let mut stream = StreamProcessor::default();
+    let text = format!("\r\n\x1b[31m{message}\x1b[0m\r\n");
+    stream.feed(&mut *terminal.lock(), event_proxy, text.as_bytes());
+    event_proxy.send_event(TerminalEvent::Wakeup);
+}
+
+async fn confirm_new_host(host: &str, port: u16, key: &ssh_key::PublicKey) -> bool {
+    if crate::ssh_prompt::available() {
+        return crate::ssh_prompt::confirm_host(
+            host,
+            port,
+            key.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            warn!("SSH host confirmation failed: {error}");
+            false
+        });
+    }
+    confirm_new_host_legacy(host, port, key)
+}
+
+#[cfg(not(windows))]
+fn confirm_new_host_legacy(host: &str, port: u16, _key: &ssh_key::PublicKey) -> bool {
+    warn!("SSH host {host}:{port} is untrusted and no confirmation window is available");
+    false
+}
+
+#[cfg(windows)]
+fn confirm_new_host_legacy(host: &str, port: u16, key: &ssh_key::PublicKey) -> bool {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+    };
+
+    let fingerprint = key.fingerprint(ssh_key::HashAlg::Sha256);
+    let text = wide(&format!(
+        "首次连接到 {host}:{port}。\n\n主机密钥：{fingerprint}\n\n是否信任并保存此主机密钥？"
+    ));
+    let title = wide("Nebula SSH");
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests;
