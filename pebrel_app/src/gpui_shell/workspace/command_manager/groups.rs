@@ -217,6 +217,7 @@ impl NebulaWorkspace {
         id: String,
         name: String,
         count: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = cx.theme().list_hover;
@@ -224,6 +225,8 @@ impl NebulaWorkspace {
         let muted = cx.theme().muted_foreground;
         let selected = index == self.command_manager_selection.cursor;
         let glass = selection_glass(cx);
+        let order_buttons =
+            self.render_command_order_buttons(OrderTarget::Group(id.clone()), window, cx);
         let delete_id = Some(id.clone());
         let rename_id = (id != BUILTIN_GROUP_ID).then(|| id.clone());
         let click_id = id.clone();
@@ -294,6 +297,7 @@ impl NebulaWorkspace {
                         ),
                     ),
             )
+            .children(order_buttons)
             .when_some(rename_id, |row, id| {
                 let key_id = id.clone();
                 row.child(
