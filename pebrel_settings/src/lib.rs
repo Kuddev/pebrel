@@ -975,7 +975,7 @@ pub struct RuntimeSettings {
     pub accept: AcceptKeyName,
     pub completion_style: CompletionStyleName,
     /// Append submitted commands to `pebrel_history*.jsonl`. Off keeps new commands
-    /// in memory only. Saved history still loads. Restart to apply file edits.
+    /// in memory only; saved history still loads. Open terminals follow at once.
     pub command_history_persist: bool,
     pub prompt_suggestions: PromptSuggestions,
     /// 全宽字形（CJK 等）bold run 用 Regular 字形（粗体提亮不加粗）。

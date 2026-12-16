@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const HISTORY_MAX: usize = 5_000;
 pub(crate) const LOCAL_HISTORY_FILE: &str = "pebrel_history.jsonl";
@@ -164,11 +165,10 @@ pub struct NebulaHistory {
 
 impl NebulaHistory {
     pub fn load() -> Self {
-        Self::load_at(
-            crate::platform::dirs::data_dir(),
-            pebrel_settings::RawSettings::try_load()
-                .is_ok_and(|raw| raw.command_history_persists()),
-        )
+        let persist = pebrel_settings::RawSettings::try_load()
+            .is_ok_and(|raw| raw.command_history_persists());
+        set_persistence(persist);
+        Self::load_at(crate::platform::dirs::data_dir(), true)
     }
 
     fn load_at(directory: &Path, persist: bool) -> Self {
@@ -207,7 +207,9 @@ impl NebulaHistory {
         }
         let pool = self.pools.entry(scope.clone()).or_default();
         pool.insert(cmd);
-        if let Some(directory) = &self.append_directory {
+        if let Some(directory) = &self.append_directory
+            && PERSIST.load(Ordering::Relaxed)
+        {
             let file = scope.file_name();
             if append(directory, &scope, cmd, cwd, self.check_tail.remove(file)).is_err() {
                 // A failed write may already have appended part of its line.
@@ -335,6 +337,25 @@ fn history_debug_log(directory: &Path, message: impl FnOnce() -> String) {
         let _ = writeln!(file, "[{ts}] {}", message());
     }
 }
+
+/// Mirrors `command_history_persist`. It starts on so a shell that has not applied
+/// settings yet keeps the historical behavior.
+static PERSIST: AtomicBool = AtomicBool::new(true);
+
+/// Off keeps new commands in memory only. Existing files stay readable and are not
+/// rewritten, so turning it back on resumes appending after them.
+pub(crate) fn set_persistence(enabled: bool) {
+    PERSIST.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn persistence_enabled() -> bool {
+    PERSIST.load(Ordering::Relaxed)
+}
+
+/// Serializes tests that flip the process-wide gate so they cannot observe each other.
+#[cfg(test)]
+pub(crate) static PERSISTENCE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn append(
     directory: &Path,
@@ -828,5 +849,30 @@ mod tests {
             parse_record(&HistoryScope::Local, local_record),
             Some((HistoryScope::Local, "dir".to_owned()))
         );
+    }
+
+    #[test]
+    fn disabled_persistence_keeps_new_commands_in_memory_only() {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                super::set_persistence(true);
+            }
+        }
+        let _lock = super::PERSISTENCE_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _restore = Restore;
+        let directory = tempfile::tempdir().unwrap();
+        let mut history = NebulaHistory::load_at(directory.path(), true);
+        let scope = HistoryScope::Ssh("memory-only-qa".into());
+        super::set_persistence(false);
+        history.record(&scope, "echo memory-only", "/");
+        assert_eq!(history.hint(&scope, "echo memory-"), Some("only"));
+        let path = directory.path().join(SSH_HISTORY_FILE);
+        assert!(!path.exists());
+        super::set_persistence(true);
+        history.record(&scope, "echo persisted-again", "/");
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert!(!saved.contains("echo memory-only"));
+        assert!(saved.contains("echo persisted-again"));
     }
 }
