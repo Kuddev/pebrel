@@ -50,6 +50,10 @@
       "address": {
         "label": "Endereço do proxy"
       },
+      "no_proxy": {
+        "label": "Ignorar proxy",
+        "description": "Hosts ou domínios separados por vírgula para conexão direta (no_proxy)"
+      },
       "action": {
         "test": "Testar rede",
         "testing": "Testando…"

@@ -189,6 +189,7 @@ class NativeSuiteTests(unittest.TestCase):
                           " or test(=gpui_shell::settings_pane::tests::automatic_command_output_switch_is_searchable_and_persists)"
                           " or test(environment_refresh_switch_is_searchable_and_persists)"
                           " or test(pasted_proxy_scheme_updates_the_visible_protocol_and_saved_url)"
+                          " or test(=gpui_shell::settings_pane::tests::custom_proxy_bypass_list_persists_and_clears)"
                           " or test(capsule_uses_inset_thumb_full_hit_targets_and_keyboard_selection)"
                           " or test(completion_capsules_keep_all_chinese_choices_at_large_font_size)"
                           " or test(font_size_click_input_commits_cancels_and_bounds_values)"

@@ -209,7 +209,7 @@
         "profiles": "profiles shell terminal completion command history clear startup environment refresh path ai message notifications toast alerts bell duration timeout persistent auto-dismiss automatic command output views render structured",
         "providers": "providers provider ai api prediction prompt suggestions",
         "ssh": "ssh host remote connection",
-        "network": "network proxy connectivity",
+        "network": "network proxy connectivity bypass no_proxy no proxy direct",
         "interaction": "interaction copy paste tab panel focus follows mouse",
         "keymap": "keymap key binding shortcut quick terminal",
         "advanced": "advanced session tray restore startup autostart login silent",
@@ -310,6 +310,10 @@
       },
       "address": {
         "label": "Proxy address"
+      },
+      "no_proxy": {
+        "label": "Proxy bypass",
+        "description": "Comma-separated hosts or domains that connect directly (no_proxy)"
       },
       "terminal": {
         "label": "System proxy",
