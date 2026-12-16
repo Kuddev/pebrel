@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_available">Pebrel %1$s is available</string>
+    <string name="update_installed">Installed version %1$s</string>
+    <string name="update_download">Download update</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_later">Dismiss update notice</string>
+    <string name="update_failed">Could not check for updates. Try again.</string>
+    <string name="update_no_newer">No newer compatible Android release.</string>
+</resources>

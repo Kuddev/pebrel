@@ -317,4 +317,25 @@ class SftpBrowserTest {
             assertTrue("size must follow date with a small gap: $gap dp", gap in 4f..12f)
         } finally { terminal.finishIfRunning() }
     }
+
+    @Test fun fileListSpansFullWidthAndBreadcrumbsNavigateDirectly() {
+        assertEquals(
+            listOf("/" to "/", "home" to "/home", "dev" to "/home/dev", "app" to "/home/dev/app"),
+            sftpBreadcrumbSegments("/home/dev/app"),
+        )
+        assertEquals(listOf("/" to "/"), sftpBreadcrumbSegments("/"))
+        assertEquals(listOf("home" to "home", " folder " to "home/ folder "), sftpBreadcrumbSegments("home/ folder "))
+        val terminal = showFiles(initialPath = "/home/work", directories = true)
+        try {
+            awaitDirectory("/home/work")
+            val view = checkNotNull(renderedView)
+            val listBounds = compose.onNodeWithTag("sftp-file-list").fetchSemanticsNode().boundsInRoot
+            assertEquals("SFTP list must start at left edge", 0f, listBounds.left, 1f)
+            assertEquals("SFTP list must reach right edge", view.width.toFloat(), listBounds.right, 1f)
+            compose.onNode(hasText("nested") and hasClickAction() and isNotSelected()).performClick()
+            awaitDirectory("/home/work/nested")
+            compose.onNode(hasText("work") and hasClickAction()).performClick()
+            awaitDirectory("/home/work")
+        } finally { terminal.finishIfRunning() }
+    }
 }

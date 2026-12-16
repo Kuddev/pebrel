@@ -183,6 +183,9 @@ impl TerminalView {
         if let Some(agent) =
             crate::ai_agents::AgentKind::parse_command(&self.suggest.last_committed)
         {
+            if !confirmed_submission {
+                self.classify_submitted_command();
+            }
             self.running_program = Some(agent.slug().to_owned());
             self.agent_activity.begin_command(true);
             self.command_started = Some(std::time::Instant::now());

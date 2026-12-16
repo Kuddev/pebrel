@@ -8,6 +8,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +42,7 @@ fun TerminalSurface(
     onPreferencesChanged: (TerminalPreferences) -> Unit = {},
     keyboardRequest: Int = 0,
 ) {
+    val overlayInset = with(LocalDensity.current) { LocalBottomClearance.current.roundToPx() }
     val renderToken = remember(session.id) { Any() }
     val lastKeyboardRequest = remember(session.id) { mutableIntStateOf(keyboardRequest) }
     val zoomFeedback = rememberTerminalZoomFeedback(session.id)
@@ -60,6 +62,7 @@ fun TerminalSurface(
                 if (size != preferences.fontSize) onPreferencesChanged(preferences.copy(fontSize = size))
             },
         )
+        view.bottomOverlayInset = overlayInset
         view.directInput = preferences.directInput
         view.session = session.terminal
         repository.attachRenderer(session.id, renderToken) { view.onScreenUpdated() }

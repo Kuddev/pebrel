@@ -1,4 +1,4 @@
-//! Resolve native Pi recovery targets in their original execution environment.
+//! Resolve native Pi and OMP recovery targets in their original execution environment.
 //! Reads only metadata headers; ambiguous or missing targets never select a chat.
 use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
@@ -42,13 +42,42 @@ fn header_id(header: &str) -> Option<String> {
 }
 
 fn read_header(path: &Path) -> Option<String> {
-    let input = std::fs::File::open(path).ok()?.take(MAX_HEADER);
+    read_file_header(std::fs::File::open(path).ok()?, false)
+}
+
+fn read_file_header(file: std::fs::File, omp: bool) -> Option<String> {
+    let mut input = std::io::BufReader::new(file.take(MAX_HEADER));
     let mut header = String::new();
-    std::io::BufReader::new(input).read_line(&mut header).ok()?;
+    let first = input.read_line(&mut header).ok()?;
+    if omp && first == 256 {
+        let record: serde_json::Value = serde_json::from_str(&header).ok()?;
+        if record["type"] == "title" && record["v"] == 1 {
+            header.clear();
+            let next = input.read_line(&mut header).ok()?;
+            if (first + next) as u64 >= MAX_HEADER {
+                return None;
+            }
+        }
+    }
     if header.len() as u64 >= MAX_HEADER {
         return None;
     }
     header_id(&header)
+}
+
+fn verified_omp_file(saved: &AgentSession) -> Option<&str> {
+    let expected = native_id(saved.session_id.as_deref()?)?;
+    let file = saved
+        .session_file
+        .as_deref()
+        .filter(|path| crate::session::valid_native_session_file(path))?;
+    let path = Path::new(file).canonicalize().ok()?;
+    let input = super::regular_file::open_regular_under_root(
+        path.parent()?,
+        &[path.file_name()?.to_str()?],
+    )
+    .ok()?;
+    (read_file_header(input, true)?.as_str() == expected).then_some(file)
 }
 
 fn resolve_in(root: &Path, saved: &AgentSession) -> Result<AgentSession, ResolveError> {
@@ -64,6 +93,9 @@ fn resolve_in(root: &Path, saved: &AgentSession) -> Result<AgentSession, Resolve
                     return Err(ResolveError::Invalid);
                 }
                 return Ok(AgentSession {
+                    launch_options: None,
+                    codex_profile: None,
+                    permission_mode: None,
                     source: "pi".into(),
                     session_id: Some(found),
                     session_file: Some(file.clone()),
@@ -104,6 +136,9 @@ fn resolve_in(root: &Path, saved: &AgentSession) -> Result<AgentSession, Resolve
     }
     let file = matches.pop().ok_or(ResolveError::Missing)?;
     Ok(AgentSession {
+        launch_options: None,
+        codex_profile: None,
+        permission_mode: None,
         source: "pi".into(),
         session_id: Some(expected.to_owned()),
         session_file: Some(file.to_str().ok_or(ResolveError::Invalid)?.to_owned()),
@@ -115,6 +150,16 @@ pub(crate) fn resolve(
     context: Option<&crate::runtime_exec::PaneExecContext>,
     cwd: &str,
 ) -> Result<AgentSession, ResolveError> {
+    if saved.source == "omp" {
+        let mut target = saved.clone();
+        target.session_file = match context {
+            Some(context) if context.wsl_distribution().is_none() => {
+                verified_omp_file(saved).map(str::to_owned)
+            },
+            _ => None,
+        };
+        return Ok(target);
+    }
     if let Some(context) = context.filter(|context| context.wsl_distribution().is_some()) {
         return resolve_guest(saved, context, cwd);
     }
@@ -215,6 +260,9 @@ fn resolve_guest(
             return Err(ResolveError::Ambiguous);
         }
         candidate = Some(AgentSession {
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
             source: "pi".into(),
             session_id: Some(expected.into()),
             session_file: Some(path.into()),
@@ -232,8 +280,14 @@ mod tests {
     fn exact_native_metadata_required_and_ambiguity_is_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(format!("timestamp_{ID}.jsonl"));
-        let saved =
-            AgentSession { source: "pi".into(), session_id: Some(ID.into()), session_file: None };
+        let saved = AgentSession {
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
+            source: "pi".into(),
+            session_id: Some(ID.into()),
+            session_file: None,
+        };
         assert_eq!(resolve_in(dir.path(), &saved), Err(ResolveError::Missing));
         let header = format!("{{\"type\":\"session\",\"id\":\"{ID}\"}}\n");
         std::fs::write(&file, &header).unwrap();
@@ -253,6 +307,9 @@ mod tests {
         let file = dir.path().join("custom-history-name.jsonl");
         std::fs::write(&file, format!("{{\"type\":\"session\",\"id\":\"{ID}\"}}\n")).unwrap();
         let saved = AgentSession {
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
             source: "pi".into(),
             session_id: Some(ID.into()),
             session_file: Some(dir.path().join("old-location.jsonl").to_str().unwrap().into()),

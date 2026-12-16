@@ -126,7 +126,7 @@ class SshRecoveryTest {
             val id = repository.ssh(HostProfile("fixture", "Fixture", "localhost", 22, "user"), charArrayOf())
             val old = Terminal.started.last()
             old.callbacks.onTransportReady(old.real)
-            // The shadow terminal has no native SSH handle: the resume query reports CLOSED.
+            // The shadow terminal has no native SSH handle: the resume probe reports CLOSED.
             repository.foregroundChanged(true)
             await { Terminal.started.size == 2 }
             assertEquals(id, repository.sessions.value.single().id)

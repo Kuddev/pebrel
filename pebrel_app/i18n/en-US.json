@@ -143,7 +143,10 @@
   },
   "tray": {
     "show": "Show Pebrel",
-    "quit": "Quit"
+    "quit": "Quit",
+    "agent_waiting": "{agent} — waiting for input",
+    "tip_waiting": "Pebrel — agents waiting for input: {count}",
+    "tip_running": "Pebrel — agents running: {count}"
   },
   "notification": {
     "bell": "Terminal bell",
@@ -206,7 +209,7 @@
         "profiles": "profiles shell terminal completion command history clear disk save persist startup environment refresh path ai message notifications toast alerts bell duration timeout persistent auto-dismiss automatic command output views render structured",
         "providers": "providers provider ai api prediction prompt suggestions",
         "ssh": "ssh host remote connection",
-        "network": "network proxy connectivity",
+        "network": "network proxy connectivity bypass no_proxy no proxy direct",
         "interaction": "interaction copy paste tab panel focus follows mouse",
         "keymap": "keymap key binding shortcut quick terminal",
         "advanced": "advanced session tray restore startup autostart login silent",
@@ -218,7 +221,9 @@
     },
     "opacity": {
       "title": "Window background opacity",
-      "description": "Lower values make terminal and Settings backgrounds more transparent. Text stays opaque."
+      "description": "Lower values make terminal backgrounds more transparent. Text stays opaque.",
+      "follow": "Settings follows window opacity",
+      "follow_description": "Also fades Settings navigation and cards. At 0% their backgrounds disappear; text and controls stay visible. Off by default to preserve readability."
     },
     "quick_terminal_unavailable": "Global shortcut could not be registered: {error}. Enable a GlobalShortcuts desktop portal or use the tray to show Pebrel.",
     "completion": {
@@ -307,6 +312,10 @@
       },
       "address": {
         "label": "Proxy address"
+      },
+      "no_proxy": {
+        "label": "Proxy bypass",
+        "description": "Comma-separated hosts or domains that connect directly (no_proxy)"
       },
       "terminal": {
         "label": "System proxy",
@@ -439,6 +448,15 @@
       "available_fonts": "Available fonts"
     },
     "keymap": {
+      "global_desktop_saved": "Shortcut saved. Desktop binding: {combo}.",
+      "global_unavailable": "Global shortcut unavailable: {error}. Open Key Bindings to choose another combination.",
+      "window_toggle": "Show / hide Pebrel",
+      "window_toggle_help": "Global shortcut for the last workspace. Press again to hide it; terminals keep running. Unbound by default.",
+      "global_pending": "Applying shortcut. Complete the desktop approval if requested.",
+      "global_saved": "Shortcut saved and active.",
+      "global_disabled": "Shortcut disabled. Hidden workspaces have been restored.",
+      "global_failed": "Could not apply the shortcut: {error}",
+      "global_conflict": "This shortcut is already assigned in Pebrel. Choose a different combination.",
       "conflict": "{combo} is assigned to both \"{first}\" and \"{second}\"; only the earlier \"{first}\" action will run.",
       "help": "Click a shortcut and press a new combination. Backspace clears it; Esc cancels. Use the row buttons to clear or restore defaults.",
       "clear": "Clear shortcut (pass through to terminal)",
@@ -574,7 +592,8 @@
       "grant_cancel": "Cancel",
       "grant_theme_library": "Add themes to your theme library (never applied automatically)",
       "broken": "This plugin can no longer be loaded: {error}",
-      "themes_kept": "Uninstalling a plugin keeps the themes it added to your theme library."
+      "themes_kept": "Uninstalling a plugin keeps the themes it added to your theme library.",
+      "empty_hint": "Choose a folder containing plugin.toml to install an extension."
     },
     "about": {
       "checking_for_updates": "Checking for updates...",
@@ -589,7 +608,8 @@
       "report_an_issue": "Report an issue",
       "github_repository": "GitHub repository",
       "release_notes": "Release notes",
-      "sponsors": "Sponsors"
+      "sponsors": "Sponsors",
+      "gpu_accelerated_terminal": "GPU-accelerated terminal · {platform}"
     },
     "option": {
       "bar": "Bar (│)",
@@ -701,6 +721,16 @@
       "aiapi_headline": "Special thanks to AIAPI for sponsoring this project!",
       "aiapi_description": "AIAPI is dedicated to building the most stable AI model relay on the web, providing a unified API for solo developers, tech teams, and enterprises. We deliver full-power, unthrottled Claude and GPT models—zero lobotomization, zero dilution, and 100% pure native performance. Backed by dynamic multi-route scheduling for high availability, complete transparency in latency and billing, and top-tier after-sales support that always has your back, AIAPI cuts API costs by 40%–98% compared to official rates.",
       "visit": "Visit and sign up"
+    },
+    "nav": {
+      "workspace": "Workspace",
+      "connections": "Connections",
+      "system": "System",
+      "startup": "Startup",
+      "alerts": "Alerts",
+      "completion": "Completion",
+      "mouse_selection": "Mouse and selection",
+      "tabs_windows": "Tabs and windows"
     }
   },
   "provider": {
@@ -856,6 +886,7 @@
     "update_notice": "Pebrel v{latest} is available (current v{current})",
     "copied_lines": "Copied {lines} lines to clipboard",
     "copy_working_directory": "Copy working directory",
+    "open_folder": "Open folder",
     "cwd_copied": "Working directory copied",
     "paste_lines": "Paste {lines} lines?",
     "drop_paths_invalid": "Could not paste these paths. Check for special characters or drop fewer files.",
@@ -1440,6 +1471,7 @@
     "green": "Green"
   },
   "wallpaper": {
+    "video_codec": "Install the GStreamer base, good and libav plugins to play H.264 video on Linux.",
     "load_failed": "Could not load the background image. Choose a readable PNG, JPEG, WebP, GIF or BMP image.",
     "too_large": "The background image exceeds the memory limit. Choose a smaller image.",
     "kind": "Background source",
@@ -1635,6 +1667,29 @@
     "tab_color": "Tab color"
   },
   "chrome": {
+    "tab_grouping": {
+      "label": "Group tabs",
+      "none": "No grouping",
+      "project": "By project",
+      "shell": "By shell",
+      "agents": "Agents",
+      "terminal": "Terminals",
+      "files": "Files",
+      "order_section": "ORDER",
+      "order_created": "Created",
+      "order_recent": "Recently active",
+      "order_manual": "Manual",
+      "divider_insert": "Insert divider",
+      "divider_remove": "Remove divider",
+      "divider_label": "Section",
+      "collapse_all": "Collapse all groups",
+      "expand_all": "Expand all groups",
+      "section": "GROUP",
+      "order_default": "default",
+      "divider_below": "below active",
+      "divider_ungrouped": "no grouping only",
+      "group_modifier": "Alt + click"
+    },
     "local_administrator": "Local Pebrel process is running as Windows administrator",
     "new_terminal_ctrl_shift_t": "New terminal (Ctrl+Shift+T)",
     "more": "More",
@@ -1665,7 +1720,8 @@
       "running_window_process": "{process} is still running. Closing the window will stop it."
     },
     "close_window": {
-      "title": "Close window?"
+      "title": "Close window?",
+      "force": "Force close"
     },
     "close_pane": {
       "title": "Close this pane?"
@@ -1690,6 +1746,13 @@
     "upload_files": "Upload files",
     "upload_folder": "Upload folder",
     "download": "Download to this computer",
+    "delete_selection": "Delete selected remote items",
+    "delete_title": "Delete {count} remote items?",
+    "delete_body": "The selected remote items will be permanently deleted.",
+    "delete_folder_body": "The selected remote items will be permanently deleted. Only empty folders can be deleted.",
+    "deleting": "Deleting remote items…",
+    "delete_changed": "{name} changed on the server. Review the refreshed list before deleting it.",
+    "delete_failed": "Could not delete {name}: {error}",
     "copy_item": "Copy remote item",
     "paste_here": "Paste into the current remote directory",
     "skip_unchanged": "Skip unchanged",
@@ -1701,7 +1764,14 @@
     "busy_other": "Another host is transferring: {destination}",
     "items": "{count} items",
     "selected_items": "{count} items selected",
-    "clear_selection": "Clear selection (Esc)"
+    "clear_selection": "Clear selection (Esc)",
+    "rename": "Rename",
+    "rename_hint": "Enter a new name",
+    "rename_invalid": "Enter a valid name",
+    "rename_exists": "An item with that name already exists",
+    "rename_failed": "Could not rename: {error}",
+    "renaming": "Renaming…",
+    "renamed": "Renamed successfully"
   },
   "backup_flow": {
     "password_notice": "Pebrel keeps this password in memory only for the current run and never writes it to disk. You will be asked again for the first backup after restarting. If you forget it, existing backups cannot be unlocked.",
@@ -1802,7 +1872,16 @@
     "restored": "Backup restored. Your previous files were saved separately.",
     "undo": "Undo",
     "undone": "Restore undone. The original files have been restored.",
-    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}"
+    "selection_save_failed": "Backup completed, but the selection could not be saved: {error}",
+    "auth_failed_existing": "This passphrase does not match the latest existing backup. Re-enter the previous passphrase, or confirm below to continue with a new passphrase.",
+    "auth_failed_unlock": "Incorrect backup passphrase. Re-enter the passphrase used to encrypt this backup.",
+    "use_new_passphrase": "Continue with this new passphrase (older backups will still require their original passphrase)",
+    "use_new_passphrase_hint": "Only check this if you are rotating or no longer have the previous passphrase. Skips checking the latest archive.",
+    "storage_node": "Backup storage node",
+    "storage_off": "No storage configured",
+    "storage_off_hint": "Configure a server or folder, or export a local archive below.",
+    "configure_node": "Configure storage",
+    "local_archive": "Password and local archives"
   },
   "mobile": {
     "title": "Phone Remote",
@@ -1957,7 +2036,10 @@
         "integrity": "The download does not match the size and SHA-256 recorded in the catalog, so it was not installed.",
         "catalog": "The community catalog could not be read: {detail}",
         "package": "The theme package was rejected: {detail}"
-      }
+      },
+      "downloading": "Downloading {percent}%",
+      "preview_loading": "Loading preview…",
+      "previewing": "Previewing"
     }
   },
   "ssh.ports.button": "Ports",
@@ -2084,9 +2166,23 @@
   "session.tabs_reopened": "Reopened {count} tabs. Sessions are starting; any startup errors remain in their tabs.",
   "session.tabs_reopened_after_crash": "After an unexpected exit, reopened {count} tabs. Sessions are starting; any startup errors remain in their tabs.",
   "terminal.ssh_session_stopped": "Session stopped.",
+  "terminal.ssh_session_disconnected": "SSH connection lost",
+  "terminal.ssh_reconnect_action": "Reconnect",
   "terminal.ssh_session_keys": "Press R to reconnect. Press Enter to close this terminal.",
   "terminal.ssh_reconnecting": "Reconnecting…",
   "startup": {
     "handover_unconfirmed": "The running Pebrel instance did not confirm the open request. It may already have opened the tab or window. Check the existing window before trying again; this launch will not retry."
+  },
+  "tab_sleep": {
+    "action": "Sleep tab",
+    "automatic": "Sleep inactive tabs",
+    "automatic_help": "Release the shell of an inactive local tab after the idle period. Tabs with running jobs or pending input stay open.",
+    "off": "Off",
+    "after_minutes": "After {minutes} min",
+    "status": "Tab sleeping",
+    "wake": "Wake tab",
+    "busy": "Sleep is only available at a fresh shell prompt with no running jobs.",
+    "history_truncated": "The tab is sleeping. Only its most recent output could be kept.",
+    "wake_failed": "Could not start the shell in its original directory. The tab is still sleeping."
   }
 }

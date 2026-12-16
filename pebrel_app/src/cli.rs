@@ -55,6 +55,14 @@ pub struct Options {
     #[clap(long = "launched-at-login", hide = true)]
     pub launched_at_login: bool,
 
+    /// Start a separate GPUI process with a fresh, unsaved workspace.
+    ///
+    /// Shares settings; leaves the resident instance and saved session untouched.
+    #[cfg(feature = "gpui-shell")]
+    #[clap(long, conflicts_with_all = ["daemon", "ref_test", "launched_at_login"])]
+    #[cfg_attr(feature = "legacy-shell", clap(conflicts_with = "legacy_shell"))]
+    pub new_instance: bool,
+
     /// Launch the legacy winit shell instead of GPUI.
     #[cfg(all(feature = "gpui-shell", feature = "legacy-shell"))]
     #[clap(long = "legacy-shell")]
@@ -334,6 +342,12 @@ pub enum Subcommands {
     /// Test system notification (toast) delivery.
     #[cfg(windows)]
     NotifyTest,
+    /// Prepare the selected guest before the PowerShell integration enters WSL.
+    #[clap(hide = true)]
+    PrepareWslHooks {
+        #[clap(last = true)]
+        args: Vec<String>,
+    },
     /// Install (or --remove) AI hooks plus the Pebrel Runtime Skill for
     /// Codex and Claude Code.
     SetupAi(SetupAiOptions),
@@ -366,6 +380,10 @@ pub struct ShortOutput {
 pub struct EnvOptions {
     #[clap(flatten)]
     pub output: ShortOutput,
+
+    /// Show caller identity and runtime availability without the command catalog.
+    #[clap(long)]
+    pub brief: bool,
 
     /// Maximum time to wait for the runtime probe. The environment half of the
     /// answer is reported regardless.
@@ -1448,6 +1466,23 @@ mod tests {
         assert!(terminal.command.is_empty());
     }
 
+    #[cfg(feature = "gpui-shell")]
+    #[test]
+    fn new_instance_accepts_explicit_terminal_options() {
+        let options = Options::try_parse_from([
+            "pebrel",
+            "--new-instance",
+            "--working-directory",
+            ".",
+            "-e",
+            "sh",
+            "-l",
+        ])
+        .expect("a separate GUI process accepts the usual terminal launch options");
+        assert!(options.new_instance);
+        assert_eq!(options.window_options.terminal_options.command, ["sh", "-l"]);
+    }
+
     #[test]
     fn dynamic_title_ignoring_options_by_default() {
         let mut config = UiConfig::default();
@@ -1516,6 +1551,22 @@ mod tests {
                 })
             }))
         ));
+    }
+
+    #[test]
+    fn parses_brief_environment_without_changing_default_output() {
+        for (args, brief, pretty) in [
+            (vec!["pebrel", "env"], false, false),
+            (vec!["pebrel", "env", "--brief"], true, false),
+            (vec!["pebrel", "env", "--brief", "--pretty"], true, true),
+        ] {
+            let options = Options::try_parse_from(args).unwrap();
+            let Some(Subcommands::Env(env)) = options.subcommands else {
+                panic!("expected the environment command");
+            };
+            assert_eq!(env.brief, brief);
+            assert_eq!(env.output.pretty, pretty);
+        }
     }
 
     #[test]

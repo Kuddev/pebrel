@@ -138,13 +138,52 @@ fn posix(script: &str) -> String {
 pub(super) const PROBE_REPLY: &str = "PEBREL_POSIX_2:'\"$\\ spaced";
 
 pub(super) fn probe_command() -> String {
-    // Finding sh does not establish how the SSH server's outer shell passes
-    // nested quotes. Exercise the same quoting and expansion as startup.
-    posix(&format!("pebrel_probe={}; printf '%s' \"$pebrel_probe\"", quote(PROBE_REPLY)))
+    // Some gateways acknowledge the outer PTY but run exec commands on the
+    // asset without one. Check the target descriptors as well as shell quoting.
+    posix(&format!(
+        "test -t 0 && test -t 1 || exit 1; pebrel_probe={}; printf '%s' \"$pebrel_probe\"",
+        quote(PROBE_REPLY)
+    ))
 }
 
-pub(super) async fn supported(session: &SharedSession) -> bool {
-    query(session, &probe_command()).await.as_deref() == Some(PROBE_REPLY)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShellCapability {
+    Posix,
+    Ordinary,
+    SingleChannel,
+}
+
+pub(super) async fn supported(
+    session: &SharedSession,
+    size: pebrel_terminal::event::WindowSize,
+) -> std::io::Result<ShellCapability> {
+    let probe = async {
+        let channel = super::lifecycle::open_pty(session, size).await?;
+        exec::capture_private_on_channel(channel, &probe_command(), &[], 8192).await
+    };
+    let reply = tokio::time::timeout(BUDGET, probe).await;
+    if session.is_closed()
+        || matches!(&reply, Ok(Err(error)) if matches!(
+            error.downcast_ref::<russh::Error>(), Some(russh::Error::Disconnect | russh::Error::SendError)
+        ))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "SSH connection ended during the shell capability probe",
+        ));
+    }
+    Ok(match reply {
+        Ok(Ok(reply)) if reply == PROBE_REPLY.as_bytes() => ShellCapability::Posix,
+        Ok(Err(error))
+            if matches!(
+                error.downcast_ref::<russh::Error>(),
+                Some(russh::Error::ChannelOpenFailure(_))
+            ) =>
+        {
+            ShellCapability::SingleChannel
+        },
+        _ => ShellCapability::Ordinary,
+    })
 }
 
 pub(super) fn startup(

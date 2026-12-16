@@ -64,6 +64,41 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
 }
 
 #[test]
+fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
+    use russh::keys::ssh_key::{Algorithm, PrivateKey};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let handler = super::ClientHandler {
+        host: "fixture.example".into(),
+        port: 22,
+        allow_prompt: true,
+        handshake: super::lifecycle::Handshake::default(),
+        disconnect_reason: Default::default(),
+        known_hosts_path: Some(path.clone()),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for (marker, saved, accepted) in [
+            ("", key.public_key(), true),
+            ("", other.public_key(), false),
+            ("@revoked ", key.public_key(), false),
+        ] {
+            std::fs::write(&path, "").unwrap();
+            assert!(!handler.verify_host_key(key.public_key()).unwrap());
+            let record = format!("{marker}fixture.example {}\n", saved.to_openssh().unwrap());
+            let confirm = async {
+                std::fs::write(&path, &record).unwrap();
+                true
+            };
+            assert_eq!(handler.confirm_unknown_key(key.public_key(), confirm).await, accepted);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+        }
+    });
+}
+
+#[test]
 fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
     use russh::client::Handler as _;
     use russh::keys::ssh_key::{Algorithm, PrivateKey};
@@ -76,6 +111,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
         port: 2200,
         allow_prompt: false,
         handshake: super::lifecycle::Handshake::default(),
+        disconnect_reason: Default::default(),
         known_hosts_path: Some(path.clone()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -92,6 +128,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
         assert!(!handler.confirm_unknown_key(key.public_key(), async { false }).await);
         assert!(!path.exists(), "Cancel must not record trust");
         assert!(handler.confirm_unknown_key(key.public_key(), async { true }).await);
+        crate::platform::private_file::assert_private(&path);
         assert!(handler.check_server_key(key.public_key()).await.unwrap());
         let trusted = std::fs::read(&path).unwrap();
         assert!(handler.verify_host_key(changed.public_key()).is_err());
@@ -154,6 +191,23 @@ fn fallback_refuses_incomplete_routes_instead_of_connecting_directly() {
     let config = "Host prod* !prod-test\n User deploy\n HostName actual.example\n";
     assert!(resolve_from_ssh_config_text("prod-test", config).unwrap().is_none());
     assert_eq!(resolve_from_ssh_config_text("PROD-1", config).unwrap().unwrap().user, "deploy");
+}
+
+#[test]
+fn fallback_proxy_command_none_and_proxy_jump_use_first_match() {
+    let config = concat!(
+        "Host direct\n User deploy\n ProxyCommand none\n ProxyJump unwanted.invalid\n",
+        "Host via\n User deploy\n ProxyJump wanted.invalid\n ProxyCommand none\n",
+    );
+    let direct = resolve_from_ssh_config_text("direct", config).unwrap().unwrap();
+    assert!(direct.proxy_jump.is_none());
+    let via = resolve_from_ssh_config_text("via", config).unwrap().unwrap();
+    assert_eq!(via.proxy_jump.as_deref(), Some("wanted.invalid"));
+
+    let defaults = "ProxyCommand None\nHost target\n User deploy\n ProxyJump bypassed.invalid\n";
+    assert!(
+        resolve_from_ssh_config_text("target", defaults).unwrap().unwrap().proxy_jump.is_none()
+    );
 }
 
 #[test]
@@ -414,4 +468,63 @@ fn all_keys_failing_locally_is_not_reported_as_server_rejection() {
     let partial = super::auth_failure(SshAuthMode::PublicKey, 2, &errors);
     assert!(partial.contains("服务器拒绝"), "实际文案: {partial}");
     assert!(partial.contains("本地密钥问题"), "实际文案: {partial}");
+}
+
+#[test]
+fn parses_auth_directives_from_resolved_and_fallback_ssh_config() {
+    use super::config::SshConfigAuthKind;
+
+    let resolved_text = "\
+user admin
+hostname nas.local
+port 22
+identitiesonly yes
+pubkeyauthentication no
+preferredauthentications gssapi-with-mic,password,publickey
+identityfile ~/.ssh/id_ed25519
+";
+    let resolved = parse_resolved_config("nas", resolved_text).unwrap();
+    assert!(resolved.auth_config.identities_only);
+    assert!(!resolved.auth_config.pubkey_authentication);
+    assert_eq!(
+        resolved.auth_config.preferred_authentications,
+        Some(vec![SshConfigAuthKind::Password, SshConfigAuthKind::PublicKey])
+    );
+
+    let fallback_text = "\
+Host nas
+    HostName nas.local
+    User admin
+    IdentitiesOnly yes
+    PubkeyAuthentication no
+    PreferredAuthentications password
+";
+    let fallback = resolve_from_ssh_config_text("nas", fallback_text).unwrap().unwrap();
+    assert!(fallback.auth_config.identities_only);
+    assert!(!fallback.auth_config.pubkey_authentication);
+    assert_eq!(
+        fallback.auth_config.preferred_authentications,
+        Some(vec![SshConfigAuthKind::Password])
+    );
+
+    let plan = super::authentication_plan_for_config(
+        SshAuthMode::Auto,
+        &[],
+        &resolved.identity_files,
+        &resolved.auth_config,
+    );
+    assert_eq!(plan, vec![AuthMethod::StoredPassword, AuthMethod::PromptPassword]);
+}
+
+#[test]
+fn attach_disconnect_reason_replaces_generic_channel_error() {
+    let reason = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        "Too many authentication failures".to_owned(),
+    )));
+    let error: super::SessionError = "Unable to receive more messages from the channel".into();
+    let surfaced = super::attach_disconnect_reason(error, &reason);
+    assert!(
+        surfaced.to_string().contains("Too many authentication failures"),
+        "expected server disconnect reason, got: {surfaced}"
+    );
 }

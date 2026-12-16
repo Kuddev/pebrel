@@ -9,6 +9,8 @@ notices remain applicable; inclusion does not relicense upstream sources.
   with Zig 0.15.2; native dependency notices and build provenance are bundled
   Third-party notice files: assets/licenses/Ghostty and Ghostty-UPSTREAM.json.
 - AndroidX / Jetpack Compose and Kotlin / kotlinx libraries: Apache License 2.0.
+- Backdrop 1.0.1 by Kyant: https://github.com/Kyant0/AndroidLiquidGlass, Apache License 2.0.
+  Used for background sampling, lens refraction and chromatic dispersion in floating controls.
 - Google Material Icons, outlined `settings` (24px): Apache License 2.0.
   Source: https://github.com/google/material-design-icons/blob/master/src/action/settings/materialiconsoutlined/24px.svg.
   Converted to Android VectorDrawable without changing the icon geometry;

@@ -145,7 +145,7 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn finish_shell_pointer(&mut self, event: &MouseUpEvent) {
+    pub(super) fn finish_shell_pointer(&mut self, event: &MouseUpEvent, cx: &Context<Self>) {
         let Some(start) = self.shell_pointer.press.take() else { return };
         if event.button != MouseButton::Left
             || event.modifiers != gpui::Modifiers::default()
@@ -172,7 +172,7 @@ impl TerminalView {
         self.shell_pointer.pending = Some(Request {
             nonce,
             epoch: self.prompt_input_epoch,
-            created: Instant::now(),
+            created: cx.background_executor().now(),
             start,
             end: Position(point, side),
             origin: self.origin,
@@ -225,7 +225,8 @@ impl TerminalView {
         }
         let request = self.shell_pointer.pending.take().unwrap();
         if request.epoch != self.prompt_input_epoch
-            || request.created.elapsed() > Duration::from_secs(1)
+            || cx.background_executor().now().duration_since(request.created)
+                > Duration::from_secs(1)
             || request.origin != self.origin
             || request.dimensions != (self.cols, self.rows)
             || !self.shell_pointer_allowed()
@@ -275,7 +276,9 @@ impl TerminalView {
             if let Some(request) = self.shell_pointer.pending.as_mut()
                 && request.start != request.end
             {
-                if request.created.elapsed() > Duration::from_secs(1) {
+                if cx.background_executor().now().duration_since(request.created)
+                    > Duration::from_secs(1)
+                {
                     self.shell_pointer.pending = None;
                     if let Some(session) = &self.session {
                         session.term.lock().selection = None;

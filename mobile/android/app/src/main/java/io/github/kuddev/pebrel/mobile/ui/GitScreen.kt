@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
@@ -24,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -36,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kuddev.pebrel.mobile.R
 import io.github.kuddev.pebrel.mobile.git.*
 import io.github.kuddev.pebrel.mobile.session.SessionRepository
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
@@ -64,12 +70,22 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
                               onDraft: (String) -> Unit, controller: DesktopGit, onBack: () -> Unit) {
     val canRead = unavailable == null && !state.busy
     val canWrite = canRead && allowInput && !state.needsRefresh
-    var history by rememberSaveable(target) { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = 0) { 2 }
+    val pagerScope = rememberCoroutineScope()
+    val history = pagerState.currentPage == 1
     var details by remember(target) { mutableStateOf(false) }
     var collapsed by rememberSaveable(target, state.snapshot?.root) { mutableStateOf(emptyList<String>()) }
     // 列表位置归页面所有，打开 diff 或切换历史不应把用户送回文件树顶部。
     val changesScroll = rememberLazyListState()
     val historyScroll = rememberLazyListState()
+    var historyRequested by remember(target) { mutableStateOf(false) }
+    LaunchedEffect(pagerState.settledPage, unavailable, state.busy) {
+        if (pagerState.settledPage != 1) historyRequested = false
+        else if (!historyRequested && unavailable == null && !state.busy) {
+            historyRequested = true
+            controller.history()
+        }
+    }
     BackHandler(state.diff != null) { controller.closeDiff() }
     val back = { if (state.diff != null) controller.closeDiff() else onBack() }
     val root = state.snapshot?.root ?: target.cwd
@@ -81,16 +97,19 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
                 state.diff?.let(controller::openDiff) ?: if (history) controller.history() else controller.refresh()
             }, canRefresh = canRead, onDetails = { details = true })
         if (diff == null) {
-            TabRow(selectedTabIndex = if (history) 1 else 0,
+            TabRow(selectedTabIndex = pagerState.currentPage,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 indicator = { positions ->
-                    TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[if (history) 1 else 0]),
+                    TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(positions[pagerState.currentPage]),
                         height = 2.dp, color = MaterialTheme.colorScheme.onSurface)
                 }) {
-                Tab(!history, { history = false }, modifier = Modifier.heightIn(min = 48.dp),
+                Tab(!history, { pagerScope.launch { pagerState.animateScrollToPage(0) } },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     text = { Text(stringResource(R.string.git_changes), fontSize = 14.sp) })
-                Tab(history, { history = true; controller.history() }, enabled = canRead,
+                Tab(history, {
+                    pagerScope.launch { pagerState.animateScrollToPage(1) }
+                }, enabled = canRead,
                     modifier = Modifier.heightIn(min = 48.dp),
                     text = { Text(stringResource(R.string.git_history), fontSize = 14.sp) })
             }
@@ -100,11 +119,26 @@ internal fun GitScreenContent(target: DesktopGitTarget, desktopName: String, sta
         GitFeedback(state, unavailable, !allowInput)
         if (diff != null) {
             GitDiffContent(diff, state, canWrite, controller)
-        } else if (history) {
-            GitHistoryContent(state, controller, unavailable == null, historyScroll)
         } else {
-            GitChangesContent(state.snapshot, state.busy, canRead, canWrite, draft, onDraft, controller,
-                changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key })
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                userScrollEnabled = unavailable == null,
+            ) { pageIndex ->
+                val pageModifier = if (pageIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
+                    Modifier.fillMaxSize().clearAndSetSemantics {}
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                Box(pageModifier) {
+                    if (pageIndex == 1) {
+                        GitHistoryContent(state, controller, unavailable == null, historyScroll)
+                    } else {
+                        GitChangesContent(state.snapshot, state.busy, canRead, canWrite, draft, onDraft, controller,
+                            changesScroll, collapsed, { key -> collapsed = if (key in collapsed) collapsed - key else collapsed + key })
+                    }
+                }
+            }
         }
     }
     if (details) AlertDialog(onDismissRequest = { details = false },
@@ -148,9 +182,9 @@ private fun GitHeader(title: String, subtitle: String, onBack: () -> Unit, onRef
 @Composable
 private fun GitBranchSummary(snapshot: GitSnapshot) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(20.dp)
     val syncDescription = stringResource(R.string.git_ahead_behind, snapshot.ahead, snapshot.behind)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
         .background(colors.surface, shape).border(0.5.dp, colors.outlineVariant, shape).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Glyph(R.drawable.ic_git_branch, Modifier.size(16.dp))
@@ -199,9 +233,9 @@ private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Bo
     val tooLong = draft.toByteArray(Charsets.UTF_8).size > 16 * 1024
     var menu by remember { mutableStateOf(false) }
     val groups = listOf(
+        Triple("index:", R.string.git_section_staged, staged),
         Triple("work:", R.string.git_section_changes, unstaged.filter { it.worktree != "?" }),
         Triple("new:", R.string.git_section_untracked, unstaged.filter { it.worktree == "?" }),
-        Triple("index:", R.string.git_section_staged, staged),
     )
     Column(Modifier.fillMaxSize()) {
         if (snapshot != null) {
@@ -224,7 +258,13 @@ private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Bo
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        GlassOverlay(Modifier.weight(1f).fillMaxWidth(), enabled = snapshot != null, bottom = {
+        if (snapshot != null) GitCommitBar(draft, onDraft, !busy, tooLong, staged.size,
+            canWrite && staged.isNotEmpty() && snapshot.entries.none { it.conflict } && draft.isNotBlank() && !tooLong) {
+            controller.mutate(GitAction.Commit, message = draft)
+        }
+        }) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = LocalBottomClearance.current + 20.dp)) {
             if (snapshot?.entries?.isEmpty() == true) item("clean") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Glyph(R.drawable.ic_check, Modifier.size(24.dp))
@@ -243,19 +283,24 @@ private fun GitChangesContent(snapshot: GitSnapshot?, busy: Boolean, canRead: Bo
                             Text(entries.size.toString(), fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    items(rows, key = { prefix + it.path }) { row ->
+                    itemsIndexed(rows, key = { _, row -> prefix + row.path }) { indexInGroup, row ->
                         val key = prefix + row.path
+                        val shape = RoundedCornerShape(
+                            topStart = if (indexInGroup == 0) 20.dp else 0.dp,
+                            topEnd = if (indexInGroup == 0) 20.dp else 0.dp,
+                            bottomStart = if (indexInGroup == rows.lastIndex) 20.dp else 0.dp,
+                            bottomEnd = if (indexInGroup == rows.lastIndex) 20.dp else 0.dp,
+                        )
+                        Box(Modifier.clip(shape).background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp)) {
                         GitTreeItem(row, index, key in collapsed, canRead, canWrite,
                             onFolder = { onFolder(key) },
                             onDiff = { controller.openDiff(GitDiffSelection(row.path, index)) },
                             onStage = { controller.mutate(if (index) GitAction.Unstage else GitAction.Stage, path = row.path) })
+                        }
                     }
                 }
             }
         }
-        if (snapshot != null) GitCommitBar(draft, onDraft, !busy, tooLong, staged.size,
-            canWrite && staged.isNotEmpty() && snapshot.entries.none { it.conflict } && draft.isNotBlank() && !tooLong) {
-            controller.mutate(GitAction.Commit, message = draft)
         }
     }
 }
@@ -278,16 +323,13 @@ private fun GitCommitBar(draft: String, onDraft: (String) -> Unit, editable: Boo
     var focused by remember { mutableStateOf(false) }
     val label = stringResource(R.string.git_commit_message)
     val commitLabel = stringResource(R.string.git_commit_staged, stagedCount)
-    val shape = RoundedCornerShape(8.dp)
-    Column(Modifier.fillMaxWidth().background(colors.surface)) {
-        HorizontalDivider(color = colors.outlineVariant)
-        // 底栏占真实布局空间；系统 IME inset 由 MainActivity 统一处理，避免盖住文件或重复抬升。
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+    val shape = RoundedCornerShape(50)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).liquidGlass()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicTextField(draft, onDraft, Modifier.weight(1f).heightIn(min = 48.dp)
                 .onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label }
-                .background(colors.background, shape)
-                .border(if (focused) 1.dp else 0.5.dp, if (tooLong) colors.error else if (focused) colors.primary else colors.outline, shape)
+                .then(if (focused || tooLong) Modifier.border(1.dp, if (tooLong) colors.error else colors.primary, RoundedCornerShape(12.dp)) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 13.dp),
                 enabled = editable, maxLines = 3, textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp, lineHeight = 20.sp),
                 cursorBrush = SolidColor(colors.primary),
@@ -298,7 +340,7 @@ private fun GitCommitBar(draft: String, onDraft: (String) -> Unit, editable: Boo
                 })
             Button(onCommit, Modifier.heightIn(min = 48.dp).semantics { contentDescription = commitLabel },
                 enabled = canCommit, shape = shape,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.onSurface, contentColor = colors.background,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary,
                     disabledContainerColor = colors.surfaceVariant, disabledContentColor = colors.onSurfaceVariant),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)) {
                 Text(stringResource(R.string.git_commit), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)

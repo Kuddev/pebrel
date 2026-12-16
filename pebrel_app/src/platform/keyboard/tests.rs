@@ -103,7 +103,11 @@ fn wait_file(pty: &mut tty::Pty, path: &Path) -> Vec<u8> {
     }
 }
 
-fn write_input(writer: &mut impl Write, mut input: &[u8], timeout: Duration) -> io::Result<()> {
+pub(crate) fn write_input(
+    writer: &mut impl Write,
+    mut input: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     while !input.is_empty() {
         match writer.write(input) {

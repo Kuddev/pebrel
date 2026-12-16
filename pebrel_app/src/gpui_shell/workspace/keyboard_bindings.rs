@@ -83,6 +83,7 @@ pub(super) fn init(cx: &mut App) {
             remote_files::DownloadSelection,
             Some(remote_files::KEY_CONTEXT),
         ),
+        KeyBinding::new("f2", remote_files::RenameSelection, Some(remote_files::KEY_CONTEXT)),
     ]);
     // 平台判定复用已有入口；共享表不意味着给其他平台注册 ⌘ 快捷键。
     if crate::platform::Platform::current() == crate::platform::Platform::MacOS {
@@ -349,9 +350,11 @@ impl NebulaWorkspace {
         let mut current_bindings = Vec::new();
         for (combo, action) in raw {
             let Some(action) = crate::display::keymap::parse_action(&action) else { continue };
-            if crate::display::keymap::parse_combo(&combo).is_none() {
+            let Some(combo) = crate::display::keymap::parse_combo(&combo)
+                .and_then(|(mods, key)| crate::display::keymap::canonical_combo(mods, &key))
+            else {
                 continue;
-            }
+            };
             // Terminal strings have one scoped binding; workspace actions also
             // need the root binding so they can override less-specific defaults.
             for scope in [None, Some(crate::gpui_shell::terminal::KEY_CONTEXT)] {

@@ -18,6 +18,7 @@ struct Events {
     replies: Option<mpsc::UnboundedSender<Msg>>,
     hooks: Arc<Mutex<Vec<Vec<u8>>>>,
     wakeups: Option<mpsc::UnboundedSender<()>>,
+    icons: Option<mpsc::UnboundedSender<Option<String>>>,
 }
 
 impl EventListener for Events {
@@ -42,6 +43,12 @@ impl EventListener for Events {
 }
 
 impl SshEventHost for Events {
+    fn ssh_host_icon(&self, icon: Option<String>) {
+        if let Some(icons) = &self.icons {
+            let _ = icons.send(icon);
+        }
+    }
+
     fn ssh_stage(&self, stage: SshStage) {
         self.stages.lock().unwrap().push(stage);
     }
@@ -80,18 +87,26 @@ enum Mode {
     Integration,
     RejectIntegration,
     BrokenPosixQuoting,
+    NoAssetExecTty,
+    SingleSessionGateway,
+    DisconnectOnExec,
     RejectSftp,
     HangSftp,
     AcceptSftp,
+    BusyFirstSftpChannel,
+    BusyFirstSftpTransport,
 }
 
 struct Loopback {
     mode: Mode,
     hang: bool,
+    channel_gate: Arc<tokio::sync::Semaphore>,
+    reject_channel: bool,
     data: mpsc::UnboundedSender<Vec<u8>>,
     window_changes: mpsc::UnboundedSender<WindowSize>,
     channels: Vec<Channel<server::Msg>>,
     scripts: std::collections::HashMap<ChannelId, Vec<u8>>,
+    last_pty: Option<ChannelId>,
 }
 
 impl server::Handler for Loopback {
@@ -117,7 +132,22 @@ impl server::Handler for Loopback {
             }
             return session.channel_failure(channel);
         }
+        if self.mode == Mode::DisconnectOnExec {
+            let _ = self.data.send(b"forbidden-exec".to_vec());
+            return session.disconnect(
+                russh::Disconnect::ByApplication,
+                "interactive shell only",
+                "",
+            );
+        }
         if command == resume::probe_command().as_bytes() {
+            if self.mode == Mode::NoAssetExecTty {
+                assert_eq!(self.last_pty, Some(channel), "probe must use its own accepted PTY");
+                session.channel_success(channel)?;
+                session.exit_status_request(channel, 1)?;
+                session.eof(channel)?;
+                return session.close(channel);
+            }
             if matches!(self.mode, Mode::Integration | Mode::RejectIntegration) {
                 session.channel_success(channel)?;
                 session.data(channel, resume::PROBE_REPLY)?;
@@ -151,12 +181,19 @@ impl server::Handler for Loopback {
             } else if command.contains("'remote'") {
                 "origin\n"
             } else {
-                "refs/heads/feature/guest\0feature/guest\0\0\0commit\0\0 \n"
+                // A direct commit has neither a peeled object nor an inner tag target.
+                "refs/heads/feature/guest\0feature/guest\0\0\0commit\0\0\0 \n"
             };
             session.data(channel, output)?;
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
             return Ok(());
+        }
+        if command == b"exec sh"
+            && matches!(self.mode, Mode::BrokenPosixQuoting | Mode::RejectIntegration)
+        {
+            self.scripts.insert(channel, Vec::new());
+            return session.channel_success(channel);
         }
         if command == b"python3 -" {
             if matches!(self.mode, Mode::Integration | Mode::RejectIntegration) {
@@ -225,7 +262,7 @@ impl server::Handler for Loopback {
         let _ = self.data.send(b"sftp-request".to_vec());
         match self.mode {
             Mode::HangSftp => Ok(()),
-            Mode::AcceptSftp => {
+            Mode::AcceptSftp | Mode::BusyFirstSftpChannel | Mode::BusyFirstSftpTransport => {
                 session.channel_success(channel)?;
                 let index = self.channels.iter().position(|c| c.id() == channel).unwrap();
                 let stream = self.channels.remove(index).into_stream();
@@ -243,7 +280,19 @@ impl server::Handler for Loopback {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         if self.hang {
-            std::future::pending::<()>().await;
+            let _ = self.data.send(b"channel-pending".to_vec());
+            let permit = self.channel_gate.acquire().await.unwrap();
+            permit.forget();
+            self.hang = false;
+        }
+        if self.reject_channel {
+            self.reject_channel =
+                matches!(self.mode, Mode::BusyFirstSftpTransport | Mode::SingleSessionGateway);
+            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        }
+        if self.mode == Mode::SingleSessionGateway {
+            self.reject_channel = true;
         }
         reply.accept().await;
         if self.mode == Mode::BackpressuredEcho {
@@ -271,6 +320,7 @@ impl server::Handler for Loopback {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.last_pty = Some(channel);
         if self.mode == Mode::RejectPty {
             session.channel_failure(channel)
         } else {
@@ -339,7 +389,13 @@ impl server::Handler for Loopback {
             return Ok(());
         }
         let _ = self.data.send(data.to_vec());
-        if matches!(self.mode, Mode::EchoOutput | Mode::BackpressuredEcho) {
+        if matches!(
+            self.mode,
+            Mode::EchoOutput
+                | Mode::BackpressuredEcho
+                | Mode::SingleSessionGateway
+                | Mode::DisconnectOnExec
+        ) {
             match data {
                 b"\x04" => {
                     session.eof(channel)?;
@@ -358,6 +414,12 @@ impl server::Handler for Loopback {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let Some(script) = self.scripts.remove(&channel) else { return Ok(()) };
+        if script.starts_with(b"uname -s ") {
+            session.data(channel, &b"Linux\n\x1e\nID=debian\n"[..])?;
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            return session.close(channel);
+        }
         if self.mode == Mode::CompletionMetadata {
             use base64::Engine as _;
             let script = std::str::from_utf8(&script).unwrap();
@@ -503,9 +565,8 @@ fn ssh_first_capability_query_receives_reply_and_input_keeps_flowing() {
         let (sender, mut input) = mpsc::unbounded_channel();
         let events = Events { replies: Some(sender.clone()), ..Events::default() };
         let options = super::super::terminal_config(pebrel_terminal::term::Config {
-            suppress_bringup_da1: true,
             conpty_resize: true,
-            kitty_keyboard: true,
+            kitty_keyboard: false,
             ..Default::default()
         });
         assert!(!options.conpty_resize);
@@ -542,7 +603,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
     use pebrel_terminal::vte::ansi::{CursorShape, CursorStyle};
 
     let local = Config {
-        suppress_bringup_da1: true,
         conpty_resize: true,
         kitty_keyboard: true,
         scrolling_history: 42,
@@ -552,7 +612,6 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
         ..Default::default()
     };
     let remote = super::super::terminal_config(local.clone());
-    assert!(!remote.suppress_bringup_da1);
     assert!(!remote.conpty_resize);
     assert_eq!(remote.kitty_keyboard, local.kitty_keyboard);
     assert_eq!(remote.scrolling_history, local.scrolling_history);
@@ -566,7 +625,8 @@ fn ssh_terminal_options_preserve_preferences_but_disable_conpty_only_behavior() 
     let mut parser: pebrel_terminal::vte::ansi::Processor =
         pebrel_terminal::vte::ansi::Processor::new();
     parser.advance(&mut terminal, b"\x1b[c");
-    assert!(input.try_recv().is_err(), "the pre-primed local handshake is still suppressed");
+    // 预应答状态由真实 PTY 注入；单独创建的 Term 必须正常回答每次查询。
+    assert!(matches!(input.try_recv(), Ok(Msg::Input(reply)) if reply.as_ref() == b"\x1b[?62;4c"));
     parser.advance(&mut terminal, b"\x1b[c");
     assert!(matches!(input.try_recv(), Ok(Msg::Input(reply)) if reply.as_ref() == b"\x1b[?62;4c"));
 }
@@ -594,6 +654,7 @@ struct Fixture {
     data: mpsc::UnboundedReceiver<Vec<u8>>,
     window_changes: mpsc::UnboundedReceiver<WindowSize>,
     task: tokio::task::JoinHandle<()>,
+    channel_gate: Arc<tokio::sync::Semaphore>,
     _directory: tempfile::TempDir,
 }
 
@@ -627,6 +688,8 @@ impl Fixture {
         });
         let (data_tx, data) = mpsc::unbounded_channel();
         let (window_changes_tx, window_changes) = mpsc::unbounded_channel();
+        let channel_gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let gate = channel_gate.clone();
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             let mut first = true;
@@ -635,7 +698,14 @@ impl Fixture {
                 stream.set_nodelay(true).unwrap();
                 let handler = Loopback {
                     mode,
+                    last_pty: None,
                     hang: first && mode == Mode::HangFirstConnection,
+                    channel_gate: gate.clone(),
+                    reject_channel: first
+                        && matches!(
+                            mode,
+                            Mode::BusyFirstSftpChannel | Mode::BusyFirstSftpTransport
+                        ),
                     data: data_tx.clone(),
                     window_changes: window_changes_tx.clone(),
                     channels: Vec::new(),
@@ -657,7 +727,7 @@ impl Fixture {
             transport: RouteTransport::Direct,
             known_hosts_path: Some(known_hosts),
         };
-        Self { route, data, window_changes, task, _directory: directory }
+        Self { route, data, window_changes, task, channel_gate, _directory: directory }
     }
 
     async fn connect(&self) -> AcquiredSession {
@@ -721,6 +791,22 @@ fn a_host_with_sh_but_incompatible_exec_quoting_opens_its_ordinary_shell() {
         let (channel, _) =
             open_shell(&acquired, size(), None, None, &Events::default()).await.unwrap();
         assert!(channel.identity_input.is_none(), "unsupported startup must not run POSIX code");
+        assert!(channel.pending.iter().any(
+            |message| matches!(message, ChannelMsg::Data { data } if data.starts_with(b"welcome"))
+        ));
+        drop(channel);
+        fixture.forget(&acquired.session).await;
+    });
+}
+
+#[test]
+fn gateway_with_a_frontend_pty_and_piped_asset_exec_opens_an_interactive_shell() {
+    check(async {
+        let fixture = Fixture::new(Mode::NoAssetExecTty).await;
+        let acquired = fixture.connect().await;
+        let (channel, _) =
+            open_shell(&acquired, size(), None, None, &Events::default()).await.unwrap();
+        assert!(channel.identity_input.is_none());
         assert!(channel.pending.iter().any(
             |message| matches!(message, ChannelMsg::Data { data } if data.starts_with(b"welcome"))
         ));
@@ -1093,6 +1179,7 @@ fn hung_channel_does_not_lock_reuse_and_fresh_connection_can_retry() {
             None,
             &events,
             Duration::from_millis(100),
+            true,
         );
         let reuse = async {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1189,7 +1276,11 @@ fn completion_metadata_uses_authenticated_channels_and_closes_cancelled_queries(
                         None,
                     )
                     .calculate(&Cancellation::default());
-                assert_eq!(result.completion_items[0].insert, suffix, "{line}");
+                assert_eq!(
+                    result.completion_items.first().map(|item| item.insert.as_str()),
+                    Some(suffix),
+                    "{line}"
+                );
             }
         })
         .await
@@ -1363,3 +1454,90 @@ fn ssh_echo_keeps_draining_while_a_large_input_waits_for_window_space() {
 
 mod keepalive;
 mod sftp;
+
+#[test]
+fn shell_only_gateways_receive_terminal_input_on_their_first_channel() {
+    check(async {
+        for mode in [Mode::SingleSessionGateway, Mode::DisconnectOnExec] {
+            let mut fixture = Fixture::new(mode).await;
+            let (acquired, mut shell, _) =
+                connect_shell(&fixture.route, size(), None, None, &Events::default())
+                    .await
+                    .unwrap();
+            assert!(shell.identity_input.is_none());
+            assert!(!shell.allows_auxiliary_channels);
+            assert!(super::super::pool::cached(&acquired.key).await.is_none());
+            if mode == Mode::DisconnectOnExec {
+                assert_eq!(fixture.data.recv().await.unwrap(), b"forbidden-exec");
+            }
+            shell.data_bytes(b"pwd\r".to_vec()).await.unwrap();
+            assert_eq!(fixture.data.recv().await.unwrap(), b"pwd\r");
+            loop {
+                let message = shell.next_message().await.expect("gateway closed the shell");
+                if matches!(message, ChannelMsg::Data { data } if &data[..] == b"pwd\r") {
+                    break;
+                }
+            }
+            shell.finish().await.unwrap();
+            fixture.forget(&acquired.session).await;
+        }
+    });
+}
+
+#[test]
+fn ordinary_shells_with_an_extra_channel_still_learn_the_host_icon() {
+    check(async {
+        for mode in [Mode::BrokenPosixQuoting, Mode::RejectIntegration] {
+            let fixture = Fixture::new(mode).await;
+            let (icons, mut received) = mpsc::unbounded_channel();
+            let events = Events { icons: Some(icons), ..Default::default() };
+            let (acquired, mut shell, _) =
+                connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+            assert!(shell.identity_input.is_none());
+            assert!(Arc::ptr_eq(&fixture.connect().await.session, &acquired.session));
+            let profiles = fixture._directory.path().join("ssh_profiles.json");
+            let probe = super::super::remote_os::learn_while_connected(
+                &profiles,
+                &fixture.route.destination.original,
+                &acquired.session,
+                shell.allows_auxiliary_channels,
+                &events,
+            );
+            tokio::select! {
+                never = probe => match never {},
+                icon = received.recv() => assert_eq!(icon, Some(Some("debian".to_owned()))),
+            }
+            shell.finish().await.unwrap();
+            fixture.forget(&acquired.session).await;
+        }
+    });
+}
+
+#[test]
+fn concurrent_cold_panes_keep_their_channels_and_publish_only_a_ready_transport() {
+    check(async {
+        let mut fixture = Fixture::new(Mode::HangFirstConnection).await;
+        let events = Events::default();
+        let mut opening = Box::pin(connect_shell(&fixture.route, size(), None, None, &events));
+        tokio::select! {
+            _ = &mut opening => panic!("first PTY is still pending"),
+            event = fixture.data.recv() => assert_eq!(event.unwrap(), b"channel-pending"),
+        }
+        let key = fixture.route.pool_key();
+        assert!(super::super::pool::cached(&key).await.is_none());
+        let (second, mut second_shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert!(Arc::ptr_eq(&fixture.connect().await.session, &second.session));
+        fixture.channel_gate.add_permits(1);
+        let (first, mut first_shell, _) = opening.await.unwrap();
+        assert!(!Arc::ptr_eq(&first.session, &second.session));
+        assert!(Arc::ptr_eq(&fixture.connect().await.session, &second.session));
+        first_shell.data_bytes(b"first".to_vec()).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"first");
+        second_shell.data_bytes(b"second".to_vec()).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"second");
+        first_shell.finish().await.unwrap();
+        second_shell.finish().await.unwrap();
+        fixture.forget(&second.session).await;
+    });
+}

@@ -53,7 +53,6 @@ pub fn repair_corrupted_file_uri_with_text(raw_uri: &str, visible_text: &str) ->
                 seg,
                 candidates.iter().copied(),
                 !has_sep && path_truncated,
-                false,
             )?);
         } else {
             repaired.push_str(seg);
@@ -101,8 +100,7 @@ pub(super) fn repair_corrupted_local_path_on_disk(path: &Path) -> Option<PathBuf
                         names.push(name);
                     }
                 }
-                let matched =
-                    pick_unique_match(&seg, names.iter().map(String::as_str), is_last, true)?;
+                let matched = pick_unique_match(&seg, names.iter().map(String::as_str), is_last)?;
                 current.push(OsString::from(matched));
                 repaired_any = true;
             },
@@ -166,30 +164,19 @@ fn pick_unique_match<'a>(
     corrupted: &str,
     candidates: impl Iterator<Item = &'a str>,
     allow_trailing_cut: bool,
-    require_c1: bool,
 ) -> Option<String> {
-    let mut matches: Vec<&str> = Vec::new();
-    let mut c1_matches: Vec<&str> = Vec::new();
-    for cand in candidates {
-        if let Some(has_0x9c) = match_corrupted_segment(corrupted, cand, allow_trailing_cut) {
-            if !matches.contains(&cand) {
-                matches.push(cand);
-            }
-            if has_0x9c && !c1_matches.contains(&cand) {
-                c1_matches.push(cand);
-            }
+    let mut matched = None;
+    for candidate in candidates {
+        if match_corrupted_segment(corrupted, candidate, allow_trailing_cut) != Some(true) {
+            continue;
+        }
+        match matched {
+            Some(previous) if previous != candidate => return None,
+            Some(_) => {},
+            None => matched = Some(candidate),
         }
     }
-    if require_c1 {
-        return (c1_matches.len() == 1).then(|| c1_matches[0].to_owned());
-    }
-    if matches.len() == 1 {
-        Some(matches[0].to_owned())
-    } else if c1_matches.len() == 1 {
-        Some(c1_matches[0].to_owned())
-    } else {
-        None
-    }
+    matched.map(str::to_owned)
 }
 
 fn match_corrupted_segment(
@@ -313,6 +300,16 @@ mod tests {
         assert!(
             repair_corrupted_file_uri_with_text("file:///D:/output/ok.xlsx", "ok.xlsx").is_none()
         );
+    }
+
+    #[test]
+    fn visible_label_requires_c1_evidence_at_the_replaced_span() {
+        for (suffix, label) in
+            [(".txt", "report中.txt"), ("_最.txt", "report中_最.txt"), ("", "report中_最.txt")]
+        {
+            let uri = format!("file:///fixture/report\u{FFFD}{suffix}");
+            assert!(repair_corrupted_file_uri_with_text(&uri, label).is_none(), "{uri}: {label}");
+        }
     }
 
     #[test]

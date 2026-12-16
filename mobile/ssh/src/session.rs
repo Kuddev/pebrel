@@ -67,6 +67,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) type Query = (String, oneshot::Sender<Result<String>>);
+pub(crate) type Probe = oneshot::Sender<Result<()>>;
 
 pub(crate) struct Reader {
     rx: mpsc::Receiver<Vec<u8>>,
@@ -107,6 +108,7 @@ pub(crate) struct Session {
     pub input: mpsc::Sender<Vec<u8>>,
     sftp: mpsc::Sender<crate::sftp::Call>,
     queries: mpsc::Sender<Query>,
+    probes: mpsc::Sender<Probe>,
     pub trust: Mutex<Option<oneshot::Sender<bool>>>,
     pub identity_failure: Mutex<Option<Failure>>,
     pub socket: Mutex<Option<std::net::TcpStream>>,
@@ -122,6 +124,7 @@ pub(crate) struct Worker {
     pub input: mpsc::Receiver<Vec<u8>>,
     pub sftp: mpsc::Receiver<crate::sftp::Call>,
     pub queries: mpsc::Receiver<Query>,
+    pub probes: mpsc::Receiver<Probe>,
     pub stdout: mpsc::Sender<Vec<u8>>,
     pub stderr: mpsc::Sender<Vec<u8>>,
     pub outcome: watch::Sender<Option<Result<i32>>>,
@@ -134,6 +137,7 @@ impl Session {
         let (input, input_rx) = mpsc::channel(16);
         let (sftp, sftp_rx) = mpsc::channel(4);
         let (queries, query_rx) = mpsc::channel(1);
+        let (probes, probe_rx) = mpsc::channel(1);
         let (stdout, stdout_rx) = mpsc::channel(8);
         let (stderr, stderr_rx) = mpsc::channel(8);
         let (outcome, outcome_rx) = watch::channel(None);
@@ -144,6 +148,7 @@ impl Session {
                 input,
                 sftp,
                 queries,
+                probes,
                 trust: Mutex::new(None),
                 identity_failure: Mutex::new(None),
                 socket: Mutex::new(None),
@@ -158,6 +163,7 @@ impl Session {
                 input: input_rx,
                 sftp: sftp_rx,
                 queries: query_rx,
+                probes: probe_rx,
                 stdout,
                 stderr,
                 outcome,
@@ -210,6 +216,19 @@ impl Session {
     pub async fn read(&self, stderr: bool, limit: usize) -> Result<Vec<u8>> {
         let stream = if stderr { &self.stderr } else { &self.stdout };
         stream.lock().await.read(limit, self).await
+    }
+
+    /// Liveness has its own bounded path: a slow discovery command is not a dead socket.
+    pub async fn probe(&self) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(Failure("CLOSED")),
+            result = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                self.probes.send(reply).await.map_err(|_| self.failure())?;
+                wait.await.map_err(|_| self.failure())?
+            }) => result.map_err(|_| Failure("TIMEOUT"))?,
+        }
     }
 
     pub async fn query(&self, command: String) -> Result<String> {

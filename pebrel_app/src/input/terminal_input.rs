@@ -329,6 +329,17 @@ pub(crate) fn build_runtime_codex_submission(text: &str, mode: TermMode) -> Vec<
     bytes
 }
 
+/// Commit echoed runtime text. Claude also buffers a fresh paste; a non-text
+/// boundary must precede Enter so that Enter cannot become pasted content.
+pub(crate) fn build_runtime_deferred_submission(program: Option<&str>, mode: TermMode) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if program == Some("claude") {
+        bytes.extend(build_runtime_sequence(RuntimeKey::Right, Default::default(), 1, mode));
+    }
+    bytes.extend(build_runtime_sequence(RuntimeKey::Enter, Default::default(), 1, mode));
+    bytes
+}
+
 fn runtime_modifiers(modifiers: RuntimeKeyModifiers) -> ModifiersState {
     let mut state = ModifiersState::empty();
     state.set(ModifiersState::SHIFT, modifiers.shift);
@@ -564,8 +575,9 @@ pub(crate) fn use_win32_input_mode(mode: TermMode) -> bool {
 
 /// Multiline compatibility when the application has not negotiated a keyboard
 /// protocol. Claude enables CSI-u only for a terminal-name allowlist (including
-/// WT); unknown terminals use its LF newline binding. ConPTY translates a native
-/// Shift+Return record to CR for byte readers, even when UnicodeChar is LF.
+/// WT); unknown terminals use its LF newline binding. Antigravity 1.5.26 also
+/// binds Ctrl+J to multiline input and reads VT bytes on Windows. ConPTY turns
+/// native Shift+Return records into CR for byte readers, even with UnicodeChar LF.
 /// CodeBuddy's own terminal setup maps Shift+Enter to ESC CR. ConPTY's 9001
 /// announcement describes its host input, not this byte reader's capabilities.
 /// Keep native records for other Windows readers (Codex and PSReadLine).
@@ -579,7 +591,7 @@ pub(crate) fn shift_enter_compatibility(
     }
     match program.and_then(AgentKind::parse) {
         Some(AgentKind::CodeBuddy) => Some(b"\x1b\r"),
-        Some(AgentKind::Claude) => Some(b"\n"),
+        Some(AgentKind::Claude | AgentKind::Antigravity) => Some(b"\n"),
         _ if cfg!(windows) && use_win32_input_mode(mode) => None,
         _ => Some(b"\n"),
     }
@@ -1197,6 +1209,42 @@ mod vt_tests {
     }
 
     #[test]
+    fn antigravity_runtime_shift_enter_uses_its_lf_binding_only_without_kitty() {
+        let shift = RuntimeKeyModifiers { shift: true, ..Default::default() };
+        for program in ["agy", "antigravity", "antigravity-cli"] {
+            for mode in [TermMode::empty(), TermMode::WIN32_INPUT_MODE] {
+                for repeat in [0, 1, 2] {
+                    assert_eq!(
+                        build_runtime_sequence_for_program(
+                            RuntimeKey::Enter,
+                            shift,
+                            repeat,
+                            mode,
+                            Some(program),
+                        ),
+                        b"\n".repeat(usize::from(repeat)),
+                    );
+                }
+            }
+            for mode in [
+                TermMode::DISAMBIGUATE_ESC_CODES,
+                TermMode::WIN32_INPUT_MODE | TermMode::DISAMBIGUATE_ESC_CODES,
+            ] {
+                assert_eq!(
+                    build_runtime_sequence_for_program(
+                        RuntimeKey::Enter,
+                        shift,
+                        1,
+                        mode,
+                        Some(program),
+                    ),
+                    build_runtime_sequence(RuntimeKey::Enter, shift, 1, mode),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn codebuddy_runtime_newline_uses_its_documented_terminal_binding() {
         let shift = RuntimeKeyModifiers { shift: true, ..Default::default() };
         for program in ["codebuddy", "cbc", "codebuddy-code", "codebuddy-lowmem"] {
@@ -1279,6 +1327,38 @@ mod vt_tests {
             build_runtime_codex_submission("prompt", TermMode::APP_CURSOR),
             b"prompt\x1bOC\r",
         );
+    }
+
+    #[test]
+    fn runtime_submission_claude_deferred_boundary_preserves_other_programs() {
+        assert_eq!(
+            build_runtime_deferred_submission(Some("claude"), TermMode::empty()),
+            b"\x1b[C\r"
+        );
+        assert_eq!(
+            build_runtime_deferred_submission(Some("claude"), TermMode::APP_CURSOR),
+            b"\x1bOC\r"
+        );
+        assert_eq!(
+            build_runtime_deferred_submission(Some("claude"), TermMode::DISAMBIGUATE_ESC_CODES),
+            b"\x1b[C\x1b[13u"
+        );
+        for program in [None, Some("bash"), Some("opencode")] {
+            assert_eq!(build_runtime_deferred_submission(program, TermMode::empty()), b"\r");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn runtime_submission_claude_native_boundary_has_one_enter_press() {
+        let bytes = build_runtime_deferred_submission(Some("claude"), TermMode::WIN32_INPUT_MODE);
+        let sequence = String::from_utf8(bytes).unwrap();
+        let records: Vec<_> = sequence.split_inclusive('_').collect();
+        assert_eq!(records.len(), 4, "Right press/release then Enter press/release");
+        assert!(records[0].starts_with("\x1b[39;"));
+        assert!(records[1].starts_with("\x1b[39;"));
+        assert!(records[2].starts_with("\x1b[13;"));
+        assert!(records[3].starts_with("\x1b[13;"));
     }
 
     #[test]

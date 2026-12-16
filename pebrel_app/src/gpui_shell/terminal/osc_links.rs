@@ -1,7 +1,7 @@
 //! GPUI 壳的 OSC 8 / 正则 hint 接线：虚线下划线、悬停预览、平台修饰键+点击打开。
 //!
-//! 匹配与动作全部复用旧壳 `display::hint` + `file_uri` + `daemon`，这里只做
-//! 视口坐标、GPUI 修饰键和打开入口。
+//! 匹配和本地路径复用 `display::hint` + `file_uri`；默认 URI 交给平台打开器，
+//! 自定义命令交给 `daemon`。这里负责视口坐标、GPUI 修饰键和打开入口。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -285,6 +285,58 @@ mod path_tests {
     }
 
     #[test]
+    fn default_web_hint_reaches_the_native_handler_with_its_complete_query() {
+        use pebrel_terminal::event::VoidListener;
+        use pebrel_terminal::index::{Column, Line};
+        use pebrel_terminal::term::{Config, test::TermSize};
+        use pebrel_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+        let uri = "https://example.invalid/a?x=1&y=2";
+        for hyperlink in [false, true] {
+            let stream = if hyperlink {
+                format!("\x1b]8;;{uri}\x1b\\sign in\x1b]8;;\x1b\\")
+            } else {
+                uri.to_owned()
+            };
+            let mut term = Term::new(Config::default(), &TermSize::new(120, 4), VoidListener);
+            Processor::<StdSyncHandler>::default().advance(&mut term, stream.as_bytes());
+            let mods = match Platform::current() {
+                Platform::MacOS => gpui::Modifiers { platform: true, ..Default::default() },
+                _ => gpui::Modifiers { control: true, ..Default::default() },
+            };
+            let hint =
+                highlighted_at(&term, &UiConfig::default(), Point::new(Line(0), Column(2)), &mods)
+                    .unwrap();
+            let text = hint.text(&term).unwrap();
+            let opened = crate::platform::uri::test_support::capture(|| {
+                assert_eq!(
+                    resolve_hint_command(
+                        &default_hint_command(),
+                        hyperlink,
+                        &text,
+                        None,
+                        None,
+                        UiLanguage::EnUs
+                    ),
+                    Ok(None)
+                );
+            });
+            assert_eq!(opened, [uri], "hyperlink={hyperlink}");
+        }
+    }
+
+    #[test]
+    fn custom_web_hint_commands_keep_the_url_as_one_original_argument() {
+        let uri = "https://example.invalid/a?x=1&y=2";
+        let command =
+            Program::WithArgs { program: "custom-browser".into(), args: vec!["--private".into()] };
+        assert_eq!(
+            resolve_hint_command(&command, false, uri, None, None, UiLanguage::EnUs),
+            Ok(Some(vec!["--private".into(), uri.into()]))
+        );
+    }
+
+    #[test]
     fn custom_hint_commands_receive_original_corrupted_osc8_uri() {
         let custom =
             Program::WithArgs { program: "custom-link-handler".into(), args: vec!["--raw".into()] };
@@ -319,7 +371,10 @@ fn resolve_hint_command(
             return Err(language
                 .format(crate::i18n::Message::CommonLinkUnrecognized, &[("target", target)]));
         }
-        target
+        crate::platform::uri::open(target).map_err(|error| {
+            language.format(Message::CommonLinkOpenUrlFailed, &[("error", &error.to_string())])
+        })?;
+        return Ok(None);
     } else {
         text
     };

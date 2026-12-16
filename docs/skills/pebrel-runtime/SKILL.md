@@ -34,10 +34,10 @@ The examples below use `pebrel` as a readable placeholder for the resolved invoc
 When you are unsure what you have, run one command:
 
 ```text
-pebrel env --pretty
+pebrel env --brief
 ```
 
-It answers offline as well as online: which pane you are, where the CLI is, whether the runtime is reachable, your own pane's cwd/branch/agent, and the full list of commands with copy-ready examples. Prefer this over guessing flags or grepping source.
+It returns a short JSON response with your pane, CLI, runtime availability and your own pane's cwd, branch and Agent identity. Keep this response compact during routine work. Use `pebrel env --pretty` only when you need the full protocol and command catalog. If an older build rejects `--brief`, run `pebrel env` once without it.
 
 ## Commands
 
@@ -94,7 +94,7 @@ Choose one of these paths without exploratory process or source-code searches:
 Translate the user's whole deterministic terminal intent into one JSON object and invoke:
 
 ```text
-pebrel ctl orchestrate --spec <UTF-8-JSON> --timeout-ms 30000 --pretty
+pebrel ctl orchestrate --spec <UTF-8-JSON> --timeout-ms 30000
 ```
 
 Use `--file <path>` instead when shell quoting would make the JSON ambiguous. `--spec` and `--file` are mutually exclusive; both still produce exactly one Runtime request.
@@ -107,6 +107,12 @@ The step surface is intentionally closed and typed:
 - `prompt`: required `target` and one plain-text `text` line; `submit` defaults true.
 - `run`: required `target` and one command line; `wait` defaults true.
 - `agent_launch`: required `target`, unique `name`, verified `kind: claude|codex|opencode|cursor|pi|omp|kimi`, and one-line `initial_prompt`. Pebrel internally waits for the correct Agent generation to become ready before sending the prompt.
+
+When a newly launched Agent should report its first task back to you, include
+`origin_pane_id` on that `agent_launch` step, using your verified `PEBREL_PANE_ID`.
+The receipt includes `delegation.task_id`; completion returns through the same
+identity-bound callback as `agent delegate`. Do not send the initial prompt again.
+If the invoking pane is an ordinary shell, omit this field.
 
 References must be structured and point backward:
 

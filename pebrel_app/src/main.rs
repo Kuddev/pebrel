@@ -109,6 +109,7 @@ mod profile_launch;
 mod prompt_suggestions;
 mod provider_test;
 mod proxy_test;
+mod recent_output;
 mod remote_dirs;
 mod render_cache;
 #[cfg(feature = "legacy-shell")]
@@ -116,6 +117,8 @@ mod renderer;
 #[cfg(all(feature = "gpui-shell", not(feature = "legacy-shell")))]
 #[path = "product_renderer.rs"]
 mod renderer;
+#[cfg(feature = "gpui-shell")]
+mod resource_monitor;
 mod runtime_api;
 mod runtime_exec;
 mod saved_commands;
@@ -126,6 +129,7 @@ mod scientific_corpus;
 mod scrollbar;
 mod serial_session;
 mod session;
+mod shell_command;
 mod shell_detect;
 mod ssh;
 mod ssh_credentials;
@@ -210,6 +214,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Load command line options.
     let options = Options::new();
+    #[cfg(feature = "gpui-shell")]
+    platform::startup::instance::initialize(options.new_instance);
     if let Err(error) = pebrel_settings::migrate_legacy_data() {
         platform::startup::report_error(&error, options.subcommands.is_none());
         return Err(error.into());
@@ -236,10 +242,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         // `--shell <id>`（右键菜单「在 Pebrel 中打开（Ubuntu）」用它）一路带到
         // 首个标签；缺省仍然用设置里的默认 shell。
         let shell_id = terminal_options.shell_id();
-        let requested_shell = terminal_options.command().map(Into::into).or_else(|| {
-            crate::gpui_shell::workspace::shell_launch::startup_shell(shell_id.clone())
-        });
         let initial_cwd = terminal_options.resolved_working_directory().and_then(|path| {
+            let requested_shell = terminal_options.command().map(Into::into).or_else(|| {
+                crate::gpui_shell::workspace::shell_launch::startup_shell(shell_id.clone())
+            });
             platform::launch_directory::validate(
                 path,
                 platform::launch_directory::is_wsl(requested_shell.as_ref()),
@@ -276,6 +282,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             shell_id,
             options.config_file.clone(),
             options.launched_at_login,
+            terminal_options.hold,
         );
         return Ok(());
     }
@@ -304,6 +311,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Subcommands::View(options)) => std::process::exit(native_view_cli::run(options)),
         #[cfg(windows)]
         Some(Subcommands::NotifyTest) => std::process::exit(crate::notify::notify_test()),
+        Some(Subcommands::PrepareWslHooks { args }) => {
+            crate::platform::wsl_hooks::prepare_nested(&args);
+        },
         Some(Subcommands::SetupAi(options)) => {
             #[cfg(windows)]
             if let Some(distro) = &options.wsl {
@@ -582,12 +592,12 @@ fn wants_gpui_shell(options: &Options) -> bool {
 /// 驻留进程，再 `tab.new`。GPUI 与 winit 共用，避免第二份进程无声退出。
 #[cfg(windows)]
 fn try_hand_over_to_resident(options: &Options) -> bool {
-    if platform::elevation::requires_isolation() {
+    if platform::startup::instance::is_private() {
         return false;
     }
     let terminal_options = &options.window_options.terminal_options;
     // 这些入口从不交接；提前返回，避免为独立命令启动新增设置读取和目录检查。
-    if options.daemon || terminal_options.command().is_some() {
+    if options.daemon || terminal_options.command().is_some() || terminal_options.hold {
         return false;
     }
     let shell_id = terminal_options.shell_id();
@@ -616,8 +626,9 @@ fn resident_launch_directory(
 ) -> Option<std::path::PathBuf> {
     #[cfg(feature = "gpui-shell")]
     let shell = options.command().map(Into::into).or_else(|| {
-        crate::gpui_shell::workspace::shell_launch::startup_shell(
-            options.shell_id().or_else(|| settings.shell.clone()),
+        crate::gpui_shell::workspace::shell_launch::startup_shell_in(
+            options.shell_id().as_deref(),
+            settings,
         )
     });
     #[cfg(not(feature = "gpui-shell"))]

@@ -49,6 +49,64 @@ fn wsl_claude_session_end_without_shell_markers_clears_the_saved_agent(cx: &mut 
 }
 
 #[gpui::test]
+fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let (view, window, _) = open(cx);
+    let identity_events = Rc::new(Cell::new(0usize));
+    let observed = identity_events.clone();
+    let _subscription = view.update(window, |_, cx| {
+        cx.subscribe(&view, move |_, _, event, _| {
+            if matches!(event, TerminalViewEvent::SessionIdentityChanged) {
+                observed.set(observed.get() + 1);
+            }
+        })
+    });
+
+    view.update(window, |view, cx| {
+        view.suggest.suggest_env =
+            crate::display::SuggestEnv::Wsl { distro: "session-end-434".into() };
+        assert!(view.handle_ai_hook(&remote_hook("exited", "SessionStart", "434:2", 1), cx));
+        assert!(view.session_agent().is_some());
+    });
+    window.run_until_parked();
+    let after_start = identity_events.get();
+    assert!(after_start >= 1, "starting an agent must checkpoint its session identity");
+
+    view.update(window, |view, cx| {
+        assert!(view.handle_ai_hook(&remote_hook("exited", "SessionEnd", "434:2", 2), cx));
+        assert!(view.session_agent().is_none());
+    });
+    window.run_until_parked();
+    assert!(
+        identity_events.get() > after_start,
+        "SessionEnd must emit SessionIdentityChanged so session.json clears the exited agent"
+    );
+
+    let before_command_done = identity_events.get();
+    view.update(window, |view, cx| {
+        assert!(view.handle_ai_hook(&remote_hook("cmd-done", "SessionStart", "434:3", 1), cx));
+    });
+    window.run_until_parked();
+    let after_second_start = identity_events.get();
+    assert!(after_second_start > before_command_done);
+
+    view.update(window, |view, cx| {
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+            cx,
+        );
+        assert!(view.session_agent().is_none());
+    });
+    window.run_until_parked();
+    assert!(
+        identity_events.get() > after_second_start,
+        "CommandDone clearing an agent must emit SessionIdentityChanged"
+    );
+}
+
+#[gpui::test]
 fn runtime_attention_details_track_hook_requests_and_disappear_after_resolution(
     cx: &mut TestAppContext,
 ) {
@@ -241,6 +299,79 @@ fn shell_metadata_cannot_replace_a_hook_owned_agent_identity(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn omp_message_redraw_keeps_its_session_until_the_process_exits(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        view.session.as_mut().unwrap().shell_pid = 4242;
+        view.suggest.suggest_env = crate::display::SuggestEnv::Local;
+        let wire = br#"nebula-hook/1 source=omp pane=42
+{"kind":"session-start","session_id":"omp-message-redraw"}"#;
+        let mut event = crate::ai_hook::parse_remote_envelope(wire, Some(42)).unwrap();
+        event.agent_pid = Some(100);
+        assert!(view.handle_ai_hook(&event, cx));
+        view.on_command_start(cx);
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: true },
+            cx,
+        );
+        assert_eq!(view.ai_session.as_ref().unwrap().session_id, "omp-message-redraw");
+        assert!(view.agent_activity.hook_seen());
+
+        let gone = crate::process_tree::ActivityEvidence {
+            agent: None,
+            primary_present: Some(false),
+            child_present: false,
+            busy: false,
+        };
+        view.apply_activity_evidence(view.command_started, 4242, Some(100), Ok(gone), cx);
+        assert!(view.ai_session.is_none());
+        assert!(view.running_program.is_none());
+        assert!(!view.agent_activity.hook_seen());
+
+        view.on_command_start(cx);
+        let wire = br#"nebula-hook/1 source=omp pane=42
+{"kind":"session-start","session_id":"omp-real-error"}"#;
+        let next = crate::ai_hook::parse_remote_envelope(wire, Some(42)).unwrap();
+        assert!(view.handle_ai_hook(&next, cx));
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(1), empty_prompt_zone: false },
+            cx,
+        );
+        assert!(view.ai_session.is_none());
+        assert!(view.last_command_failed);
+    });
+}
+
+#[gpui::test]
+fn hookless_omp_keeps_its_task_title_until_shell_completion(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        view.session.as_mut().unwrap().shell_pid = 4242;
+        view.suggest.suggest_env = crate::display::SuggestEnv::Local;
+        view.process_event(TermEvent::CwdReport("/tmp/ddlclock".into()), cx);
+        view.suggest.last_committed = "omp".into();
+        view.on_command_start(cx);
+        view.process_event(TermEvent::Title("π > title fixture".into()), cx);
+        let title = view.tab_label(cx);
+        assert!(title.contains("title fixture"));
+        view.suggest.last_committed = "a message typed into OMP".into();
+        view.process_event(TermEvent::CommandStart, cx);
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: true },
+            cx,
+        );
+        assert_eq!(view.tab_label(cx), title);
+        assert_eq!(view.running_program.as_deref(), Some("omp"));
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+            cx,
+        );
+        assert!(view.running_program.is_none());
+        assert_eq!(view.tab_label(cx), "ddlclock");
+    });
+}
+
+#[gpui::test]
 fn command_end_clears_progress_and_stale_agent_state(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {
@@ -249,7 +380,10 @@ fn command_end_clears_progress_and_stale_agent_state(cx: &mut TestAppContext) {
             view.on_command_start(cx);
             view.process_event(TermEvent::Progress { state: 3, value: None }, cx);
             assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
-            view.process_event(TermEvent::CommandDone { exit_code: Some(code) }, cx);
+            view.process_event(
+                TermEvent::CommandDone { exit_code: Some(code), empty_prompt_zone: false },
+                cx,
+            );
             screen(view, "◦ Working (1s • esc to interrupt)\n› Ask Codex to do anything");
             view.refresh_agent_screen_state(cx);
             assert_eq!(view.progress, crate::taskbar::TaskProgress::None);
@@ -426,6 +560,27 @@ fn ssh_shell_prompt_return_clears_a_command_without_a_done_marker(cx: &mut TestA
     });
 }
 
+#[gpui::test]
+fn ssh_clock_prompt_clears_codex_identity_after_exit_without_hooks(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        view.ssh_destination = Some("dev@fixture".into());
+        view.suggest.suggest_env =
+            crate::display::SuggestEnv::Ssh { destination: "dev@fixture".into() };
+        view.suggest.last_committed = "codex".into();
+        view.suggest.pending_command_prompt = Some("[08:19:10] dev@fixture:~$".into());
+        view.on_command_start(cx);
+        assert_eq!(view.runtime_agent().unwrap().kind, "codex");
+        screen(view, "[08:19:12] dev@other:~$ ");
+        view.refresh_agent_screen_state(cx);
+        assert!(view.runtime_agent().is_some());
+        screen(view, "[08:19:13] dev@fixture:~$ ");
+        view.refresh_agent_screen_state(cx);
+        assert!(view.runtime_agent().is_none());
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+    });
+}
+
 /// SSH pane 里 agent 的两个会话周期：退出后再次启动，新 CLI 进程的
 /// SessionStart 必须重新建立身份（图标/状态/摘要的输入），无论上一个会话的
 /// 收尾事件是否完整到达（SessionEnd 在 bridge 通道上有真实丢失路径）。
@@ -448,7 +603,10 @@ fn ssh_agent_second_launch_reestablishes_identity(cx: &mut TestAppContext) {
         assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
 
         // ---- 退出：SessionEnd 丢失（bridge 忙/超时），只剩 133;D 收尾 ----
-        view.process_event(TermEvent::CommandDone { exit_code: Some(0) }, cx);
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+            cx,
+        );
         assert_eq!(view.running_program, None, "command boundary clears identity");
 
         // ---- 会话 2：新 CLI 进程（process 换新、序号从 1 重来）----

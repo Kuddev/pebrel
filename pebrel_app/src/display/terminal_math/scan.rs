@@ -1,6 +1,9 @@
 //! Terminal-grid recognition and bounded delimiter searches.
 
 use super::*;
+use pebrel_terminal::grid::Grid;
+use pebrel_terminal::term::cell::Cell;
+use std::ops::Range;
 
 // Non-text grid content must neither become TeX nor lend its occupied height.
 const OBJECT: char = '\u{fffc}';
@@ -12,21 +15,17 @@ pub(super) struct TextGrid {
     pub(super) columns: usize,
     pub(super) absolute_top: usize,
     pub(super) scrolled_out: usize,
+    pub(super) viewport: Range<usize>,
 }
 
 impl TextGrid {
-    fn from_term<T>(
-        terminal: &Term<T>,
-        size: &SizeInfo,
-        requested_lookback: usize,
-        include: &impl Fn(usize) -> bool,
-    ) -> Self {
+    fn from_term<T>(terminal: &Term<T>, size: &SizeInfo, include: &impl Fn(usize) -> bool) -> Self {
         let grid = terminal.grid();
         // Grid and PTY resizes are committed together while display geometry
         // updates every drag tick, so the visual viewport can differ from the
         // grid. Anchor the scan to the renderer's viewport origin and only
-        // cover their shared rectangle, keeping overlay coordinates in the
-        // same space as the rendered cells they are matched against.
+        // paint their shared rectangle. Retained rows around it can supply a
+        // clipped display formula's delimiters, but do not become paint rows.
         let origin = terminal.viewport_origin_for(size.screen_lines());
         let columns = size.columns().min(grid.columns());
         let screen_lines = size
@@ -34,18 +33,33 @@ impl TextGrid {
             .min(((grid.bottommost_line() - origin).0.max(0) as usize).saturating_add(1));
         let scrolled_out = grid.scrolled_out();
         let history_size = grid.history_size();
-        let available_lookback = (history_size as i64 + origin.0 as i64).max(0) as usize;
-        let lookback = requested_lookback.min(available_lookback);
+        let last = origin + screen_lines.saturating_sub(1) as i32;
+        // The source limit counts terminal padding. Bound both sides by that
+        // same budget and avoid copying any context unless it has a delimiter.
+        let limit = DEFAULT_LIMITS
+            .max_source_bytes
+            .div_ceil(columns.max(1))
+            .saturating_add(MAX_ABSORBED_BLANK_ROWS + 2)
+            .min(MAX_CONTEXT_FORMULA_ROWS);
+        let (lookback, lookahead) = if columns >= 2 && screen_lines > 0 {
+            (
+                display_context(grid, origin, -1, columns, limit, '['),
+                display_context(grid, last, 1, columns, limit, ']'),
+            )
+        } else {
+            (0, 0)
+        };
         let absolute_top = (scrolled_out as i64 + history_size as i64 + origin.0 as i64
             - lookback as i64)
             .max(0) as usize;
-        let row_count = screen_lines.saturating_add(lookback);
+        let viewport = lookback..lookback + screen_lines;
+        let row_count = viewport.end + lookahead;
         let mut rows = Vec::with_capacity(row_count);
         let mut wrapped = Vec::with_capacity(row_count);
 
         for row in 0..row_count {
             let line = origin + (row as i32 - lookback as i32);
-            let included = row.checked_sub(lookback).is_none_or(include);
+            let included = !viewport.contains(&row) || include(row - viewport.start);
             let mut cells = Vec::with_capacity(columns);
             for column in 0..columns {
                 let cell = &grid[line][Column(column)];
@@ -65,7 +79,17 @@ impl TextGrid {
             wrapped.push(is_wrapped);
         }
 
-        Self { rows, wrapped, columns, absolute_top, scrolled_out }
+        Self { rows, wrapped, columns, absolute_top, scrolled_out, viewport }
+    }
+
+    pub(super) fn viewport_top(&self) -> usize {
+        self.absolute_top.saturating_add(self.viewport.start)
+    }
+
+    /// Renderer rows exclude the retained context at either edge of the viewport.
+    fn inline_rows(&self, span: RowSpan) -> Option<(usize, usize)> {
+        let row = usize::try_from(span.row).ok()?;
+        (row < self.viewport.len()).then_some((row, self.viewport.start + row))
     }
 
     #[cfg(test)]
@@ -80,7 +104,8 @@ impl TextGrid {
             })
             .collect::<Vec<_>>();
         let wrapped = vec![false; rows.len()];
-        Self { rows, wrapped, columns, absolute_top: 0, scrolled_out: 0 }
+        let viewport = 0..rows.len();
+        Self { rows, wrapped, columns, absolute_top: 0, scrolled_out: 0, viewport }
     }
 
     pub(super) fn character(&self, position: GridPosition) -> Option<char> {
@@ -151,6 +176,12 @@ impl TextGrid {
         }
     }
 
+    fn logical_neighbor(&self, position: GridPosition, adjacent: GridPosition) -> Option<char> {
+        (position.row == adjacent.row || self.wrapped[position.row.min(adjacent.row)])
+            .then(|| self.character(adjacent))
+            .flatten()
+    }
+
     /// Closing search for **display** delimiters: they own the rows between
     /// them, so a real newline is part of the formula. Agent TUIs that hard-wrap
     /// a block formula across rows are recovered by this path.
@@ -163,8 +194,7 @@ impl TextGrid {
     /// the *next* block's delimiter and swallows every paragraph and formula in
     /// between into one giant candidate, which then compiles (prose renders as
     /// math identifiers) and covers the whole region with one image. Stopping at
-    /// the blank row leaves it unmatched instead, which is what hands it to the
-    /// history reconstruction in [`TerminalMathState::scan_visible_grid`].
+    /// the blank row leaves it unmatched when its opener is no longer retained.
     ///
     /// One blank row is **not** a paragraph break, though: the *TUI's* one. The
     /// agent CLIs run the answer through a Markdown renderer that does not know
@@ -401,7 +431,27 @@ impl TextGrid {
             .is_some_and(|cells| cells.contains(&Some(OBJECT)))
     }
 
+    fn row_leading_non_blank(&self, row: usize, end: usize) -> usize {
+        self.rows
+            .get(row)
+            .and_then(|cells| {
+                cells[..end.min(cells.len())]
+                    .iter()
+                    .position(|cell| cell.is_some_and(|character| character != ' '))
+            })
+            .unwrap_or(0)
+    }
+
     pub(super) fn spans(&self, start: GridPosition, end: GridPosition) -> Vec<RowSpan> {
+        self.spans_for(start, end, true)
+    }
+
+    pub(super) fn spans_for(
+        &self,
+        start: GridPosition,
+        end: GridPosition,
+        display: bool,
+    ) -> Vec<RowSpan> {
         if start.row == end.row {
             return vec![RowSpan { row: start.row as i32, start: start.column, end: end.column }];
         }
@@ -409,11 +459,51 @@ impl TextGrid {
         let mut spans = Vec::with_capacity(end.row - start.row + 1);
         spans.push(RowSpan { row: start.row as i32, start: start.column, end: self.columns });
         for row in start.row + 1..end.row {
-            spans.push(RowSpan { row: row as i32, start: 0, end: self.columns });
+            let row_start = if display { 0 } else { self.row_leading_non_blank(row, self.columns) };
+            spans.push(RowSpan { row: row as i32, start: row_start, end: self.columns });
         }
-        spans.push(RowSpan { row: end.row as i32, start: 0, end: end.column });
+        let end_start = if display { 0 } else { self.row_leading_non_blank(end.row, end.column) };
+        spans.push(RowSpan { row: end.row as i32, start: end_start, end: end.column });
         spans
     }
+}
+
+/// Find the furthest plausible display delimiter on one side of the viewport.
+/// Two hard blank rows end any display block or soft-wrapped source span.
+/// The regular scanner still decides escape rules, pairs and source validity.
+fn display_context(
+    grid: &Grid<Cell>,
+    edge: Line,
+    step: i32,
+    columns: usize,
+    limit: usize,
+    bracket: char,
+) -> usize {
+    let available =
+        if step < 0 { edge - grid.topmost_line() } else { grid.bottommost_line() - edge };
+    let limit = limit.min(available.0.max(0) as usize);
+    let mut depth = 0;
+    let mut previous_hard_blank = false;
+    for distance in 1..=limit {
+        let row = &grid[edge + step * distance as i32][..Column(columns)];
+        if row.iter().zip(row.iter().skip(1)).any(|(cell, next)| match cell.c {
+            '$' => next.c == '$',
+            '\\' => next.c == bracket,
+            _ => false,
+        }) {
+            depth = (distance + MAX_ABSORBED_BLANK_ROWS).min(limit);
+            previous_hard_blank = false;
+            continue;
+        }
+        // Dense output normally rejects the blank check at the first cell.
+        let hard_blank = row.last().is_none_or(|cell| !cell.flags.contains(Flags::WRAPLINE))
+            && row.iter().all(|cell| cell.c == ' ');
+        if hard_blank && previous_hard_blank {
+            break;
+        }
+        previous_hard_blank = hard_blank;
+    }
+    depth
 }
 
 impl PartialOrd for GridPosition {
@@ -440,39 +530,22 @@ pub(crate) fn scan_visible<T>(
     default_foreground: Rgb,
     include: impl Fn(usize) -> bool,
 ) -> Vec<FormulaOverlay> {
-    let grid = TextGrid::from_term(terminal, size, 0, &include);
-    let active_edit_rows = cursor.and_then(|cursor| grid.logical_rows_containing(cursor.line));
+    let grid = TextGrid::from_term(terminal, size, &include);
+    let active_edit_rows = cursor
+        .filter(|cursor| cursor.line < grid.viewport.len())
+        .and_then(|cursor| grid.logical_rows_containing(grid.viewport.start + cursor.line));
     state.synchronize_grid(&grid);
-    if let Some(anchor) = state.scan_visible_grid(&grid, active_edit_rows.as_ref()) {
-        // `extract` counts every terminal cell toward the 16 KiB parser limit.
-        // Deriving the row cap from the current width keeps this rare temporary
-        // grid near 64 KiB of cell data instead of scanning all scrollback.
-        let source_rows = DEFAULT_LIMITS
-            .max_source_bytes
-            .div_ceil(grid.columns.max(1))
-            .saturating_add(4)
-            .min(MAX_HISTORY_FORMULA_ROWS);
-        // A viewport anchor means the pending delimiter is an orphan closer
-        // whose opener sits somewhere above; its depth is unknown, so look
-        // back by the full source budget instead of an exact distance.
-        let lookback = if anchor.row >= grid.absolute_top {
-            source_rows
-        } else {
-            grid.absolute_top - anchor.row
-        };
-        if lookback <= source_rows {
-            let history = TextGrid::from_term(terminal, size, lookback, &include);
-            state.complete_pending_from_history(&history);
-        } else {
-            state.pending_display = None;
-        }
-    }
+    state.scan_visible_grid(&grid, active_edit_rows.as_ref());
+    let active_viewport_rows = active_edit_rows.map(|rows| {
+        rows.start().saturating_sub(grid.viewport.start)
+            ..=rows.end().saturating_sub(grid.viewport.start)
+    });
 
     let mut overlays: Vec<_> = state
         .visible_overlays(&grid)
         .into_iter()
         .filter(|overlay| {
-            active_edit_rows.as_ref().is_none_or(|rows| !overlay.intersects_rows(rows))
+            active_viewport_rows.as_ref().is_none_or(|rows| !overlay.intersects_rows(rows))
         })
         .filter_map(|mut overlay| {
             overlay.fallback = rendered_cells
@@ -508,6 +581,34 @@ pub(crate) fn scan_visible<T>(
             }
 
             apply_layout_hints(&mut overlay, &grid);
+            if let Some(span) = overlay.inline_span() {
+                if let Some((row, grid_row)) = grid.inline_rows(span) {
+                    let ansi_limit = rendered_cells
+                        .iter()
+                        .filter(|cell| {
+                            cell.point.line == row
+                                && cell.point.column.0 >= span.end
+                                && cell.bg_alpha > 0.0
+                        })
+                        .map(|cell| cell.point.column.0)
+                        .min();
+                    if let Some(ansi_limit) = ansi_limit {
+                        overlay.reflow_limit = Some(
+                            overlay.reflow_limit.map_or(ansi_limit, |limit| limit.min(ansi_limit)),
+                        );
+                    }
+                    let limit = overlay.reflow_limit.unwrap_or(grid.columns);
+                    if filter_reasoning_style
+                        && !has_reflowable_prose(&grid, grid_row, span.start, span.end, limit)
+                    {
+                        overlay.reflow_limit = Some(span.end);
+                    }
+                    if let Some(limit) = overlay.reflow_limit {
+                        overlay.reflow_content_end =
+                            Some(suffix_content_end(&grid, grid_row, span.end, limit));
+                    }
+                }
+            }
             Some(overlay)
         })
         .collect();
@@ -538,32 +639,365 @@ pub(super) fn formula_uses_reasoning_style(overlay: &FormulaOverlay) -> bool {
 /// the blank space around them allows it. `scan_visible` and the tests share
 /// this one decision so the numbers behind fit and clip always agree.
 pub(super) fn apply_layout_hints(overlay: &mut FormulaOverlay, grid: &TextGrid) {
+    overlay.viewport_rows = grid.viewport.len();
     // Record what the neighbouring rows hold; `prepare_overlays` decides how
     // much of it is actually in the way once it knows the rendered width.
-    let (Some(first), Some(last)) = (overlay.spans.first(), overlay.spans.last()) else {
-        return;
+    let (first, last) = if let Some(span) = overlay.inline_span() {
+        (span, span)
+    } else {
+        let (Some(&first), Some(&last)) = (overlay.spans.first(), overlay.spans.last()) else {
+            return;
+        };
+        (first, last)
     };
-    overlay.neighbours_above = neighbour_rows(grid, first.row, -1, overlay.display);
-    overlay.neighbours_below = neighbour_rows(grid, last.row, 1, overlay.display);
+    let first_row = first.row + grid.viewport.start as i32;
+    let last_row = last.row + grid.viewport.start as i32;
+    let display = overlay.display;
+    overlay.neighbours_above = neighbour_rows(grid, first_row, -1, display);
+    overlay.neighbours_below = neighbour_rows(grid, last_row, 1, display);
+    let row_has_object = |row| {
+        (display || usize::try_from(row).is_ok_and(|row| grid.viewport.contains(&row)))
+            && grid.row_has_object(row)
+    };
     for distance in 0..MAX_ABSORBED_BLANK_ROWS {
         overlay.formula_neighbours_above[distance] =
-            grid.row_has_object(first.row - distance as i32 - 1);
-        overlay.formula_neighbours_below[distance] =
-            grid.row_has_object(last.row + distance as i32 + 1);
+            row_has_object(first_row - distance as i32 - 1);
+        overlay.formula_neighbours_below[distance] = row_has_object(last_row + distance as i32 + 1);
     }
 
     // Rows that hold nothing right of the source span let a display formula
     // lay out across the rest of the line, so its rendered size no longer
-    // depends on how many columns the source happened to span. Rows scrolled
-    // out of the viewport cannot be inspected; treating them as blank is safe
-    // because only visible rows can show a horizontal collision.
+    // depends on how many columns the source happened to span. Retained context
+    // also supplies the occupied columns of clipped source rows.
     let source_right = overlay.spans.iter().map(|span| span.end).max().unwrap_or(0);
     overlay.widen_right_to = (overlay.display
-        && overlay.spans.iter().all(|span| match usize::try_from(span.row) {
-            Ok(row) if row < grid.rows.len() => grid.span_is_blank(row, span.end, grid.columns),
-            _ => true,
+        && overlay.spans.iter().all(|span| {
+            match usize::try_from(span.row + grid.viewport.start as i32) {
+                Ok(row) if row < grid.rows.len() => grid.span_is_blank(row, span.end, grid.columns),
+                _ => true,
+            }
         }))
     .then_some(grid.columns.max(source_right));
+
+    if let Some(span) = overlay.inline_span() {
+        if let Some((_, grid_row)) = grid.inline_rows(span) {
+            overlay.reflow_limit = reflow_barrier(grid, grid_row, span.start, span.end);
+            overlay.reflow_content_end = overlay
+                .reflow_limit
+                .map(|limit| suffix_content_end(grid, grid_row, span.end, limit));
+        }
+    }
+}
+
+/// First column after `from` where inline reflow must stop so table borders
+/// (`|`, Unicode box-drawing `U+2500..=U+259F`), multi-column padding
+/// ($\ge 2$ consecutive spaces before later content), and borderless fixed
+/// columns keep their grid columns.
+fn reflow_barrier(grid: &TextGrid, row: usize, formula_start: usize, from: usize) -> Option<usize> {
+    let cells = grid.rows.get(row)?;
+    let start = from.min(cells.len());
+    let mut run_start = None;
+    let mut space_run = 0usize;
+    for (offset, cell) in cells[start..].iter().enumerate() {
+        let column = start + offset;
+        let Some(character) = *cell else {
+            continue;
+        };
+        if character == '|' || ('\u{2500}'..='\u{259f}').contains(&character) {
+            return Some(run_start.unwrap_or(column));
+        }
+        if character == ' ' {
+            if space_run == 0 {
+                run_start = Some(column);
+            }
+            space_run += 1;
+        } else {
+            if space_run >= 2
+                || (space_run == 1
+                    && is_aligned_column_stop(grid, row, formula_start, from, column))
+            {
+                return Some(column);
+            }
+            run_start = None;
+            space_run = 0;
+        }
+    }
+    None
+}
+
+fn is_non_blank_text(cell: Option<char>) -> bool {
+    cell.is_some_and(|ch| ch != ' ' && ch != OBJECT)
+}
+
+fn is_column_border_char(cell: Option<char>) -> bool {
+    cell.is_some_and(|ch| ch == '|' || ('\u{2500}'..='\u{259f}').contains(&ch))
+}
+
+fn is_prose_sentence_punctuation(character: char) -> bool {
+    matches!(
+        character,
+        '.' | ',' | '?' | '!' | ';' | ':' | '。' | '，' | '、' | '；' | '：' | '？' | '！'
+    )
+}
+
+fn is_reflowable_suffix_char(character: char) -> bool {
+    character.is_alphabetic()
+        || is_prose_sentence_punctuation(character)
+        || matches!(
+            character,
+            '$' | '\\'
+                | '='
+                | '+'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '\''
+                | '"'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '…'
+                | '—'
+                | '–'
+        )
+}
+
+fn has_column_boundary(cells: &[Option<char>], column: usize) -> bool {
+    column >= 2
+        && column < cells.len()
+        && is_non_blank_text(cells[column])
+        && (cells[column - 1] == Some(' ') || is_column_border_char(cells[column - 1]))
+}
+
+fn starts_with_display_math_or_markdown_prefix(cells: &[Option<char>]) -> bool {
+    let mut chars = [None; 6];
+    let mut count = 0usize;
+    for ch in cells.iter().flatten().copied() {
+        if count == chars.len() {
+            break;
+        }
+        chars[count] = Some(ch);
+        count += 1;
+    }
+    match (chars[0], chars[1]) {
+        (Some('$'), Some('$')) | (Some('\\'), Some('[' | ']')) => true,
+        (Some('-' | '*' | '+' | '•' | '>'), Some(' ')) => true,
+        _ => {
+            let digits = chars[..count]
+                .iter()
+                .take_while(|ch| ch.is_some_and(|c| c.is_ascii_digit()))
+                .count();
+            (1..=3).contains(&digits)
+                && matches!(chars.get(digits).copied().flatten(), Some('.' | ')'))
+                && chars.get(digits + 1).copied().flatten() == Some(' ')
+        },
+    }
+}
+
+fn has_padded_column_start(cells: &[Option<char>], column: usize) -> bool {
+    if !has_column_boundary(cells, column) {
+        return false;
+    }
+    if is_column_border_char(cells[column - 1])
+        || (cells[column - 1] == Some(' ') && is_column_border_char(cells[column - 2]))
+    {
+        return true;
+    }
+    if cells[column - 1] != Some(' ') || cells[column - 2] != Some(' ') {
+        return false;
+    }
+    let leading_only = cells[..column].iter().all(|cell| *cell == Some(' '));
+    !(leading_only && starts_with_display_math_or_markdown_prefix(&cells[column..]))
+}
+
+fn has_aligned_padded_column_in_run(grid: &TextGrid, row: usize, column: usize) -> bool {
+    for other_cells in grid.rows[grid.viewport.start..row].iter().rev() {
+        if !has_column_boundary(other_cells, column) {
+            break;
+        }
+        if has_padded_column_start(other_cells, column) {
+            return true;
+        }
+    }
+    for other_cells in &grid.rows[row + 1..grid.viewport.end] {
+        if !has_column_boundary(other_cells, column) {
+            break;
+        }
+        if has_padded_column_start(other_cells, column) {
+            return true;
+        }
+    }
+    false
+}
+
+fn starts_table_cell_before(cells: &[Option<char>], pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    let prefix = &cells[..pos.min(cells.len())];
+    if prefix.iter().all(|cell| *cell == Some(' ')) {
+        return true;
+    }
+    let last = prefix[prefix.len() - 1];
+    if is_column_border_char(last) {
+        return true;
+    }
+    prefix.len() >= 2
+        && last == Some(' ')
+        && (prefix[prefix.len() - 2] == Some(' ')
+            || is_column_border_char(prefix[prefix.len() - 2]))
+}
+
+fn has_single_unbroken_left_cell(cells: &[Option<char>], column: usize) -> bool {
+    if column < 2 || column >= cells.len() || cells[column - 1] != Some(' ') {
+        return false;
+    }
+    let mut start = column - 1;
+    while start > 0 {
+        let cell = cells[start - 1];
+        if cell.is_none() || (is_non_blank_text(cell) && !is_column_border_char(cell)) {
+            if let Some(ch) = cell
+                && is_prose_sentence_punctuation(ch)
+            {
+                return false;
+            }
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    start < column - 1 && starts_table_cell_before(cells, start)
+}
+
+fn has_single_short_table_cell(tail: &[Option<char>]) -> bool {
+    const MAX_SINGLE_SPACE_TABLE_CELL_WIDTH: usize = 12;
+    let mut width = 0usize;
+    for &cell in tail {
+        if cell.is_none() || (is_non_blank_text(cell) && !is_column_border_char(cell)) {
+            if let Some(ch) = cell
+                && (matches!(ch, '$' | '\\') || is_prose_sentence_punctuation(ch))
+            {
+                return false;
+            }
+            width += 1;
+            if width > MAX_SINGLE_SPACE_TABLE_CELL_WIDTH {
+                return false;
+            }
+        } else {
+            break;
+        }
+    }
+    if width == 0 {
+        return false;
+    }
+    let rest = &tail[width..];
+    if rest.iter().all(|cell| *cell == Some(' ')) {
+        return true;
+    }
+    rest.first().is_some_and(|cell| is_column_border_char(*cell))
+        || (rest.len() >= 2
+            && rest[0] == Some(' ')
+            && (rest[1] == Some(' ') || is_column_border_char(rest[1])))
+}
+
+fn matches_adjacent_single_space_table(
+    grid: &TextGrid,
+    row: usize,
+    formula_start: usize,
+    from: usize,
+    column: usize,
+) -> bool {
+    let cells = &grid.rows[row];
+    if !starts_table_cell_before(cells, formula_start)
+        || cells[from..column - 1].iter().any(|cell| *cell == Some(' '))
+        || !has_single_short_table_cell(&cells[column..])
+    {
+        return false;
+    }
+    [row.checked_sub(1), row.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter(|other_row| grid.viewport.contains(other_row))
+        .filter_map(|other_row| grid.rows.get(other_row))
+        .any(|other_cells| {
+            has_single_unbroken_left_cell(other_cells, column)
+                && has_single_short_table_cell(&other_cells[column..])
+        })
+}
+
+fn is_aligned_column_stop(
+    grid: &TextGrid,
+    row: usize,
+    formula_start: usize,
+    from: usize,
+    column: usize,
+) -> bool {
+    if column < 2 || row >= grid.rows.len() {
+        return false;
+    }
+    let cells = &grid.rows[row];
+    if column >= cells.len() || cells[column - 1] != Some(' ') || !is_non_blank_text(cells[column])
+    {
+        return false;
+    }
+    has_aligned_padded_column_in_run(grid, row, column)
+        || matches_adjacent_single_space_table(grid, row, formula_start, from, column)
+}
+
+fn has_reflowable_prose(
+    grid: &TextGrid,
+    row: usize,
+    formula_start: usize,
+    from: usize,
+    limit: usize,
+) -> bool {
+    let Some(cells) = grid.rows.get(row) else {
+        return false;
+    };
+    let start = from.min(cells.len());
+    let end = limit.min(cells.len());
+    if end <= start {
+        return false;
+    }
+    let slice = &cells[start..end];
+    let leading_spaces = slice.iter().take_while(|cell| matches!(cell, Some(' '))).count();
+    if leading_spaces >= 2 || leading_spaces == slice.len() {
+        return false;
+    }
+    let token_start = start + leading_spaces;
+    if leading_spaces == 1 && is_aligned_column_stop(grid, row, formula_start, from, token_start) {
+        return false;
+    }
+    slice[leading_spaces..].iter().flatten().any(|&character| is_reflowable_suffix_char(character))
+}
+
+fn suffix_content_end(grid: &TextGrid, row: usize, from: usize, limit: usize) -> usize {
+    let Some(cells) = grid.rows.get(row) else {
+        return from;
+    };
+    let start = from.min(cells.len());
+    let end = limit.min(cells.len());
+    if end <= start {
+        return from;
+    }
+    cells[start..end]
+        .iter()
+        .rposition(|cell| !matches!(cell, Some(' ')))
+        .map_or(from, |offset| start + offset + 1)
 }
 
 /// Mark rows occupied by a *different* formula after all visible overlays have
@@ -572,13 +1006,25 @@ pub(super) fn apply_layout_hints(overlay: &mut FormulaOverlay, grid: &TextGrid) 
 pub(super) fn mark_formula_neighbours(overlays: &mut [FormulaOverlay]) {
     let spans: Vec<Vec<(i32, usize, usize)>> = overlays
         .iter()
-        .map(|overlay| overlay.spans.iter().map(|span| (span.row, span.start, span.end)).collect())
+        .map(|overlay| {
+            if let Some(span) = overlay.inline_span() {
+                vec![(span.row, span.start, span.end)]
+            } else {
+                overlay.spans.iter().map(|span| (span.row, span.start, span.end)).collect()
+            }
+        })
         .collect();
     for (index, overlay) in overlays.iter_mut().enumerate() {
-        let Some(first) = overlay.spans.first() else { continue };
-        let Some(last) = overlay.spans.last() else { continue };
-        let source_start = overlay.spans.iter().map(|span| span.start).min().unwrap_or(first.start);
-        let source_end = overlay.spans.iter().map(|span| span.end).max().unwrap_or(last.end);
+        let (first, last, source_start, source_end) = if let Some(span) = overlay.inline_span() {
+            (span, span, span.start, span.end)
+        } else {
+            let Some(&first) = overlay.spans.first() else { continue };
+            let Some(&last) = overlay.spans.last() else { continue };
+            let source_start =
+                overlay.spans.iter().map(|span| span.start).min().unwrap_or(first.start);
+            let source_end = overlay.spans.iter().map(|span| span.end).max().unwrap_or(last.end);
+            (first, last, source_start, source_end)
+        };
 
         for distance in 0..MAX_ABSORBED_BLANK_ROWS {
             let distance = (distance + 1) as i32;
@@ -616,7 +1062,9 @@ pub(super) fn neighbour_rows(
     std::array::from_fn(|index| {
         let row = from + step * (index as i32 + 1);
         match usize::try_from(row) {
-            Ok(row) if row < grid.rows.len() => grid.row_ink_columns(row),
+            Ok(row) if row < grid.rows.len() && (display || grid.viewport.contains(&row)) => {
+                grid.row_ink_columns(row)
+            },
             _ => (!display).then_some((0, grid.columns)),
         }
     })
@@ -642,17 +1090,20 @@ pub(super) fn scan_grid_with_hints(grid: &TextGrid) -> Vec<FormulaOverlay> {
 #[derive(Clone)]
 pub(super) struct GridScanResult {
     pub(super) overlays: Vec<FormulaOverlay>,
+    #[cfg(test)]
     pub(super) unmatched_display: Option<(GridPosition, DisplayDelimiterKind)>,
 }
 
 pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
     let mut overlays = Vec::new();
+    #[cfg(test)]
     let mut unmatched_display = None;
     let mut position = GridPosition { row: 0, column: 0 };
     // 只有裸定界符消费它：其余四类各自有 O(1) 前置闸。
     let mut bare_budget = BARE_SEARCH_CELL_BUDGET;
 
-    while position.row < grid.rows.len() && overlays.len() < MAX_VISIBLE_FORMULAS {
+    while position.row < grid.viewport.end && overlays.len() < MAX_VISIBLE_FORMULAS {
+        let in_viewport = grid.viewport.contains(&position.row);
         let (candidate, incomplete_display) =
             if grid.starts_with(position, &['$', '$']) && !grid.is_escaped(position) {
                 let candidate = find_formula(
@@ -674,6 +1125,8 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
                 (candidate, Some(DisplayDelimiterKind::Brackets))
             } else if grid.starts_with(position, &['\\', ']']) && !grid.is_escaped(position) {
                 (None, Some(DisplayDelimiterKind::Brackets))
+            } else if !in_viewport {
+                (None, None)
             } else if grid.starts_with(position, &['\\', '(']) && !grid.is_escaped(position) {
                 (
                     find_formula(
@@ -695,23 +1148,28 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
                 (None, None)
             };
 
-        if let Some((overlay, after)) = candidate {
-            overlays.push(overlay);
+        if let Some((overlay, after)) = candidate
+            .filter(|(_, after)| incomplete_display.is_some() || after.row < grid.viewport.end)
+        {
+            if after.row >= grid.viewport.start {
+                overlays.push(overlay);
+            }
             position = after;
-        } else if let Some(next) = grid.next(position) {
-            if let Some(kind) = incomplete_display {
-                unmatched_display = Some((position, kind));
-            }
-            position = next;
         } else {
-            if let Some(kind) = incomplete_display {
+            #[cfg(test)]
+            if in_viewport && let Some(kind) = incomplete_display {
                 unmatched_display = Some((position, kind));
             }
-            break;
+            let Some(next) = grid.next(position) else { break };
+            position = next;
         }
     }
 
-    GridScanResult { overlays, unmatched_display }
+    GridScanResult {
+        overlays,
+        #[cfg(test)]
+        unmatched_display,
+    }
 }
 
 pub(super) fn find_formula(
@@ -775,7 +1233,7 @@ pub(super) fn find_dollar_formula(
     }
     // 第一个闭合候选失败就交回逐格扫描，不能越过后续公式把正文吞进同一源码。
     let close = find_inline_dollar_closing(grid, source_start)?;
-    let next = grid.next(close).and_then(|position| grid.character(position));
+    let next = grid.next(close).and_then(|next| grid.logical_neighbor(close, next));
     if next.is_some_and(|character| character.is_ascii_alphanumeric() || character == '_') {
         return None;
     }
@@ -807,10 +1265,13 @@ pub(super) fn find_inline_dollar_closing(
         }
         bytes = bytes.checked_sub(grid.character(position).map_or(0, char::len_utf8))?;
         if grid.character(position) == Some('$') && !grid.is_escaped(position) {
-            let previous_is_dollar =
-                grid.previous(position).and_then(|previous| grid.character(previous)) == Some('$');
+            let previous_is_dollar = grid
+                .previous(position)
+                .and_then(|previous| grid.logical_neighbor(position, previous))
+                == Some('$');
             let next_is_dollar =
-                grid.next(position).and_then(|next| grid.character(next)) == Some('$');
+                grid.next(position).and_then(|next| grid.logical_neighbor(position, next))
+                    == Some('$');
             if !previous_is_dollar && !next_is_dollar {
                 return Some(position);
             }
@@ -1460,7 +1921,8 @@ pub(super) fn make_overlay(
         source: Arc::from(source),
         display,
         formula_id,
-        spans: grid.spans(open, after),
+        spans: grid.spans_for(open, after, display),
+        viewport_rows: grid.rows.len(),
         foreground: Rgb::default(),
         fallback: Vec::new(),
         neighbours_above: [NEIGHBOUR_UNKNOWN; MAX_ABSORBED_BLANK_ROWS],
@@ -1468,5 +1930,7 @@ pub(super) fn make_overlay(
         formula_neighbours_above: [false; MAX_ABSORBED_BLANK_ROWS],
         formula_neighbours_below: [false; MAX_ABSORBED_BLANK_ROWS],
         widen_right_to: None,
+        reflow_limit: None,
+        reflow_content_end: None,
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "pebrel"
 default-run = "pebrel"
-version = "2.5.0"
+version = "2.6.81"
 license = "GPL-3.0-or-later"
 description = "Pebrel — a GPU-accelerated terminal emulator"
 readme = "README.md"
@@ -22,15 +22,15 @@ bench = false
 
 [dependencies.pebrel_terminal]
 path = "../pebrel_terminal"
-version = "2.5.0"
+version = "2.6.81"
 
 [dependencies.pebrel_config_derive]
 path = "../pebrel_config_derive"
-version = "2.5.0"
+version = "2.6.81"
 
 [dependencies.pebrel_config]
 path = "../pebrel_config"
-version = "2.5.0"
+version = "2.6.81"
 
 # 可选：GPUI UI 层（feature = "gpui-shell"，模块 src/gpui_shell/）。
 # GPUI/component 的版本和 Git 来源由根 Cargo.toml 统一精确固定。
@@ -50,7 +50,7 @@ features = ["wayland", "x11"]
 [target.'cfg(target_os = "linux")'.dependencies.ashpd]
 version = "=0.13.13"
 default-features = false
-features = ["global_shortcuts"]
+features = ["global_shortcuts", "settings"]
 
 [dependencies.gpui-component]
 version = "=0.5.2"
@@ -79,7 +79,7 @@ optional = true
 
 [dependencies.pebrel-completions]
 path = "../pebrel-completions"
-version = "2.5.0"
+version = "2.6.81"
 
 [dependencies]
 anyhow = { version = "=1.0.104", optional = true }
@@ -135,6 +135,8 @@ serde_yaml = "0.9.25"
 sha2 = "0.11"
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 signal-hook = { version = "0.4.3", default-features = false }
+# Native resource snapshots share the sysinfo version already used by GPUI.
+sysinfo = { version = "=0.31.4", optional = true }
 tempfile = "3.12.0"
 toml.workspace = true
 toml_edit.workspace = true
@@ -160,7 +162,7 @@ regex = "1.13.1"
 # `image` 被 GPUI 壳的壁纸、文档 tab、行内图片、数学视图无条件使用，必须是
 # 无条件依赖；此前按 `cfg(not(target_os = "macos"))` 排除会让 macOS 目标在
 # 编译期找不到 crate（2026-09-02 交叉 check 首个暴露的问题）。
-image = { version = "0.25.8", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+image = { version = "0.25.8", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 sha1 = "0.11.0"
 
@@ -168,8 +170,12 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 naga = { version = "=29.0.4", optional = true, features = ["wgsl-in", "glsl-in", "wgsl-out", "hlsl-out"] }
 gif = { version = "=0.14.2", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies.libloading]
+version = "0.8.9"
+optional = true
+
 [build-dependencies]
-pebrel-settings = { path = "../pebrel_settings", version = "2.5.0" }
+pebrel-settings = { path = "../pebrel_settings", version = "2.6.81" }
 gl_generator = { version = "0.14.0", optional = true }
 serde = "1"
 serde_json = "1"
@@ -208,10 +214,15 @@ objc2-foundation = { version = "0.3.1", default-features = false, features = [
     "NSString",
     "NSLocale",
     "NSBundle",
+    "NSNotification",
     "NSUserDefaults",
+    "NSData",
 ] }
 objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "std",
+    "NSAccessibility",
+    "NSApplication",
+    "NSImage",
     "NSColorSpace",
     "NSButton",
     "NSControl",
@@ -219,6 +230,7 @@ objc2-app-kit = { version = "0.3.1", default-features = false, features = [
     "NSToolbar",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 # 视频背景：系统 AVPlayer 解码到 GPUI 视图下方的原生图层，仅随 video-background 启用。
 objc2-av-foundation = { version = "0.3.2", optional = true, default-features = false, features = [
@@ -349,6 +361,7 @@ nightly = []
 # GPUI UI 层（产品代码在 src/gpui_shell/），也是默认与正式发布 UI。
 # `--gpui` 作为兼容参数保留；旧壳只存在于显式 `legacy-shell` 构建。
 gpui-shell = [
+    "dep:sysinfo",
     "dep:gpui",
     "dep:gpui_platform",
     "dep:gpui-component",
@@ -359,6 +372,7 @@ gpui-shell = [
 # 真实 GPUI hitbox / 鼠标路由测试显式启用；不能放进 dev-dependencies，
 # 否则不带 gpui-shell 的默认 `cargo test -p pebrel` 也会编译整棵 GPUI。
 video-background = [
+    "dep:libloading",
     "gpui-shell",
     "dep:anyhow",
     "dep:raw-window-handle",

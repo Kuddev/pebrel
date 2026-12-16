@@ -1,5 +1,12 @@
+mod selection;
+mod status_badge;
+#[cfg(feature = "gpui-shell")]
+mod synchronization;
+pub(crate) use status_badge::draw_attention_dot;
+#[cfg(feature = "gpui-shell")]
+pub(crate) use synchronization::observe_settings;
+
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::{ImageEncoder as _, RgbaImage};
@@ -10,17 +17,19 @@ const ATLAS_WIDTH: u32 = 512;
 const COVERAGE_PNG: &[u8] = include_bytes!("../../extra/logo/nebula-coverage.png");
 const CACHE_LIMIT: usize = 128;
 
-fn selection() -> &'static AtomicU8 {
-    static SELECTION: OnceLock<AtomicU8> = OnceLock::new();
-    SELECTION.get_or_init(|| AtomicU8::new(pebrel_settings::RuntimeSettings::load().app_icon as u8))
+fn selection() -> &'static selection::Selection {
+    static SELECTION: OnceLock<selection::Selection> = OnceLock::new();
+    SELECTION.get_or_init(|| {
+        selection::Selection::new(pebrel_settings::RuntimeSettings::load().app_icon as u8)
+    })
 }
 
 pub fn selected() -> AppIconName {
-    AppIconName::ALL[selection().load(Ordering::Relaxed) as usize]
+    AppIconName::ALL[selection().value() as usize]
 }
 
 pub fn set_selected(variant: AppIconName) -> bool {
-    selection().swap(variant as u8, Ordering::Relaxed) != variant as u8
+    selection().set(variant as u8)
 }
 
 pub fn frame_size(requested: u32) -> u32 {
@@ -31,7 +40,7 @@ pub fn frame_size(requested: u32) -> u32 {
         .unwrap_or(ATLAS_WIDTH)
 }
 
-fn coverage(requested: u32) -> Option<RgbaImage> {
+fn atlas_frame(size: u32) -> Option<image::SubImage<&'static RgbaImage>> {
     static ATLAS: OnceLock<Option<RgbaImage>> = OnceLock::new();
     let atlas = ATLAS
         .get_or_init(|| {
@@ -40,19 +49,42 @@ fn coverage(requested: u32) -> Option<RgbaImage> {
             (image.dimensions() == (ATLAS_WIDTH, expected_height)).then_some(image)
         })
         .as_ref()?;
-    let size = requested.clamp(16, ATLAS_WIDTH);
-    let stored_size = frame_size(size);
-    let top: u32 = FRAME_SIZES.into_iter().take_while(|stored| *stored < stored_size).sum();
-    let pixels = image::imageops::crop_imm(atlas, 0, top, stored_size, stored_size).to_image();
-    Some(if stored_size == size {
-        pixels
-    } else {
-        image::imageops::resize(&pixels, size, size, image::imageops::FilterType::Triangle)
-    })
+    let top: u32 = FRAME_SIZES.into_iter().take_while(|stored| *stored < size).sum();
+    Some(image::imageops::crop_imm(atlas, 0, top, size, size))
 }
 
 pub fn rgba(variant: AppIconName, requested: u32) -> Option<RgbaImage> {
-    let mut pixels = coverage(requested)?;
+    let size = requested.clamp(16, ATLAS_WIDTH);
+    let stored_size = frame_size(size);
+    let frame = atlas_frame(stored_size)?;
+    let pixels = if stored_size == size {
+        frame.to_image()
+    } else {
+        image::imageops::resize(&*frame, size, size, image::imageops::FilterType::Triangle)
+    };
+    Some(colorize(variant, pixels))
+}
+
+#[cfg(feature = "gpui-shell")]
+fn preview_pixels(variant: AppIconName, size: u32) -> Option<RgbaImage> {
+    let stored_size = frame_size(size);
+    // 小图保留逐档校正的字形；大图的非标准尺寸直接对母版求面积平均，避免重复柔化边缘。
+    let pixels = if stored_size == size {
+        atlas_frame(size)?.to_image()
+    } else if size < 64 {
+        image::imageops::resize(
+            &*atlas_frame(stored_size)?,
+            size,
+            size,
+            image::imageops::FilterType::CatmullRom,
+        )
+    } else {
+        image::imageops::thumbnail(&*atlas_frame(ATLAS_WIDTH)?, size, size)
+    };
+    Some(colorize(variant, pixels))
+}
+
+fn colorize(variant: AppIconName, mut pixels: RgbaImage) -> RgbaImage {
     let palette = variant.palette();
     let colors = [palette.tile, palette.border, palette.mark];
     for pixel in pixels.pixels_mut() {
@@ -71,7 +103,7 @@ pub fn rgba(variant: AppIconName, requested: u32) -> Option<RgbaImage> {
             pixel[channel] = ((mixed + total / 2) / total) as u8;
         }
     }
-    Some(pixels)
+    pixels
 }
 
 pub fn png(variant: AppIconName, requested: u32) -> Option<Arc<[u8]>> {
@@ -100,16 +132,21 @@ pub fn png(variant: AppIconName, requested: u32) -> Option<Arc<[u8]>> {
 }
 
 #[cfg(feature = "gpui-shell")]
-pub fn preview(variant: AppIconName, requested: u32) -> Option<Arc<gpui::Image>> {
-    static IMAGES: OnceLock<Mutex<HashMap<(AppIconName, u32), Arc<gpui::Image>>>> = OnceLock::new();
+pub fn preview(variant: AppIconName, requested: u32) -> Option<Arc<gpui::RenderImage>> {
+    static IMAGES: OnceLock<Mutex<HashMap<(AppIconName, u32), Arc<gpui::RenderImage>>>> =
+        OnceLock::new();
     let size = requested.clamp(16, ATLAS_WIDTH);
     let mut cache =
         IMAGES.get_or_init(Default::default).lock().unwrap_or_else(|error| error.into_inner());
     if let Some(image) = cache.get(&(variant, size)) {
         return Some(image.clone());
     }
-    let bytes = png(variant, size)?;
-    let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()));
+    let mut pixels = preview_pixels(variant, size)?;
+    // GPUI 的原生纹理是 BGRA；直接提交像素，无需先压成 PNG 再解码。
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]));
     if cache.len() >= CACHE_LIMIT {
         cache.clear();
     }
@@ -120,7 +157,7 @@ pub fn preview(variant: AppIconName, requested: u32) -> Option<Arc<gpui::Image>>
 #[cfg(windows)]
 pub mod windows {
     pub(super) mod taskbar;
-    pub(crate) use taskbar::refresh_pinned;
+    pub(crate) use taskbar::{prepare, refresh_pinned};
 
     use std::cell::RefCell;
     use std::collections::HashMap;

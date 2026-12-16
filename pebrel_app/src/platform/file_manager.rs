@@ -21,6 +21,49 @@ pub fn reveal(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Shell 扩展和网络目录可能等待；调用者必须在后台执行。
+pub fn open_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    return open(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+        if wide.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        wide.push(0);
+        // 默认 verb 交给系统目录关联；不硬编码 explorer.exe 或命令行展开。
+        unsafe {
+            let initialized = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            if initialized < 0 {
+                return Err(std::io::Error::from_raw_os_error(initialized));
+            }
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            info.lpFile = wide.as_ptr();
+            info.nShow = 1;
+            let result = if ShellExecuteExW(&mut info) == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            };
+            CoUninitialize();
+            result
+        }
+    }
+}
+
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

@@ -127,7 +127,7 @@ fn runtime_and_initial_launch_apply_wsl_directory_only_on_windows(cx: &mut TestA
         program: program.clone(),
         args: vec!["literal value".into()],
     };
-    let WorkspaceStartup::LaunchTerminal { cwd, launch } =
+    let WorkspaceStartup::LaunchTerminal { cwd, launch, .. } =
         startup::initial_startup(Some(directory.path().into()), Some(command), false)
     else {
         panic!("expected a direct startup launch");
@@ -184,7 +184,7 @@ fn runtime_tab_launch_executes_literal_arguments_in_the_requested_directory(
     fixture.verify(record);
 }
 
-fn imported_profile(
+pub(super) fn imported_profile(
     directory: &std::path::Path,
     name: &str,
 ) -> crate::terminal_profiles::TerminalProfile {
@@ -206,6 +206,46 @@ fn imported_profile(
         shell_id: None,
         env: Default::default(),
     }
+}
+
+#[gpui::test]
+fn splits_resolve_the_imported_default_from_a_host_shell(cx: &mut TestAppContext) {
+    if isolated("splits_resolve_the_imported_default_from_a_host_shell") {
+        return;
+    }
+    let profile =
+        imported_profile(&crate::platform::profile_test_isolation::root(), "imported.exe");
+    let mut store = crate::terminal_profiles::TerminalProfiles::default();
+    store.upsert(profile.clone()).unwrap();
+    store.save().unwrap();
+    initialize_test(cx);
+    cx.update(|cx| {
+        let (window_id, workspace) = open_test_window(cx, 1);
+        let mut settings =
+            crate::gpui_shell::config::Settings::load(pebrel_settings::ThemeName::Nord);
+        settings.shell_id = Some(format!("profile:custom|{}", profile.id));
+        cx.set_global(settings);
+        for direction in ["left_right", "top_bottom"] {
+            let command = RuntimeCommand::test_request(
+                "pane.split",
+                json!({"window_id": window_id, "direction": direction}),
+            )
+            .unwrap();
+            let (dispatch, reply) = RuntimeDispatch::test(command);
+            dispatch_runtime(dispatch, cx);
+            reply.try_recv().unwrap().unwrap();
+            let workspace = workspace.read(cx);
+            let view = workspace.tabs[workspace.active].focused_view().unwrap().read(cx);
+            let crate::session::LaunchSession::Profile { command, args, profile_id, .. } =
+                &view.session_launch
+            else {
+                panic!("the split lost the imported default shell");
+            };
+            assert_eq!(command, profile.command.to_str().unwrap());
+            assert_eq!(args, &profile.args);
+            assert_eq!(profile_id.as_deref(), Some(profile.id.as_str()));
+        }
+    });
 }
 
 #[gpui::test]
@@ -311,5 +351,51 @@ fn cli_directory_is_interpreted_by_the_residents_default_or_imported_program(
                 }
             }
         }
+    });
+}
+
+#[gpui::test]
+fn elevated_directory_handover_uses_the_imported_default_profile(cx: &mut TestAppContext) {
+    use crate::platform::elevation::handover::{Dispatch, Request};
+    use crate::session::LaunchSession;
+
+    if isolated("elevated_directory_handover_uses_the_imported_default_profile") {
+        return;
+    }
+    let root = crate::platform::profile_test_isolation::root();
+    let mut profile = imported_profile(&root, "pwsh.exe");
+    profile.shell_id = Some("pwsh".into());
+    let mut store = crate::terminal_profiles::TerminalProfiles::default();
+    store.upsert(profile.clone()).unwrap();
+    store.save().unwrap();
+    configure("use_any_existing");
+    initialize_test(cx);
+    cx.update(|cx| {
+        let (_, workspace) = open_test_window(cx, 0);
+        let mut settings =
+            crate::gpui_shell::config::Settings::load(pebrel_settings::ThemeName::Nord);
+        settings.shell_id = Some(format!("profile:pwsh|{}", profile.id));
+        cx.set_global(settings);
+        let (dispatch, reply) = Dispatch::new(Request {
+            cwd: Some(root.clone()),
+            command: None,
+            shell_id: None,
+            hold: false,
+            activate_only: false,
+            update_restore: None,
+        });
+        dispatch_shell_events(vec![GpuiShellEvent::ElevatedLaunch(dispatch)], cx);
+        reply.try_recv().unwrap().unwrap();
+        let workspace = workspace.read(cx);
+        let metadata = workspace.meta(workspace.active);
+        let Some(LaunchSession::Profile { command, args, profile_id, cwd, .. }) = &metadata.launch
+        else {
+            panic!("elevated directory launch lost the imported profile")
+        };
+        assert_eq!(profile_id.as_deref(), Some(profile.id.as_str()));
+        assert_eq!(command, profile.command.to_str().unwrap());
+        assert_eq!(args, &profile.args);
+        assert_eq!(cwd.as_deref(), root.to_str());
+        assert_eq!(metadata.shell_tag.as_deref(), Some("pwsh"));
     });
 }

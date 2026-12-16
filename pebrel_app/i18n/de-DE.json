@@ -1,4 +1,7 @@
 {
+  "wallpaper": {
+    "video_codec": "Installieren Sie die GStreamer-Plug-ins base, good und libav, um H.264-Videos unter Linux abzuspielen."
+  },
   "prompt_suggestions": {
     "title": "Nachrichtenvorhersage",
     "description": "Sagt die nächste Nachricht in leeren nativen Eingabefeldern von Claude Code, Pi und OpenCode voraus. Gilt für neue Sitzungen in der Sprache der App.",
@@ -47,6 +50,10 @@
       "address": {
         "label": "Proxyadresse"
       },
+      "no_proxy": {
+        "label": "Proxy umgehen",
+        "description": "Kommagetrennte Hosts oder Domains für direkte Verbindungen (no_proxy)"
+      },
       "action": {
         "test": "Netzwerk testen",
         "testing": "Test läuft…"
@@ -60,6 +67,16 @@
     "font": {
       "loading": "Systemschriftarten werden geladen…",
       "no_matches": "Keine passenden Schriftarten"
+    },
+    "nav": {
+      "workspace": "Arbeitsbereich",
+      "connections": "Verbindungen",
+      "system": "System",
+      "startup": "Start",
+      "alerts": "Hinweise",
+      "completion": "Vervollständigung",
+      "mouse_selection": "Maus und Auswahl",
+      "tabs_windows": "Tabs und Fenster"
     }
   },
   "common": {

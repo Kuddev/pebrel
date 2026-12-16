@@ -60,6 +60,8 @@ use gpui::{App, AppContext as _};
 
 use std::borrow::Cow;
 
+use crate::platform::startup::instance;
+
 /// GPUI 主窗没有可靠的标准错误句柄；保留父进程重定向诊断，但写失败不能
 /// 再把非致命错误升级成应用 panic。
 pub(crate) fn try_write_stderr(args: std::fmt::Arguments<'_>) {
@@ -92,6 +94,7 @@ pub fn run_shell(
     shell_id: Option<String>,
     config_file: Option<std::path::PathBuf>,
     launched_at_login: bool,
+    hold: bool,
 ) {
     if crate::platform::CAPABILITIES.self_update_install {
         match crate::update_download::handoff::installation_in_progress() {
@@ -109,7 +112,9 @@ pub fn run_shell(
     // reads its first RuntimeSettings snapshot.
     let startup_window = config::source::initialize(config_file.clone());
     let (shell_tx, shell_rx) = std::sync::mpsc::channel();
-    let _elevated_handover = if crate::platform::elevation::is_elevated().is_ok_and(|value| value) {
+    let _elevated_handover = if !instance::explicitly_requested()
+        && crate::platform::elevation::is_elevated().is_ok_and(|value| value)
+    {
         use crate::platform::elevation::handover::{Request, Startup, start_or_forward};
         let settings = pebrel_settings::RuntimeSettings::load();
         let request = Request {
@@ -120,13 +125,23 @@ pub fn run_shell(
                     initial_command
                         .clone()
                         .map(Into::into)
-                        .or_else(|| workspace::shell_launch::startup_shell(shell_id.clone()))
+                        .or_else(|| {
+                            workspace::shell_launch::startup_shell_in(
+                                shell_id.as_deref(),
+                                &settings,
+                            )
+                        })
                         .as_ref(),
                 ),
             ),
             command: initial_command.clone(),
             shell_id: shell_id.clone(),
-            update_restore: (initial_command.is_none() && shell_id.is_none())
+            hold,
+            activate_only: initial_cwd.is_none()
+                && initial_command.is_none()
+                && shell_id.is_none()
+                && !hold,
+            update_restore: (initial_command.is_none() && shell_id.is_none() && !hold)
                 .then(crate::update_download::handoff::pending_restore_path)
                 .flatten(),
         };
@@ -147,7 +162,8 @@ pub fn run_shell(
         None
     };
     // 管理员重复启动先交给已有拥有者；不能提前消耗“下次启动安装”的预约。
-    if crate::platform::CAPABILITIES.self_update_install
+    if !instance::explicitly_requested()
+        && crate::platform::CAPABILITIES.self_update_install
         && crate::update_download::handoff::apply_scheduled()
     {
         return;
@@ -195,10 +211,7 @@ pub fn run_shell(
         },
         runtime_hub.clone(),
     );
-    if runtime_server.is_none()
-        && initial_command.is_none()
-        && !crate::platform::elevation::requires_isolation()
-    {
+    if runtime_server.is_none() && initial_command.is_none() && !hold && !instance::is_private() {
         // 与另一份进程同时启动时，对方可能已经拿到 owner lock、但尚未来得及
         // 发布 endpoint。短暂等待并交接，避免继续打开一个无控制面的空窗口。
         let settings = pebrel_settings::RuntimeSettings::load();
@@ -206,12 +219,12 @@ pub fn run_shell(
             initial_cwd.clone(),
             &settings,
             crate::platform::launch_directory::is_wsl(
-                workspace::shell_launch::startup_shell(shell_id.clone()).as_ref(),
+                workspace::shell_launch::startup_shell_in(shell_id.as_deref(), &settings).as_ref(),
             ),
         );
+        // Retries belong to the same request as the directory and shell selection.
         for _ in 0..40 {
-            let behavior = pebrel_settings::RuntimeSettings::load().windowing_behavior;
-            let handed_over = match behavior {
+            let handed_over = match settings.windowing_behavior {
                 pebrel_settings::WindowingBehaviorName::UseNew => {
                     crate::runtime_api::try_open_window_existing(
                         handover_cwd.as_deref(),
@@ -232,13 +245,15 @@ pub fn run_shell(
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
     }
-    if runtime_server.is_some() {
+    if runtime_server.is_some() && !instance::explicitly_requested() {
         crate::mobile_connection::resume_saved();
     }
     let _runtime_server = runtime_server;
     let _acrylic = crate::platform::acrylic::RunGuard::default();
     let _ai_config_guard = crate::ai_hook::spawn_config_guard();
     // 驻留由工作区持有隐藏窗口；真正关闭最后窗口时统一退出并回收服务。
+    #[cfg(windows)]
+    crate::app_icon::windows::prepare();
     let application = gpui_platform::application()
         .with_assets(NebulaAssets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed);
@@ -250,11 +265,14 @@ pub fn run_shell(
         // GPUI is the only event loop in `--gpui` mode, so it owns the same
         // per-process hook pipe before the first TerminalView spawns.
         let ai_events = crate::ai_hook::spawn_gpui_server();
+        crate::platform::observe_reduced_motion(cx);
         init(cx, startup_window);
+        crate::app_icon::observe_settings(cx);
         if initial_cwd.is_some()
             || initial_command.is_some()
             || shell_id.is_some()
-            || crate::platform::elevation::requires_isolation()
+            || hold
+            || instance::is_private()
             || !crate::platform::startup::start_hidden(
                 &pebrel_settings::RuntimeSettings::load(),
                 launched_at_login,
@@ -271,6 +289,7 @@ pub fn run_shell(
             initial_command,
             shell_id,
             launched_at_login,
+            hold,
         );
     });
     crate::tray::shutdown();
@@ -284,7 +303,6 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     crate::platform::acrylic::init(cx);
     // 图标字库独立注册，系统正文无需为提示符和界面图标加载完整 Maple。
     register_bundled_fonts(cx);
-    typography::init(cx);
 
     // 组件库必须只初始化一次，否则全局 action、菜单和主题状态会重复注册。
     gpui_component::init(cx);
@@ -299,6 +317,8 @@ fn init(cx: &mut App, startup_window: config::StartupWindow) {
     // custom theme, terminal palette and chrome therefore start from the same
     // immutable value and cannot diverge during bootstrap.
     let runtime = pebrel_settings::RuntimeSettings::load();
+    typography::init(cx, runtime.text_antialiasing);
+    crate::platform::app_icon::apply(runtime.app_icon);
     let theme = theme::resolve_theme_name(
         runtime.theme,
         runtime.follow_system_theme,
@@ -357,6 +377,7 @@ fn open_main_window(
     initial_command: Option<crate::config::ui_config::Program>,
     shell_id: Option<String>,
     launched_at_login: bool,
+    hold: bool,
 ) {
     workspace::windowing::initialize(cx, runtime_hub);
     workspace::windowing::open_initial_window(
@@ -367,6 +388,7 @@ fn open_main_window(
         initial_command,
         shell_id,
         launched_at_login,
+        hold,
     );
 }
 
@@ -463,15 +485,15 @@ pub(crate) fn apply_app_icon(variant: pebrel_settings::AppIconName, cx: &mut App
         return;
     }
     crate::tray::refresh_app_icon();
+    crate::platform::app_icon::apply(variant);
     #[cfg(windows)]
-    crate::app_icon::windows::refresh_pinned(variant);
-    #[cfg(windows)]
-    cx.defer(|cx| {
+    cx.defer(move |cx| {
         for handle in cx.windows() {
             if let Err(error) = handle.update(cx, |_, window, _| set_native_window_icon(window)) {
                 log::warn!("failed to update window icon: {error}");
             }
         }
+        crate::app_icon::windows::refresh_pinned(variant);
     });
     cx.refresh_windows();
 }

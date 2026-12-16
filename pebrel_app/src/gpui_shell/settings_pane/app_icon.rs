@@ -33,9 +33,14 @@ pub(super) fn icon_family(icon: AppIconName) -> usize {
 }
 
 pub(super) fn icon_image(icon: AppIconName, size: f32, window: &Window) -> gpui::Div {
+    let scale = window.scale_factor();
+    let physical = (size * scale).round() as u32;
+    // 保留控件的逻辑布局，只让纹理两边相距整数个设备像素，避免 150% 下再次插值。
     div().size(px(size)).flex_shrink_0().when_some(
-        crate::app_icon::preview(icon, (size * window.scale_factor()).round() as u32),
-        |container, image| container.child(img(image).size(px(size))),
+        crate::app_icon::preview(icon, physical),
+        |container, image| {
+            container.child(img(image).size(px(physical as f32 / scale)).flex_shrink_0())
+        },
     )
 }
 

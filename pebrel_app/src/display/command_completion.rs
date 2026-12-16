@@ -3,8 +3,8 @@
 //! This module owns no window or renderer state. Both the legacy shell and the
 //! GPUI product use the same process-wide command snapshot and matching rules.
 
-use std::collections::HashSet;
 use std::path::Path;
+use std::sync::{Once, OnceLock};
 
 /// Cap on ghost-text length so a deeply nested path cannot spill across the
 /// whole row and cover surrounding UI.
@@ -58,24 +58,19 @@ fn nebula_command_name(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+        let target = path.metadata().ok()?;
+        if !target.is_file() || target.permissions().mode() & 0o111 == 0 {
             return None;
         }
     }
     path.file_name()?.to_str().filter(|name| !name.is_empty()).map(ToOwned::to_owned)
 }
 
-fn nebula_path_commands() -> Vec<String> {
-    let Some(path_env) = std::env::var_os("PATH") else {
-        return Vec::new();
-    };
-
-    let mut commands = Vec::new();
-    let mut seen = HashSet::new();
+fn visit_path_commands(path_env: &std::ffi::OsStr, add: &mut dyn FnMut(String)) {
     #[cfg(windows)]
     let pathexts = nebula_pathexts();
 
-    for dir in std::env::split_paths(&path_env).filter(|dir| !dir.as_os_str().is_empty()) {
+    for dir in std::env::split_paths(path_env).filter(|dir| !dir.as_os_str().is_empty()) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -84,7 +79,9 @@ fn nebula_path_commands() -> Vec<String> {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !file_type.is_file() {
+            // Unix launchers often link to a shared executable. Keep the PATH spelling.
+            let candidate = file_type.is_file() || (cfg!(unix) && file_type.is_symlink());
+            if !candidate {
                 continue;
             }
 
@@ -94,53 +91,46 @@ fn nebula_path_commands() -> Vec<String> {
             let command = nebula_command_name(&entry.path());
 
             if let Some(command) = command {
-                #[cfg(windows)]
-                let key = command.to_ascii_lowercase();
-                #[cfg(not(windows))]
-                let key = command.clone();
-
-                if seen.insert(key) {
-                    commands.push(command);
-                }
+                add(command);
             }
         }
     }
+}
 
-    commands.sort_by(|a, b| {
-        #[cfg(windows)]
-        {
-            a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then(a.cmp(b))
-        }
-        #[cfg(not(windows))]
-        {
-            a.cmp(b)
-        }
+#[cfg(any(windows, test))]
+fn windows_catalog(discover: impl FnOnce(&mut dyn FnMut(String))) -> Vec<String> {
+    // Fold once per name. The first PATH spelling wins over later aliases.
+    let mut commands = std::collections::BTreeMap::new();
+    discover(&mut |name| {
+        commands.entry(name.to_ascii_lowercase()).or_insert(name);
     });
-    commands
+    commands.into_values().collect()
 }
 
 fn nebula_collect_commands() -> Vec<String> {
-    let mut commands = nebula_path_commands();
-
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
     #[cfg(windows)]
     {
-        let mut seen: HashSet<String> = commands.iter().map(|c| c.to_ascii_lowercase()).collect();
-        for command in nebula_powershell_commands() {
-            if seen.insert(command.to_ascii_lowercase()) {
-                commands.push(command);
-            }
-        }
-        commands.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then(a.cmp(b)));
+        windows_catalog(|add| {
+            visit_path_commands(&path_env, add);
+            visit_powershell_commands(add);
+        })
     }
-
-    commands
+    #[cfg(not(windows))]
+    {
+        let mut commands = std::collections::BTreeSet::new();
+        visit_path_commands(&path_env, &mut |name| {
+            commands.insert(name);
+        });
+        commands.into_iter().collect()
+    }
 }
 
 /// PowerShell cmdlets, functions and aliases do not appear on PATH. Collect
 /// them once without loading the user's profile; failures simply leave PATH
 /// commands as the available completion source.
 #[cfg(windows)]
-fn nebula_powershell_commands() -> Vec<String> {
+fn visit_powershell_commands(add: &mut dyn FnMut(String)) {
     let mut command = std::process::Command::new("powershell");
     command.args([
         "-NoProfile",
@@ -149,37 +139,38 @@ fn nebula_powershell_commands() -> Vec<String> {
         "Get-Command -CommandType Cmdlet,Function,Alias -ErrorAction SilentlyContinue \
          | Select-Object -ExpandProperty Name",
     ]);
-    let output = crate::platform::process::hidden_command(&mut command).output();
+    visit_shell_commands(command, std::time::Duration::from_secs(10), 2 * 1024 * 1024, add);
+}
 
-    match output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        _ => Vec::new(),
+#[cfg(any(windows, test))]
+fn visit_shell_commands(
+    command: std::process::Command,
+    timeout: std::time::Duration,
+    limit: usize,
+    add: &mut dyn FnMut(String),
+) {
+    // Publish PATH entries even if a shell stalls or a descendant inherits its output.
+    let Ok(output) =
+        crate::platform::process_output::read_cancellable(command, timeout, limit, &|| false)
+    else {
+        return;
+    };
+    for name in String::from_utf8_lossy(&output).lines().map(str::trim).filter(|s| !s.is_empty()) {
+        add(name.to_owned());
     }
 }
 
 /// Process-wide command list populated on a background thread, so discovery
 /// never blocks window startup.
-pub(crate) fn nebula_commands_handle() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-    static COMMANDS: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<String>>>> =
-        std::sync::OnceLock::new();
-    COMMANDS
-        .get_or_init(|| {
-            let shared = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let bg = shared.clone();
-            std::thread::spawn(move || {
-                let commands = nebula_collect_commands();
-                if let Ok(mut guard) = bg.lock() {
-                    *guard = commands;
-                }
-            });
-            shared
-        })
-        .clone()
+pub(crate) fn nebula_commands_handle() -> &'static OnceLock<Vec<String>> {
+    static START: Once = Once::new();
+    static COMMANDS: OnceLock<Vec<String>> = OnceLock::new();
+    START.call_once(|| {
+        std::thread::spawn(|| {
+            let _ = COMMANDS.set(nebula_collect_commands());
+        });
+    });
+    &COMMANDS
 }
 
 pub(crate) fn nebula_command_hint<'a>(commands: &'a [String], prefix: &str) -> Option<&'a str> {
@@ -251,6 +242,70 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_aliases_require_executable_regular_targets_and_keep_the_link_name() {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for (name, mode) in [("tool", 0o755), ("data", 0o644)] {
+            let path = root.path().join(name);
+            fs::write(&path, b"").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        symlink("../tool", bin.join("alias")).unwrap();
+        symlink("alias", bin.join("chain")).unwrap();
+        symlink("../data", bin.join("not-executable")).unwrap();
+        symlink("missing", bin.join("broken")).unwrap();
+        symlink(".", bin.join("directory")).unwrap();
+        symlink("loop", bin.join("loop")).unwrap();
+
+        let mut names = Vec::new();
+        visit_path_commands(bin.as_os_str(), &mut |name| names.push(name));
+        names.sort();
+        assert_eq!(names, ["alias", "chain"]);
+    }
+
+    #[test]
+    fn shell_probe_only_extends_path_with_complete_successful_results() {
+        use std::time::{Duration, Instant};
+
+        use crate::platform::process::test_shell_command as shell;
+
+        let catalog = |command, timeout, limit| {
+            windows_catalog(|add| {
+                add("git".into());
+                visit_shell_commands(command, timeout, limit, add);
+            })
+        };
+        let timeout = Duration::from_secs(10);
+        let success =
+            || shell("echo Get-Item& echo GIT& echo gci", "printf 'Get-Item\nGIT\ngci\n'");
+        assert_eq!(catalog(success(), timeout, 1024), ["gci", "Get-Item", "git"]);
+        assert_eq!(catalog(success(), timeout, 4), ["git"]);
+        let failed = shell("echo partial& exit /b 1", "printf partial; exit 1");
+        assert_eq!(catalog(failed, timeout, 1024), ["git"]);
+
+        let slow = shell("ping -n 30 127.0.0.1 >nul", "exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(catalog(slow, Duration::from_millis(100), 1024), ["git"]);
+        assert!(started.elapsed() < timeout);
+    }
+
+    #[test]
+    fn windows_catalog_keeps_first_spelling_and_sorts_by_ascii_key() {
+        let commands = windows_catalog(|add| {
+            for name in ["Zed", "git", "GIT", "Alpha", "Git", "Get-Item", "zed", "\u{c4}", "\u{e4}"]
+            {
+                add(name.into());
+            }
+        });
+        assert_eq!(commands, ["Alpha", "Get-Item", "git", "Zed", "\u{c4}", "\u{e4}"]);
     }
 
     #[test]

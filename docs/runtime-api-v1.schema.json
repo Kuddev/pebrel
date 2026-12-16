@@ -1136,6 +1136,11 @@
           "minLength": 1,
           "maxLength": 32768
         },
+        "origin_pane_id": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Bind the initial task result to the calling Agent in this pane."
+        },
         "ready_timeout_ms": {
           "type": "integer",
           "minimum": 1,

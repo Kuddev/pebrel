@@ -29,7 +29,7 @@ pub use event::{
 pub use ordering::GateVerdict;
 pub(crate) use ordering::{accept_for_pane, reorder_batch};
 use protocol::parse_envelope;
-pub(crate) use protocol::parse_remote_envelope;
+pub(crate) use protocol::{next_receive_sequence, parse_remote_envelope};
 
 #[cfg(test)]
 mod native_tests;
@@ -142,4 +142,6 @@ pub(crate) fn apply_child_environment(env: &mut std::collections::HashMap<String
 pub(crate) fn shutdown() {
     #[cfg(unix)]
     unix::shutdown();
+    #[cfg(windows)]
+    windows::shutdown();
 }

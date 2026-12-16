@@ -14,9 +14,7 @@ impl<T: EventListener> Term<T> {
         match mode {
             ansi::ClearMode::Above => {
                 let cursor = self.grid.cursor.point;
-                if cursor.line > 1 {
-                    self.grid.reset_region(..cursor.line);
-                }
+                self.grid.reset_region(..cursor.line);
                 let end = cmp::min(cursor.column + 1, Column(self.columns()));
                 for cell in &mut self.grid[cursor.line][..end] {
                     *cell = bg.into();
@@ -54,6 +52,9 @@ impl<T: EventListener> Term<T> {
                 self.selection = self.selection.take().filter(|s| !s.intersects_range(..Line(0)));
             },
             ansi::ClearMode::Saved => (),
+        }
+        if matches!(mode, ansi::ClearMode::Saved) && !self.mode.contains(TermMode::ALT_SCREEN) {
+            self.finish_scrollback_startup();
         }
         self.mark_fully_damaged();
     }
