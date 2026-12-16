@@ -314,9 +314,21 @@ class CommandComposerTest {
         }
         compose.onNodeWithTag("composer-editor").assertDoesNotExist()
         compose.onNodeWithTag("composer-direct").assertExists()
+        val viewportDirect = compose.onNodeWithTag("terminal-viewport").fetchSemanticsNode().boundsInRoot
+        val directBar = compose.onNodeWithTag("composer-direct").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Terminal viewport (${viewportDirect.bottom}) must stay above bottom capsule (${directBar.top})",
+            viewportDirect.bottom <= directBar.top + 0.5f,
+        )
         compose.onNodeWithContentDescription(context.getString(R.string.composer_mode_edit)).performClick()
         compose.onNodeWithTag("composer-direct").assertDoesNotExist()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(1)
+        val viewportEdit = compose.onNodeWithTag("terminal-viewport").fetchSemanticsNode().boundsInRoot
+        val editBar = compose.onNodeWithTag("composer-editor").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Terminal viewport (${viewportEdit.bottom}) must stay above expanded composer (${editBar.top})",
+            viewportEdit.bottom <= editBar.top + 0.5f,
+        )
     }
 
     @Test fun oldComposerFirstPreferenceMigratesOnceAndLaterChoiceIsPreserved() {

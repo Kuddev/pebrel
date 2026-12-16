@@ -72,11 +72,12 @@ internal fun GlassOverlay(
     }
 }
 
-/** The HTML's 2 px haze and RGB dispersion are applied to the sampled background. */
+/** The HTML's 2 px haze and optional RGB dispersion are applied to the sampled background. */
 @Composable
 internal fun Modifier.liquidGlass(
     shape: RoundedCornerShape = RoundedCornerShape(50),
     backdrop: Backdrop? = LocalLiquidBackdrop.current,
+    chromaticAberration: Boolean = true,
 ): Modifier {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .5f
@@ -92,7 +93,7 @@ internal fun Modifier.liquidGlass(
         effects = {
             vibrancy()
             blur(2.dp.toPx())
-            lens(22.dp.toPx(), 18.dp.toPx(), chromaticAberration = true)
+            lens(22.dp.toPx(), 18.dp.toPx(), chromaticAberration = chromaticAberration)
         },
         highlight = { Highlight.Plain.copy(alpha = if (dark) .22f else .32f) },
         shadow = null,
