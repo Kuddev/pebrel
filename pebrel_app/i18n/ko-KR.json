@@ -50,6 +50,10 @@
       "address": {
         "label": "프록시 주소"
       },
+      "no_proxy": {
+        "label": "프록시 우회",
+        "description": "프록시를 거치지 않을 호스트나 도메인을 쉼표로 구분해 입력 (no_proxy)"
+      },
       "action": {
         "test": "네트워크 테스트",
         "testing": "테스트 중…"
