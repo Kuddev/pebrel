@@ -288,9 +288,11 @@ fn exercise_drag(cx: &mut TestAppContext, mode: pebrel_settings::TabsPositionNam
         assert!(*zoomed);
         assert!(workspace.pane_bounds.borrow().get(&ids[2]).unwrap().size.width > split_width);
         let bounds = workspace.pane_bounds.borrow();
+        let middle = bounds.get(&ids[1]).unwrap();
+        let zoomed_pane = bounds.get(&ids[2]).unwrap();
         assert!(
-            bounds.get(&ids[1]).unwrap().center().x < bounds.get(&ids[2]).unwrap().center().x,
-            "the painted middle pane must be behind the zoomed centre: {bounds:?}"
+            middle.center().x < zoomed_pane.center().x,
+            "the painted middle pane must be behind the zoomed centre: middle={middle:?}, zoomed={zoomed_pane:?}"
         );
     });
     window.simulate_keystrokes("ctrl-alt-shift-right");
