@@ -93,6 +93,10 @@
       "address": {
         "label": "代理位址"
       },
+      "no_proxy": {
+        "label": "略過代理",
+        "description": "以逗號分隔不走代理的主機或網域（寫入 no_proxy，新終端生效）"
+      },
       "status": {
         "idle": "測試目前設定能否連上網路",
         "running": "正在使用目前設定測試網路…",

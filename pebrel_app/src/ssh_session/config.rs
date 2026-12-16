@@ -102,6 +102,7 @@ pub(super) fn resolve_from_ssh_config_text(
         (None, None, None);
     let mut identities = Vec::new();
     let mut identities_specified = false;
+    let mut remote_forwards = Vec::new();
     let mut active = true;
     let mut matched = false;
     for line in text.lines() {
@@ -121,6 +122,26 @@ pub(super) fn resolve_from_ssh_config_text(
             continue;
         }
         if !active {
+            continue;
+        }
+        if keyword == "remoteforward" {
+            let [bind_spec, target_spec] = values else {
+                return Err(invalid("invalid RemoteForward value"));
+            };
+            if bind_spec.contains('%')
+                || bind_spec.contains("${")
+                || target_spec.contains('%')
+                || target_spec.contains("${")
+            {
+                return Err(invalid("RemoteForward expansion requires the system SSH client"));
+            }
+            matched = true;
+            if let Some(spec) =
+                super::remote_forward::parse_remote_forward_tokens(bind_spec, target_spec)
+                && !remote_forwards.contains(&spec)
+            {
+                remote_forwards.push(spec);
+            }
             continue;
         }
         let [value] = values else { return Err(invalid(format!("invalid {keyword} value"))) };
@@ -206,6 +227,7 @@ pub(super) fn resolve_from_ssh_config_text(
             pubkey_authentication: pubkey_authentication.unwrap_or(true),
             preferred_authentications,
         },
+        remote_forwards,
     }))
 }
 
@@ -264,6 +286,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut proxy_jump = None;
     let mut proxy_command = None;
     let mut auth_config = SshAuthConfig::default();
+    let mut remote_forwards = Vec::new();
     for line in text.lines() {
         if let Some((key, command)) = line.trim_start().split_once(char::is_whitespace)
             && key.eq_ignore_ascii_case("proxycommand")
@@ -295,6 +318,9 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "proxyjump" if !value.eq_ignore_ascii_case("none") => {
                 proxy_jump = Some(value);
             },
+            "remoteforward" => {
+                super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..]);
+            },
             "identitiesonly" => {
                 if let Some(parsed) = parse_ssh_yes_no(&value) {
                     auth_config.identities_only = parsed;
@@ -321,5 +347,6 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
         proxy_jump,
         proxy_command,
         auth_config,
+        remote_forwards,
     })
 }

@@ -209,7 +209,7 @@
         "profiles": "profiles shell terminal completion command history clear startup environment refresh path ai message notifications toast alerts bell duration timeout persistent auto-dismiss automatic command output views render structured",
         "providers": "providers provider ai api prediction prompt suggestions",
         "ssh": "ssh host remote connection",
-        "network": "network proxy connectivity",
+        "network": "network proxy connectivity bypass no_proxy no proxy direct",
         "interaction": "interaction copy paste tab panel focus follows mouse",
         "keymap": "keymap key binding shortcut quick terminal",
         "advanced": "advanced session tray restore startup autostart login silent",
@@ -310,6 +310,10 @@
       },
       "address": {
         "label": "Proxy address"
+      },
+      "no_proxy": {
+        "label": "Proxy bypass",
+        "description": "Comma-separated hosts or domains that connect directly (no_proxy)"
       },
       "terminal": {
         "label": "System proxy",
@@ -1205,6 +1209,11 @@
     "title": "SSH hosts",
     "subtitle": "Organize your saved hosts, manage sign-in options, and open a terminal.",
     "add": "Add host",
+    "quick_add_title": "Add SSH host",
+    "quick_add_save_and_connect": "Save and connect",
+    "quick_add_address_required": "Enter a host address",
+    "quick_add_port_invalid": "Port must be 1-65535",
+    "add_and_connect": "Add and connect {destination}",
     "connect": "Connect",
     "exchange": "Import / export",
     "pinned": "Pinned",
@@ -1227,7 +1236,8 @@
     "via": "via {host}",
     "connection_time_unknown": "Connection time has not been recorded for this host.",
     "key_file": "Private key {name}",
-    "search_placeholder": "Name, address, tags"
+    "search_placeholder": "Name, address, tags",
+    "quick_add_keys_advanced": "Private keys are added in the full editor (More settings)"
   },
   "vcs": {
     "changes": "Changes",

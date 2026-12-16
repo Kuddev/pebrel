@@ -209,7 +209,7 @@
         "profiles": "配置文件 终端 补全 命令历史 清除历史 启动 环境变量 刷新 提醒 通知 弹窗 消息 右下角 ai消息通知 ai 消息通知 ai消息弹窗 ai 消息弹窗 铃声 时长 秒 常驻 自动关闭 命令输出 命令输出视图 命令输出自动渲染 自动结果视图 结构化视图 原始颜色",
         "providers": "供应商 服务商 模型 补齐 预测",
         "ssh": "主机 远程 连接",
-        "network": "网络 代理 连接",
+        "network": "网络 代理 连接 绕过代理 不走代理 直连 no_proxy bypass",
         "interaction": "交互 复制 粘贴 标签 面板 焦点跟随鼠标 自动聚焦",
         "keymap": "快速终端 独立窗口 已有窗口 按键映射 快捷键",
         "advanced": "高级 会话 托盘 恢复 自启动 静默启动 开机 登录",
@@ -310,6 +310,10 @@
       },
       "address": {
         "label": "代理地址"
+      },
+      "no_proxy": {
+        "label": "绕过代理",
+        "description": "以逗号分隔不走代理的主机或域名（写入 no_proxy，新终端生效）"
       },
       "terminal": {
         "label": "系统代理",
@@ -1205,6 +1209,11 @@
     "title": "SSH 主机",
     "subtitle": "整理已保存的主机、管理登录方式，直接打开终端会话。",
     "add": "添加主机",
+    "quick_add_title": "添加 SSH 主机",
+    "quick_add_save_and_connect": "保存并连接",
+    "quick_add_address_required": "请填写主机地址",
+    "quick_add_port_invalid": "端口必须是 1–65535",
+    "add_and_connect": "添加并连接 {destination}",
     "connect": "连接",
     "exchange": "导入 / 导出",
     "pinned": "置顶",
@@ -1227,7 +1236,8 @@
     "via": "经 {host}",
     "connection_time_unknown": "这台主机尚无已记录的连接时间。",
     "key_file": "私钥 {name}",
-    "search_placeholder": "名称、地址、标签"
+    "search_placeholder": "名称、地址、标签",
+    "quick_add_keys_advanced": "私钥文件请在完整编辑器（更多设置）中添加"
   },
   "vcs": {
     "changes": "变更",

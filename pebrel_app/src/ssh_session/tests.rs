@@ -76,6 +76,8 @@ fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
         allow_prompt: true,
         handshake: super::lifecycle::Handshake::default(),
         disconnect_reason: Default::default(),
+        remote_forwards: std::sync::Arc::new(super::remote_forward::RemoteForwardTable::default()),
+        remote_forward_tasks: tokio::task::JoinSet::new(),
         known_hosts_path: Some(path.clone()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -112,6 +114,8 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
         allow_prompt: false,
         handshake: super::lifecycle::Handshake::default(),
         disconnect_reason: Default::default(),
+        remote_forwards: std::sync::Arc::new(super::remote_forward::RemoteForwardTable::default()),
+        remote_forward_tasks: tokio::task::JoinSet::new(),
         known_hosts_path: Some(path.clone()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
