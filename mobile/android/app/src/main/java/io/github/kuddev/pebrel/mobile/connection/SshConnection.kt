@@ -65,6 +65,7 @@ class SshConnection(
         progress(SshStage.OPENING_SHELL)
         session().openPtyExec(command, columns, rows, cellWidth, cellHeight)
     }
+    fun probe() = session().probe()
     fun query(command: String): JSONObject {
         val result = session().query(command)
         return JSONObject().put("status", result.substringBefore('\n').toInt())

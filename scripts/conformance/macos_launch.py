@@ -23,6 +23,23 @@ if str(SCRIPTS) not in sys.path:
 from conformance.harness import ConformanceContext, ResolvedApp, RuntimeClient, require
 
 
+def verify_app_locale(ctx: ConformanceContext) -> dict[str, str]:
+    # Login profiles can export LC_ALL after the app starts its terminal. Test the
+    # locale the installed app actually gives its children, before profile changes.
+    result = ctx.api("pane.exec", {
+        "window_id": ctx.window_id, "pane_id": ctx.pane_id,
+        "argv": ["/bin/sh", "-c", "/usr/bin/locale charmap && LANG=C /usr/bin/locale charmap"
+                 " && LC_ALL=C /usr/bin/locale charmap"],
+    })
+    require(result["success"] and result["exit_code"] == 0, "installed app child could not read its locale")
+    values = result["stdout"].splitlines()
+    require(len(values) == 3 and all(values), f"incomplete installed app locale readings: {values!r}")
+    current, child, control = values
+    require(current.upper().replace("-", "") == "UTF8" and child == control and child != current,
+            f"installed app locale override failed: current={current!r}, LANG=C={child!r}, LC_ALL=C={control!r}")
+    return {"default": current, "lang_c": child, "lc_all_c": control}
+
+
 def verify_rendered_text(ctx: ConformanceContext, probe: Path, log: BinaryIO) -> None:
     marker = "PEBREL TEXT READY"
     # Clear the echoed command before printing the marker; only rendered output
@@ -125,6 +142,7 @@ def main() -> int:
                     ctx.detect_shell()
                     ctx.prompt('printf "NEBULA_GUI_LOCALE=%s_END\\n" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_LOCALE=[^\r\n]*UTF-?8_END", re.IGNORECASE))
+                    report["app_child_locale"] = verify_app_locale(ctx)
                     ctx.prompt('printf "NEBULA_GUI_CWD=%s_END\\n" "$PWD"')
                     ctx.wait_for_line(re.compile(r"NEBULA_GUI_CWD=" + re.escape(str(Path.home())) + r"_END"))
                     verify_rendered_text(ctx, text_probe, log)

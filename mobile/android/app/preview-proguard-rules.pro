@@ -50,6 +50,10 @@
 -keep enum io.github.kuddev.pebrel.mobile.connection.SshStage { *; }
 -keep enum io.github.kuddev.pebrel.mobile.connection.SshSessionMode { *; }
 -keep enum io.github.kuddev.pebrel.mobile.connection.SshFailureKind { *; }
+# The separate SSH instrumentation APK calls the production reconnect command.
+-keep class io.github.kuddev.pebrel.mobile.connection.SshSessionModeKt {
+    public static java.lang.String reconnectCommand(io.github.kuddev.pebrel.mobile.connection.HostProfile);
+}
 # The SFTP instrumentation exercises suspend APIs from a separate APK. Preserve
 # only its javap-verified public boundary; production release shrinking is unchanged.
 -keep,includedescriptorclasses class io.github.kuddev.pebrel.mobile.connection.SftpClient { public *; }
@@ -67,3 +71,16 @@
 -keep interface kotlinx.coroutines.Deferred { *; }
 -keep interface kotlinx.coroutines.CoroutineScope { *; }
 -keep interface kotlinx.coroutines.Job { *; }
+
+# Native attachment acceptance observes the real activity/repository across the test APK boundary.
+-keepclassmembers class io.github.kuddev.pebrel.mobile.session.SessionRepository {
+    public java.lang.String ssh(io.github.kuddev.pebrel.mobile.connection.HostProfile, char[], io.github.kuddev.pebrel.mobile.connection.RemoteAttachment);
+    public static java.lang.String ssh$default(...);
+    public void closeAll();
+    public kotlinx.coroutines.flow.MutableStateFlow getDrafts();
+    java.util.concurrent.ConcurrentHashMap sshConnections;
+}
+-keepclassmembers class io.github.kuddev.pebrel.mobile.session.LocalSession {
+    public java.lang.String getTitle();
+    public io.github.kuddev.pebrel.mobile.connection.SftpClient getFiles();
+}

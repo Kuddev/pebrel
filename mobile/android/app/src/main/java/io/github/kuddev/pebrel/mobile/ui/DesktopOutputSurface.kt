@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ internal fun DesktopOutputSurface(
     zoomScale: Float = 1f,
     onZoomScale: (Float) -> Unit = {},
 ) {
+    val overlayInset = with(LocalDensity.current) { LocalBottomClearance.current.roundToPx() }
     val legacyText = frame == null && text.isNotEmpty()
     var lastKeyboardRequest by remember(identity) { mutableIntStateOf(keyboardRequest) }
     var inputView by remember(identity) { mutableStateOf<TerminalSnapshotView?>(null) }
@@ -80,6 +82,7 @@ internal fun DesktopOutputSurface(
                 view.pinchZoom = pinchZoom
                 view.setZoomScale(zoomScale)
                 view.onZoomScaleChanged = onZoomScale
+                view.bottomOverlayInset = overlayInset
                 view.wrapLines = wrapLines
                 view.onZoomChanged = zoomFeedback::update
                 view.frame = frame
@@ -186,7 +189,7 @@ private fun LegacyDesktopText(
     }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(gestures).then(inputGestures)
-            .verticalScroll(scroll).then(if (wrapLines) Modifier else Modifier.horizontalScroll(rememberScrollState()))) {
+            .verticalScroll(scroll).padding(bottom = LocalBottomClearance.current).then(if (wrapLines) Modifier else Modifier.horizontalScroll(rememberScrollState()))) {
             SelectionContainer {
                 Text(text, fontFamily = LocalTerminalFont.current, fontSize = displayedSize.sp,
                     // 固定正文行高会只放大横向字宽；终端行距必须随字号等比变化。

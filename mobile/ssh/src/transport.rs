@@ -137,7 +137,7 @@ async fn operate(owner: &Arc<Session>, worker: &mut Worker, mut options: Options
         },
     };
     let (mut reader, writer) = channel.split();
-    let Worker { stdout, stderr, commands, input, sftp, queries, .. } = worker;
+    let Worker { stdout, stderr, commands, input, sftp, queries, probes, .. } = worker;
     let receive = async {
         let mut status = -1;
         for message in early {
@@ -180,8 +180,25 @@ async fn operate(owner: &Arc<Session>, worker: &mut Worker, mut options: Options
         }
         std::future::pending::<Result<i32>>().await
     };
+    // A protocol round trip does not wait for shell startup, tmux or discovery exec channels.
+    let liveness = async {
+        while let Some(mut reply) = probes.recv().await {
+            if !reply.is_closed() {
+                let result = tokio::select! {
+                    biased;
+                    _ = reply.closed() => Err(Failure("CLOSED")),
+                    result = client.send_ping() => result.map_err(Failure::from).and_then(|()| {
+                        // russh also releases a pending ping when its protocol task exits.
+                        if client.is_closed() { Err(Failure("NETWORK")) } else { Ok(()) }
+                    }),
+                };
+                let _ = reply.send(result);
+            }
+        }
+        std::future::pending::<Result<i32>>().await
+    };
     let result = tokio::select! { result = receive => result, result = transmit => result,
-    result = files => result, result = discovery => result };
+    result = files => result, result = discovery => result, result = liveness => result };
     let _ = timeout(
         Duration::from_secs(1),
         client.disconnect(russh::Disconnect::ByApplication, "", ""),

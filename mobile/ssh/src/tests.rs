@@ -13,6 +13,8 @@ fn cancellation_wakes_trust_events_reads_and_queued_open() {
         let event_owner = owner.clone();
         let event = tokio::spawn(async move { event_owner.event().await });
         let files_owner = owner.clone();
+        let probe_owner = owner.clone();
+        let probe = tokio::spawn(async move { probe_owner.probe().await });
         let query_owner = owner.clone();
         let query = tokio::spawn(async move { query_owner.query("uname -s".into()).await });
         let files = tokio::spawn(async move {
@@ -25,6 +27,7 @@ fn cancellation_wakes_trust_events_reads_and_queued_open() {
             assert_eq!(event.await.unwrap().unwrap_err(), Failure("CLOSED"));
             assert_eq!(files.await.unwrap().unwrap_err(), Failure("CLOSED"));
             assert_eq!(query.await.unwrap().unwrap_err(), Failure("CLOSED"));
+            assert_eq!(probe.await.unwrap().unwrap_err(), Failure("CLOSED"));
         })
         .await
         .unwrap();
@@ -124,5 +127,44 @@ fn cancelling_key_exchange_closes_the_actual_socket() {
         })
         .await
         .expect("Cancellation left the KEX socket open");
+    });
+}
+
+#[test]
+fn liveness_bypasses_a_full_discovery_queue_and_keeps_the_terminal_open() {
+    runtime().block_on(async {
+        let (owner, mut worker) = Session::new();
+        let query_owner = owner.clone();
+        let query = tokio::spawn(async move { query_owner.query("slow-discovery".into()).await });
+        while worker.queries.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let probe_owner = owner.clone();
+        let probe = tokio::spawn(async move { probe_owner.probe().await });
+        // Do not consume discovery. The native health check must reach its own worker.
+        let reply = tokio::time::timeout(Duration::from_secs(1), worker.probes.recv())
+            .await
+            .expect("Liveness queued behind discovery")
+            .unwrap();
+        reply.send(Ok(())).unwrap();
+        assert_eq!(probe.await.unwrap(), Ok(()));
+        assert!(!owner.cancel.is_cancelled());
+        worker.stdout.send(b"shell still connected".to_vec()).await.unwrap();
+        assert_eq!(owner.read(false, 64).await.unwrap(), b"shell still connected");
+        let (_, reply) = worker.queries.recv().await.unwrap();
+        reply.send(Ok("0\nfinished".into())).unwrap();
+        assert_eq!(query.await.unwrap().unwrap(), "0\nfinished");
+    });
+}
+
+#[test]
+fn a_failed_probe_preserves_the_error_for_the_connection_owner() {
+    runtime().block_on(async {
+        let (owner, mut worker) = Session::new();
+        let probe_owner = owner.clone();
+        let probe = tokio::spawn(async move { probe_owner.probe().await });
+        let reply = worker.probes.recv().await.unwrap();
+        reply.send(Err(Failure("NETWORK"))).unwrap();
+        assert_eq!(probe.await.unwrap(), Err(Failure("NETWORK")));
     });
 }
