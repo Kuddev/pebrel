@@ -112,6 +112,17 @@ impl Selection {
         }
     }
 
+    pub(super) fn replace_path(&mut self, old: &str, new: &str) {
+        if self.selected.remove(old) {
+            self.selected.insert(new.to_owned());
+        }
+        for slot in [&mut self.anchor, &mut self.focus, &mut self.pending_collapse] {
+            if slot.as_deref() == Some(old) {
+                *slot = Some(new.to_owned());
+            }
+        }
+    }
+
     fn extend_to(&mut self, paths: &[&str], index: usize, keep: bool) {
         let anchor = self.anchor.as_deref().and_then(|path| paths.iter().position(|p| *p == path));
         let anchor = anchor.unwrap_or(index);
@@ -123,5 +134,21 @@ impl Selection {
         );
         self.anchor = Some(paths[anchor].to_owned());
         self.focus = Some(paths[index].to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Selection;
+
+    #[test]
+    fn replacing_a_renamed_path_preserves_selection_focus_and_anchor() {
+        let mut selection = Selection::default();
+        selection.select_only("/srv/old.txt");
+        selection.replace_path("/srv/old.txt", "/srv/new.txt");
+
+        assert!(selection.contains("/srv/new.txt"));
+        assert!(!selection.contains("/srv/old.txt"));
+        assert_eq!(selection.focus(), Some("/srv/new.txt"));
     }
 }
