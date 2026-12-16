@@ -34,10 +34,10 @@ The examples below use `pebrel` as a readable placeholder for the resolved invoc
 When you are unsure what you have, run one command:
 
 ```text
-pebrel env --pretty
+pebrel env --brief
 ```
 
-It answers offline as well as online: which pane you are, where the CLI is, whether the runtime is reachable, your own pane's cwd/branch/agent, and the full list of commands with copy-ready examples. Prefer this over guessing flags or grepping source.
+It returns a short JSON response with your pane, CLI, runtime availability and your own pane's cwd, branch and Agent identity. Keep this response compact during routine work. Use `pebrel env --pretty` only when you need the full protocol and command catalog. If an older build rejects `--brief`, run `pebrel env` once without it.
 
 ## Commands
 
@@ -94,7 +94,7 @@ Choose one of these paths without exploratory process or source-code searches:
 Translate the user's whole deterministic terminal intent into one JSON object and invoke:
 
 ```text
-pebrel ctl orchestrate --spec <UTF-8-JSON> --timeout-ms 30000 --pretty
+pebrel ctl orchestrate --spec <UTF-8-JSON> --timeout-ms 30000
 ```
 
 Use `--file <path>` instead when shell quoting would make the JSON ambiguous. `--spec` and `--file` are mutually exclusive; both still produce exactly one Runtime request.
@@ -107,6 +107,12 @@ The step surface is intentionally closed and typed:
 - `prompt`: required `target` and one plain-text `text` line; `submit` defaults true.
 - `run`: required `target` and one command line; `wait` defaults true.
 - `agent_launch`: required `target`, unique `name`, verified `kind: claude|codex|opencode|cursor|pi|omp|kimi`, and one-line `initial_prompt`. Pebrel internally waits for the correct Agent generation to become ready before sending the prompt.
+
+When a newly launched Agent should report its first task back to you, include
+`origin_pane_id` on that `agent_launch` step, using your verified `PEBREL_PANE_ID`.
+The receipt includes `delegation.task_id`; completion returns through the same
+identity-bound callback as `agent delegate`. Do not send the initial prompt again.
+If the invoking pane is an ordinary shell, omit this field.
 
 References must be structured and point backward:
 
@@ -170,6 +176,19 @@ Example intent mapping:
 - Treat `state_source: process` as identity evidence only. It does not prove completion or approval is needed.
 - Use `state_change_seq`, not elapsed time or repeated text, to establish that a new transition occurred.
 - Use each returned worktree path as that Agent's exclusive checkout. Merge or cherry-pick results through an explicit later workflow; do not make two Agents edit the source checkout.
+
+## Notifying The User
+
+When an operation needs the user's hands or eyes — a hardware SSH key touch, a password prompt, a long job finishing — compose the notification yourself and send it from your own pane:
+
+```text
+pebrel ctl notify-pane --pane "$PEBREL_PANE_ID" --title "SSH key" --message "Touch your security key to continue"
+```
+
+- `--message` is one plain-text line saying what the user must do and where; `--title` is optional and names the source. Do not put secrets in either.
+- Pebrel shows the message in its existing notification banner and plays the configured bell (flash and/or sound). A background pane also marks its tab and sends a system notification. Identical messages share the banner's duplicate gate before any bell or system delivery. It never steals focus or writes into the terminal.
+- Use it only when the user's action is actually needed. It is throttled, so repeating the same alert does not help; fix the cause instead.
+- Failure to notify (`method_not_found`, `runtime_unavailable`) means the user will not be alerted; say so in your reply instead of assuming they saw it.
 
 ## Safety Boundaries
 

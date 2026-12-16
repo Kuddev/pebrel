@@ -15,11 +15,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kuddev.pebrel.mobile.connection.*
@@ -27,6 +31,7 @@ import io.github.kuddev.pebrel.mobile.git.DesktopGitTarget
 import io.github.kuddev.pebrel.mobile.session.*
 import io.github.kuddev.pebrel.mobile.ui.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.CancellationException
 
 /** Activity owns navigation only; transports, terminal state and drafts live in the application. */
@@ -36,6 +41,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Three-button navigation would otherwise sit on a white scrim, a band of another color under every page.
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         launchTarget.value = intent
         setContent { PebrelTheme { Workspace((application as PebrelApplication).sessions, launchTarget.value) } }
     }
@@ -53,6 +60,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalAnimationApi::class)
     @Composable
     private fun Workspace(repository: SessionRepository, target: Intent?) {
+        LaunchedEffect(Unit) { (application as PebrelApplication).updates.check() }
         val sessions by repository.sessions.collectAsStateWithLifecycle()
         val sftpTabs by repository.sftpTabs.collectAsStateWithLifecycle()
         val desktops by repository.desktops.collectAsStateWithLifecycle()
@@ -89,6 +97,8 @@ class MainActivity : ComponentActivity() {
         var login by remember { mutableStateOf<HostProfile?>(null) }
         var pendingAttachment by remember { mutableStateOf<RemoteAttachment?>(null) }
         var switcher by remember { mutableStateOf(false) }
+        var newConnection by remember { mutableStateOf(false) }
+        var settingsRoot by remember { mutableStateOf(true) }
         val desktop = desktops.find { it.id == desktopId }
         val pane = desktop?.panes?.find { it.id == paneId && it.window == windowId }
         val fileTab = desktop?.tabs?.find { it.id == fileTabId && it.window == windowId }
@@ -191,7 +201,7 @@ class MainActivity : ComponentActivity() {
         fun back() {
             val destination = when {
                 page == "sftp_file" -> "sftp"
-                page == "sftp" -> "terminal"
+                page in setOf("sftp", "ssh_chat") -> "terminal"
                 page in setOf("git", "conversation") && desktop != null -> "pane"
                 page in setOf("pane", "file") && desktop != null -> "desktop"
                 else -> "home"
@@ -213,12 +223,73 @@ class MainActivity : ComponentActivity() {
         val paneFrame = desktopOutput.frame.takeIf {
             page == "pane" && desktopOutput.target == "$desktopId:$windowId:$paneId"
         }
+        val mainDestinations = MainDestination.entries
+        val isMainRoute = mainDestinations.any { it.route == page }
+        val topRoute = if (isMainRoute) "main" else page
+        val mainPagerState = rememberPagerState(
+            initialPage = mainDestinations.indexOfFirst { it.route == page }.coerceAtLeast(0),
+        ) { mainDestinations.size }
+        var previousTopRoute by remember { mutableStateOf(topRoute) }
+        var requestedMainPage by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(page) {
+            val wasMainRoute = previousTopRoute == "main"
+            previousTopRoute = topRoute
+            val destination = mainDestinations.find { it.route == page } ?: return@LaunchedEffect
+            if (mainPagerState.currentPage != destination.ordinal || mainPagerState.isScrollInProgress) {
+                requestedMainPage = destination.ordinal
+                try {
+                    if (wasMainRoute && motion.animationsEnabled) {
+                        mainPagerState.animateScrollToPage(destination.ordinal)
+                    } else {
+                        mainPagerState.scrollToPage(destination.ordinal)
+                    }
+                } finally {
+                    requestedMainPage = null
+                }
+            }
+        }
+        LaunchedEffect(mainPagerState) {
+            // Initial/restored routes and dock clicks own their scroll request. Only a
+            // subsequently settled swipe should update the route in the other direction.
+            snapshotFlow { mainPagerState.settledPage }.drop(1).collect { index ->
+                if (requestedMainPage == null && mainDestinations.any { it.route == page }) {
+                    val settledRoute = mainDestinations[index].route
+                    if (page != settledRoute) {
+                        if (settledRoute != "settings") {
+                            settingsInitial = ""
+                            settingsRoot = true
+                        }
+                        page = settledRoute
+                    }
+                }
+            }
+        }
+        // Sheets open in their own window; they blur this recorded window, never their own content.
+        val overlay = rememberGlassOverlay()
+        CompositionLocalProvider(LocalGlassOverlay provides overlay) {
         DesktopTerminalTheme(paneFrame, systemBars = true) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        Surface(Modifier.fillMaxSize().glassOverlaySource(overlay), color = MaterialTheme.colorScheme.background) {
+            val liveDestination = mainDestinations[mainPagerState.currentPage]
+            val dockVisible = isMainRoute && (liveDestination != MainDestination.Settings || settingsRoot)
+            val pagerOffset = (mainPagerState.currentPage + mainPagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (mainDestinations.size - 1).toFloat())
+            GlassOverlay(Modifier.fillMaxSize().systemBarsPadding().imePadding(),
+                enabled = dockVisible,
+                bottom = {
+                    if (isMainRoute) {
+                        FloatingDock(
+                            selected = liveDestination,
+                            onSelect = { next ->
+                                settingsInitial = ""; settingsRoot = true; showPage(next.route)
+                            },
+                            onNew = { newConnection = true },
+                            pageOffset = pagerOffset,
+                        )
+                    }
+                }) {
                 AnimatedContent(
                     modifier = Modifier.fillMaxSize(),
-                    targetState = page,
+                    targetState = topRoute,
                     transitionSpec = { motion.pageTransition(if (pageDirection == "back") PebrelNavigationDirection.Backward else PebrelNavigationDirection.Forward) },
                     label = "workspace_page",
                 ) { route ->
@@ -230,20 +301,54 @@ class MainActivity : ComponentActivity() {
                         onLocal = openLocal,
                         onLater = ::finishOnboarding,
                     )
-                    "settings" -> key(settingsInitial) {
-                        SettingsScreen(repository, ::back, { showPage("computers") }, { enabled ->
-                            if (enabled) SessionService.start(this@MainActivity) else SessionService.stop(this@MainActivity)
-                        }, settingsInitial)
+                    "main" -> HorizontalPager(
+                        state = mainPagerState,
+                        modifier = Modifier.fillMaxSize().testTag("main-pager"),
+                        userScrollEnabled = liveDestination != MainDestination.Settings || settingsRoot,
+                    ) { index ->
+                        val pageModifier = if (index != mainPagerState.currentPage && !mainPagerState.isScrollInProgress) {
+                            Modifier.fillMaxSize().clearAndSetSemantics {}
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+                        Box(pageModifier) {
+                            when (mainDestinations[index]) {
+                                MainDestination.Workspace -> HomeScreen(
+                                    sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
+                                    { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
+                                    ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
+                                    openLocal, { deployRelay = true }, ::openPane, ::openTab, sheetOpen = switcher, showNewConnection = false, header = { Column {
+                                        HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
+                                            showNotices = !isHomeEmpty(sessions, hosts, desktops, relays), dockNavigation = true)
+                                        AppUpdateNotice()
+                                    } },
+                                )
+                                MainDestination.Devices -> DevicesScreen(
+                                    hosts, desktops, relays, { connectHost(it) },
+                                    { editHost = it; hostForm = true }, { deleteHost = it },
+                                    { editHost = null; hostForm = true }, ::openDesktop,
+                                    { openDesktop(repository.connectRelay(it)) }, { addRelay = true }, repository::forgetRelay,
+                                )
+                                MainDestination.Settings -> key(settingsInitial) {
+                                    SettingsScreen(repository, ::back, { showPage("computers") }, { enabled ->
+                                        if (enabled) SessionService.start(this@MainActivity) else SessionService.stop(this@MainActivity)
+                                    }, settingsInitial, onRootChanged = { settingsRoot = it },
+                                        active = isMainRoute && liveDestination == MainDestination.Settings)
+                                }
+                            }
+                        }
                     }
-                    "hosts" -> {
+                    "hosts" -> GlassPage(topBar = {
                         PageHeader(stringResource(R.string.ssh_hosts), ::back) {
                             GlyphButton(R.drawable.ic_plus, stringResource(R.string.add_ssh), { editHost = null; hostForm = true })
                         }
-                        HostsScreen(hosts, { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it })
+                    }) { padding, source ->
+                        HostsScreen(hosts, { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it },
+                            Modifier.fillMaxSize().then(source), padding.calculateTopPadding())
                     }
-                    "computers" -> {
-                        PageHeader(stringResource(R.string.computers), ::back)
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp)) {
+                    "computers" -> GlassPage(topBar = { PageHeader(stringResource(R.string.computers), ::back) }) { padding, source ->
+                        Column(Modifier.fillMaxSize().then(source).verticalScroll(rememberScrollState())
+                            .padding(top = padding.calculateTopPadding()).padding(22.dp)) {
                             ComputerRows(desktops, relays, ::openDesktop, { openDesktop(repository.connectRelay(it)) },
                                 onAddRelay = { addRelay = true }, onForget = repository::forgetRelay)
                             HelperText(stringResource(R.string.connection_boundary), Modifier.padding(top = 20.dp))
@@ -260,8 +365,15 @@ class MainActivity : ComponentActivity() {
                             onClose = { repository.closeTerminal(session.id); back() },
                             onFiles = session.files?.let { { showPage("sftp") } },
                             active = page == route,
-                            onAttachRemote = { entry -> newSshTab(session.id, entry) })
+                            onAttachRemote = { entry -> newSshTab(session.id, entry) },
+                            onConversation = { kind -> chatKind = kind; showPage("ssh_chat") })
                         else LaunchedEffect(selected) { showPage("home") }
+                    }
+                    "ssh_chat" -> {
+                        val session = sessions.find { it.id == selected }
+                        if (session?.host != null && chatKind.isNotEmpty()) key(selected, chatKind) {
+                            SshConversationScreen(session, chatKind, repository, ::back) { switcher = true }
+                        } else LaunchedEffect(selected) { showPage("home") }
                     }
                     "sftp" -> {
                         val session = sessions.find { it.id == selected }
@@ -323,55 +435,52 @@ class MainActivity : ComponentActivity() {
                             onRetry = profile?.let { saved -> { openDesktop(repository.connectRelay(saved)) } },
                         ) { repository.closeDesktop(desktopId); back() }
                     }
-                    else -> {
-                        HomeHeader({ settingsInitial = ""; showPage("settings") }, { settingsInitial = "notices"; showPage("settings") },
-                            showNotices = !isHomeEmpty(sessions, hosts, desktops, relays))
-                        HomeScreen(sessions, hosts, desktops, relays, ::openSession, { switcher = true }, { showPage("hosts") },
-                            { connectHost(it) }, { editHost = it; hostForm = true }, { deleteHost = it }, { editHost = null; hostForm = true },
-                            ::openDesktop, { openDesktop(repository.connectRelay(it)) }, { showPage("computers") }, { addRelay = true },
-                            openLocal, { deployRelay = true }, ::openPane, ::openTab)
-                    }
+                    else -> LaunchedEffect(route) { showPage("home") }
                 }
                 }
                 }
             }
         }
         }
-        if (switcher) AlertDialog(onDismissRequest = { switcher = false }, title = { Text(stringResource(R.string.all_sessions)) }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                val current = sessions.find { it.id == selected }
-                if (current?.host != null) NavigationRow(R.drawable.ic_plus,
-                    stringResource(R.string.tab_new_terminal), current.host.name) { newSshTab(current.id) }
-                NavigationRow(R.drawable.ic_server, stringResource(R.string.ssh_hosts),
-                    stringResource(R.string.ssh_new_tab_host_hint)) { switcher = false; showPage("hosts") }
-                NavigationRow(R.drawable.ic_terminal, stringResource(R.string.local_terminal),
-                    stringResource(R.string.local_device)) { switcher = false; openLocal() }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                val cards = sessionCards(sessions, desktops)
-                if (cards.isEmpty()) HelperText(stringResource(R.string.no_sessions))
-                cards.forEach { card ->
-                    val local = card.local
-                    if (local != null) {
-                        NavigationRow(R.drawable.ic_terminal, local.title, statusLabel(local.status)) { openSession(local.id) }
-                        sftpTabs.filter { it.session == local.id }.forEach { file ->
-                            SftpTabRow(file, local.host?.name ?: local.title, page == "sftp_file" && sftpTabId == file.id,
-                                { openSftpTab(file) }, { closeSftpTab(file) })
-                        }
+        if (newConnection) NewConnectionSheet({ newConnection = false },
+            onComputer = { addRelay = true }, onSshHost = { editHost = null; hostForm = true },
+            onLocal = openLocal, onDeployRelay = { deployRelay = true })
+        if (switcher) SessionSwitcherSheet(sessions, desktops, sftpTabs,
+            selectedSession = selected.takeIf { page in setOf("terminal", "ssh_chat", "sftp", "sftp_file") },
+            selectedDesktop = desktopId.takeIf { page in setOf("pane", "desktop", "file", "conversation", "git") },
+            selectedPane = paneId.takeIf { page in setOf("pane", "conversation", "git") },
+            selectedFile = if (page == "sftp_file") sftpTabId else fileTabId.takeIf { page == "file" },
+            hostCount = hosts.size, sameTargetName = when (page) {
+                "terminal", "ssh_chat", "sftp", "sftp_file" -> sessions.find { it.id == selected }?.host?.name.orEmpty()
+                "pane", "desktop", "conversation", "git", "file" -> desktop?.host?.name.orEmpty()
+                else -> ""
+            }, onDismiss = { switcher = false },
+            onNew = {
+                switcher = false
+                val local = sessions.find { it.id == selected }?.takeIf { page in setOf("terminal", "ssh_chat", "sftp", "sftp_file") }
+                when {
+                    local?.host != null -> newSshTab(local.id)
+                    desktop != null && page in setOf("pane", "desktop", "conversation", "git", "file") -> credentialScope.launch {
+                        try {
+                            val created = repository.desktopTabs(desktop.id).newTerminal(windowId.takeIf { it >= 0 }, pane?.cwd)
+                            openTab(desktop.id, created)
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { repository.error.value = tabFailureCode(error) }
                     }
-                    else card.desktop?.let { computer ->
-                        NavigationRow(card.tab?.let(::tabIcon) ?: R.drawable.ic_monitor,
-                            card.tab?.displayTitle ?: card.pane?.displayTitle ?: computer.host.name,
-                            "${computer.host.name} · ${statusLabel(computer.status)}") {
-                            card.tab?.let { openTab(computer.id, it) }
-                                ?: card.pane?.let { openPane(computer.id, it) } ?: openDesktop(computer.id)
-                        }
-                    }
+                    else -> openLocal()
                 }
-                desktop?.let { computer ->
-                    NavigationRow(R.drawable.ic_plus, stringResource(R.string.tab_manage), computer.host.name) { openDesktop(computer.id) }
-                }
-            }
-        }, confirmButton = { TextButton({ switcher = false }) { Text(stringResource(R.string.close)) } })
+            },
+            onHosts = { switcher = false; showPage("hosts") }, onLocal = { switcher = false; openLocal() },
+            onSession = ::openSession, onPane = ::openPane, onTab = ::openTab, onDesktop = ::openDesktop,
+            onCloseTab = { computer, tab -> credentialScope.launch {
+                try {
+                    repository.desktopTabs(computer).close(tab)
+                    if (computer == desktopId && (tab.id == fileTabId || tab.panes.any { it.id == paneId && it.window == windowId })) openDesktop(computer)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { repository.error.value = tabFailureCode(error) }
+            } },
+            onCloseSession = { id -> repository.closeTerminal(id); if (selected == id && page in setOf("terminal", "ssh_chat", "sftp", "sftp_file")) back() },
+            onSftp = ::openSftpTab, onCloseSftp = ::closeSftpTab)
         if (hostForm) HostForm(
             initial = editHost,
             onCancel = { hostForm = false },
@@ -385,6 +494,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             },
+            onDelete = editHost?.let { host -> { hostForm = false; deleteHost = host } },
             onSave = { host, password, rememberPassword, connect ->
                 credentialBusy = true
                 credentialScope.launch {
@@ -457,5 +567,6 @@ class MainActivity : ComponentActivity() {
         }
         error?.let { AlertDialog(onDismissRequest = { repository.error.value = null }, title = { Text(stringResource(R.string.operation_failed)) },
             text = { Text(operationErrorText(it)) }, confirmButton = { TextButton({ repository.error.value = null }) { Text(stringResource(R.string.close)) } }) }
+        }
     }
 }

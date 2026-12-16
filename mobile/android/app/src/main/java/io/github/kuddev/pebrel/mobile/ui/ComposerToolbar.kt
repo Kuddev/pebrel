@@ -42,7 +42,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -85,6 +87,7 @@ internal fun ComposerIconButton(
     Box(
         modifier
             .size(48.dp)
+            .pressFeedback(interactions, enabled)
             .clip(shape)
             .background(animatedFill)
             .then(if (focused && enabled) Modifier.border(1.dp, colors.primary.copy(alpha = .48f), shape) else Modifier)
@@ -124,8 +127,7 @@ internal fun ComposerToolbar(
     Row(
         Modifier.fillMaxWidth().testTag("composer-direct")
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceVariant.copy(alpha = .22f))
+            .liquidGlass(chromaticAberration = false)
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -140,8 +142,8 @@ internal fun ComposerToolbar(
         } else {
             Spacer(Modifier.weight(1f))
         }
-        Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(24.dp)
-            .background(colors.outlineVariant.copy(alpha = .45f)))
+        Box(Modifier.padding(horizontal = 4.dp).width(GlassHairline).height(24.dp)
+            .background(glassPalette().hairline))
         onEditShortcuts?.let { edit ->
             ComposerIconButton(R.drawable.ic_command, stringResourceCompat(R.string.custom_shortcuts), onClick = edit)
         }
@@ -190,30 +192,32 @@ internal fun ComposerShortcutRow(
             .then(if (surface) Modifier.clip(shape).background(colors.surfaceVariant.copy(alpha = .22f)) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f).clipToBounds().drawWithContent {
+        // Fade the keys in their own layer so the sampled glass remains continuous.
+        Box(Modifier.weight(1f).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .clipToBounds().drawWithContent {
                 drawContent()
-                val fadeColor = colors.surfaceVariant.copy(alpha = .22f)
-                    .compositeOver(colors.background)
                 val edge = 24.dp.toPx().coerceAtMost(size.width / 3f)
                 if (scroll.canScrollBackward && edge > 0f) {
                     drawRect(
                         Brush.horizontalGradient(
-                            colors = listOf(fadeColor, Color.Transparent),
+                            colors = listOf(Color.Transparent, Color.Black),
                             startX = 0f,
                             endX = edge,
                         ),
                         size = androidx.compose.ui.geometry.Size(edge, size.height),
+                        blendMode = BlendMode.DstIn,
                     )
                 }
                 if (scroll.canScrollForward && edge > 0f) {
                     drawRect(
                         Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, fadeColor),
+                            colors = listOf(Color.Black, Color.Transparent),
                             startX = size.width - edge,
                             endX = size.width,
                         ),
                         topLeft = androidx.compose.ui.geometry.Offset(size.width - edge, 0f),
                         size = androidx.compose.ui.geometry.Size(edge, size.height),
+                        blendMode = BlendMode.DstIn,
                     )
                 }
             }) {
@@ -234,6 +238,7 @@ internal fun ComposerShortcutRow(
                 }
                 Box(
                     Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                        .pressFeedback(interactions, enabled)
                         .clip(RoundedCornerShape(11.dp))
                         .background(fill)
                         .then(if (focused && enabled) Modifier.border(1.dp, colors.primary.copy(alpha = .48f), RoundedCornerShape(11.dp)) else Modifier)

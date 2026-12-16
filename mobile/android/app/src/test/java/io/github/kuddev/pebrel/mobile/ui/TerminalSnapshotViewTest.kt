@@ -23,6 +23,7 @@ import io.github.kuddev.pebrel.terminal.TerminalRow
 import io.github.kuddev.pebrel.terminal.TerminalSession
 import io.github.kuddev.pebrel.terminal.TerminalSnapshotView
 import io.github.kuddev.pebrel.terminal.TerminalInputTarget
+import io.github.kuddev.pebrel.mobile.session.DisplayPreferences
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -39,6 +40,20 @@ import java.io.File
 @Config(sdk = [28])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalSnapshotViewTest {
+    @Test fun floatingComposerKeepsTheCursorAboveItsInset() {
+        val view = view(*Array(30) { row("abcd") }, height = 200)
+        val frame = TerminalFrame(Array(30) { row("abcd") }, intArrayOf(4, 30, 0, 29, 1, background, red, 2))
+        view.frame = frame
+        view.bottomOverlayInset = 72
+        val cellHeight = TerminalSnapshotView::class.java.getDeclaredField("cellHeight").apply { isAccessible = true }.getFloat(view)
+        val offset = TerminalSnapshotView::class.java.getDeclaredField("offsetY").apply { isAccessible = true }.getFloat(view)
+        assertTrue((frame.cursorY + 1) * cellHeight - offset <= 128.01f)
+        assertSame(frame, view.frame)
+        view.bottomOverlayInset = 0
+        val restored = TerminalSnapshotView::class.java.getDeclaredField("offsetY").apply { isAccessible = true }.getFloat(view)
+        assertTrue((frame.cursorY + 1) * cellHeight - restored <= 200.01f)
+    }
+
     @Test fun pagingKeepsTheSamePhysicalCellVisibleWithAndWithoutPhoneReflow() {
         for (wrapped in listOf(false, true)) {
             val view = view(*Array(200) { row("abcd") }, width = 39, height = 160)
@@ -786,6 +801,41 @@ class TerminalSnapshotViewTest {
         pinch(view)
         assertEquals(second, colorBounds(render(view), red).height())
         assertEquals("disabled pinch has no size or haptic feedback", count, feedback.size)
+    }
+
+    @Test fun desktopZoomKeepsItsFullRangeAndResetPersistsWithoutChangingTheBaseFont() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val preferences = DisplayPreferences(context)
+        preferences.update { it.copy(desktopZoom = 3.125f) }
+        fun restored() = view(row("████"), height = 300).apply {
+            setFont(Typeface.MONOSPACE, preferences.state.value.fontSize)
+            setZoomScale(DisplayPreferences(context).state.value.desktopZoom)
+            onZoomScaleChanged = { value -> preferences.update { it.copy(desktopZoom = value) } }
+            onZoomChanged = { _, _ -> setZoomScale(preferences.state.value.desktopZoom) }
+        }
+        val first = restored()
+        val initial = colorBounds(render(first), red).height()
+        assertEquals(3.125f, DisplayPreferences(context).state.value.desktopZoom, 0f)
+        assertEquals(initial, colorBounds(render(restored()), red).height())
+        pinch(first)
+        assertTrue("a stale preference reapplied during the gesture cannot cancel it",
+            preferences.state.value.desktopZoom > 3.125f)
+        assertEquals(16, preferences.state.value.fontSize)
+        assertEquals(colorBounds(render(first), red).height(), colorBounds(render(restored()), red).height())
+
+        eventTime += 500
+        repeat(2) {
+            val down = eventTime
+            touch(first, down, MotionEvent.ACTION_DOWN, 180f to 290f)
+            touch(first, down, MotionEvent.ACTION_UP, 180f to 290f)
+        }
+        assertEquals("double tap on blank space saves the reset", 1f,
+            DisplayPreferences(context).state.value.desktopZoom, 0f)
+        assertTrue(colorBounds(render(restored()), red).height() < initial)
+        for ((requested, expected) in listOf(.1f to .5f, 8f to 5f, Float.NaN to 1f)) {
+            preferences.update { it.copy(desktopZoom = requested) }
+            assertEquals(expected, DisplayPreferences(context).state.value.desktopZoom, 0f)
+        }
     }
 
     @Test fun localPinchSurvivesPreferenceReapplicationFromTheLiveIndicator() {

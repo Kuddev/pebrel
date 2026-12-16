@@ -47,6 +47,20 @@ class GhosttyView(context: Context) : View(context) {
     private var onFontSizeChanged: ((Int) -> Unit)? = null
     var onZoomChanged: ((Int, Boolean) -> Unit)? = null
     private var cellWidth = 1f
+    var bottomOverlayInset: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value.coerceAtLeast(0)
+            invalidate()
+        }
+
+    private fun contentOffsetY(): Float {
+        val frame = selection.frame ?: session?.frame ?: return 0f
+        if (!frame.cursorVisible || session?.readingHistory == true) return 0f
+        val visibleHeight = (height - bottomOverlayInset).coerceAtLeast(cellHeight.toInt())
+        return ((frame.cursorY + 1) * cellHeight - visibleHeight).coerceAtLeast(0f)
+    }
+
     private var cellHeight = 1f
     private var baseline = 1f
     private val selection: TerminalSelection = TerminalSelection(this,
@@ -185,10 +199,10 @@ class GhosttyView(context: Context) : View(context) {
     }
 
     private fun updateMetrics() {
-        cellWidth = max(1f, paint.measureText("M"))
-        val metrics = paint.fontMetrics
-        cellHeight = ceil(metrics.descent - metrics.ascent + metrics.leading)
-        baseline = -metrics.ascent
+        val metrics = TerminalGridMetrics.measure(paint)
+        cellWidth = metrics.width
+        cellHeight = metrics.height
+        baseline = metrics.baseline
     }
     private fun updateGeometry() {
         if (width > 0 && height > 0) session?.updateSize(
@@ -267,10 +281,13 @@ class GhosttyView(context: Context) : View(context) {
         paint.color = frame.background
         paint.alpha = 255
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        canvas.translate(0f, -contentOffsetY())
+        frame.rows.forEachIndexed { y, row -> if (row != null)
+            TerminalCellPainter.backgrounds(canvas, paint, frame, row, y, cellWidth, cellHeight) }
         frame.rows.forEachIndexed { y, row -> if (row != null) drawRow(canvas, frame, row, y) }
         if (frame.cursorVisible && session?.readingHistory != true && selection.frame == null && cursorOn) drawCursor(canvas, frame)
         canvas.restoreToCount(checkpoint)
-        selection.geometry(cellWidth, cellHeight)
+        selection.geometry(cellWidth, cellHeight, y = contentOffsetY())
         selection.draw(canvas)
         scrollbar.update(frame.scrollTotal.toFloat(), frame.rows.size.toFloat(), frame.scrollOffset.toFloat())
         scrollbar.draw(canvas, frame.cursorColor)
@@ -314,7 +331,7 @@ class GhosttyView(context: Context) : View(context) {
         }
         override fun onScroll(first: MotionEvent?, current: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             wheelColumn = (current.x / cellWidth).toInt().coerceAtLeast(0)
-            wheelRow = (current.y / cellHeight).toInt().coerceAtLeast(0)
+            wheelRow = ((current.y + contentOffsetY()) / cellHeight).toInt().coerceAtLeast(0)
             scrollPixels(distanceY)
             return true
         }
@@ -332,7 +349,7 @@ class GhosttyView(context: Context) : View(context) {
         override fun onLongPress(event: MotionEvent) {
             taps.reset()
             stopScrolling()
-            selection.geometry(cellWidth, cellHeight)
+            selection.geometry(cellWidth, cellHeight, y = contentOffsetY())
             session?.frame?.let { selection.begin(it, event.x, event.y) }
         }
     })
@@ -400,7 +417,7 @@ class GhosttyView(context: Context) : View(context) {
             if (selection.frame != null) selection.clear()
             stopScrolling()
             wheelColumn = (event.x / cellWidth).toInt().coerceAtLeast(0)
-            wheelRow = (event.y / cellHeight).toInt().coerceAtLeast(0)
+            wheelRow = ((event.y + contentOffsetY()) / cellHeight).toInt().coerceAtLeast(0)
             scrollPixels(-event.getAxisValue(MotionEvent.AXIS_VSCROLL) * cellHeight * 3)
             return true
         }
@@ -435,7 +452,7 @@ class GhosttyView(context: Context) : View(context) {
         if (count >= 2) {
             cancelPointerGesture(event)
             stopScrolling()
-            selection.geometry(cellWidth, cellHeight)
+            selection.geometry(cellWidth, cellHeight, y = contentOffsetY())
             (selection.frame ?: session?.frame)?.let {
                 selection.begin(it, event.x, event.y, line = count == 3, dragging = false)
             }
@@ -453,7 +470,7 @@ class GhosttyView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
         }
-        selection.geometry(cellWidth, cellHeight)
+        selection.geometry(cellWidth, cellHeight, y = contentOffsetY())
         if (selection.touch(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN) pinchInProgress = false
         val wasPinching = pinchInProgress
@@ -512,7 +529,16 @@ class GhosttyView(context: Context) : View(context) {
             override fun paste(text: String) = owner.paste(text).also(::accept)
         }
         return TerminalInputConnection(this, target,
-            { directInput && session === owner && inputGeneration == generation }, { composingText = it })
+            { directInput && session === owner && inputGeneration == generation }, {
+                composingText = it
+                if (it.isNotEmpty()) {
+                    // An already-open IME can begin preedit after a history gesture.
+                    stopScrolling()
+                    selection.clear()
+                    owner.prepareForInput()
+                    resetCursorBlink()
+                }
+            })
     }
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean = handleKey(code, event, if (event.repeatCount > 0) 2 else 1) || super.onKeyDown(code, event)
     override fun onKeyUp(code: Int, event: KeyEvent): Boolean = handleKey(code, event, 0) || super.onKeyUp(code, event)

@@ -64,7 +64,6 @@ class GhosttyEngineTest {
             textSize = 16 * context.resources.displayMetrics.scaledDensity
         }
         val width = paint.measureText("M")
-        val height = kotlin.math.ceil(paint.fontMetrics.descent - paint.fontMetrics.ascent + paint.fontMetrics.leading)
         val viewRef = java.util.concurrent.atomic.AtomicReference<GhosttyView>()
         val terminal = TerminalSession(LocalPtyTransport(context.filesDir.absolutePath, context.filesDir.resolve("terminal").absolutePath),
             object : TerminalCallbacks() { override fun onTextChanged(session: TerminalSession) { viewRef.get()?.onScreenUpdated() } })
@@ -75,13 +74,21 @@ class GhosttyEngineTest {
             }
             terminal.start(); terminal.setVisible(true)
             await { terminal.isReady }
-            terminal.sendText("printf '\\033[2J\\033[H⏸ manual\\r\\n⏸︎ text\\r\\n⏸X\\r\\n'\r")
+            // A distant colored cell exposes the actual row boundary in the rendered image.
+            // Font ascent/descent is not the terminal's configured line height.
+            terminal.sendText("printf '\\033[2J\\033[H⏸ manual\\r\\n⏸︎ text\\r\\n⏸X\\r\\n\\033[1;12H\\033[48;2;17;33;55m \\033[0m\\033[4;1H'\r")
             await { terminal.frame?.rows?.getOrNull(0)?.text?.trimEnd() == "⏸ manual" &&
-                terminal.frame?.rows?.getOrNull(2)?.text?.trimEnd() == "⏸X" }
+                terminal.frame?.rows?.getOrNull(2)?.text?.trimEnd() == "⏸X" &&
+                terminal.frame?.rows?.getOrNull(0)?.cells?.getOrNull(11 * 6 + 4) == 0xff112137.toInt() }
             instrumentation.runOnMainSync {
                 val view = viewRef.get()
                 val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
                 view.draw(android.graphics.Canvas(bitmap))
+                val referenceX = (11.5f * width).toInt()
+                val height = (0 until bitmap.height).takeWhile {
+                    bitmap.getPixel(referenceX, it) == 0xff112137.toInt()
+                }.size.toFloat()
+                assertTrue("row boundary reference must be visible", height > 0 && height < bitmap.height)
                 fun colored(row: Int, fromColumn: Int = 0, toColumn: Int = 1): Int {
                     var count = 0
                     for (y in (row * height).toInt() until ((row + 1) * height).toInt())
@@ -336,8 +343,14 @@ class GhosttyEngineTest {
         instrumentation.waitForIdleSync()
         val labels = listOf(R.string.local_terminal, R.string.home_open_local, R.string.onboarding_phone_terminal)
             .joinToString("|") { java.util.regex.Pattern.quote(target.getString(it)) }
+        val localAction = androidx.test.uiautomator.By.text(java.util.regex.Pattern.compile(labels))
+        if (device.findObject(localAction) == null) {
+            // Saved hosts can push the home-page shortcut below the viewport.
+            checkNotNull(device.wait(androidx.test.uiautomator.Until.findObject(
+                androidx.test.uiautomator.By.desc(target.getString(R.string.new_connection))), 5000)).click()
+        }
         checkNotNull(device.wait(androidx.test.uiautomator.Until.findObject(
-            androidx.test.uiautomator.By.text(java.util.regex.Pattern.compile(labels))), 5000)).click()
+            localAction), 5000)).click()
         await { repository.sessions.value.any { it.id !in existing && it.source == "Local" && it.status == "ready" } }
         val local = repository.sessions.value.single { it.id !in existing && it.source == "Local" }
         val terminal = local.terminal
@@ -390,6 +403,21 @@ class GhosttyEngineTest {
                 viewRef.get().width, (cellHeight * 2).toInt()) }
             finally { screen.recycle() }
         }
+        fun renderedBaseline(): android.graphics.Bitmap {
+            // The terminal model updates before the display. Keep the first screenshot
+            // containing the colored cell printed immediately after "second line".
+            var ready: android.graphics.Bitmap? = null
+            await {
+                if (ready == null) {
+                    val rows = firstRows()
+                    if (rows.getPixel((cellWidth * 11.5f).toInt(), (cellHeight * 1.5f).toInt()) == 0xff112137.toInt()) {
+                        ready = rows
+                    } else rows.recycle()
+                }
+                ready != null
+            }
+            return checkNotNull(ready)
+        }
         fun expectRowsRestored(expected: android.graphics.Bitmap, name: String) {
             // ActionMode 的退场动画晚于剪贴板回调，比较最终像素而非刚发出关闭请求的帧。
             try { await { firstRows().let { pixels ->
@@ -416,14 +444,14 @@ class GhosttyEngineTest {
                 resized
             }
             device.waitForIdle()
-            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\r\\n'\r"))
+            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\033[48;2;17;33;55m \\033[0m\\r\\n'\r"))
             // 命令回显也含 alpha beta；必须等到真正执行后的两行，才建立像素基线。
             await { terminal.frame?.rows?.getOrNull(0)?.text?.trimEnd() == "alpha beta" &&
                 terminal.frame?.rows?.getOrNull(1)?.text?.trimEnd() == "second line" }
             awaitDraw()
             device.waitForIdle()
             instrumentation.runOnMainSync { viewRef.get().getLocationOnScreen(location) }
-            baseline = firstRows()
+            baseline = renderedBaseline()
             saveImage("selection-baseline-rows", baseline)
             val x = location[0] + cellWidth * 2.5f
             val y = location[1] + cellHeight * .4f
