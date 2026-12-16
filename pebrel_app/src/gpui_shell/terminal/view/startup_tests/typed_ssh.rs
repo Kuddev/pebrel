@@ -42,12 +42,12 @@ fn typed_ssh_names_a_local_tab_only_while_ssh_runs(cx: &mut TestAppContext) {
         );
         view.process_event(Event::CwdReport("/srv/remote".into()), cx);
         assert_eq!(view.tab_label(cx), "deploy@192.0.2.44:2201");
-        view.process_event(Event::CommandDone { exit_code: Some(0) }, cx);
+        view.process_event(Event::CommandDone { exit_code: Some(0), empty_prompt_zone: false }, cx);
         assert_eq!(view.tab_label(cx), "deploy@192.0.2.44:2201");
         view.suggest.line_buf = "uptime".into();
         super::super::super::suggest::commit_line(&mut view.suggest);
         view.on_command_start(cx);
-        view.process_event(Event::CommandDone { exit_code: Some(0) }, cx);
+        view.process_event(Event::CommandDone { exit_code: Some(0), empty_prompt_zone: false }, cx);
         assert_eq!(view.tab_label(cx), "deploy@192.0.2.44:2201");
 
         // The enclosing shell reports its own identity after SSH actually exits.
@@ -55,14 +55,14 @@ fn typed_ssh_names_a_local_tab_only_while_ssh_runs(cx: &mut TestAppContext) {
             Event::UserVar { name: "pebrel_shell".into(), value: "local:parent".into() },
             cx,
         );
-        view.process_event(Event::CommandDone { exit_code: Some(0) }, cx);
+        view.process_event(Event::CommandDone { exit_code: Some(0), empty_prompt_zone: false }, cx);
         view.process_event(Event::CwdReport("/home/test/project".into()), cx);
         assert_eq!(view.tab_label(cx), "project");
 
         view.suggest.last_committed = "ssh -N -L 8080:localhost:80 deploy@192.0.2.44".into();
         view.on_command_start(cx);
         assert_eq!(view.tab_label(cx), "project · ssh");
-        view.process_event(Event::CommandDone { exit_code: Some(0) }, cx);
+        view.process_event(Event::CommandDone { exit_code: Some(0), empty_prompt_zone: false }, cx);
 
         // A built-in SSH pane keeps its own host name.
         view.ssh_destination = Some("root@192.0.2.10".into());
