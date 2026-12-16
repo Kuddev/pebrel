@@ -33,7 +33,6 @@ use auth::{
 use auth::{attach_disconnect_reason, authenticate, rsa_hash_for, test_authenticate};
 pub(crate) mod completion;
 mod config;
-pub(crate) use config::parse_resolved_config;
 mod exec;
 mod forward;
 mod host_key;
