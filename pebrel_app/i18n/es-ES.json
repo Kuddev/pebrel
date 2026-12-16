@@ -50,6 +50,10 @@
       "address": {
         "label": "Dirección del proxy"
       },
+      "no_proxy": {
+        "label": "Omitir proxy",
+        "description": "Hosts o dominios separados por comas que se conectan directamente (no_proxy)"
+      },
       "action": {
         "test": "Probar red",
         "testing": "Probando…"
