@@ -160,6 +160,13 @@ impl SettingsPane {
             cx,
         );
         add_select(
+            "tab_sleep_minutes",
+            pebrel_settings::TabSleep::VALUES,
+            runtime.tab_sleep.settings_value(),
+            window,
+            cx,
+        );
+        add_select(
             "vcs_display",
             &["auto", "git", "svn"],
             runtime.vcs_display.settings_value(),
@@ -281,13 +288,8 @@ impl SettingsPane {
 
         // 与旧壳的默认 Shell 菜单共用检测层：不能在设置页另维护一份两项
         // 白名单，否则 CMD/Nushell/WSL 会出现在新建终端菜单，却无法设为默认。
-        // 选项 = 彩色品牌 PNG（extra/shell-icons，与旧壳设置页/命令面板同
-        // 一批资产）+ 名称，闭态与下拉同源（SelectItem::display_title/render）。
-        // 设置页打开即刷新一次安装探测：新装的 shell 不必等重启。
         crate::shell_detect::refresh_detection();
-        let shell_icon_scale = window.scale_factor().max(0.5);
-        let (shell_items, shell_index) =
-            shell_select_items(&shell_current, shell_icon_scale, language);
+        let (shell_items, shell_index) = shell_select_items(&shell_current, language);
         let shell_select = cx.new(|cx| {
             SelectState::new(shell_items, Some(IndexPath::default().row(shell_index)), window, cx)
         });
@@ -684,6 +686,7 @@ impl SettingsPane {
             runtime,
             launch_at_login: crate::platform::startup::launch_at_login(),
             active_section: 1,
+            active_nav_child: None,
             nav_scroll: gpui::ScrollHandle::new(),
             content_scroll: gpui::ScrollHandle::new(),
             settings_scroll_drag: None,
@@ -731,8 +734,7 @@ impl SettingsPane {
             wallpaper_opacity_slider,
             wallpaper_peek: false,
             wallpaper_peek_changed: false,
-            appearance_expanded: true,
-            appearance_section: None,
+            collapsed_nav_section: None,
             scroll_speed_slider,
             scroll_speed_focus,
             proxy_url_input,

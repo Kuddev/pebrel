@@ -26,7 +26,7 @@ fn history() -> &'static Mutex<NebulaHistory> {
     HISTORY.get_or_init(|| Mutex::new(NebulaHistory::load()))
 }
 
-fn local_commands(env: &SuggestEnv) -> Option<Arc<Mutex<Vec<String>>>> {
+fn local_commands(env: &SuggestEnv) -> Option<&'static OnceLock<Vec<String>>> {
     env.is_this_machine().then(crate::display::nebula_commands_handle)
 }
 
@@ -289,7 +289,7 @@ impl Request {
             &SuggestSources {
                 history: HistorySource::Shared(history()),
                 directories: &crate::directory_history::global(),
-                commands: commands.as_deref(),
+                commands,
                 enabled: true,
                 style: self.style,
             },
@@ -340,7 +340,7 @@ impl Request {
 }
 
 pub(crate) fn cache_key(cwd: &str, env: &SuggestEnv, line: &str, style: CompletionStyle) -> String {
-    let generation = suggest_engine::command_generation(local_commands(env).as_deref());
+    let generation = suggest_engine::command_generation(local_commands(env));
     let key = suggest_engine::suggestion_key(&Input { cwd, env, line }, style, generation);
     format!("{key}\0history={}", history_revision())
 }

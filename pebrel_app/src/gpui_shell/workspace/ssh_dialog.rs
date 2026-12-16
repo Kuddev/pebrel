@@ -376,7 +376,7 @@ mod tests {
 }
 
 impl NebulaWorkspace {
-    fn active_ready_ssh_view(&self, cx: &App) -> Option<Entity<TerminalView>> {
+    pub(super) fn active_ready_ssh_view(&self, cx: &App) -> Option<Entity<TerminalView>> {
         if self.settings_open {
             return None;
         }

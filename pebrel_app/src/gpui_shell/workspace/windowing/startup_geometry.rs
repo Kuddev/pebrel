@@ -36,10 +36,17 @@ fn display_limit(window: &Window, cx: &App) -> Option<Size<Pixels>> {
     window.display(cx).map(|display| default_display_limit(display.visible_bounds().size))
 }
 
+pub(in crate::gpui_shell::workspace) const WINDOW_MIN_WIDTH: f32 = 440.0;
+const WINDOW_MIN_HEIGHT: f32 = 360.0;
+
+fn window_min_size() -> Size<Pixels> {
+    size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))
+}
+
 fn fit_native_size(preferred: Size<Pixels>, visible: Option<Size<Pixels>>) -> Size<Pixels> {
-    // Keep the existing resize floor even for a very small configured font.
+    // Keep the resize floor even for a very small configured font.
     // A display smaller than that floor still owns the upper bound.
-    let preferred = preferred.max(&size(px(760.0), px(540.0)));
+    let preferred = preferred.max(&window_min_size());
     visible.map_or(preferred, |visible| preferred.min(&visible))
 }
 
@@ -264,7 +271,7 @@ pub(super) fn regular_options(
         } else {
             WindowBounds::Windowed(bounds)
         }),
-        window_min_size: Some(size(px(760.0), px(540.0)).min(&bounds.size)),
+        window_min_size: Some(window_min_size().min(&bounds.size)),
         titlebar: Some(gpui_component::TitleBar::title_bar_options()),
         window_decorations: (cx.compositor_name() == "Wayland")
             .then_some(gpui::WindowDecorations::Client),
@@ -345,7 +352,10 @@ pub(in crate::gpui_shell::workspace) fn prepare_initial_grid(
         // Quick Terminal owns its monitor geometry and slide-in animation.
         actual
     };
-    let chrome = chrome_size(sidebar_width);
+    let chrome = chrome_size(super::super::sidebar_resize::sidebar_width_for_viewport(
+        sidebar_width,
+        f32::from(target.width),
+    ));
     let cols = ((f32::from(target.width - chrome.width) / f32::from(cell_w)) + 0.001)
         .floor()
         .max(2.0) as u16;
@@ -489,15 +499,15 @@ mod tests {
 
     #[test]
     fn small_fonts_keep_the_resize_floor_unless_the_display_is_smaller() {
-        let small_font = size(px(504.0), px(248.0));
-        assert_eq!(fit_native_size(small_font, None), size(px(760.0), px(540.0)));
+        let small_font = size(px(320.0), px(248.0));
+        assert_eq!(fit_native_size(small_font, None), window_min_size());
         assert_eq!(
             fit_native_size(small_font, Some(size(px(1920.0), px(1040.0)))),
-            size(px(760.0), px(540.0)),
+            window_min_size(),
         );
         assert_eq!(
-            fit_native_size(small_font, Some(size(px(640.0), px(480.0)))),
-            size(px(640.0), px(480.0)),
+            fit_native_size(small_font, Some(size(px(400.0), px(300.0)))),
+            size(px(400.0), px(300.0)),
         );
         assert_eq!(
             fit_native_size(size(px(1200.0), px(668.0)), Some(size(px(1000.0), px(600.0)))),

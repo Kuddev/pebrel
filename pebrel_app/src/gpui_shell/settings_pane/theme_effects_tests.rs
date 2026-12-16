@@ -72,7 +72,7 @@ fn issue_1229_image_theme_syncs_sliders_and_removing_image_restores_opaque(
     // the workspace does not turn translucent against the desktop.
     pane.update(&mut window, |pane, cx| {
         pane.active_section = 1;
-        pane.appearance_section = Some(AppearanceSection::Background);
+        pane.active_nav_child = Some(NavChild::Background);
         cx.notify();
     });
     draw(&mut window);

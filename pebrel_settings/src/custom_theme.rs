@@ -55,7 +55,11 @@ impl ThemeDefinition {
                     cursor_text: Some(term.background),
                     cursor_stroke: Some(palette.accent),
                     selection_foreground: Some(palette.foreground),
-                    selection_background: Some(palette.shell),
+                    selection_background: Some(crate::themes::selection_background(
+                        term.background,
+                        palette.accent,
+                        term.is_light,
+                    )),
                 }
             }
         });

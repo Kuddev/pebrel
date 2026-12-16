@@ -245,12 +245,11 @@ impl NebulaWorkspace {
             at,
             WorkspaceTab::Terminal { panes, tree, focused, zoomed: false, broadcast: false },
             TabMeta {
-                runtime_id: Default::default(),
                 custom_name: tab.custom_name.clone(),
                 color: tab.color,
                 shell_tag: Self::launch_shell_tag(&saved_launch),
                 launch: Some(saved_launch),
-                has_bell: false,
+                ..TabMeta::default()
             },
         );
         true
@@ -272,6 +271,13 @@ impl NebulaWorkspace {
         let mut tabs = Vec::new();
         let mut active_out = 0usize;
         for (ix, tab) in self.tabs.iter().enumerate() {
+            if let WorkspaceTab::Sleeping(saved) = tab {
+                if ix == self.active {
+                    active_out = tabs.len();
+                }
+                tabs.push(saved.session(self.meta(ix)));
+                continue;
+            }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
             if ix == self.active {
                 active_out = tabs.len();

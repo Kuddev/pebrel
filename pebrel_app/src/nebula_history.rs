@@ -5,8 +5,8 @@
 //! becomes a misleading suggestion on another.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,6 +158,8 @@ impl HistoryIndex {
 pub struct NebulaHistory {
     pools: HashMap<HistoryScope, HistoryIndex>,
     append_directory: Option<PathBuf>,
+    // Shared by every target in a category, just like the JSONL file.
+    check_tail: HashSet<&'static str>,
 }
 
 impl NebulaHistory {
@@ -173,6 +175,7 @@ impl NebulaHistory {
         let mut history = Self {
             pools: HashMap::new(),
             append_directory: persist.then(|| directory.to_path_buf()),
+            check_tail: HashSet::new(),
         };
         for scope in [
             HistoryScope::Local,
@@ -205,7 +208,11 @@ impl NebulaHistory {
         let pool = self.pools.entry(scope.clone()).or_default();
         pool.insert(cmd);
         if let Some(directory) = &self.append_directory {
-            append(directory, &scope, cmd, cwd);
+            let file = scope.file_name();
+            if append(directory, &scope, cmd, cwd, self.check_tail.remove(file)).is_err() {
+                // A failed write may already have appended part of its line.
+                self.check_tail.insert(file);
+            }
             history_debug_log(directory, || {
                 format!(
                     "history_record scope={scope:?} cmd={cmd:?} cwd={cwd:?} entries={}",
@@ -269,13 +276,14 @@ impl NebulaHistory {
     pub(crate) fn clear_at(&mut self, directory: &Path) -> Result<(), String> {
         let mut errors = Vec::new();
         for file in history_file_names() {
-            match std::fs::remove_file(directory.join(file)) {
-                Ok(()) => self.pools.retain(|scope, _| scope.file_name() != file),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.pools.retain(|scope, _| scope.file_name() != file);
-                },
-                Err(error) => errors.push(format!("{file}: {error}")),
+            if let Err(error) = std::fs::remove_file(directory.join(file))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                errors.push(format!("{file}: {error}"));
+                continue;
             }
+            self.check_tail.remove(file);
+            self.pools.retain(|scope, _| scope.file_name() != file);
         }
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
@@ -286,6 +294,9 @@ impl NebulaHistory {
         let mut line = Vec::new();
         // Split on bytes so a damaged UTF-8 record cannot hide adjacent commands.
         while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+            if !line.ends_with(b"\n") {
+                self.check_tail.insert(category.file_name());
+            }
             if let Ok(text) = std::str::from_utf8(&line)
                 && let Some((scope, cmd)) = parse_record(category, text)
             {
@@ -325,7 +336,13 @@ fn history_debug_log(directory: &Path, message: impl FnOnce() -> String) {
     }
 }
 
-fn append(directory: &Path, scope: &HistoryScope, cmd: &str, cwd: &str) {
+fn append(
+    directory: &Path,
+    scope: &HistoryScope,
+    cmd: &str,
+    cwd: &str,
+    check_tail: bool,
+) -> std::io::Result<()> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -347,9 +364,19 @@ fn append(directory: &Path, scope: &HistoryScope, cmd: &str, cwd: &str) {
     // complete line before appending so other processes cannot interleave fields.
     let mut line = record.to_string();
     line.push('\n');
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(line.as_bytes());
+    let mut file =
+        std::fs::OpenOptions::new().create(true).append(true).read(check_tail).open(path)?;
+    // Another writer may have finished the line since loading. Include any
+    // missing separator in the same append as the new record.
+    if check_tail && file.metadata()?.len() != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last != [b'\n'] {
+            line.insert(0, '\n');
+        }
     }
+    file.write_all(line.as_bytes())
 }
 
 fn parse_record(category: &HistoryScope, line: &str) -> Option<(HistoryScope, String)> {
@@ -529,6 +556,43 @@ mod tests {
     }
 
     #[test]
+    fn appending_separates_unterminated_history_even_after_an_invalid_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(LOCAL_HISTORY_FILE);
+        for tail in [br#"{"cmd":"echo old"}"#.as_slice(), b"{\"cmd\":", b"\xff"] {
+            std::fs::write(&path, tail).unwrap();
+            let mut history = NebulaHistory::load_at(directory.path(), true);
+            assert_eq!(std::fs::read(&path).unwrap(), tail);
+            history.record(&HistoryScope::Local, "echo first", "/");
+            history.record(&HistoryScope::Local, "echo second", "/");
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.starts_with(tail));
+            assert_eq!(bytes.iter().filter(|&&byte| byte == b'\n').count(), 3);
+            let loaded = NebulaHistory::load_at(directory.path(), false);
+            let mut expected = vec!["echo second", "echo first"];
+            if tail.ends_with(b"}") {
+                expected.push("echo old");
+            }
+            assert_eq!(loaded.search(&HistoryScope::Local, "echo", 8), expected);
+        }
+    }
+
+    #[test]
+    fn another_writer_finishing_a_shared_history_line_needs_no_extra_separator() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SSH_HISTORY_FILE);
+        let old = r#"{"scope":"ssh","target":"first","cmd":"echo old"}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut history = NebulaHistory::load_at(directory.path(), true);
+        std::fs::write(&path, format!("{old}\r\n")).unwrap();
+        let other = HistoryScope::Ssh("second".into());
+        history.record(&other, "echo new", "/");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+        let loaded = NebulaHistory::load_at(directory.path(), false);
+        assert_eq!(loaded.search(&other, "echo", 8), ["echo new"]);
+    }
+
+    #[test]
     fn concurrent_appenders_preserve_complete_history_records() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(LOCAL_HISTORY_FILE);
@@ -542,7 +606,8 @@ mod tests {
                     barrier.wait();
                     for index in 0..per_writer {
                         let command = format!("echo fixture-{writer}-{index}");
-                        append(directory, &HistoryScope::Local, &command, "/fixture");
+                        append(directory, &HistoryScope::Local, &command, "/fixture", false)
+                            .unwrap();
                     }
                 });
             }

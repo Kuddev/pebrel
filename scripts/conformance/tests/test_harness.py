@@ -28,7 +28,26 @@ from conformance.harness import (  # noqa: E402
     shell_category,
     SkipCase,
 )
-from conformance.macos_launch import capture_screenshot
+from conformance.macos_launch import capture_screenshot, verify_app_locale
+
+
+@unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires Unix sh and locale")
+class InstalledLocaleTests(unittest.TestCase):
+    def test_inferred_lang_allows_child_override_but_inferred_lc_all_does_not(self) -> None:
+        utf8 = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        env = {"LANG": utf8}
+
+        def exec_child(method, params):
+            self.assertEqual(method, "pane.exec")
+            result = subprocess.run(params['argv'], env=env, capture_output=True, text=True, check=False)
+            return {"success": result.returncode == 0, "exit_code": result.returncode, "stdout": result.stdout}
+
+        ctx = SimpleNamespace(window_id=1, pane_id=1, api=exec_child)
+        observation = verify_app_locale(ctx)
+        self.assertEqual(observation['lang_c'], observation['lc_all_c'])
+        env['LC_ALL'] = utf8
+        with self.assertRaisesRegex(ConformanceError, "installed app locale override failed"):
+            verify_app_locale(ctx)
 
 
 class BootReadinessTests(unittest.TestCase):

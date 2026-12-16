@@ -170,7 +170,12 @@ fn disconnected_text_keeps_history_layout_and_keyboard_actions_available(cx: &mu
         window.simulate_resize(gpui::size(px(width), px(500.0)));
         draw(&mut window);
         let banner = window.debug_bounds("ssh-disconnected").unwrap();
-        for selector in ["ssh-disconnected-status", "ssh-disconnected-keys"] {
+        for selector in [
+            "ssh-disconnected-status",
+            "ssh-disconnected-keys",
+            "ssh-disconnected-retry",
+            "ssh-disconnected-close",
+        ] {
             let bounds = window.debug_bounds(selector).unwrap();
             assert!(bounds.size.height > px(0.0));
             assert!(
@@ -181,14 +186,46 @@ fn disconnected_text_keeps_history_layout_and_keyboard_actions_available(cx: &mu
                 "{selector}: {bounds:?} outside {banner:?} at width {width}"
             );
         }
-        assert!(window.debug_bounds("ssh-disconnected-retry").is_none());
-        assert!(window.debug_bounds("ssh-disconnected-close").is_none());
     }
     window.simulate_keystrokes("r r");
     assert_eq!(*events.borrow(), ["retry"], "pending reconnect cannot be requested twice");
     window.simulate_keystrokes("enter");
     assert_eq!(*events.borrow(), ["retry", "close"]);
     assert!(input(&receiver).is_empty(), "disconnected shortcuts must not write to SSH");
+}
+
+#[gpui::test]
+fn disconnected_card_buttons_trigger_retry_once_and_close(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = open(cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = window.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event, _| match event {
+            TerminalViewEvent::RetrySsh(destination) => {
+                events.borrow_mut().push(format!("retry:{destination}"));
+            },
+            TerminalViewEvent::RequestClose => events.borrow_mut().push("close".into()),
+            _ => {},
+        })
+    });
+    fail(&view, &mut window);
+    let retry = window.debug_bounds("ssh-disconnected-retry").unwrap();
+    window.simulate_click(retry.center(), Modifiers::default());
+    draw(&mut window);
+    let retry_again = window.debug_bounds("ssh-disconnected-retry").unwrap();
+    window.simulate_click(retry_again.center(), Modifiers::default());
+    draw(&mut window);
+    assert_eq!(
+        *events.borrow(),
+        ["retry:fixture@example.invalid"],
+        "clicking reconnect twice must emit only one retry"
+    );
+
+    let close = window.debug_bounds("ssh-disconnected-close").unwrap();
+    window.simulate_click(close.center(), Modifiers::default());
+    draw(&mut window);
+    assert_eq!(*events.borrow(), ["retry:fixture@example.invalid", "close"]);
+    assert!(input(&receiver).is_empty(), "card buttons must not send bytes to SSH");
 }
 
 #[gpui::test]

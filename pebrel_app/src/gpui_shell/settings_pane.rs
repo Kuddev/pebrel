@@ -124,6 +124,8 @@ pub struct SettingsPane {
     launch_at_login: bool,
     /// 当前分区（`SECTIONS` 下标）；默认落在应用主页。
     active_section: usize,
+    /// 导航子项筛选；只在属于当前大类时生效，见 `visible_nav_child`。
+    active_nav_child: Option<NavChild>,
     nav_scroll: gpui::ScrollHandle,
     content_scroll: gpui::ScrollHandle,
     settings_scroll_drag: Option<(scrollbar::Region, f32)>,
@@ -180,8 +182,7 @@ pub struct SettingsPane {
     wallpaper_opacity_slider: Entity<SliderState>,
     wallpaper_peek: bool,
     wallpaper_peek_changed: bool,
-    appearance_expanded: bool,
-    appearance_section: Option<AppearanceSection>,
+    collapsed_nav_section: Option<usize>,
     scroll_speed_slider: Entity<SliderState>,
     scroll_speed_focus: FocusHandle,
     pub(super) proxy_url_input: Entity<InputState>,
@@ -704,11 +705,8 @@ impl SettingsPane {
     /// 按当前设置值重建下拉候选（导入后新增行即时可见）。
     fn refresh_shell_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::platform::shell::effective_shell_id(self.runtime.shell.as_deref());
-        let (items, selected) = shell_select_items(
-            &current,
-            window.scale_factor().max(0.5),
-            crate::gpui_shell::config::ui_language(cx),
-        );
+        let (items, selected) =
+            shell_select_items(&current, crate::gpui_shell::config::ui_language(cx));
         self.shell_select.update(cx, |state, cx| {
             state.set_items(items, window, cx);
             state.set_selected_index(Some(IndexPath::default().row(selected)), window, cx);
@@ -762,7 +760,7 @@ impl SettingsPane {
             };
             crate::gpui_shell::widgets::settings_select_frame(
                 SharedString::from(format!("settings-select-{key}")),
-                Select::new(&state).appearance(false).h_full().rounded(px(6.0)),
+                Select::new(&state).appearance(false).h_full().rounded(px(8.0)),
                 cx,
             )
             .debug_selector(move || format!("settings-select-{key}"))
@@ -779,7 +777,7 @@ impl SettingsPane {
             help("shell", language),
             crate::gpui_shell::widgets::settings_select_frame(
                 "settings-shell-select",
-                Select::new(&self.shell_select).appearance(false).h_full().rounded(px(6.0)),
+                Select::new(&self.shell_select).appearance(false).h_full().rounded(px(8.0)),
                 cx,
             )
             .w(px(SETTINGS_SELECT_WIDTH))
@@ -840,6 +838,7 @@ impl SettingsPane {
             "cjk_bold_regular" => flag!(cjk_bold_regular),
             "fetch" => flag!(fetch),
             "keep_session" => flag!(keep_session),
+            "tab_sleep_minutes" => pick!(tab_sleep),
             "restore_session" => flag!(restore_session),
             "resume_ai" => flag!(resume_ai),
             "tray" => flag!(tray),
@@ -1372,7 +1371,7 @@ impl SettingsPane {
     fn section_profiles(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let language = crate::gpui_shell::config::ui_language(cx);
         let terminal = self
-            .group(language.pick("启动", "Startup"), cx)
+            .nav_group(NavChild::Startup, cx)
             .child(self.shell_select_row(cx))
             .child(self.startup_directory_row(cx))
             .when(
@@ -1388,7 +1387,7 @@ impl SettingsPane {
                 },
             );
         let alerts = self
-            .group(language.pick("提醒", "Alerts"), cx)
+            .nav_group(NavChild::Alerts, cx)
             .child(self.switch_row(
                 "ai_toasts",
                 language.text(crate::i18n::Message::SettingsNotificationsAiMessages),
@@ -1409,7 +1408,7 @@ impl SettingsPane {
                 cx,
             ));
         let completion = self
-            .group(language.pick("补全", "Completion"), cx)
+            .nav_group(NavChild::Completion, cx)
             .child(self.switch_row(
                 "ghost",
                 language.pick("启用命令补全", "Enable command completion"),
@@ -1438,7 +1437,10 @@ impl SettingsPane {
             .gap(px(GROUP_GAP))
             .child(terminal)
             .child(completion)
-            .child(command_output)
+            .when(
+                self.visible_nav_child(cx).is_none_or(|child| child == NavChild::Completion),
+                |page| page.child(command_output),
+            )
             .child(alerts)
     }
 
@@ -1450,7 +1452,7 @@ impl SettingsPane {
             .w_full()
             .gap(px(GROUP_GAP))
             .child(
-                self.group(language.pick("鼠标与选区", "Mouse and selection"), cx)
+                self.nav_group(NavChild::Mouse, cx)
                     .child(
                         self.switch_row(
                             "focus_follows_mouse",
@@ -1493,7 +1495,7 @@ impl SettingsPane {
                     )),
             )
             .child(
-                self.group(language.pick("标签与窗口", "Tabs and windows"), cx)
+                self.nav_group(NavChild::Tabs, cx)
                     .child(self.switch_row(
                         "static_tab_titles",
                         language.text(crate::i18n::Message::SettingsPaneKeepTabTitles),
@@ -1571,6 +1573,12 @@ impl SettingsPane {
                     cx,
                 ))
             })
+            .child(self.select_row(
+                "tab_sleep_minutes",
+                language.text(crate::i18n::Message::TabSleepAutomatic),
+                language.text(crate::i18n::Message::TabSleepAutomaticHelp),
+                cx,
+            ))
             .child(self.switch_row(
                 "restore_session",
                 language.pick("启动时恢复上次标签", "Restore previous tabs at startup"),

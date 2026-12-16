@@ -114,19 +114,107 @@ pub fn icon_for_id(id: &str) -> &'static str {
     }
 }
 
-/// 回落字形相对图标槽边长的字号系数。
-///
-/// 品牌 PNG 是从矢量图按 12% 安全边距栅格化的，可见部分约为自身边长的
-/// 0.77；`icon_for_id` 返回的 codicon terminal 墨迹约 0.88 em。两者乘上这
-/// 个系数之后才在视觉上是同一个尺寸——不乘就会「有的图标大、有的小」。
-pub const FALLBACK_ICON_SCALE: f32 = 0.88;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShellArtwork {
+    Color(&'static [u8]),
+    Monochrome(&'static [u8]),
+}
+
+impl ShellArtwork {
+    pub(crate) fn svg(self) -> &'static [u8] {
+        match self {
+            Self::Color(svg) | Self::Monochrome(svg) => svg,
+        }
+    }
+}
+
+/// WSL registry names often contain the distribution's release or vendor name.
+/// The same marks are used for an SSH host's canonical distribution id.
+const LINUX_ARTWORK: &[(&str, &[u8])] = &[
+    ("ubuntu", include_bytes!("../../extra/shell-icons/ubuntu.svgz")),
+    ("debian", include_bytes!("../../extra/shell-icons/debian.svgz")),
+    ("kali", include_bytes!("../../extra/shell-icons/kali.svgz")),
+    ("alpine", include_bytes!("../../extra/shell-icons/alpine.svgz")),
+    ("suse", include_bytes!("../../extra/shell-icons/suse.svgz")),
+    ("alma", include_bytes!("../../extra/shell-icons/alma.svgz")),
+    ("oracle", include_bytes!("../../extra/shell-icons/oracle-linux.svgz")),
+    ("euler", include_bytes!("../../extra/shell-icons/open-euler.svgz")),
+    ("arch", include_bytes!("../../extra/shell-icons/arch.svgz")),
+    ("centos", include_bytes!("../../extra/shell-icons/centos.svgz")),
+    ("rhel", include_bytes!("../../extra/shell-icons/rhel.svgz")),
+    ("fedora", include_bytes!("../../extra/shell-icons/fedora.svgz")),
+    ("rocky", include_bytes!("../../extra/shell-icons/rocky.svgz")),
+    ("nixos", include_bytes!("../../extra/shell-icons/nixos.svgz")),
+    ("linux", ICON_LINUX),
+];
+
+pub(crate) fn linux_artwork(id: &str) -> Option<ShellArtwork> {
+    LINUX_ARTWORK
+        .iter()
+        .find(|(family, _)| *family == id)
+        .map(|(_, svg)| ShellArtwork::Monochrome(svg))
+}
+
+/// Only the native Windows shell marks retain their source colors.
+pub(crate) fn shell_artwork(id: &str) -> Option<ShellArtwork> {
+    use ShellArtwork::{Color, Monochrome};
+
+    let lower = profile_shell_id(id).unwrap_or(id).to_ascii_lowercase();
+    if let Some(distro) = lower.strip_prefix("wsl:") {
+        let svg = LINUX_ARTWORK
+            .iter()
+            .find(|(family, _)| distro.contains(family))
+            .map_or(ICON_LINUX, |(_, svg)| *svg);
+        return Some(Monochrome(svg));
+    }
+    Some(match lower.as_str() {
+        "pwsh" => Color(include_bytes!("../../extra/shell-icons/powershell-core.svgz")),
+        "powershell" | "ps" => Color(include_bytes!("../../extra/shell-icons/powershell.svgz")),
+        "cmd" => Color(include_bytes!("../../extra/shell-icons/cmd.svgz")),
+        "bash" | "git-bash" | "gitbash" => {
+            Monochrome(include_bytes!("../../extra/shell-icons/git-bash.svgz"))
+        },
+        "fish" => Monochrome(include_bytes!("../../extra/shell-icons/fish.svgz")),
+        "zsh" => Monochrome(include_bytes!("../../extra/shell-icons/zsh.svgz")),
+        "nu" | "nushell" => Monochrome(include_bytes!("../../extra/shell-icons/nushell.svgz")),
+        "wsl" => Monochrome(ICON_LINUX),
+        _ => return None,
+    })
+}
+
+/// Imported profiles persist their shell family and store id together as
+/// `profile:<shell-id>|<profile-id>`. Rendering only needs the family; keeping
+/// this parser here makes every icon consumer agree on that representation.
+fn profile_shell_id(id: &str) -> Option<&str> {
+    id.strip_prefix("profile:")
+        .or_else(|| id.strip_prefix("PROFILE:"))
+        .and_then(|value| value.split_once('|').map(|(shell, _)| shell))
+}
+
+const ICON_LINUX: &[u8] = include_bytes!("../../extra/shell-icons/linux.svgz");
 
 /// Full-color brand icon (embedded PNG, rasterized from vector artwork with
 /// a 12% safe margin; see THIRD-PARTY-NOTICES) for a shell id — the terminal picker draws this textured
 /// quad instead of the flat Nerd Font glyph. WSL distro ids map by distro
 /// name (`wsl:Ubuntu` → the Ubuntu roundel), falling back to the generic
 /// Tux for unknown distros. `None` = no brand asset; caller keeps the glyph.
+#[cfg(feature = "legacy-shell")]
 pub fn color_icon_png(id: &str) -> Option<&'static [u8]> {
+    const ICON_PWSH: &[u8] = include_bytes!("../../extra/shell-icons/powershell-core.png");
+    const ICON_POWERSHELL: &[u8] = include_bytes!("../../extra/shell-icons/powershell.png");
+    const ICON_CMD: &[u8] = include_bytes!("../../extra/shell-icons/cmd.png");
+    const ICON_GIT_BASH: &[u8] = include_bytes!("../../extra/shell-icons/git-bash.png");
+    const ICON_NUSHELL: &[u8] = include_bytes!("../../extra/shell-icons/nushell.png");
+    const ICON_LINUX: &[u8] = include_bytes!("../../extra/shell-icons/linux.png");
+    const ICON_UBUNTU: &[u8] = include_bytes!("../../extra/shell-icons/ubuntu.png");
+    const ICON_DEBIAN: &[u8] = include_bytes!("../../extra/shell-icons/debian.png");
+    const ICON_KALI: &[u8] = include_bytes!("../../extra/shell-icons/kali.png");
+    const ICON_ALPINE: &[u8] = include_bytes!("../../extra/shell-icons/alpine.png");
+    const ICON_SUSE: &[u8] = include_bytes!("../../extra/shell-icons/suse.png");
+    const ICON_ALMA: &[u8] = include_bytes!("../../extra/shell-icons/alma.png");
+    const ICON_ORACLE: &[u8] = include_bytes!("../../extra/shell-icons/oracle-linux.png");
+    const ICON_EULER: &[u8] = include_bytes!("../../extra/shell-icons/open-euler.png");
+
     let lower = profile_shell_id(id).unwrap_or(id).to_ascii_lowercase();
     if let Some(distro) = lower.strip_prefix("wsl:") {
         // Match the distro family in its name (registry names vary:
@@ -162,30 +250,6 @@ pub fn color_icon_png(id: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
-
-/// Imported profiles persist their shell family and store id together as
-/// `profile:<shell-id>|<profile-id>`. Rendering only needs the family; keeping
-/// this parser here makes every icon consumer agree on that representation.
-fn profile_shell_id(id: &str) -> Option<&str> {
-    id.strip_prefix("profile:")
-        .or_else(|| id.strip_prefix("PROFILE:"))
-        .and_then(|value| value.split_once('|').map(|(shell, _)| shell))
-}
-
-const ICON_PWSH: &[u8] = include_bytes!("../../extra/shell-icons/powershell-core.png");
-const ICON_POWERSHELL: &[u8] = include_bytes!("../../extra/shell-icons/powershell.png");
-const ICON_CMD: &[u8] = include_bytes!("../../extra/shell-icons/cmd.png");
-const ICON_GIT_BASH: &[u8] = include_bytes!("../../extra/shell-icons/git-bash.png");
-const ICON_NUSHELL: &[u8] = include_bytes!("../../extra/shell-icons/nushell.png");
-const ICON_LINUX: &[u8] = include_bytes!("../../extra/shell-icons/linux.png");
-const ICON_UBUNTU: &[u8] = include_bytes!("../../extra/shell-icons/ubuntu.png");
-const ICON_DEBIAN: &[u8] = include_bytes!("../../extra/shell-icons/debian.png");
-const ICON_KALI: &[u8] = include_bytes!("../../extra/shell-icons/kali.png");
-const ICON_ALPINE: &[u8] = include_bytes!("../../extra/shell-icons/alpine.png");
-const ICON_SUSE: &[u8] = include_bytes!("../../extra/shell-icons/suse.png");
-const ICON_ALMA: &[u8] = include_bytes!("../../extra/shell-icons/alma.png");
-const ICON_ORACLE: &[u8] = include_bytes!("../../extra/shell-icons/oracle-linux.png");
-const ICON_EULER: &[u8] = include_bytes!("../../extra/shell-icons/open-euler.png");
 
 /// Human label for a saved shell id, without touching the filesystem — the
 /// settings row redraws every frame, so it can't afford `detect_shells`.
@@ -408,7 +472,18 @@ pub fn resolve_id(id: &str) -> Option<DetectedShell> {
     if crate::platform::shell::uses_legacy_pty_bootstrap(&lower) {
         return None;
     }
-    detect_shells().into_iter().find(|shell| shell.id.eq_ignore_ascii_case(id))
+    detected_id_in_snapshot(id).or_else(|| find_id(refresh_detection(), id))
+}
+
+pub(crate) fn detected_id_in_snapshot(id: &str) -> Option<DetectedShell> {
+    find_id(detect_shells(), id)
+}
+
+fn find_id(shells: Vec<DetectedShell>, id: &str) -> Option<DetectedShell> {
+    shells.into_iter().find(|shell| {
+        let executable = std::path::Path::new(&shell.program);
+        shell.id.eq_ignore_ascii_case(id) && (!executable.is_absolute() || executable.is_file())
+    })
 }
 
 pub fn is_pty_integrated_id(id: &str) -> bool {
@@ -1810,6 +1885,23 @@ test "$token" = "$__pebrel_shell_token" || exit 96
         assert_eq!(detection_probe::stop(), 1, "refresh must re-run discovery once");
     }
 
+    #[test]
+    fn shell_lookup_skips_stale_paths_and_refreshes_only_on_a_miss() {
+        let executable = std::env::current_exe().unwrap();
+        let missing = executable.join("removed-shell");
+        let stale = detected("old", &missing.to_string_lossy(), &[]);
+        let valid = detected("new", &executable.to_string_lossy(), &[]);
+        assert!(find_id(vec![stale], "old").is_none());
+        assert_eq!(find_id(vec![valid.clone()], "NEW"), Some(valid));
+        assert!(find_id(vec![detected("cmd", "cmd.exe", &[])], "cmd").is_some());
+
+        detect_shells();
+        detection_probe::start();
+        assert!(resolve_id("  ").is_none());
+        assert!(resolve_id("no-such-shell-is-installed").is_none());
+        assert_eq!(detection_probe::stop(), 1);
+    }
+
     /// The cache must not turn an unknown explicit id into the default shell.
     #[test]
     fn resolve_id_keeps_unknown_ids_unresolved() {
@@ -1851,7 +1943,7 @@ test "$token" = "$__pebrel_shell_token" || exit 96
     fn imported_profile_shell_keys_reuse_brand_assets() {
         let profile_key = "profile:pwsh|pwsh-1234";
         assert_eq!(icon_for_id(profile_key), icon_for_id("pwsh"));
-        assert!(color_icon_png(profile_key).is_some());
+        assert_eq!(shell_artwork(profile_key), shell_artwork("pwsh"));
     }
 
     /// 回归锁：没有品牌贴图的 shell 必须共用同一个字形码位。下拉把它们排在同

@@ -49,6 +49,64 @@ fn wsl_claude_session_end_without_shell_markers_clears_the_saved_agent(cx: &mut 
 }
 
 #[gpui::test]
+fn exiting_foreground_agent_emits_session_identity_changed_for_checkpoint(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let (view, window, _) = open(cx);
+    let identity_events = Rc::new(Cell::new(0usize));
+    let observed = identity_events.clone();
+    let _subscription = view.update(window, |_, cx| {
+        cx.subscribe(&view, move |_, _, event, _| {
+            if matches!(event, TerminalViewEvent::SessionIdentityChanged) {
+                observed.set(observed.get() + 1);
+            }
+        })
+    });
+
+    view.update(window, |view, cx| {
+        view.suggest.suggest_env =
+            crate::display::SuggestEnv::Wsl { distro: "session-end-434".into() };
+        assert!(view.handle_ai_hook(&remote_hook("exited", "SessionStart", "434:2", 1), cx));
+        assert!(view.session_agent().is_some());
+    });
+    window.run_until_parked();
+    let after_start = identity_events.get();
+    assert!(after_start >= 1, "starting an agent must checkpoint its session identity");
+
+    view.update(window, |view, cx| {
+        assert!(view.handle_ai_hook(&remote_hook("exited", "SessionEnd", "434:2", 2), cx));
+        assert!(view.session_agent().is_none());
+    });
+    window.run_until_parked();
+    assert!(
+        identity_events.get() > after_start,
+        "SessionEnd must emit SessionIdentityChanged so session.json clears the exited agent"
+    );
+
+    let before_command_done = identity_events.get();
+    view.update(window, |view, cx| {
+        assert!(view.handle_ai_hook(&remote_hook("cmd-done", "SessionStart", "434:3", 1), cx));
+    });
+    window.run_until_parked();
+    let after_second_start = identity_events.get();
+    assert!(after_second_start > before_command_done);
+
+    view.update(window, |view, cx| {
+        view.process_event(
+            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+            cx,
+        );
+        assert!(view.session_agent().is_none());
+    });
+    window.run_until_parked();
+    assert!(
+        identity_events.get() > after_second_start,
+        "CommandDone clearing an agent must emit SessionIdentityChanged"
+    );
+}
+
+#[gpui::test]
 fn runtime_attention_details_track_hook_requests_and_disappear_after_resolution(
     cx: &mut TestAppContext,
 ) {
