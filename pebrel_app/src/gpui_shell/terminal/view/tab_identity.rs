@@ -25,6 +25,11 @@ pub(super) fn shell_artwork(
     shell_artwork(&id).or_else(|| shell_name.and_then(shell_artwork))
 }
 
+pub(super) struct ManualSshLabel {
+    destination: String,
+    label: String,
+}
+
 fn ssh_label(destination: Option<&str>, directory: &std::path::Path) -> Option<String> {
     let destination = destination?;
     let profiles = crate::ssh_profiles::SshProfiles::load(&directory.join("ssh_profiles.json"))
@@ -47,6 +52,20 @@ fn resolve_label<'a>(
         return saved.unwrap_or(destination).to_owned();
     }
     directory().unwrap_or_else(|| ".".to_owned())
+}
+
+/// Name for a typed connection already parsed by the shared SSH authority:
+/// the saved host label, else `user@host[:port]`.
+fn manual_ssh_label(destination: &str, directory: &std::path::Path) -> Option<String> {
+    // The parser returns `ssh://` only for ports; profiles store `host:port`.
+    let (address, port) = crate::display::split_destination_port(
+        destination.strip_prefix("ssh://").unwrap_or(destination),
+    );
+    let destination = crate::display::join_destination_port(&address, &port);
+    if destination.is_empty() || destination.chars().any(char::is_control) {
+        return None;
+    }
+    ssh_label(Some(&destination), directory).or(Some(destination))
 }
 
 impl TerminalView {
@@ -93,24 +112,66 @@ impl TerminalView {
             ssh_label(self.ssh_destination.as_deref(), &crate::display::nebula_data_dir());
     }
 
+    /// The existing connection stack owns the lifetime; OSC 133;D only ends a
+    /// foreground command. Load saved labels only when the destination changes.
+    pub(super) fn refresh_manual_ssh_label(&mut self) -> bool {
+        let destination = self
+            .ssh_destination
+            .is_none()
+            .then(|| self.suggest.completion_context.ssh_destination())
+            .flatten();
+        if self.manual_ssh_label.as_ref().map(|host| host.destination.as_str()) == destination {
+            return false;
+        }
+        self.manual_ssh_label = destination.and_then(|destination| {
+            Some(ManualSshLabel {
+                destination: destination.to_owned(),
+                label: manual_ssh_label(destination, &crate::display::nebula_data_dir())?,
+            })
+        });
+        true
+    }
+
     /// Follow the current AI task unless the user keeps the directory or SSH
-    /// name. Workspace manual names take precedence over either mode.
+    /// name (including a typed SSH connection). Workspace manual names take
+    /// precedence over either mode.
     pub fn tab_label(&self, cx: &gpui::App) -> String {
         let static_titles = crate::gpui_shell::config::static_tab_titles(cx);
+        let manual_ssh = self
+            .exited
+            .is_none()
+            .then_some(self.manual_ssh_label.as_ref())
+            .flatten()
+            .map(|host| (host.label.as_str(), None));
+        let ssh = self
+            .ssh_destination
+            .as_deref()
+            .map(|destination| (destination, self.ssh_label.as_deref()))
+            .or(manual_ssh);
         resolve_label(
             static_titles,
             || self.reported_ai_task(),
-            self.ssh_destination
-                .as_deref()
-                .map(|destination| (destination, self.ssh_label.as_deref())),
+            ssh,
             || {
-                last_path_component(&self.cwd).or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|path| last_path_component(&path.to_string_lossy()))
-                })
+                let local = self.local_tab_label();
+                if self.running_program.as_deref() == Some("ssh") {
+                    // An unparsed ssh line still must not look like a plain local tab.
+                    Some(format!("{local} · ssh"))
+                } else {
+                    Some(local)
+                }
             },
         )
+    }
+
+    fn local_tab_label(&self) -> String {
+        last_path_component(&self.cwd)
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|path| last_path_component(&path.to_string_lossy()))
+            })
+            .unwrap_or_else(|| ".".to_owned())
     }
 
     fn reported_ai_task(&self) -> Option<&str> {
@@ -227,5 +288,40 @@ mod tests {
             resolve_label(false, || None, Some(("deploy@host", None)), unused),
             "deploy@host"
         );
+    }
+
+    #[test]
+    fn typed_ssh_names_follow_saved_labels_and_destinations() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut profiles = crate::ssh_profiles::SshProfiles::default();
+        let mut host = profiles.for_destination("root@192.0.2.10:2222");
+        host.label = Some("SG-1 新加坡".into());
+        profiles.upsert(host);
+        profiles.save(&directory.path().join("ssh_profiles.json")).unwrap();
+        let label = |line| {
+            crate::ssh::ssh_destination(line)
+                .and_then(|destination| manual_ssh_label(&destination, directory.path()))
+        };
+
+        for line in [
+            "ssh -p 2222 root@192.0.2.10",
+            "ssh -l root -p2222 192.0.2.10",
+            "/usr/bin/ssh ssh://root@192.0.2.10:2222",
+        ] {
+            assert_eq!(label(line).as_deref(), Some("SG-1 新加坡"), "{line}");
+        }
+        for (port, name) in [(2222, "IPv6 production"), (2223, "IPv6 staging")] {
+            let mut host = profiles.for_destination(&format!("root@[2001:db8::10]:{port}"));
+            host.label = Some(name.into());
+            profiles.upsert(host);
+        }
+        profiles.save(&directory.path().join("ssh_profiles.json")).unwrap();
+        assert_eq!(label("ssh -p 2222 root@2001:db8::10").as_deref(), Some("IPv6 production"));
+        assert_eq!(label("ssh -p 2223 root@2001:db8::10").as_deref(), Some("IPv6 staging"));
+        assert_eq!(label("ssh -p 22 deploy@example.com").as_deref(), Some("deploy@example.com"));
+        assert_eq!(label("ssh.exe -t build-box").as_deref(), Some("build-box"));
+        for line in ["ssh host uptime", "ssh -N -L 8080:localhost:80 host", "ssh host | tee log"] {
+            assert_eq!(label(line), None, "{line}");
+        }
     }
 }
