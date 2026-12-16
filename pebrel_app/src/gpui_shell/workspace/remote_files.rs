@@ -20,7 +20,9 @@
 //! 就会出现"点进 c 目录，界面却显示 b 目录的内容"。世代号对不上的响应直接
 //! 丢弃——它描述的是一个已经不存在的意图。
 
+mod deletion;
 mod drag;
+mod drop_overlay;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod follow_tests;
 mod interaction;
@@ -44,8 +46,8 @@ use gpui::{
 use crate::gpui_shell::prelude::*;
 use crate::i18n::Message;
 use crate::ssh_sftp::{
-    SftpBrowseSession, SftpConflictPolicy, SftpController, SftpEntry, SftpEntryKind, SftpPhase,
-    SftpSnapshot, SftpTransferOptions,
+    SftpBrowseMode, SftpBrowseSession, SftpConflictPolicy, SftpController, SftpEntry,
+    SftpEntryKind, SftpPhase, SftpSnapshot, SftpTransferOptions,
 };
 
 use super::{NebulaWorkspace, workspace_ui_language};
@@ -63,6 +65,7 @@ struct RemoteDirectorySnapshot {
     selection: Selection,
     shell_cwd: Option<String>,
     retry_path: Option<String>,
+    needs_refresh: bool,
 }
 
 /// 远端浏览器的状态。
@@ -113,6 +116,8 @@ pub(super) struct RemoteBrowser {
     preflighting: bool,
     preflight_id: u64,
     last_outcome: Option<crate::i18n::Message>,
+    deletion: Option<gpui::Task<()>>,
+    needs_refresh: bool,
     /// 远端复制载荷必须带稳定的源 destination，不能从当前标题反推源主机。
     clipboard: Option<RemoteClipboard>,
 }
@@ -144,6 +149,10 @@ impl RemoteBrowser {
         self.pane.is_some()
     }
 
+    fn displayed_path(&self) -> &str {
+        if self.path.is_empty() { self.retry_path.as_deref().unwrap_or("") } else { &self.path }
+    }
+
     fn park_active(&mut self) {
         let Some(pane) = self.pane else { return };
         if self.path.is_empty() {
@@ -166,11 +175,12 @@ impl RemoteBrowser {
                     self.shell_cwd.clone()
                 },
                 retry_path: self.retry_path.clone(),
+                needs_refresh: self.needs_refresh,
             },
         );
     }
 
-    /// 绑定 pane。返回 `true` 表示已有完整快照，调用方不得再列目录。
+    /// 绑定 pane。返回 `true` 表示已恢复快照；失效的目录内容仍需刷新。
     fn bind(&mut self, pane: u64, destination: String) -> bool {
         self.last_outcome = None;
         self.park_active();
@@ -202,6 +212,7 @@ impl RemoteBrowser {
             self.selection = snapshot.selection;
             self.shell_cwd = snapshot.shell_cwd;
             self.retry_path = snapshot.retry_path;
+            self.needs_refresh = snapshot.needs_refresh;
             return true;
         }
 
@@ -213,6 +224,7 @@ impl RemoteBrowser {
         self.selection.clear();
         self.shell_cwd = None;
         self.retry_path = None;
+        self.needs_refresh = false;
         false
     }
 
@@ -234,6 +246,7 @@ impl RemoteBrowser {
             self.selection.clear();
             self.shell_cwd = None;
             self.retry_path = None;
+            self.needs_refresh = false;
             self.pending_path = None;
             self.following_cwd = false;
             self.navigation = None;
@@ -254,6 +267,7 @@ impl RemoteBrowser {
         self.selection.clear();
         self.shell_cwd = None;
         self.retry_path = None;
+        self.needs_refresh = false;
         self.pending_path = None;
         self.following_cwd = false;
         self.navigation = None;
@@ -334,10 +348,19 @@ impl NebulaWorkspace {
     ) {
         let restored = self.remote_browser.bind(pane, destination.clone());
         self.remote_files_scroll = self.remote_browser.scroll_for(pane);
-        if self.follow_remote_shell_cwd(cwd, cx) {
+        let followed = self.follow_remote_shell_cwd(cwd, cx);
+        if self.remote_browser.loading {
             return;
         }
-        if restored {
+        if restored && self.remote_browser.needs_refresh {
+            self.navigate_remote_with_mode(
+                self.remote_browser.path.clone(),
+                SftpBrowseMode::RecoverMissing,
+                cx,
+            );
+            return;
+        }
+        if restored || followed {
             cx.notify();
             return;
         }
@@ -399,6 +422,15 @@ impl NebulaWorkspace {
 
     /// 列出一个远端目录并显示它。
     pub(super) fn navigate_remote(&mut self, path: String, cx: &mut Context<'_, Self>) {
+        self.navigate_remote_with_mode(path, SftpBrowseMode::Exact, cx);
+    }
+
+    fn navigate_remote_with_mode(
+        &mut self,
+        path: String,
+        mode: SftpBrowseMode,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.remote_browser.last_outcome = None;
         self.remote_browser.following_cwd = false;
         let Some(pane) = self.remote_browser.pane else { return };
@@ -419,7 +451,8 @@ impl NebulaWorkspace {
 
         let target = path.clone();
         self.remote_browser.navigation = Some(cx.spawn(async move |this, cx| {
-            let listed = remote_call(|| async move { session.list_dir(&target).await }).await;
+            let listed =
+                remote_call(move || async move { session.list_dir(&target, mode).await }).await;
             let _ = this.update(cx, |workspace, cx| {
                 // 世代号和 pane 都要对：前者防乱序，后者防用户在等待期间切到
                 // 别的 pane（那时这份结果属于另一台机器）。
@@ -432,10 +465,10 @@ impl NebulaWorkspace {
                 workspace.remote_browser.pending_path = None;
                 workspace.remote_browser.following_cwd = false;
                 match listed {
-                    Some(Ok(entries)) => {
-                        let same_directory = workspace.remote_browser.path == path;
+                    Some(Ok((resolved, entries))) => {
+                        let same_directory = workspace.remote_browser.path == resolved;
                         workspace.remote_browser.entries = entries;
-                        workspace.remote_browser.path = path.clone();
+                        workspace.remote_browser.path = resolved;
                         workspace.remote_browser.error = None;
                         if same_directory {
                             let rows = workspace.remote_rows();
@@ -448,6 +481,7 @@ impl NebulaWorkspace {
                                 .scroll_to_item(0, gpui::ScrollStrategy::Top);
                         }
                         workspace.remote_browser.retry_path = None;
+                        workspace.remote_browser.needs_refresh = false;
                     },
                     Some(Err(message)) => {
                         workspace.remote_browser.error = Some(message);
@@ -469,18 +503,23 @@ impl NebulaWorkspace {
 
     /// 回到上一级。
     fn remote_parent(&mut self, cx: &mut Context<'_, Self>) {
-        let parent = crate::ssh_sftp::normalize_remote_path(&self.remote_browser.path, "..");
-        self.navigate_remote(parent, cx);
+        let path = self.remote_browser.displayed_path();
+        if !matches!(path, "" | "/") {
+            let parent = crate::ssh_sftp::normalize_remote_path(path, "..");
+            self.navigate_remote_with_mode(parent, SftpBrowseMode::RecoverMissing, cx);
+        }
     }
 
     /// 重新列当前目录。
     fn remote_refresh(&mut self, cx: &mut Context<'_, Self>) {
         let path = self
             .remote_browser
-            .retry_path
-            .clone()
+            .pending_path
+            .as_ref()
+            .or(self.remote_browser.retry_path.as_ref())
+            .cloned()
             .unwrap_or_else(|| self.remote_browser.path.clone());
-        self.navigate_remote(path, cx);
+        self.navigate_remote_with_mode(path, SftpBrowseMode::RecoverMissing, cx);
     }
 
     fn selected_remote_entries(&self) -> Vec<SftpEntry> {
@@ -494,10 +533,11 @@ impl NebulaWorkspace {
 
     fn remote_rows(&self) -> Vec<SftpEntry> {
         let mut rows = Vec::with_capacity(self.remote_browser.entries.len() + 1);
-        if self.remote_browser.path != "/" {
+        let path = self.remote_browser.displayed_path();
+        if !matches!(path, "" | "/") {
             rows.push(SftpEntry {
                 name: "..".to_owned(),
-                path: crate::ssh_sftp::normalize_remote_path(&self.remote_browser.path, ".."),
+                path: crate::ssh_sftp::normalize_remote_path(path, ".."),
                 kind: SftpEntryKind::Directory,
                 size: 0,
                 modified: 0,
@@ -518,7 +558,11 @@ impl NebulaWorkspace {
         cx: &mut Context<'_, Self>,
     ) {
         if open && matches!(row.kind, SftpEntryKind::Directory | SftpEntryKind::Symlink) {
-            self.navigate_remote(row.path, cx);
+            if row.is_parent {
+                self.remote_parent(cx);
+            } else {
+                self.navigate_remote(row.path, cx);
+            }
             return;
         }
         if open && row.kind == SftpEntryKind::File {
@@ -542,7 +586,7 @@ impl NebulaWorkspace {
             .focus_handle
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        let busy = self.remote_transfer_working() || self.remote_browser.preflighting;
+        let busy = self.remote_file_operation_busy();
         let ready = self.current_remote_transfer_target().is_some();
         let has_selection = !self.selected_remote_entries().is_empty();
         let has_clipboard = self.remote_browser.clipboard.is_some();
@@ -590,16 +634,16 @@ impl NebulaWorkspace {
             });
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let drop_highlight = theme.accent.opacity(0.18);
         let location_background = theme.background.darken(0.035);
         let rows = self.remote_rows();
-        let path = if self.remote_browser.path.is_empty() {
+        let displayed_path = self.remote_browser.displayed_path();
+        let path = if displayed_path.is_empty() {
             language.text(Message::RemoteLocating).to_owned()
         } else {
-            self.remote_browser.path.clone()
+            displayed_path.to_owned()
         };
         let location_tip = format!("{} · {}", self.remote_browser.destination, path);
-        let at_root = self.remote_browser.path == "/" || self.remote_browser.path.is_empty();
+        let at_root = matches!(displayed_path, "" | "/");
 
         v_flex()
             .id("remote-files-panel")
@@ -608,14 +652,11 @@ impl NebulaWorkspace {
             .min_w_0()
             .overflow_hidden()
             .occlude()
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_highlight))
+            .relative()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 cx.stop_propagation();
                 this.drop_upload_paths(paths.paths().to_owned(), None, window, cx);
             }))
-            .drag_over::<crate::gpui_shell::file_drop::FileTreeDrag>(move |style, _, _, _| {
-                style.bg(drop_highlight)
-            })
             .on_drop(cx.listener(
                 |this, file: &crate::gpui_shell::file_drop::FileTreeDrag, window, cx| {
                     cx.stop_propagation();
@@ -643,6 +684,7 @@ impl NebulaWorkspace {
                             IconName::ArrowUp,
                             language.text(Message::RemoteParent),
                         )
+                        .debug_selector(|| "remote-files-up".into())
                         .w(px(28.0))
                         .h(px(28.0))
                         .disabled(at_root || self.remote_browser.loading)
@@ -654,6 +696,7 @@ impl NebulaWorkspace {
                             IconName::Redo2,
                             language.text(Message::RemoteReread),
                         )
+                        .debug_selector(|| "remote-files-refresh".into())
                         .w(px(28.0))
                         .h(px(28.0))
                         .on_click(cx.listener(|this, _, _, cx| this.remote_refresh(cx))),
@@ -794,6 +837,8 @@ impl NebulaWorkspace {
                     ),
             )
             .child(transfer_status)
+            // 覆盖层不阻挡下层命中区，目录行仍可接收投放。
+            .child(self.render_remote_drop_overlay(cx))
             .into_any_element()
     }
 
@@ -848,9 +893,8 @@ impl NebulaWorkspace {
         let muted = theme.muted_foreground;
         let has_error = self.remote_browser.error.is_some();
         let tip = label.clone();
-        let can_download = self.current_remote_transfer_target().is_some()
-            && !self.remote_transfer_working()
-            && !self.remote_browser.preflighting;
+        let can_act =
+            self.current_remote_transfer_target().is_some() && !self.remote_file_operation_busy();
         v_flex()
             .w_full()
             .flex_shrink_0()
@@ -904,11 +948,25 @@ impl NebulaWorkspace {
                             )
                             .w(px(28.0))
                             .h(px(28.0))
-                            .disabled(!can_download)
+                            .disabled(!can_act)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.remote_pick_download_directory(window, cx)
                                 },
+                            )),
+                        )
+                        .child(
+                            remote_button(
+                                "remote-files-delete-selection",
+                                IconName::Delete,
+                                language.text(Message::RemoteDeleteSelection),
+                            )
+                            .debug_selector(|| "remote-files-delete-selection".to_owned())
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .disabled(!can_act || self.remote_browser.needs_refresh)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.request_remote_deletion(window, cx),
                             )),
                         )
                         .child(
@@ -960,8 +1018,10 @@ impl NebulaWorkspace {
                 .as_ref()
                 .is_some_and(|f| f.contains_focused(window, cx));
         let (icon, ink) = match row.kind {
+            // `theme.accent` 是组件库的悬停底色而不是强调色，拿来画图标
+            // 几乎透明。目录与本地文件树一样用实色前景。
             SftpEntryKind::Directory => {
-                (crate::display::side_panel::folder_icon(false), theme.accent)
+                (crate::display::side_panel::folder_icon(false), theme.foreground)
             },
             SftpEntryKind::Symlink => ("\u{ea71}", theme.muted_foreground),
             SftpEntryKind::File => {
@@ -983,7 +1043,7 @@ impl NebulaWorkspace {
         let press = row.clone();
         let download = row.clone();
         let copy = row.clone();
-        let busy = self.remote_transfer_working() || self.remote_browser.preflighting;
+        let busy = self.remote_file_operation_busy();
         let ready = self.current_remote_transfer_target().is_some();
         let native_drag = (!row.is_parent && !busy)
             .then(|| self.current_remote_transfer_target())
@@ -992,7 +1052,7 @@ impl NebulaWorkspace {
         let weak = cx.entity().downgrade();
         let directory = (row.kind == SftpEntryKind::Directory).then(|| row.path.clone());
         let upload_directory = directory.clone();
-        let highlight = theme.accent.opacity(0.18);
+        let highlight = theme.primary.opacity(0.16);
         let language = crate::gpui_shell::config::ui_language(cx);
 
         h_flex()
@@ -1204,6 +1264,9 @@ impl NebulaWorkspace {
     /// 三种情况必须分开说。"读不到"和"是空的"混为一谈，用户就不知道该重试
     /// 还是该换目录——这是空态里最常见也最误导人的一处偷懒。
     fn remote_notice(&self, language: crate::display::UiLanguage) -> Option<String> {
+        if self.remote_browser.deletion.is_some() {
+            return Some(language.text(Message::RemoteDeleting).to_owned());
+        }
         if let Some(error) = self.remote_browser.error.as_deref() {
             return Some(language.format(Message::RemoteErrorRetry, &[("error", error)]));
         }

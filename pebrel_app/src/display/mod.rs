@@ -83,7 +83,7 @@ mod file_operations;
 pub mod markdown_view;
 mod message_queue_entry;
 mod network_proxy_model;
-mod program_identity;
+pub(crate) mod program_identity;
 mod proxy_editor;
 pub mod sftp_panel;
 pub mod side_panel;
@@ -128,7 +128,7 @@ pub(crate) use input_state::{
 pub(crate) use input_state::{nebula_input_from_raw_grid, nebula_raw_grid_row_preview};
 pub use program_identity::AiLogo;
 pub(crate) use program_identity::{
-    ai_logo, ai_logo_for_program, prepare_ai_logo_texture, program_icon,
+    ai_logo, ai_logo_for_program, prepare_ai_logo_texture, program_icon, recognized_program_icon,
 };
 pub use size_info::SizeInfo;
 pub use state::{
@@ -806,7 +806,7 @@ pub struct Display {
     /// Executable commands for first-token completion: PATH executables plus, on
     /// Windows, the shell's cmdlets/functions/aliases. Filled on a background
     /// thread so the PowerShell probe never blocks startup.
-    nebula_commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    nebula_commands: &'static std::sync::OnceLock<Vec<String>>,
     /// Per-displayed-tab animated draw-x, eased toward the laid-out / drag
     /// target each frame so tab reorder "make way" slides instead of snapping.
     nebula_tab_anim: Vec<crate::motion::Spring>,

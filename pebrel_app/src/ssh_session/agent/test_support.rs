@@ -40,6 +40,8 @@ pub(super) struct ServerOptions {
     pub second_factor: bool,
     pub rsa_hash: Option<HashAlg>,
     pub forward: Option<(String, u16)>,
+    pub methods: Option<MethodSet>,
+    pub max_auth_attempts: Option<usize>,
 }
 
 #[derive(Default)]
@@ -47,6 +49,7 @@ pub(super) struct ServerStats {
     pub password_users: Mutex<Vec<String>>,
     pub offered: Mutex<Vec<PublicKey>>,
     pub passwords: AtomicUsize,
+    pub kbd_interactive: AtomicUsize,
     pub accepted: AtomicUsize,
     pub certificates: AtomicUsize,
     pub closed: AtomicUsize,
@@ -124,6 +127,16 @@ impl server::Handler for Server {
         )
     }
 
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        _response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        self.stats.kbd_interactive.fetch_add(1, Ordering::SeqCst);
+        Ok(Auth::reject())
+    }
+
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: russh::Channel<server::Msg>,
@@ -175,6 +188,12 @@ impl Fixture {
             auth_rejection_time_initial: Some(Duration::ZERO),
             ..Default::default()
         };
+        if let Some(methods) = options.methods.clone() {
+            config.methods = methods;
+        }
+        if let Some(max_auth_attempts) = options.max_auth_attempts {
+            config.max_auth_attempts = max_auth_attempts;
+        }
         if let Some(hash) = options.rsa_hash {
             config.preferred.key =
                 vec![Algorithm::Ed25519, Algorithm::Rsa { hash: Some(hash) }].into();
@@ -249,12 +268,19 @@ impl Fixture {
             false,
         )
         .await?;
-        transport.session.authenticate_none(&self.route.destination.user).await?;
+        let mut remaining_methods =
+            match transport.session.authenticate_none(&self.route.destination.user).await? {
+                AuthResult::Success => return Ok(Attempt::Authenticated),
+                AuthResult::Failure { remaining_methods, .. } => Some(remaining_methods),
+            };
+        let mut offered = HashSet::new();
         authenticate_with_endpoints(
             &mut transport.session,
             &self.route.destination,
             &self.route.profile.private_keys,
             endpoints,
+            &mut offered,
+            &mut remaining_methods,
         )
         .await
     }

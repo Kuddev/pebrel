@@ -35,11 +35,13 @@ pub fn ensure_codex_notify() -> bool {
         return false;
     };
 
-    let current: Vec<String> = doc
-        .get("notify")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let current = match super::super::installation::codex_notify_arguments(&doc) {
+        Ok(current) => current,
+        Err(error) => {
+            log::warn!("ai_hook: preserving invalid Codex notifier: {error}");
+            return false;
+        },
+    };
 
     let Some(desired) = desired_codex_notify(&current, &helper) else {
         return false;
@@ -89,11 +91,8 @@ pub(super) fn remove_codex_notify() -> std::io::Result<bool> {
     };
     let mut doc =
         raw.parse::<toml_edit::DocumentMut>().map_err(|e| std::io::Error::other(e.to_string()))?;
-    let current: Vec<String> = doc
-        .get("notify")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let current =
+        super::super::installation::codex_notify_arguments(&doc).map_err(std::io::Error::other)?;
     let Some(restored) = stripped_codex_notify(&current) else { return Ok(false) };
     if restored.is_empty() {
         doc.as_table_mut().remove("notify");

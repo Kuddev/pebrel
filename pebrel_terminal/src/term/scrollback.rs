@@ -18,6 +18,17 @@ impl Scrollback {
 }
 
 impl<T> Term<T> {
+    /// Compact one bounded batch of primary history, without changing live
+    /// screen contents. Start at zero and release the lock between batches.
+    pub fn compact_scrollback_batch(&mut self, offset: usize) -> Option<usize> {
+        let primary = if self.mode.contains(TermMode::ALT_SCREEN) {
+            &mut self.inactive_grid
+        } else {
+            &mut self.grid
+        };
+        primary.compact_history_batch(offset)
+    }
+
     /// The start of the live prompt is the last row excluded from the snapshot.
     fn scrollback_cutoff(&self) -> Option<i32> {
         if self.reading.prompt_edited {
@@ -110,6 +121,43 @@ mod tests {
     use crate::vte::ansi::{Processor, StdSyncHandler};
 
     use super::*;
+
+    #[test]
+    fn compact_history_keeps_the_same_terminal_through_output_alt_screen_and_resize() {
+        let mut term = Term::new(Config::default(), &TermSize::new(80, 5), VoidListener);
+        let mut parser = Processor::<StdSyncHandler>::default();
+        for n in 0..300 {
+            let row = format!("line {n}\x1b[31m界e\u{301}\x1b[0m\r\n");
+            parser.advance(&mut term, row.as_bytes());
+        }
+        let original = term.grid.clone();
+        parser.advance(&mut term, b"\x1b[?1049hbusy");
+        let alt = term.grid.clone();
+        let mut next = term.compact_scrollback_batch(0);
+        assert!(next.is_some());
+        while let Some(offset) = next {
+            next = term.compact_scrollback_batch(offset);
+        }
+        assert_eq!(term.grid[Line(0)], alt[Line(0)]);
+        parser.advance(&mut term, b"\x1b[?1049l");
+        assert_eq!(term.history_size(), original.history_size());
+        for line in original.topmost_line().0..0 {
+            assert_eq!(term.grid[Line(line)], original[Line(line)]);
+        }
+        let mut next = Some(0);
+        while let Some(offset) = next {
+            next = term.compact_scrollback_batch(offset);
+        }
+        parser.advance(&mut term, b"resumed\r\n");
+        term.resize(TermSize::new(60, 8));
+        let history = term.bounds_to_string(
+            Point::new(term.grid.topmost_line(), Column(0)),
+            Point::new(Line(7), Column(59)),
+        );
+        assert!(history.contains("line 0界e\u{301}"));
+        assert!(history.contains("line 299界e\u{301}"));
+        assert!(history.contains("resumed"));
+    }
 
     #[test]
     fn snapshot_preserves_output_and_leaves_a_fresh_pty_screen() {

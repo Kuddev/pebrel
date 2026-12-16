@@ -15,6 +15,7 @@ pub(super) enum RouteTransport {
     Direct,
     Server(ProxyServer),
     Command(String),
+    ConfigCommand(String),
     Jump(Box<ResolvedRoute>),
 }
 
@@ -58,6 +59,11 @@ impl ResolvedRoute {
                 },
                 RouteTransport::Command(command) => {
                     digest.update(b"command");
+                    digest.update(command);
+                    break;
+                },
+                RouteTransport::ConfigCommand(command) => {
+                    digest.update(b"ssh-config-command");
                     digest.update(command);
                     break;
                 },
@@ -167,7 +173,9 @@ fn build_route(
             .filter(|jump| !jump.is_empty() && !jump.eq_ignore_ascii_case("none"))
             .map(str::to_owned)
             .or_else(|| {
-                (depth == 0 && global.mode == ProxyMode::Custom)
+                (depth == 0
+                    && destination.proxy_command.is_none()
+                    && global.mode == ProxyMode::Custom)
                     .then(|| crate::ssh_proxy::jump_target(&global.url).map(str::to_owned))
                     .flatten()
             }),
@@ -194,6 +202,14 @@ fn build_route(
         match network {
             Some(NetworkOverride::Direct) => RouteTransport::Direct,
             Some(NetworkOverride::Server(server)) => RouteTransport::Server(server),
+            None if destination.proxy_command.is_some() => {
+                let command = destination.proxy_command.as_ref().unwrap();
+                RouteTransport::ConfigCommand(
+                    command
+                        .render(&destination.host, destination.port, &destination.user)
+                        .map_err(|error| error.to_string())?,
+                )
+            },
             None => match global.resolve(None, &destination.host)? {
                 Some(ProxyLink::Server(server)) => RouteTransport::Server(server),
                 Some(ProxyLink::Command(command)) => RouteTransport::Command(command),

@@ -116,18 +116,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let history_size = self.history_size();
         let from_history = if conpty { 0 } else { min(history_size, lines_added) };
 
-        // Move existing lines up for every line that couldn't be pulled from history.
-        if from_history != lines_added {
-            let delta = lines_added - from_history;
-            self.scroll_up(&(Line(0)..Line(target as i32)), delta);
+        // Storage grew at the oldest end. Move only the new padding to the
+        // bottom. A normal scroll would evict real history at the scroll limit.
+        let padding = lines_added - from_history;
+        if padding != 0 {
+            self.raw.rotate(-(padding as isize));
+            self.reset_region(Line((target - padding) as i32)..);
         }
 
         // Move cursor down for every line pulled from history.
         self.saved_cursor.point.line += from_history;
         self.cursor.point.line += from_history;
 
-        self.display_offset = self.display_offset.saturating_sub(lines_added);
-        self.decrease_scroll_limit(lines_added);
+        self.display_offset = self.display_offset.saturating_sub(from_history);
+        self.decrease_scroll_limit(from_history);
     }
 
     /// Remove lines from the visible area.
@@ -225,12 +227,14 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
 
             // Check if reflowing should be performed.
-            let last_row = match reversed.last_mut() {
-                Some(last_row) if should_reflow(last_row) => last_row,
-                _ => {
-                    reversed.push(row);
-                    continue;
-                },
+            let last_row = if let Some(last_row) = reversed.last_mut()
+                && !last_row.resize_cold_padding(columns)
+                && should_reflow(last_row)
+            {
+                last_row
+            } else {
+                reversed.push(row);
+                continue;
             };
 
             // Remove wrap flag before appending additional cells.
@@ -347,7 +351,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Reverse iterator and fill all rows that are still too short.
         let mut new_raw = Vec::with_capacity(reversed.len());
         for mut row in reversed.drain(..).rev() {
-            if row.len() < columns {
+            if !row.resize_cold_padding(columns) {
                 row.grow(columns);
             }
             new_raw.push(row);
@@ -380,6 +384,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     tail.len() + 1 == columns && row[Column(0)].flags().contains(Flags::WIDE_CHAR)
                 });
                 reflowed_top = Some(new_raw.len() + usize::from(wraps_first_cell));
+            }
+
+            // A pending continuation needs real cells even if this row fits.
+            if buffered.is_none() && i >= self.lines && row.resize_cold_padding(columns) {
+                new_raw.push(row);
+                continue;
             }
 
             // Append lines left over from the previous row.
@@ -423,6 +433,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
+                let mut row_width = columns;
                 if row.len() >= columns
                     && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR)
                 {
@@ -431,6 +442,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    row_width = columns - 1;
                 }
 
                 // Remove wide char spacer before shrinking.
@@ -471,17 +483,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 } else {
                     // Reflow cursor if a line below it is deleted.
                     let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns)
+                    if (i == cursor_buffer_line && self.cursor.point.column < row_width)
                         || i < cursor_buffer_line
                     {
                         self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
                     }
 
-                    // Reflow the cursor if it is on this line beyond the width.
-                    if i == cursor_buffer_line && self.cursor.point.column >= columns {
-                        // Since only a single new line is created, we subtract only `columns`
-                        // from the cursor instead of reflowing it completely.
-                        self.cursor.point.column -= columns;
+                    // Reflow the cursor if it is on this line beyond the logical width
+                    // retained on the emitted row (one less when a wide char wrapped).
+                    if i == cursor_buffer_line && self.cursor.point.column >= row_width {
+                        self.cursor.point.column -= row_width;
                     }
 
                     // Make sure new row is at least as long as new width.

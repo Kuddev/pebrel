@@ -26,6 +26,7 @@ impl NebulaWorkspace {
                     Some(view) => view.read(cx).focus_handle(cx),
                     None => return,
                 },
+                Some(WorkspaceTab::Sleeping(saved)) => saved.focus.clone(),
                 Some(WorkspaceTab::Settings { view, .. }) => view.read(cx).focus_handle(cx),
                 Some(WorkspaceTab::Document { view, .. }) => view.read(cx).focus_handle(cx),
                 Some(WorkspaceTab::Code { view, .. }) => view.read(cx).focus_handle(cx),
@@ -46,6 +47,16 @@ impl NebulaWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
+        self.select_tab_without_waking(ix, window, cx);
+        self.wake_tab(ix, window, cx);
+    }
+
+    pub(super) fn select_tab_without_waking(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_settings(window, cx);
         if ix < self.tabs.len() && ix != self.active {
             self.cancel_pane_drag(cx);
@@ -54,7 +65,7 @@ impl NebulaWorkspace {
             if let Some(meta) = self.tab_meta.get_mut(ix) {
                 meta.has_bell = false;
             }
-            self.reveal_active_tab();
+            self.reveal_active_tab(cx);
             if let Some(WorkspaceTab::Terminal { panes, .. }) = self.tabs.get(ix) {
                 for pane in panes {
                     pane.view.update(cx, |view, cx| view.release_staggered_startup_command(cx));
@@ -131,9 +142,12 @@ impl NebulaWorkspace {
         }
         let Some(to) = move_target(self.active, self.tabs.len(), right) else { return };
         let from = self.active;
+        if self.tabs_position == pebrel_settings::TabsPositionName::Sidebar {
+            self.sidebar_tab_layout.order = super::sidebar_groups::SidebarTabOrder::Manual;
+        }
         self.move_tab(from, to, window, cx);
         // 顶栏模式下标签可能刚被挪出可视窗口；侧栏模式同样按整行窗口对齐。
-        self.reveal_active_tab();
+        self.reveal_active_tab(cx);
         cx.notify();
     }
 

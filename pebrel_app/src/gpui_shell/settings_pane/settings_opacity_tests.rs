@@ -15,7 +15,7 @@ fn settings_opacity_switch_supports_keyboard_mouse_and_reset(cx: &mut TestAppCon
     pane.update(&mut window, |pane, cx| {
         pane.runtime = RuntimeSettings::load();
         pane.active_section = 1;
-        pane.appearance_section = Some(AppearanceSection::Interface);
+        pane.active_nav_child = Some(NavChild::Interface);
         cx.notify();
     });
     window.simulate_resize(size(px(1100.0), px(1200.0)));
@@ -128,6 +128,9 @@ fn settings_opacity_choice_fades_surfaces_and_keeps_text_and_popups_opaque(
             let foreground = cx.theme().foreground;
             let default_card =
                 design::settings_card(cx).style().background.as_ref().unwrap().color().unwrap();
+            let nav_tint = crate::gpui_shell::theme::settings_nav_tint(cx);
+            let halo = crate::gpui_shell::theme::selected_halo(cx);
+            assert_eq!(halo.len(), usize::from(name == ThemeName::NordLight));
             for enabled in [false, true] {
                 cx.global_mut::<Settings>().settings_follow_opacity = enabled;
                 for opacity in [1.0, 0.5, 0.0, 1.0] {
@@ -137,6 +140,14 @@ fn settings_opacity_choice_fades_surfaces_and_keeps_text_and_popups_opaque(
                         crate::gpui_shell::theme::settings_surface_colors(cx);
                     assert!((navigation.a - expected).abs() < 1e-6);
                     assert!((content.a - expected).abs() < 1e-6);
+                    let tint_factor = if name == ThemeName::NordLight { expected } else { 1.0 };
+                    let tint = crate::gpui_shell::theme::settings_nav_tint(cx);
+                    assert!((tint.a - nav_tint.a * tint_factor).abs() < 1e-6);
+                    let current_halo = crate::gpui_shell::theme::selected_halo(cx);
+                    assert_eq!(current_halo.len(), halo.len());
+                    for (shadow, original) in current_halo.iter().zip(&halo) {
+                        assert!((shadow.color.a - original.color.a * expected).abs() < 1e-6);
+                    }
                     let mut card = design::settings_card(cx);
                     let background = card.style().background.as_ref().unwrap().color().unwrap();
                     assert_eq!(background, default_card.opacity(expected));
@@ -221,7 +232,7 @@ fn native_settings_opacity_preview() {
                     let pane = cx.new(|cx| {
                         let mut pane = SettingsPane::new(window, cx);
                         pane.active_section = 1;
-                        pane.appearance_section = Some(AppearanceSection::Interface);
+                        pane.active_nav_child = Some(NavChild::Interface);
                         pane
                     });
                     let view = cx.new(|_| Preview(pane, expect_shader));

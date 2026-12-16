@@ -685,38 +685,26 @@ impl TerminalView {
         if self.mouse_mode_active(&event.modifiers) {
             // A press from another pane, toolbar or a consumed popup click
             // cannot start an application's drag just by entering its hitbox.
-            if event.pressed_button == Some(MouseButton::Left) {
+            if event.pressed_button.is_some() {
                 return;
             }
             self.clear_link_hover(cx);
-            // 鼠标模式的移动上报：拖动 = 按钮码+32（需 DRAG 或 MOTION 任一），
-            // 无按键纯移动 = 35（仅 MOTION）；同一单元格内的移动不重报。
+            // Held buttons are handled by their gesture owner in capture phase.
+            // Hover reports require all-motion tracking; unchanged cells are skipped.
             let mode = self.term_mode();
-            if !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+            if !mode.contains(TermMode::MOUSE_MOTION) {
                 return;
             }
-            let button = match event.pressed_button {
-                Some(MouseButton::Left) => {
-                    mouse_protocol::BUTTON_LEFT + mouse_protocol::DRAG_OFFSET
-                },
-                Some(MouseButton::Middle) => {
-                    mouse_protocol::BUTTON_MIDDLE + mouse_protocol::DRAG_OFFSET
-                },
-                Some(MouseButton::Right) => {
-                    mouse_protocol::BUTTON_RIGHT + mouse_protocol::DRAG_OFFSET
-                },
-                _ => {
-                    if !mode.contains(TermMode::MOUSE_MOTION) {
-                        return;
-                    }
-                    mouse_protocol::MOTION_ONLY
-                },
-            };
             let (point, _) = self.grid_point(event.position);
             if self.last_report_point == Some(point) {
                 return;
             }
-            self.send_mouse_report(event.position, button, true, &event.modifiers);
+            self.send_mouse_report(
+                event.position,
+                mouse_protocol::MOTION_ONLY,
+                true,
+                &event.modifiers,
+            );
             return;
         }
         self.update_link_hover(event.position, &event.modifiers, cx);
@@ -917,12 +905,7 @@ impl TerminalView {
             return;
         }
         if self.mouse_mode_active(&event.modifiers) && !event.modifiers.control {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_RIGHT,
-                true,
-                &event.modifiers,
-            );
+            self.begin_application_mouse(event, cx);
             return;
         }
         let selected_text = self
@@ -949,13 +932,8 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mouse_mode_active(&event.modifiers) && !event.modifiers.control {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_RIGHT,
-                false,
-                &event.modifiers,
-            );
+        if self.finish_application_mouse(Some(event)) {
+            cx.stop_propagation();
         }
         cx.notify();
     }
@@ -976,12 +954,7 @@ impl TerminalView {
             return;
         }
         if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                true,
-                &event.modifiers,
-            );
+            self.begin_application_mouse(event, cx);
         }
         cx.notify();
     }
@@ -992,13 +965,8 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                false,
-                &event.modifiers,
-            );
+        if self.finish_application_mouse(Some(event)) {
+            cx.stop_propagation();
         }
         cx.notify();
     }

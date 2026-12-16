@@ -385,6 +385,93 @@ fn custom_pane_names_survive_snapshot_json_and_workspace_restore(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn sidebar_group_menu_projects_tabs_and_folds_without_closing_them(cx: &mut TestAppContext) {
+    let (fixture, mut window) = RenameFixture::open(cx);
+    let header = window.debug_bounds("sidebar-tabs-header").unwrap();
+    let outside = gpui::point(header.right() + px(12.0), header.center().y);
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-grouping-icon").is_none());
+    let open = |window: &mut VisualTestContext| {
+        window.simulate_mouse_move(header.center(), None, Modifiers::default());
+        settle(window);
+        let trigger = window.debug_bounds("sidebar-tab-grouping").unwrap().center();
+        window.simulate_mouse_move(trigger, None, Modifiers::default());
+        settle(window);
+        window.simulate_click(trigger, Modifiers::default());
+        settle(window);
+        window.simulate_mouse_move(outside, None, Modifiers::default());
+        settle(window);
+        window.update(|window, _| {
+            assert!(window.context_stack().iter().any(|context| context.contains("PebrelTabMenu")));
+        });
+    };
+    open(&mut window);
+    window.simulate_keystrokes("escape");
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-group-0").is_none());
+    open(&mut window);
+    window.simulate_keystrokes("down down enter");
+    settle(&mut window);
+    let heading = window.debug_bounds("sidebar-tab-group-0").unwrap();
+    let tab = window.debug_bounds("sidebar-tab-0").unwrap();
+    assert!(heading.bottom() <= tab.top());
+    let edge = gpui::point(heading.left() + px(6.0), heading.center().y);
+    window.simulate_mouse_move(edge, None, Modifiers::default());
+    settle(&mut window);
+    window.simulate_click(edge, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-0").is_none());
+    fixture.workspace.read_with(&window, |w, _| {
+        assert_eq!(w.tabs.len(), 1);
+        assert_eq!(w.active, 0);
+        assert_eq!(w.tab_meta[0].custom_name.as_deref(), Some("group-title"));
+    });
+    window.simulate_click(edge, Modifiers::default());
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-0").is_some());
+    open(&mut window);
+    window.simulate_keystrokes("down enter");
+    settle(&mut window);
+    assert!(window.debug_bounds("sidebar-tab-group-0").is_none());
+    assert!(window.debug_bounds("sidebar-tab-0").is_some());
+}
+
+#[gpui::test]
+fn sidebar_header_icons_follow_hover_without_dismissing_the_group_menu(cx: &mut TestAppContext) {
+    let (_fixture, mut window) = RenameFixture::open(cx);
+    let header = window.debug_bounds("sidebar-tabs-header").unwrap();
+    let outside = gpui::point(header.right() + px(12.0), header.center().y);
+    let icons = ["sidebar-new-tab-icon", "sidebar-tab-grouping-icon"];
+
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    settle(&mut window);
+    for icon in icons {
+        assert!(window.debug_bounds(icon).is_none(), "{icon} visible at rest");
+    }
+
+    window.simulate_mouse_move(header.center(), None, Modifiers::default());
+    settle(&mut window);
+    for icon in icons {
+        assert!(window.debug_bounds(icon).is_some(), "{icon} hidden over the header");
+    }
+
+    let grouping = window.debug_bounds("sidebar-tab-grouping").unwrap().center();
+    window.simulate_mouse_move(grouping, None, Modifiers::default());
+    settle(&mut window);
+    window.simulate_click(grouping, Modifiers::default());
+    settle(&mut window);
+    window.simulate_mouse_move(outside, None, Modifiers::default());
+    settle(&mut window);
+    for icon in icons {
+        assert!(window.debug_bounds(icon).is_none(), "{icon} visible outside the header");
+    }
+    window.update(|window, _| {
+        assert!(window.context_stack().iter().any(|context| context.contains("PebrelTabMenu")));
+    });
+}
+
+#[gpui::test]
 fn sidebar_panes_keep_their_full_surface_and_center_the_title(cx: &mut TestAppContext) {
     let (fixture, mut window) = RenameFixture::open(cx);
     window.simulate_resize(gpui::size(px(1100.0), px(720.0)));
@@ -419,8 +506,17 @@ fn sidebar_panes_keep_their_full_surface_and_center_the_title(cx: &mut TestAppCo
             });
             settle(&mut window);
             let title = window.debug_bounds("active-pane-title").unwrap();
+            let slot = window.debug_bounds("active-pane-title-slot").unwrap();
             let broadcast = window.debug_bounds("toolbar-broadcast").unwrap();
-            assert!((f32::from(title.center().x) - width / 2.0).abs() < 1.0);
+            let left_edge = if collapsed {
+                window.debug_bounds("titlebar-left-tools").unwrap().right()
+            } else {
+                window.debug_bounds("workspace-sidebar").unwrap().right()
+            };
+            assert_eq!(slot.left(), left_edge, "align to the visible sidebar edge");
+            assert_eq!(slot.right(), broadcast.left(), "stop before the first right tool");
+            assert!((f32::from(title.center().x - slot.center().x)).abs() < 1.0);
+            assert!(title.left() >= slot.left() + px(8.0));
             assert!(title.right() <= broadcast.left());
         }
     }

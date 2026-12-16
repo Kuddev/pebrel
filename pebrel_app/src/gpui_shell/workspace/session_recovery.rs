@@ -26,11 +26,12 @@ impl NebulaWorkspace {
     /// 冷启动回退（没有恢复出任何标签）时首个终端的 cwd：与 `add_terminal`
     /// 同一合同，设置页「启动目录」优先，未设置或失效时才继承进程启动目录。
     pub(super) fn cold_start_cwd() -> Option<std::path::PathBuf> {
+        let settings = pebrel_settings::RuntimeSettings::load();
         let wsl = crate::platform::launch_directory::is_wsl(
-            super::shell_launch::startup_shell(None).as_ref(),
+            super::shell_launch::startup_shell_in(None, &settings).as_ref(),
         );
         cold_start_cwd(
-            Self::startup_directory(),
+            super::shell_launch::configured_directory_in(&settings, || wsl),
             (!wsl).then(|| std::env::current_dir().ok()).flatten(),
         )
     }
@@ -244,12 +245,11 @@ impl NebulaWorkspace {
             at,
             WorkspaceTab::Terminal { panes, tree, focused, zoomed: false, broadcast: false },
             TabMeta {
-                runtime_id: Default::default(),
                 custom_name: tab.custom_name.clone(),
                 color: tab.color,
                 shell_tag: Self::launch_shell_tag(&saved_launch),
                 launch: Some(saved_launch),
-                has_bell: false,
+                ..TabMeta::default()
             },
         );
         true
@@ -271,6 +271,13 @@ impl NebulaWorkspace {
         let mut tabs = Vec::new();
         let mut active_out = 0usize;
         for (ix, tab) in self.tabs.iter().enumerate() {
+            if let WorkspaceTab::Sleeping(saved) = tab {
+                if ix == self.active {
+                    active_out = tabs.len();
+                }
+                tabs.push(saved.session(self.meta(ix)));
+                continue;
+            }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
             if ix == self.active {
                 active_out = tabs.len();
