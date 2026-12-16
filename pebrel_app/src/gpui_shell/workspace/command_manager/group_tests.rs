@@ -166,8 +166,8 @@ fn rename_group_errors_keep_the_dialog_open_for_correction_or_cancel(cx: &mut Te
     saved.create_group("Servers").unwrap();
     let before = std::fs::read(&path).unwrap();
     let (_, mut cx) = open_manager(saved, cx);
-    // From search: Select, Manage, then the first custom folder's rename button.
-    cx.simulate_keystrokes("tab tab tab space");
+    // From search: Select, Manage, the first custom folder's enabled Move down, then its rename button.
+    cx.simulate_keystrokes("tab tab tab tab space");
     draw(&mut cx);
     assert!(cx.debug_bounds("command-group-save").is_some());
     let select_all = match crate::platform::Platform::current() {
