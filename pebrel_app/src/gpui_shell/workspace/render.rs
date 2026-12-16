@@ -244,6 +244,18 @@ impl Render for NebulaWorkspace {
             .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
                 this.navigate_pane(SplitNav::Down, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &pane_header::SwapPaneLeft, window, cx| {
+                this.swap_pane(SplitNav::Left, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &pane_header::SwapPaneRight, window, cx| {
+                this.swap_pane(SplitNav::Right, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &pane_header::SwapPaneUp, window, cx| {
+                this.swap_pane(SplitNav::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &pane_header::SwapPaneDown, window, cx| {
+                this.swap_pane(SplitNav::Down, window, cx);
+            }))
             .on_action(cx.listener(Self::select_tab))
             .on_action(cx.listener(|this, _: &SelectNextTab, window, cx| {
                 this.select_adjacent_tab(true, window, cx);
@@ -491,6 +503,7 @@ impl Render for NebulaWorkspace {
             .when(self.command_palette_open, |root| {
                 root.child(self.render_command_palette(window, cx))
             })
+            .when_some(self.render_ssh_quick_add(window, cx), |root, layer| root.child(layer))
             .when(self.command_manager_open, |root| {
                 root.child(self.render_command_manager(window, cx))
             })
