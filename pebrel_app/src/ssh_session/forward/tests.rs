@@ -106,6 +106,10 @@ impl Fixture {
                 allow_prompt: false,
                 handshake: super::super::lifecycle::Handshake::default(),
                 disconnect_reason: Default::default(),
+                remote_forwards: Arc::new(
+                    super::super::remote_forward::RemoteForwardTable::default(),
+                ),
+                remote_forward_tasks: JoinSet::new(),
                 known_hosts_path: Some(known_hosts),
             },
         )

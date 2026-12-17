@@ -1,3 +1,5 @@
+#[path = "ssh_sftp/browse.rs"]
+mod browse;
 #[cfg(feature = "gpui-shell")]
 #[path = "ssh_sftp/deletion.rs"]
 mod deletion;
@@ -473,95 +475,6 @@ impl SftpController {
                 completion.finish(result);
             },
         );
-    }
-}
-
-impl SftpBrowseSession {
-    #[cfg(test)]
-    pub(crate) fn from_test_sessions(
-        destination: String,
-        sessions: impl IntoIterator<Item = SftpSession>,
-    ) -> Self {
-        let mut sessions: std::collections::VecDeque<_> = sessions.into_iter().collect();
-        Self {
-            destination: Arc::from(destination),
-            session: Arc::new(tokio::sync::Mutex::new(sessions.pop_front())),
-            test_sessions: Some(Arc::new(Mutex::new(sessions))),
-        }
-    }
-
-    pub(crate) fn new(destination: impl Into<String>) -> Self {
-        Self {
-            destination: Arc::from(destination.into()),
-            session: Arc::new(tokio::sync::Mutex::new(None)),
-            #[cfg(test)]
-            test_sessions: None,
-        }
-    }
-
-    pub(crate) fn destination(&self) -> &str {
-        &self.destination
-    }
-
-    /// List an absolute browser path on the existing subsystem. Browser paths
-    /// already come from an absolute cwd, a returned entry, or normalized `..`;
-    /// calling `canonicalize` before every `readdir` adds a full network RTT
-    /// without changing the result.
-    pub(crate) async fn list_dir(
-        &self,
-        path: &str,
-        mode: SftpBrowseMode,
-    ) -> Result<(String, Vec<SftpEntry>), String> {
-        let mut path = normalize_remote_path("/", path);
-        let mut slot = self.session.lock().await;
-        loop {
-            let cached = slot.is_some();
-            // read_dir may leave a handle open if it fails or is cancelled.
-            // Each failed attempt retires its subsystem, including during recovery.
-            let session = match slot.take() {
-                Some(session) => session,
-                None => self.open_session().await?,
-            };
-            match read_remote_dir(&session, &path).await {
-                Ok(entries) => {
-                    *slot = Some(session);
-                    return Ok((path, entries));
-                },
-                Err(error) if cached && stale_browse_session(&error) => continue,
-                Err(SftpClientError::Status(status))
-                    if status.status_code == StatusCode::NoSuchFile
-                        && mode == SftpBrowseMode::RecoverMissing
-                        && path != "/" =>
-                {
-                    path = normalize_remote_path(&path, "..");
-                },
-                Err(error) => return Err(format!("无法读取目录 {path}：{error}")),
-            }
-        }
-    }
-
-    async fn open_session(&self) -> Result<SftpSession, String> {
-        #[cfg(test)]
-        if let Some(sessions) = &self.test_sessions {
-            return lock(sessions).pop_front().ok_or_else(|| "No test SFTP session left".into());
-        }
-        crate::ssh_session::open_sftp(&self.destination)
-            .await
-            .map_err(|error| format!("无法连接 {}：{error}", self.destination))
-    }
-}
-
-fn stale_browse_session(error: &SftpClientError) -> bool {
-    match error {
-        SftpClientError::IO(_) | SftpClientError::Timeout => true,
-        SftpClientError::Status(status) => {
-            matches!(status.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost)
-        },
-        SftpClientError::UnexpectedBehavior(message) => {
-            matches!(message.as_str(), "session closed" | "sender dropped")
-                || message.starts_with("SendError:")
-        },
-        _ => false,
     }
 }
 
@@ -1728,6 +1641,183 @@ mod tests {
             browser.list_dir("/saved", super::SftpBrowseMode::RecoverMissing).await.unwrap_err();
         assert!(error.contains(&StatusCode::PermissionDenied.to_string()), "{error}");
         assert_eq!(super::lock(browser.test_sessions.as_ref().unwrap()).len(), 1);
+    }
+
+    #[cfg(test)]
+    mod rename_peer {
+        use super::super::SftpBrowseSession;
+        use russh_sftp::client::SftpSession;
+        use russh_sftp::protocol::{File, FileAttributes, Handle, Name, Status, StatusCode};
+        use std::collections::{BTreeMap, HashMap, HashSet};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        pub(super) struct Store {
+            pub(super) entries: BTreeMap<String, bool>,
+            pub(super) fail_rename: bool,
+        }
+
+        struct Peer {
+            store: Arc<Mutex<Store>>,
+            handles: HashMap<String, String>,
+            listed: HashSet<String>,
+        }
+
+        fn attributes(directory: bool) -> FileAttributes {
+            let mut attributes = FileAttributes::default();
+            if directory {
+                attributes.set_dir(true);
+            } else {
+                attributes.set_regular(true);
+                attributes.size = Some(1);
+            }
+            attributes
+        }
+
+        fn child_name(directory: &str, path: &str) -> Option<String> {
+            let prefix = if directory == "/" { "/".to_owned() } else { format!("{directory}/") };
+            let child = path.strip_prefix(&prefix)?;
+            (!child.is_empty() && !child.contains('/')).then(|| child.to_owned())
+        }
+
+        impl russh_sftp::server::Handler for Peer {
+            type Error = StatusCode;
+
+            fn unimplemented(&self) -> Self::Error {
+                StatusCode::OpUnsupported
+            }
+
+            async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
+                let handle = format!("dir-{id}");
+                self.handles.insert(handle.clone(), path);
+                Ok(Handle { id, handle })
+            }
+
+            async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+                if !self.listed.insert(handle.clone()) {
+                    return Err(StatusCode::Eof);
+                }
+                let directory = self.handles.get(&handle).ok_or(StatusCode::NoSuchFile)?.clone();
+                let store = self.store.lock().unwrap();
+                let files = store
+                    .entries
+                    .iter()
+                    .filter_map(|(path, directory_entry)| {
+                        child_name(&directory, path)
+                            .map(|name| File::new(name, attributes(*directory_entry)))
+                    })
+                    .collect();
+                Ok(Name { id, files })
+            }
+
+            async fn close(&mut self, id: u32, handle: String) -> Result<Status, StatusCode> {
+                self.handles.remove(&handle);
+                self.listed.remove(&handle);
+                Ok(Status {
+                    id,
+                    status_code: StatusCode::Ok,
+                    error_message: String::new(),
+                    language_tag: String::new(),
+                })
+            }
+
+            async fn rename(
+                &mut self,
+                id: u32,
+                oldpath: String,
+                newpath: String,
+            ) -> Result<Status, StatusCode> {
+                let mut store = self.store.lock().unwrap();
+                if store.fail_rename {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                if store.entries.contains_key(&newpath) {
+                    return Err(StatusCode::Failure);
+                }
+                let kind = store.entries.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
+                store.entries.insert(newpath, kind);
+                Ok(Status {
+                    id,
+                    status_code: StatusCode::Ok,
+                    error_message: String::new(),
+                    language_tag: String::new(),
+                })
+            }
+        }
+
+        pub(super) async fn browser(store: Arc<Mutex<Store>>) -> SftpBrowseSession {
+            let (client, server) = tokio::io::duplex(16 * 1024);
+            tokio::spawn(russh_sftp::server::run(
+                server,
+                Peer { store, handles: HashMap::new(), listed: HashSet::new() },
+            ));
+            let session = SftpSession::new(client).await.unwrap();
+            SftpBrowseSession {
+                destination: Arc::from("fixture@unused.invalid"),
+                session: Arc::new(tokio::sync::Mutex::new(Some(session))),
+                test_sessions: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_rename_uses_server_metadata_and_refreshes_the_listing() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        let store = Arc::new(Mutex::new(rename_peer::Store {
+            entries: BTreeMap::from([
+                ("/work".to_owned(), true),
+                ("/work/old.txt".to_owned(), false),
+            ]),
+            fail_rename: false,
+        }));
+        let browser = rename_peer::browser(store.clone()).await;
+        let (_, before) = browser.list_dir("/work", super::SftpBrowseMode::Exact).await.unwrap();
+        assert_eq!(before[0].name, "old.txt");
+
+        let after = browser.rename_in_dir("/work", "/work/old.txt", "new.txt").await.unwrap();
+        assert_eq!(after.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["new.txt"]);
+        let store = store.lock().unwrap();
+        assert!(!store.entries.contains_key("/work/old.txt"));
+        assert!(store.entries.contains_key("/work/new.txt"));
+    }
+
+    #[tokio::test]
+    async fn browser_rename_rejects_an_existing_sibling_before_server_write() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        let store = Arc::new(Mutex::new(rename_peer::Store {
+            entries: BTreeMap::from([
+                ("/work".to_owned(), true),
+                ("/work/old.txt".to_owned(), false),
+                ("/work/existing.txt".to_owned(), false),
+            ]),
+            fail_rename: false,
+        }));
+        let browser = rename_peer::browser(store.clone()).await;
+        let error =
+            browser.rename_in_dir("/work", "/work/old.txt", "existing.txt").await.unwrap_err();
+        assert!(error.contains("已存在"), "{error}");
+        let store = store.lock().unwrap();
+        assert!(store.entries.contains_key("/work/old.txt"));
+        assert!(store.entries.contains_key("/work/existing.txt"));
+    }
+
+    #[tokio::test]
+    async fn browser_rename_surfaces_server_failure_without_changing_the_listing() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        let store = Arc::new(Mutex::new(rename_peer::Store {
+            entries: BTreeMap::from([
+                ("/work".to_owned(), true),
+                ("/work/old.txt".to_owned(), false),
+            ]),
+            fail_rename: true,
+        }));
+        let browser = rename_peer::browser(store.clone()).await;
+        let error = browser.rename_in_dir("/work", "/work/old.txt", "new.txt").await.unwrap_err();
+        assert!(error.contains("Permission denied"), "{error}");
+        assert!(store.lock().unwrap().entries.contains_key("/work/old.txt"));
     }
 
     #[test]

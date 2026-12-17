@@ -186,6 +186,7 @@ pub struct SettingsPane {
     scroll_speed_slider: Entity<SliderState>,
     scroll_speed_focus: FocusHandle,
     pub(super) proxy_url_input: Entity<InputState>,
+    pub(super) proxy_no_proxy_input: Entity<InputState>,
     pub(super) proxy_protocol_select: SharedSelect,
     pub(super) proxy_test_seq: u64,
     pub(super) proxy_test_status: crate::display::ProxyTestStatus,
@@ -335,7 +336,9 @@ impl SettingsPane {
         let settings = crate::gpui_shell::config::Settings::load_with_runtime(theme, runtime);
         gpui_component::set_locale(settings.ui_language.gpui_component_locale());
         cx.set_global(settings);
-        if updates.iter().any(|(key, _)| matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url")) {
+        if updates.iter().any(|(key, _)| {
+            matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url" | "ssh_proxy_no_proxy")
+        }) {
             self.invalidate_proxy_test();
         }
         cx.emit(SettingsPaneEvent::Changed);
@@ -435,6 +438,7 @@ impl SettingsPane {
                 | "focus_follows_mouse"
                 | "dim_inactive_panes"
                 | "refresh_environment"
+                | "command_history_persist"
                 | "automatic_command_views"
                 | "settings_follow_opacity"
         ) {
@@ -828,6 +832,7 @@ impl SettingsPane {
             "static_tab_titles" => flag!(static_tab_titles),
             "terminal_proxy" => flag!(terminal_proxy),
             "refresh_environment" => flag!(refresh_environment),
+            "command_history_persist" => flag!(command_history_persist),
             "powerline" => flag!(powerline),
             "ghost" => flag!(ghost),
             "ai_toasts" => flag!(ai_toasts),
@@ -1420,6 +1425,13 @@ impl SettingsPane {
                 "completion_style",
                 language.text(crate::i18n::Message::SettingsCompletionMode),
                 help("completion_style", language),
+                cx,
+            ))
+            .child(self.switch_row(
+                "command_history_persist",
+                language.text(crate::i18n::Message::SettingsCompletionHistoryPersist),
+                language.text(crate::i18n::Message::SettingsCompletionHistoryPersistDescription),
+                self.runtime.command_history_persist,
                 cx,
             ))
             .child(self.command_history_row(cx));

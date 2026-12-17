@@ -127,7 +127,7 @@ internal fun ComposerToolbar(
     Row(
         Modifier.fillMaxWidth().testTag("composer-direct")
             .heightIn(min = 52.dp)
-            .liquidGlass()
+            .liquidGlass(chromaticAberration = false)
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

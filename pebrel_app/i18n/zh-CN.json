@@ -206,10 +206,10 @@
       "terms": {
         "application": "应用 更新 版本 支持",
         "appearance": "连字 外观 主题 自定义 模板 导入 导出 字体 透明度 背景 背景模糊 模糊 语言 显示语言 终端效果 着色器 视频 动图 光标 平滑 动画 图标 调暗非活动窗格 分屏变暗 回滚 滚动 速度 历史 滚轮 缩放",
-        "profiles": "配置文件 终端 补全 命令历史 清除历史 启动 环境变量 刷新 提醒 通知 弹窗 消息 右下角 ai消息通知 ai 消息通知 ai消息弹窗 ai 消息弹窗 铃声 时长 秒 常驻 自动关闭 命令输出 命令输出视图 命令输出自动渲染 自动结果视图 结构化视图 原始颜色",
+        "profiles": "配置文件 终端 补全 命令历史 清除历史 磁盘 保存 落盘 启动 环境变量 刷新 提醒 通知 弹窗 消息 右下角 ai消息通知 ai 消息通知 ai消息弹窗 ai 消息弹窗 铃声 时长 秒 常驻 自动关闭 命令输出 命令输出视图 命令输出自动渲染 自动结果视图 结构化视图 原始颜色",
         "providers": "供应商 服务商 模型 补齐 预测",
         "ssh": "主机 远程 连接",
-        "network": "网络 代理 连接",
+        "network": "网络 代理 连接 绕过代理 不走代理 直连 no_proxy bypass",
         "interaction": "交互 复制 粘贴 标签 面板 焦点跟随鼠标 自动聚焦",
         "keymap": "快速终端 独立窗口 已有窗口 按键映射 快捷键",
         "advanced": "高级 会话 托盘 恢复 自启动 静默启动 开机 登录",
@@ -234,7 +234,9 @@
         "clearing": "正在清除…",
         "confirm": "清除 Pebrel 为本地、WSL 和 SSH 终端记录的全部命令历史？此操作无法撤销。已保存的常用命令和 shell 自身的历史会保留。",
         "cleared": "已清除 Pebrel 命令历史。",
-        "failed": "部分历史未能清除：{error}"
+        "failed": "部分历史未能清除：{error}",
+        "persist": "将命令历史保存到磁盘",
+        "persist_description": "把命令写入 Pebrel 的历史文件，重启后仍可用于补全。关闭后，新命令只保存在内存中，直到 Pebrel 退出。已保存的历史会保留并继续用于补全，可用「清除历史」删除。已打开的终端立即生效。"
       },
       "mode": "补齐模式",
       "cycle": "切换补齐模式",
@@ -310,6 +312,10 @@
       },
       "address": {
         "label": "代理地址"
+      },
+      "no_proxy": {
+        "label": "绕过代理",
+        "description": "以逗号分隔不走代理的主机或域名（写入 no_proxy，新终端生效）"
       },
       "terminal": {
         "label": "系统代理",
@@ -1022,6 +1028,9 @@
     "ungrouped": "未分组",
     "remove_from_group": "移出分组",
     "move_to_group": "移到分组",
+    "move_up": "上移",
+    "move_down": "下移",
+    "order_save_failed": "无法保存命令顺序：{error}",
     "delete_group": "删除分组，保留其中的命令",
     "group_save_failed": "无法保存命令分组",
     "builtin": {
@@ -1205,6 +1214,11 @@
     "title": "SSH 主机",
     "subtitle": "整理已保存的主机、管理登录方式，直接打开终端会话。",
     "add": "添加主机",
+    "quick_add_title": "添加 SSH 主机",
+    "quick_add_save_and_connect": "保存并连接",
+    "quick_add_address_required": "请填写主机地址",
+    "quick_add_port_invalid": "端口必须是 1–65535",
+    "add_and_connect": "添加并连接 {destination}",
     "connect": "连接",
     "exchange": "导入 / 导出",
     "pinned": "置顶",
@@ -1227,7 +1241,8 @@
     "via": "经 {host}",
     "connection_time_unknown": "这台主机尚无已记录的连接时间。",
     "key_file": "私钥 {name}",
-    "search_placeholder": "名称、地址、标签"
+    "search_placeholder": "名称、地址、标签",
+    "quick_add_keys_advanced": "私钥文件请在完整编辑器（更多设置）中添加"
   },
   "vcs": {
     "changes": "变更",
@@ -1758,7 +1773,14 @@
     "busy_other": "另一主机正在传输：{destination}",
     "items": "{count} 项",
     "selected_items": "已选 {count} 项",
-    "clear_selection": "清空选择（Esc）"
+    "clear_selection": "清空选择（Esc）",
+    "rename": "重命名",
+    "rename_hint": "输入新名称",
+    "rename_invalid": "请输入有效名称",
+    "rename_exists": "该名称已存在",
+    "rename_failed": "无法重命名：{error}",
+    "renaming": "正在重命名…",
+    "renamed": "重命名成功"
   },
   "backup_flow": {
     "password_notice": "Pebrel 不把这个密码写到磁盘，只在本次运行期间留在内存里，下次启动后第一次备份时再问。忘了它，已有的备份就解不开了。",

@@ -206,10 +206,10 @@
       "terms": {
         "application": "application app update version github support",
         "appearance": "appearance ligatures theme custom template import export font opacity background blur language shader wgsl glsl terminal effects effect video gif cursor smooth motion icon dim inactive panes scrollback scrolling speed history ctrl wheel zoom",
-        "profiles": "profiles shell terminal completion command history clear startup environment refresh path ai message notifications toast alerts bell duration timeout persistent auto-dismiss automatic command output views render structured",
+        "profiles": "profiles shell terminal completion command history clear disk save persist startup environment refresh path ai message notifications toast alerts bell duration timeout persistent auto-dismiss automatic command output views render structured",
         "providers": "providers provider ai api prediction prompt suggestions",
         "ssh": "ssh host remote connection",
-        "network": "network proxy connectivity",
+        "network": "network proxy connectivity bypass no_proxy no proxy direct",
         "interaction": "interaction copy paste tab panel focus follows mouse",
         "keymap": "keymap key binding shortcut quick terminal",
         "advanced": "advanced session tray restore startup autostart login silent",
@@ -234,7 +234,9 @@
         "clearing": "Clearing…",
         "confirm": "Clear all command history recorded by Pebrel for local, WSL and SSH terminals? This cannot be undone. Saved commands and your shells' own history are kept.",
         "cleared": "Pebrel command history cleared.",
-        "failed": "Some history could not be cleared: {error}"
+        "failed": "Some history could not be cleared: {error}",
+        "persist": "Save command history to disk",
+        "persist_description": "Write commands to Pebrel's history files so suggestions survive a restart. Turn off to keep new commands in memory until Pebrel closes. Saved history stays and is still suggested; Clear history deletes it. Open terminals follow the change."
       },
       "mode": "Completion mode",
       "cycle": "Cycle completion mode",
@@ -310,6 +312,10 @@
       },
       "address": {
         "label": "Proxy address"
+      },
+      "no_proxy": {
+        "label": "Proxy bypass",
+        "description": "Comma-separated hosts or domains that connect directly (no_proxy)"
       },
       "terminal": {
         "label": "System proxy",
@@ -1022,6 +1028,9 @@
     "ungrouped": "Ungrouped",
     "remove_from_group": "Remove from group",
     "move_to_group": "Move to group",
+    "move_up": "Move up",
+    "move_down": "Move down",
+    "order_save_failed": "Could not save command order: {error}",
     "delete_group": "Delete group; keep commands ungrouped",
     "group_save_failed": "Could not save command groups",
     "builtin": {
@@ -1205,6 +1214,11 @@
     "title": "SSH hosts",
     "subtitle": "Organize your saved hosts, manage sign-in options, and open a terminal.",
     "add": "Add host",
+    "quick_add_title": "Add SSH host",
+    "quick_add_save_and_connect": "Save and connect",
+    "quick_add_address_required": "Enter a host address",
+    "quick_add_port_invalid": "Port must be 1-65535",
+    "add_and_connect": "Add and connect {destination}",
     "connect": "Connect",
     "exchange": "Import / export",
     "pinned": "Pinned",
@@ -1227,7 +1241,8 @@
     "via": "via {host}",
     "connection_time_unknown": "Connection time has not been recorded for this host.",
     "key_file": "Private key {name}",
-    "search_placeholder": "Name, address, tags"
+    "search_placeholder": "Name, address, tags",
+    "quick_add_keys_advanced": "Private keys are added in the full editor (More settings)"
   },
   "vcs": {
     "changes": "Changes",
@@ -1758,7 +1773,14 @@
     "busy_other": "Another host is transferring: {destination}",
     "items": "{count} items",
     "selected_items": "{count} items selected",
-    "clear_selection": "Clear selection (Esc)"
+    "clear_selection": "Clear selection (Esc)",
+    "rename": "Rename",
+    "rename_hint": "Enter a new name",
+    "rename_invalid": "Enter a valid name",
+    "rename_exists": "An item with that name already exists",
+    "rename_failed": "Could not rename: {error}",
+    "renaming": "Renaming…",
+    "renamed": "Renamed successfully"
   },
   "backup_flow": {
     "password_notice": "Pebrel keeps this password in memory only for the current run and never writes it to disk. You will be asked again for the first backup after restarting. If you forget it, existing backups cannot be unlocked.",

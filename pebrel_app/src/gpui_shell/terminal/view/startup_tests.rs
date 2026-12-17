@@ -972,26 +972,7 @@ fn ligature_changes_update_all_faces_without_replacing_the_open_session(cx: &mut
     });
 }
 
-#[gpui::test]
-fn ssh_tab_name_and_hover_preserve_host_identity_across_remote_titles(cx: &mut TestAppContext) {
-    let (view, window, _) = open(cx);
-    view.update(window, |view, cx| {
-        view.ssh_destination = Some("root@192.0.2.10:2222".into());
-        view.ssh_label = Some("SG-1 新加坡".into());
-        view.process_event(Event::CwdReport("/srv/project".into()), cx);
-        view.process_event(Event::Title("NEBULA|/srv/project|main|htop".into()), cx);
-        assert_eq!(view.tab_label(cx), "SG-1 新加坡");
-        assert_eq!(
-            view.tab_tooltip("SG-1 新加坡"),
-            "SG-1 新加坡\nroot@192.0.2.10:2222\n/srv/project\nhtop"
-        );
-        assert!(
-            view.tab_tooltip("手动命名").starts_with("手动命名\nSG-1 新加坡\nroot@192.0.2.10:2222")
-        );
-        view.ssh_label = None;
-        assert_eq!(view.tab_label(cx), "root@192.0.2.10:2222");
-    });
-}
+mod typed_ssh;
 
 #[gpui::test]
 fn ai_tab_name_shows_reported_task_and_restores_directory_on_exit(cx: &mut TestAppContext) {
