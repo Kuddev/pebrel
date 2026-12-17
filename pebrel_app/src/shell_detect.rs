@@ -20,6 +20,9 @@
 
 use std::path::PathBuf;
 
+mod wsl_cd;
+pub(crate) use wsl_cd::wsl1_host_cd_path;
+
 /// One launchable shell for the dropdown / default-shell setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedShell {
@@ -881,7 +884,8 @@ pub fn wsl_args_at(program: &str, args: &[String], cwd: &str) -> Option<Vec<Stri
     if !cwd.starts_with('/') || cwd.chars().any(char::is_control) {
         return None;
     }
-    wsl_args_with_directory(program, args, Some(&wsl_raw_arg(cwd)?))
+    let target = wsl_cd::effective_wsl_cd(program, args, cwd);
+    wsl_args_with_directory(program, args, Some(&wsl_raw_arg(&target)?))
 }
 
 /// An explicit startup directory may be a guest path, guest home or an already
@@ -894,7 +898,8 @@ pub(crate) fn wsl_args_in_directory(
     if cwd.is_empty() || cwd.chars().any(char::is_control) {
         return None;
     }
-    wsl_args_with_directory(program, args, Some(&wsl_raw_arg(cwd)?))
+    let target = wsl_cd::effective_wsl_cd(program, args, cwd);
+    wsl_args_with_directory(program, args, Some(&wsl_raw_arg(&target)?))
 }
 
 /// Direct-command argv is escaped once by the native PTY encoder.
@@ -906,7 +911,8 @@ pub(crate) fn wsl_literal_args_in_directory(
     if cwd.is_empty() || cwd.chars().any(char::is_control) || !wsl_accepts_startup_arg(cwd) {
         return None;
     }
-    wsl_args_with_directory(program, args, Some(cwd))
+    let target = wsl_cd::effective_wsl_cd(program, args, cwd);
+    wsl_args_with_directory(program, args, Some(&target))
 }
 
 /// A value as one raw argument of the command line `wsl.exe` splits itself: a
@@ -961,7 +967,14 @@ pub(crate) fn wsl_args_with_restored_directory(
     if old != new || previous.user.zip(current.user).is_none_or(|(old, new)| old != new) {
         return None;
     }
-    wsl_args_with_directory(program, args, Some(previous.directory?))
+    let restored = previous.directory?;
+    let unquoted =
+        restored.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(restored);
+    let target = match wsl_cd::effective_wsl_cd(program, args, unquoted) {
+        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(restored),
+        std::borrow::Cow::Owned(host) => std::borrow::Cow::Owned(wsl_raw_arg(&host)?),
+    };
+    wsl_args_with_directory(program, args, Some(&target))
 }
 
 /// Let WSL inherit an explicit host cwd, removing only its own --cd options.
