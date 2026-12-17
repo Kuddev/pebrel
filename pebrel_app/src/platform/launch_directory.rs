@@ -65,7 +65,10 @@ fn prepare_wsl_arguments(options: &mut Options, configured: Option<&str>, litera
         return;
     };
     let directory = if launch.chooses_directory {
-        None
+        launch.directory.and_then(|dir| {
+            let unquoted = dir.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(dir);
+            crate::shell_detect::wsl1_host_cd_path(shell.program(), shell.args(), unquoted)
+        })
     } else if let Some(guest) = guest {
         Some(guest.to_owned())
     } else if launch.command.is_some() {

@@ -225,6 +225,53 @@ pub(crate) fn default_wsl_distro() -> Option<String> {
     }
 }
 
+/// Whether Lxss registry `Flags` identify a WSL 1 distribution with Windows drive
+/// mounting enabled (`ENABLE_DRIVE_MOUNTING` set, `VM_MODE` unset).
+#[cfg(any(windows, test))]
+fn wsl_flags_indicate_wsl1(flags: u32) -> bool {
+    const LXSS_DISTRO_FLAGS_ENABLE_DRIVE_MOUNTING: u32 = 0x4;
+    const LXSS_DISTRO_FLAGS_VM_MODE: u32 = 0x8;
+    (flags & LXSS_DISTRO_FLAGS_VM_MODE) == 0
+        && (flags & LXSS_DISTRO_FLAGS_ENABLE_DRIVE_MOUNTING) != 0
+}
+
+/// Whether `distro` (distribution name or Lxss GUID) is a registered WSL 1 distribution
+/// with Windows drive mounting enabled, read from the registry without spawning a subprocess.
+pub(crate) fn is_wsl1_distro(distro: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        let target = distro.trim();
+        if target.is_empty() {
+            return false;
+        }
+        let Ok(lxss) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Lxss")
+        else {
+            return false;
+        };
+        let target_bare = target.trim_matches(|ch| matches!(ch, '{' | '}'));
+        for guid in lxss.enum_keys().take(256).flatten() {
+            let Ok(sub) = lxss.open_subkey(&guid) else { continue };
+            let guid_bare = guid.trim_matches(|ch| matches!(ch, '{' | '}'));
+            let matches_guid =
+                !target_bare.is_empty() && guid_bare.eq_ignore_ascii_case(target_bare);
+            let matches_name = sub
+                .get_value::<String, _>("DistributionName")
+                .is_ok_and(|name| name.eq_ignore_ascii_case(target));
+            if matches_name || matches_guid {
+                return sub.get_value::<u32, _>("Flags").is_ok_and(wsl_flags_indicate_wsl1);
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = distro;
+        false
+    }
+}
+
 /// Completion includes every registered distro; picker-specific filtering belongs to its caller.
 pub(crate) fn registered_wsl_distros(cancelled: &dyn Fn() -> bool) -> Vec<String> {
     let mut names = Vec::new();
@@ -372,6 +419,15 @@ function global:PasteFixture {{ param($value); [IO.File]::AppendAllText('{result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_flags_distinguish_wsl1_drive_mounts_from_wsl2() {
+        assert!(wsl_flags_indicate_wsl1(0x7));
+        assert!(wsl_flags_indicate_wsl1(0x4));
+        assert!(!wsl_flags_indicate_wsl1(0x3));
+        assert!(!wsl_flags_indicate_wsl1(0xF));
+        assert!(!wsl_flags_indicate_wsl1(0x8));
+    }
 
     #[test]
     fn running_wsl_list_preserves_unicode_and_rejects_malformed_output() {
