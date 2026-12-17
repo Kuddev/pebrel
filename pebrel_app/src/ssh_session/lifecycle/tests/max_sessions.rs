@@ -187,7 +187,7 @@ impl CappedFixture {
     }
 
     async fn forget(&self, session: &SharedSession) {
-        super::super::evict_pooled_session(&self.route.pool_key(), session).await;
+        crate::ssh_session::evict_pooled_session(&self.route.pool_key(), session).await;
     }
 }
 
@@ -332,7 +332,7 @@ fn monitor_serializes_probes_per_session_and_backs_off_on_channel_open_failure()
             "expected exponential backoff (2..=5 opens in 320ms), got {rejections}"
         );
         assert!(
-            super::super::pool::cached(&fixture.route.pool_key()).await.is_none(),
+            crate::ssh_session::pool::cached(&fixture.route.pool_key()).await.is_none(),
             "ChannelOpenFailure from monitor should mark the pooled transport saturated"
         );
 
