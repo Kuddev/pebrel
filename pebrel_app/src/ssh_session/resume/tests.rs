@@ -85,6 +85,17 @@ fn endpoint_metadata_is_bounded_validated_and_literal() {
     );
 }
 
+#[test]
+fn monitor_sleep_interval_backs_off_exponentially_and_caps() {
+    let base = Duration::from_secs(2);
+    assert_eq!(monitor_sleep_interval(base, 0), Duration::from_secs(2));
+    assert_eq!(monitor_sleep_interval(base, 1), Duration::from_secs(4));
+    assert_eq!(monitor_sleep_interval(base, 2), Duration::from_secs(8));
+    assert_eq!(monitor_sleep_interval(base, 3), Duration::from_secs(16));
+    assert_eq!(monitor_sleep_interval(base, 4), Duration::from_secs(30));
+    assert_eq!(monitor_sleep_interval(base, 50), Duration::from_secs(30));
+}
+
 // These run the generated startup and probe scripts through a real POSIX sh.
 #[cfg(unix)]
 mod startup;

@@ -55,6 +55,12 @@ pub(super) async fn prepare(session: &SharedSession, token: &str) -> Option<Prep
     match result {
         Ok(Ok(command)) => command,
         Ok(Err(error)) => {
+            if matches!(
+                error.downcast_ref::<russh::Error>(),
+                Some(russh::Error::ChannelOpenFailure(_))
+            ) {
+                super::pool::mark_saturated(session).await;
+            }
             log::debug!("SSH hook integration unavailable; opening ordinary shell: {error}");
             None
         },

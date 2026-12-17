@@ -74,6 +74,7 @@ struct AcquiredSession {
     session: SharedSession,
     reused: bool,
     jump_sessions: Vec<SharedSession>,
+    lease: Option<pool::ShellLease>,
 }
 
 struct OpenedTransport {
@@ -765,6 +766,7 @@ async fn fresh_route<H: SshEventHost>(
         session: Arc::new(transport.session),
         reused: false,
         jump_sessions: transport.jump_sessions,
+        lease: None,
     })
 }
 

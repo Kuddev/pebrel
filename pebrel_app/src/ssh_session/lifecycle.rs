@@ -356,11 +356,11 @@ async fn connect_shell<H: SshEventHost>(
 ) -> Result<(super::AcquiredSession, ShellChannel, String), SessionError> {
     let key = route.pool_key();
     let fresh = || super::fresh_route(route, Some(progress), false, true, key.clone());
-    let first = match super::pool::cached(&key).await {
+    let first = match super::pool::cached_for_shell(&key).await {
         Some(cached) => cached,
         None => fresh().await?,
     };
-    let (acquired, channel, token) =
+    let (mut acquired, channel, token) =
         match open_shell(&first, size, remote_cwd, target, progress).await {
             Ok((channel, token)) => (first, channel, token),
             Err(error) => {
@@ -388,7 +388,7 @@ async fn connect_shell<H: SshEventHost>(
         };
     if !acquired.reused && channel.allows_auxiliary_channels {
         // An already open shell keeps its own transport if another pane won publication.
-        let _ = super::pool::publish(&acquired, &route.destination.original).await;
+        super::pool::publish_for_shell(&mut acquired, &route.destination.original).await;
     }
     Ok((acquired, channel, token))
 }
@@ -419,7 +419,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
     let result = network_with_budget(
         "shell channel",
         budget,
-        open_shell_channel(&acquired.session, size, remote_cwd, target, probe),
+        open_shell_channel(&acquired.session, acquired.reused, size, remote_cwd, target, probe),
     )
     .await;
     if result.is_ok() {
@@ -430,6 +430,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
 
 async fn open_shell_channel(
     session: &SharedSession,
+    reused: bool,
     size: WindowSize,
     remote_cwd: Option<&str>,
     target: Option<&ResumeTarget>,
@@ -443,6 +444,18 @@ async fn open_shell_channel(
     } else {
         resume::ShellCapability::SingleChannel
     };
+    // A reused pooled transport already proved multi-channel support; a ChannelOpenFailure
+    // here means the server hit MaxSessions, so spill onto a fresh transport instead of
+    // silently downgrading the new pane to SingleChannel (#1287).
+    if reused && capability == resume::ShellCapability::SingleChannel {
+        let _ = channel.finish().await;
+        super::pool::mark_saturated(session).await;
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            "pooled SSH transport reached its server session limit",
+        )
+        .into());
+    }
     let posix = capability == resume::ShellCapability::Posix;
     let integration =
         if posix { super::integration::prepare(session, &hook_token).await } else { None };
