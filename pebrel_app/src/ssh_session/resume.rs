@@ -1,8 +1,10 @@
 //! Pane-owned remote recovery. Probes use separate exec channels, never interactive input.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use super::{SharedSession, SshEventHost, exec};
+use tokio::sync::Semaphore;
+
+use super::{ClientSession, SharedSession, SshEventHost, exec};
 
 mod identity;
 pub(super) use identity::{IdentityInput, PtyIdentity};
@@ -11,6 +13,7 @@ pub use activity::TmuxActivity;
 
 const BUDGET: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_secs(2);
+const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
 const CLIENT_FORMAT: &str =
     "#{client_tty}\t#{session_id}\t#{session_created}:#{pid}\t#{window_id}\t#{pane_id}";
 
@@ -212,25 +215,87 @@ pub(super) fn startup(
     posix(&script)
 }
 
-async fn query(session: &SharedSession, command: &str) -> Option<String> {
-    tokio::time::timeout(BUDGET, async {
-        let channel = session.channel_open_session().await.ok()?;
-        let bytes = exec::capture_private(channel, command).await.ok()?;
-        String::from_utf8(bytes).ok()
+#[derive(Debug)]
+enum QueryOutcome<T> {
+    Ok(T),
+    ChannelOpenFailed,
+    Failed,
+}
+
+impl<T> QueryOutcome<T> {
+    #[cfg(test)]
+    fn into_option(self) -> Option<T> {
+        match self {
+            Self::Ok(value) => Some(value),
+            Self::ChannelOpenFailed | Self::Failed => None,
+        }
+    }
+}
+
+struct SessionMonitorGate {
+    session: Weak<ClientSession>,
+    gate: Arc<Semaphore>,
+}
+
+/// Serialize background resume/tmux probes to at most one concurrent exec channel per
+/// SSH transport so pooled panes never stampede OpenSSH's `MaxSessions` limit (#1287).
+fn monitor_gate(session: &SharedSession) -> Arc<Semaphore> {
+    static GATES: OnceLock<Mutex<Vec<SessionMonitorGate>>> = OnceLock::new();
+    let table = GATES.get_or_init(|| Mutex::new(Vec::new()));
+    let mut entries = table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    entries.retain(|entry| entry.session.strong_count() > 0);
+    let weak = Arc::downgrade(session);
+    if let Some(existing) = entries.iter().find(|entry| Weak::ptr_eq(&entry.session, &weak)) {
+        return existing.gate.clone();
+    }
+    let gate = Arc::new(Semaphore::new(1));
+    entries.push(SessionMonitorGate { session: weak, gate: gate.clone() });
+    gate
+}
+
+fn monitor_sleep_interval(base: Duration, open_failures: u32) -> Duration {
+    if open_failures == 0 {
+        return base;
+    }
+    let factor = 1u32 << open_failures.min(16);
+    base.saturating_mul(factor).min(MAX_POLL_BACKOFF)
+}
+
+async fn query(session: &SharedSession, command: &str) -> QueryOutcome<String> {
+    let Ok(outcome) = tokio::time::timeout(BUDGET, async {
+        let channel = match session.channel_open_session().await {
+            Ok(channel) => channel,
+            Err(russh::Error::ChannelOpenFailure(_)) => return QueryOutcome::ChannelOpenFailed,
+            Err(_) => return QueryOutcome::Failed,
+        };
+        let Ok(bytes) = exec::capture_private(channel, command).await else {
+            return QueryOutcome::Failed;
+        };
+        match String::from_utf8(bytes) {
+            Ok(text) => QueryOutcome::Ok(text),
+            Err(_) => QueryOutcome::Failed,
+        }
     })
     .await
-    .ok()
-    .flatten()
+    else {
+        return QueryOutcome::Failed;
+    };
+    outcome
 }
 
 async fn client_at(
     session: &SharedSession,
     identity: &PtyIdentity,
     endpoint: &Endpoint,
-) -> Option<ResumeTarget> {
+) -> QueryOutcome<Option<ResumeTarget>> {
     let command = format!("{} list-clients -F {}", endpoint.command(), quote(CLIENT_FORMAT));
-    let output = query(session, &posix(&command)).await?;
-    ResumeTarget::parse(&output, &identity.tty, endpoint)
+    match query(session, &posix(&command)).await {
+        QueryOutcome::Ok(output) => {
+            QueryOutcome::Ok(ResumeTarget::parse(&output, &identity.tty, endpoint))
+        },
+        QueryOutcome::ChannelOpenFailed => QueryOutcome::ChannelOpenFailed,
+        QueryOutcome::Failed => QueryOutcome::Failed,
+    }
 }
 
 /// What owns the pane's PTY in the foreground.
@@ -246,33 +311,50 @@ async fn checkpoint(
     session: &SharedSession,
     identity: &PtyIdentity,
     endpoint: &Endpoint,
-) -> Option<Foreground> {
+) -> QueryOutcome<Foreground> {
     // The PID and tty are learned on this exact channel, including when the transport is pooled.
     let command = posix(&format!(
         "ps -t {} -o pid= -o tty= -o comm=",
         quote(identity.tty.trim_start_matches("/dev/"))
     ));
-    let processes = query(session, &command).await?;
-    if !identity.has_client(&processes)? {
-        return Some(Foreground::Shell);
+    let processes = match query(session, &command).await {
+        QueryOutcome::Ok(processes) => processes,
+        QueryOutcome::ChannelOpenFailed => return QueryOutcome::ChannelOpenFailed,
+        QueryOutcome::Failed => return QueryOutcome::Failed,
+    };
+    let Some(has_client) = identity.has_client(&processes) else {
+        return QueryOutcome::Failed;
+    };
+    if !has_client {
+        return QueryOutcome::Ok(Foreground::Shell);
     }
-    if let Some(target) = client_at(session, identity, endpoint).await {
-        return Some(Foreground::Client(Some(target)));
+    match client_at(session, identity, endpoint).await {
+        QueryOutcome::Ok(Some(target)) => {
+            return QueryOutcome::Ok(Foreground::Client(Some(target)));
+        },
+        QueryOutcome::ChannelOpenFailed => return QueryOutcome::ChannelOpenFailed,
+        QueryOutcome::Ok(None) | QueryOutcome::Failed => {},
     }
-    let Some(discovered) = query(session, &posix(include_str!("resume/discover.sh"))).await else {
-        return Some(Foreground::Client(None));
+    let discovered = match query(session, &posix(include_str!("resume/discover.sh"))).await {
+        QueryOutcome::Ok(discovered) => discovered,
+        QueryOutcome::ChannelOpenFailed => return QueryOutcome::ChannelOpenFailed,
+        QueryOutcome::Failed => return QueryOutcome::Ok(Foreground::Client(None)),
     };
     let mut found = None;
     for candidate in Endpoint::parse(&discovered).into_iter().filter(|value| value != endpoint) {
-        if let Some(target) = client_at(session, identity, &candidate).await {
-            if found.is_some() {
-                // Two servers claim this client; neither can own the pane.
-                return Some(Foreground::Client(None));
-            }
-            found = Some(target);
+        match client_at(session, identity, &candidate).await {
+            QueryOutcome::Ok(Some(target)) => {
+                if found.is_some() {
+                    // Two servers claim this client; neither can own the pane.
+                    return QueryOutcome::Ok(Foreground::Client(None));
+                }
+                found = Some(target);
+            },
+            QueryOutcome::ChannelOpenFailed => return QueryOutcome::ChannelOpenFailed,
+            QueryOutcome::Ok(None) | QueryOutcome::Failed => {},
         }
     }
-    Some(Foreground::Client(found))
+    QueryOutcome::Ok(Foreground::Client(found))
 }
 
 pub(super) async fn monitor<H: SshEventHost>(
@@ -283,37 +365,73 @@ pub(super) async fn monitor<H: SshEventHost>(
     token: &str,
     events: &H,
 ) -> std::convert::Infallible {
+    monitor_with_interval(session, identity, initial, tmux_helper, token, events, POLL).await
+}
+
+pub(super) async fn monitor_with_interval<H: SshEventHost>(
+    session: &SharedSession,
+    identity: Arc<Mutex<Option<PtyIdentity>>>,
+    initial: Option<&ResumeTarget>,
+    tmux_helper: Option<&str>,
+    token: &str,
+    events: &H,
+    poll_interval: Duration,
+) -> std::convert::Infallible {
     let mut endpoint = initial.map(|target| target.endpoint.clone()).unwrap_or_default();
+    let mut open_failures = 0u32;
+    let gate = monitor_gate(session);
     loop {
         let current = identity.lock().ok().and_then(|value| value.clone());
         if let Some(identity) = current
-            && let Ok(Some(foreground)) =
-                tokio::time::timeout(BUDGET, checkpoint(session, &identity, &endpoint)).await
+            && let Ok(Ok(_permit)) =
+                tokio::time::timeout(BUDGET, gate.clone().acquire_owned()).await
         {
-            events.ssh_multiplexer_client(matches!(foreground, Foreground::Client(_)));
-            // An unreachable server keeps the last positively identified target.
-            let target = match foreground {
-                Foreground::Shell => Some(None),
-                Foreground::Client(target) => target.map(Some),
-            };
-            if let Some(target) = target {
-                if let Some(target) = &target {
-                    endpoint = target.endpoint.clone();
-                }
-                events.ssh_resume_target(target.clone());
-                match (target.as_ref(), tmux_helper) {
-                    (Some(target), Some(helper)) => {
-                        if let Some(activity) =
-                            activity::observe(session, &identity, target, helper, token).await
-                        {
-                            events.ssh_tmux_activity(Some(activity));
+            match tokio::time::timeout(BUDGET, checkpoint(session, &identity, &endpoint)).await {
+                Ok(QueryOutcome::Ok(foreground)) => {
+                    events.ssh_multiplexer_client(matches!(foreground, Foreground::Client(_)));
+                    // An unreachable server keeps the last positively identified target.
+                    let target = match foreground {
+                        Foreground::Shell => Some(None),
+                        Foreground::Client(target) => target.map(Some),
+                    };
+                    let mut observed_open_failure = false;
+                    if let Some(target) = target {
+                        if let Some(target) = &target {
+                            endpoint = target.endpoint.clone();
                         }
-                    },
-                    _ => events.ssh_tmux_activity(None),
-                }
+                        events.ssh_resume_target(target.clone());
+                        match (target.as_ref(), tmux_helper) {
+                            (Some(target), Some(helper)) => {
+                                match activity::observe(session, &identity, target, helper, token)
+                                    .await
+                                {
+                                    QueryOutcome::Ok(activity) => {
+                                        events.ssh_tmux_activity(Some(activity));
+                                    },
+                                    QueryOutcome::ChannelOpenFailed => {
+                                        observed_open_failure = true;
+                                    },
+                                    QueryOutcome::Failed => {},
+                                }
+                            },
+                            _ => events.ssh_tmux_activity(None),
+                        }
+                    }
+                    if observed_open_failure {
+                        open_failures = open_failures.saturating_add(1);
+                        super::pool::mark_saturated(session).await;
+                    } else {
+                        open_failures = 0;
+                    }
+                },
+                Ok(QueryOutcome::ChannelOpenFailed) => {
+                    open_failures = open_failures.saturating_add(1);
+                    super::pool::mark_saturated(session).await;
+                },
+                Ok(QueryOutcome::Failed) | Err(_) => {},
             }
         }
-        tokio::time::sleep(POLL).await;
+        tokio::time::sleep(monitor_sleep_interval(poll_interval, open_failures)).await;
     }
 }
 

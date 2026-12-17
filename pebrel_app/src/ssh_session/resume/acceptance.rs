@@ -34,7 +34,7 @@ async fn target(
 ) -> ResumeTarget {
     let identity = identity.lock().unwrap().clone().unwrap();
     for _ in 0..40 {
-        if let Some(Foreground::Client(Some(target))) =
+        if let QueryOutcome::Ok(Foreground::Client(Some(target))) =
             checkpoint(session, &identity, &Endpoint::default()).await
         {
             return target;
@@ -85,7 +85,7 @@ fn isolated_openssh_reconnect_preserves_pooled_pane_targets() {
             assert_eq!(a.endpoint, endpoint);
             assert_ne!(a.session, b.session);
             let changed = format!("{} new-window -t {} -n Second /bin/sh", endpoint.command(), quote(&a.session));
-            query(&session, &posix(&changed)).await.unwrap();
+            query(&session, &posix(&changed)).await.into_option().unwrap();
             let saved = target(&session, &identity_a).await;
             assert_ne!(saved.window, a.window);
             first.finish().await.unwrap();
@@ -95,15 +95,15 @@ fn isolated_openssh_reconnect_preserves_pooled_pane_targets() {
 
             // Intentional detach leaves the wrapper's shell alive, and clears only its target.
             let tty = restored_identity.lock().unwrap().as_ref().unwrap().tty.clone();
-            query(&session, &posix(&format!("{} detach-client -t {}", endpoint.command(), quote(&tty)))).await.unwrap();
+            query(&session, &posix(&format!("{} detach-client -t {}", endpoint.command(), quote(&tty)))).await.into_option().unwrap();
             let identity = restored_identity.lock().unwrap().clone().unwrap();
             for attempt in 0..40 {
-                if matches!(checkpoint(&session, &identity, &endpoint).await, Some(Foreground::Shell)) { break; }
+                if matches!(checkpoint(&session, &identity, &endpoint).await, QueryOutcome::Ok(Foreground::Shell)) { break; }
                 assert!(attempt < 39, "intentional detach did not clear the target");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             restored.finish().await.unwrap();
-            query(&session, &posix(&format!("{} kill-session -t {}", endpoint.command(), quote(&saved.session)))).await.unwrap();
+            query(&session, &posix(&format!("{} kill-session -t {}", endpoint.command(), quote(&saved.session)))).await.into_option().unwrap();
             let (mut fallback, fallback_identity) = open(&session, Some("exec /bin/sh"), Some(&saved)).await;
             fallback.data_bytes(b"printf 'PEBREL_FALLBACK_READY\\n'\r".to_vec()).await.unwrap();
             let mut output = Vec::new();
@@ -112,7 +112,7 @@ fn isolated_openssh_reconnect_preserves_pooled_pane_targets() {
                 assert!(output.len() < 8192);
             }
             let identity = fallback_identity.lock().unwrap().clone().unwrap();
-            assert!(matches!(checkpoint(&session, &identity, &endpoint).await, Some(Foreground::Shell)));
+            assert!(matches!(checkpoint(&session, &identity, &endpoint).await, QueryOutcome::Ok(Foreground::Shell)));
             assert_eq!(target(&session, &identity_b).await, b);
             fallback.finish().await.unwrap();
             second.finish().await.unwrap();
