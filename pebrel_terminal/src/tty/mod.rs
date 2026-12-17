@@ -319,13 +319,17 @@ mod tests {
             .spawn()
             .expect("start isolated Bash");
         let script = format!(
-            "PS1=''\nHISTTIMEFORMAT='%F %T '\nreadonly HISTTIMEFORMAT\n__pebrel_shell_token=YmFzaDox\n{}\nprintf 'alpha\\n'\nexit\n",
+            "PS1=''\nprintf '%s %s\\n' \"${{BASH_VERSINFO[0]}}\" \"${{BASH_VERSINFO[1]}}\"\nHISTTIMEFORMAT='%F %T '\nreadonly HISTTIMEFORMAT\n__pebrel_shell_token=YmFzaDox\n{}\nprintf 'alpha\\n'\nexit\n",
             shell_line_endings(include_str!("command.sh"))
         );
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "alpha\n");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (version, body) = stdout.split_once('\n').expect("Bash version preamble");
+        let (major, minor) = version.split_once(' ').expect("Bash major/minor version");
+        let supports_ps0 = (major.parse::<u32>().unwrap(), minor.parse::<u32>().unwrap()) >= (4, 4);
+        assert_eq!(body, "alpha\n");
         let wire = String::from_utf8(output.stderr).unwrap();
         assert!(!wire.contains("readonly variable"), "{wire}");
         let reports = wire
@@ -340,10 +344,14 @@ mod tests {
                 .unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            reports,
-            ["bash:1\nprintf 'alpha\\n'", "bash:1\nexit"],
-            "commands must still be reported when HISTTIMEFORMAT is readonly"
-        );
+        if supports_ps0 {
+            assert_eq!(
+                reports,
+                ["bash:1\nprintf 'alpha\\n'", "bash:1\nexit"],
+                "commands must still be reported when HISTTIMEFORMAT is readonly"
+            );
+        } else {
+            assert!(reports.is_empty(), "Bash {version} must leave capture disabled");
+        }
     }
 }
