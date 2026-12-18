@@ -1,154 +1,74 @@
-//! Wayland 全局键由桌面 portal 授权；X11 继续使用现有注册器。
-use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
-use futures::StreamExt as _;
-use std::sync::mpsc;
-use std::time::Duration;
-use tokio::sync::watch;
+//! Global-shortcut backend selection stays at the platform boundary.
 
-pub(crate) struct Portal {
-    change: Option<watch::Sender<String>>,
-    pressed: mpsc::Receiver<Option<String>>,
-    failures: mpsc::Receiver<String>,
-    worker: Option<std::thread::JoinHandle<()>>,
+// Windows registers MOD_NOREPEAT. Its asynchronously polled key-up may arrive
+// after the next genuine WM_HOTKEY, so that key-up must not gate another press.
+pub(crate) const NATIVE_PRESSES_ARE_DISTINCT: bool = cfg!(windows);
+#[cfg(target_os = "linux")]
+mod portal;
+#[cfg(target_os = "linux")]
+pub(crate) use portal::Portal;
+
+pub(crate) fn uses_portal(window: &gpui::Window) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::window_visibility::is_wayland(window)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        false
+    }
 }
 
+// Native platforms never construct a portal. Keep the unavailable contract explicit
+// so the application can own both backends without repeating OS branches.
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Portal;
+#[cfg(not(target_os = "linux"))]
 impl Portal {
-    pub(crate) fn start(combo: String) -> std::io::Result<Self> {
-        let (change, mut changes) = watch::channel(combo);
-        let (pressed, receive) = mpsc::sync_channel(1);
-        let (failed, failures) = mpsc::sync_channel(1);
-        let worker =
-            std::thread::Builder::new().name("pebrel-shortcut-portal".into()).spawn(move || {
-                let Ok(runtime) =
-                    tokio::runtime::Builder::new_current_thread().enable_all().build()
-                else {
-                    return;
-                };
-                runtime.block_on(async move {
-                    loop {
-                        let combo = changes.borrow_and_update().clone();
-                        if !combo.trim().is_empty() {
-                            match register(&combo, &pressed, &mut changes).await {
-                                Ok(true) => continue,
-                                Ok(false) => return,
-                                Err(error) => {
-                                    log::warn!("Global shortcut portal unavailable: {error}");
-                                    let _ = failed.try_send(error.to_string());
-                                },
-                            }
-                        }
-                        // 失败后只在设置变化时重试，不能反复弹出系统授权窗口。
-                        if changes.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                });
-            })?;
-        Ok(Self { change: Some(change), pressed: receive, failures, worker: Some(worker) })
+    pub(crate) fn start(
+        _combo: String,
+        _id: &'static str,
+        _description: &'static str,
+    ) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Desktop shortcut portals are unavailable on this platform",
+        ))
     }
-
-    pub(crate) fn set_combo(&self, combo: String) {
-        if let Some(change) = &self.change {
-            change.send_if_modified(|current| {
-                if *current == combo {
-                    return false;
-                }
-                *current = combo;
-                true
-            });
-        }
-    }
-
     pub(crate) fn take_pressed(&self) -> Option<Option<String>> {
-        let mut pressed = None;
-        while let Ok(token) = self.pressed.try_recv() {
-            pressed = Some(token);
-        }
-        pressed
+        None
     }
-
-    pub(crate) fn take_failure(&self) -> Option<String> {
-        self.failures.try_iter().last()
+    pub(crate) fn take_registration(&self) -> Option<(String, Result<Option<String>, String>)> {
+        None
     }
 }
 
-impl Drop for Portal {
-    fn drop(&mut self) {
-        self.change.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+pub(crate) fn parse(combo: &str) -> Result<Option<global_hotkey::hotkey::HotKey>, String> {
+    if combo.trim().is_empty() {
+        return Ok(None);
     }
+    // The shared recorder persists Command/Windows as `win`; the native crate
+    // calls that modifier `super` on every platform.
+    let native = combo
+        .split('+')
+        .map(|token| if token.trim().eq_ignore_ascii_case("win") { "super" } else { token.trim() })
+        .collect::<Vec<_>>()
+        .join("+");
+    native
+        .parse()
+        .map(Some)
+        .map_err(|error: global_hotkey::hotkey::HotKeyParseError| error.to_string())
 }
 
-async fn register(
-    combo: &str,
-    pressed: &mpsc::SyncSender<Option<String>>,
-    changes: &mut watch::Receiver<String>,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let setup = async {
-        let portal = GlobalShortcuts::new().await?;
-        let session = portal.create_session(Default::default()).await?;
-        Ok::<_, ashpd::Error>((portal, session))
-    };
-    let (portal, session) = tokio::time::timeout(Duration::from_secs(5), setup).await??;
-    // Session 的公共序列化合同就是对象路径；不依赖库内私有 path()。
-    let session_handle = serde_json::to_value(&session)?;
-    let result: Result<bool, Box<dyn std::error::Error>> = async {
-        let mut events = portal.receive_activated().await?;
-        let trigger = preferred_trigger(combo);
-        let shortcut = NewShortcut::new("quick-terminal", "Pebrel quick terminal").preferred_trigger(trigger.as_deref());
-        let shortcuts = [shortcut];
-        tokio::select! {
-            result = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()) => { result?.response()?; },
-            changed = changes.changed() => return Ok(changed.is_ok()),
-        }
-        loop {
-            tokio::select! {
-                event = events.next() => {
-                    let Some(event) = event else { return Ok(false) };
-                    if event.shortcut_id() == "quick-terminal" && Some(event.session_handle().as_str()) == session_handle.as_str() {
-                        // 授权令牌属于本次按键；只传布尔值会让 Wayland 拒绝后续窗口激活。
-                        let token = event.options().get("activation_token")
-                            .and_then(|value| <&str>::try_from(value).ok())
-                            .map(str::to_owned);
-                        let _ = pressed.try_send(token);
-                    }
-                },
-                changed = changes.changed() => return Ok(changed.is_ok()),
-            }
-        }
-    }.await;
-    // 改键、取消和退出都显式关闭旧 session，不能遗留全局热键注册。
-    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
-    result
-}
-
-fn preferred_trigger(combo: &str) -> Option<String> {
-    use global_hotkey::hotkey::{HotKey, Modifiers};
-    let key = combo.parse::<HotKey>().ok()?;
-    let mut parts = Vec::new();
-    for (modifier, name) in [
-        (Modifiers::CONTROL, "CTRL"),
-        (Modifiers::ALT, "ALT"),
-        (Modifiers::SHIFT, "SHIFT"),
-        (Modifiers::SUPER, "LOGO"),
-    ] {
-        if key.mods.contains(modifier) {
-            parts.push(name.to_owned());
-        }
+#[cfg(test)]
+mod parse_tests {
+    use super::parse;
+    #[test]
+    fn recorded_command_and_windows_modifiers_reach_the_native_binding() {
+        assert_eq!(parse("win+alt+p").unwrap(), parse("super+alt+p").unwrap());
+        assert_eq!(parse("Ctrl+WIN+Digit7").unwrap(), parse("ctrl+super+digit7").unwrap());
+        assert!(parse("win+not-a-key").is_err());
+        assert_eq!(parse(" ").unwrap(), None);
     }
-    let name = key.key.to_string();
-    let key = match name.as_str() {
-        "Space" => "space",
-        "Enter" => "Return",
-        "Backquote" => "grave",
-        "ArrowUp" => "Up",
-        "ArrowDown" => "Down",
-        "ArrowLeft" => "Left",
-        "ArrowRight" => "Right",
-        value => value.strip_prefix("Key").or_else(|| value.strip_prefix("Digit")).unwrap_or(value),
-    };
-    parts.push(key.to_owned());
-    Some(parts.join("+"))
 }

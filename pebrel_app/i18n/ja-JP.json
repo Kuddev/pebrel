@@ -38,7 +38,7 @@
         "profiles": "プロファイル シェル ターミナル 補完 コマンド 履歴 消去 起動 起動ディレクトリ 環境変数 更新 パス 通知 メッセージ トースト アラート ベル 表示時間 タイムアウト 常時表示 自動 閉じる",
         "providers": "プロバイダー モデル 予測 プロンプト 候補",
         "ssh": "ホスト リモート 接続 資格情報 パスワード 踏み台 踏み台ホスト",
-        "network": "ネットワーク プロキシ 接続",
+        "network": "ネットワーク プロキシ 接続 除外 バイパス no_proxy bypass",
         "interaction": "操作 コピー 貼り付け タブ パネル フォーカス マウス 自動",
         "keymap": "キー割り当て キー キーバインド ホットキー ショートカット クイックターミナル 独立 ウィンドウ 既存",
         "advanced": "詳細設定 セッション トレイ 復元 起動 自動起動 ログイン サイレント",
@@ -120,6 +120,10 @@
       },
       "address": {
         "label": "プロキシアドレス"
+      },
+      "no_proxy": {
+        "label": "プロキシ除外",
+        "description": "プロキシを経由しないホストやドメインをカンマ区切りで指定（no_proxy）"
       },
       "terminal": {
         "label": "システムプロキシ",
@@ -375,7 +379,8 @@
       "report_an_issue": "問題を報告",
       "github_repository": "GitHub リポジトリ",
       "release_notes": "リリースノート",
-      "sponsors": "スポンサー"
+      "sponsors": "スポンサー",
+      "gpu_accelerated_terminal": "GPU アクセラレーション対応ターミナル · {platform}"
     },
     "option": {
       "bar": "バー（│）",
@@ -479,6 +484,16 @@
       "defaults_restored_hosts_and_credentials_v2": "既定の設定に戻しました。ホストと資格情報は変更されていません。",
       "search_all_settings": "すべての設定を検索",
       "import_terminal_directory": "ターミナルのディレクトリをインポート…"
+    },
+    "nav": {
+      "workspace": "ワークスペース",
+      "connections": "接続",
+      "system": "システム",
+      "startup": "起動",
+      "alerts": "通知",
+      "completion": "補完",
+      "mouse_selection": "マウスと選択",
+      "tabs_windows": "タブとウィンドウ"
     }
   },
   "provider": {
@@ -1129,6 +1144,7 @@
     "green": "グリーン"
   },
   "wallpaper": {
+    "video_codec": "Linux で H.264 動画を再生するには、GStreamer の base、good、libav プラグインをインストールしてください。",
     "load_failed": "背景画像を読み込めませんでした。読み取り可能な PNG、JPEG、WebP、GIF、BMP 画像を選択してください。",
     "too_large": "背景画像がメモリ制限を超えています。より小さい画像を選択してください。",
     "kind": "背景の種類",

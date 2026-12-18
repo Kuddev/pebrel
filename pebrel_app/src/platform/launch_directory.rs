@@ -57,12 +57,18 @@ pub(crate) fn prepare_wsl(options: &mut Options, configured: Option<&str>) {
 
 fn prepare_wsl_arguments(options: &mut Options, configured: Option<&str>, literal: bool) {
     let Some(shell) = options.shell.as_ref() else { return };
+    let guest = options.working_directory.as_deref().and_then(guest_path);
     let Some(launch) = crate::shell_detect::wsl_launch(shell.program(), shell.args()) else {
+        if guest.is_some() && crate::shell_detect::is_wsl_launcher(shell.program()) {
+            options.working_directory = None;
+        }
         return;
     };
-    let guest = options.working_directory.as_deref().and_then(guest_path);
     let directory = if launch.chooses_directory {
-        None
+        launch.directory.and_then(|dir| {
+            let unquoted = dir.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(dir);
+            crate::shell_detect::wsl1_host_cd_path(shell.program(), shell.args(), unquoted)
+        })
     } else if let Some(guest) = guest {
         Some(guest.to_owned())
     } else if launch.command.is_some() {
@@ -230,6 +236,15 @@ mod tests {
             prepare_wsl(&mut launch, Some("/configured"));
             assert_eq!(launch.shell.unwrap().args(), args);
         }
+    }
+
+    #[test]
+    fn management_commands_drop_guest_working_directories_before_host_spawn() {
+        let args = ["--terminate", "Dev"];
+        let mut launch = options(&args, Some("/guest/project"));
+        prepare_wsl(&mut launch, Some("/configured"));
+        assert_eq!(launch.shell.unwrap().args(), args);
+        assert!(launch.working_directory.is_none());
     }
 
     #[test]

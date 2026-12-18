@@ -15,9 +15,7 @@ const GROUP: &str = "pebrel";
 const EVENTS: &[(&str, &str)] =
     &[("SessionStart", "session-start"), ("PreInvocation", "tool-complete"), ("Stop", "done")];
 
-pub(in crate::ai_hook) fn directory() -> Option<PathBuf> {
-    Some(crate::platform::dirs::home_dir()?.join(".gemini").join("antigravity-cli"))
-}
+pub(in crate::ai_hook) use crate::platform::antigravity_annotations::directory;
 
 pub(super) fn path() -> Option<PathBuf> {
     Some(crate::platform::dirs::home_dir()?.join(".gemini/config/hooks.json"))

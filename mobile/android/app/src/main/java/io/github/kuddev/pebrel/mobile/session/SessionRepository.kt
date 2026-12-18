@@ -147,8 +147,8 @@ class SessionRepository(private val context: Context,
     private fun probeSshOnResume(session: LocalSession, always: Boolean = false) {
         val connection = sshConnections[session.id] ?: return
         resumeChecks[session.id] = scope.launch(Dispatchers.Main.immediate) {
-            // The JNI query is blocking. Await it separately so the deadline can close a dead socket.
-            val probe = scope.async { connection.query("exit") }
+            // The JNI round trip is blocking. Its separate native path cannot queue behind discovery.
+            val probe = scope.async { connection.probe() }
             try { withTimeout(5000) { probe.await() } }
             catch (failure: Exception) {
                 if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
@@ -583,9 +583,10 @@ class SessionRepository(private val context: Context,
                 // Inventory is for browsing, not proof that this PTY attached to a session.
                 // In particular, a vanished target must not be replaced by a reused name.
                 update(id) { it.copy(remote = inventory ?: it.remote, discovering = false, discoveryFailed = result.isFailure,
-                    host = if (inventory == null || inventory.os == "term") it.host else it.host?.copy(icon = inventory.os)) }
+                    host = if (inventory == null || inventory.os == "term" || it.host?.icon !in systemOsIcons) it.host
+                        else it.host?.copy(icon = inventory.os)) }
                 if (host != null && inventory != null && inventory.os != "term") {
-                    val next = savedHosts.value.map { if (sameSshLogin(it, host) && it.icon == host.icon) it.copy(icon = inventory.os) else it }
+                    val next = savedHosts.value.map { if (sameSshLogin(it, host) && it.icon == host.icon && it.icon in systemOsIcons) it.copy(icon = inventory.os) else it }
                     if (next != savedHosts.value) { savedHosts.value = next; persistHosts() }
                 }
             }

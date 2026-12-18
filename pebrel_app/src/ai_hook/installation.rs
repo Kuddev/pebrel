@@ -20,6 +20,19 @@ pub(crate) const CODEX_FULL_EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
+pub(crate) fn codex_notify_arguments(doc: &toml_edit::DocumentMut) -> Result<Vec<String>, String> {
+    let Some(item) = doc.get("notify") else { return Ok(Vec::new()) };
+    let array = item.as_array().ok_or("notify must be an array of strings")?;
+    array
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "notify arguments must be strings".to_owned())
+        })
+        .collect()
+}
+
 /// 0.154.0 is the locally verified full contract, not a guessed historical
 /// introduction version. Older clients advertising hooks use the three-event
 /// contract; clients without that feature retain notify only.
@@ -72,7 +85,7 @@ pub(crate) fn codex_groups(
         if event == "PreToolUse" {
             // User questions are a separate structured tool, not permission
             // requests. Ordinary tools must never become attention events.
-            group["matcher"] = json!("^request_user_input$");
+            group["matcher"] = json!("^request_user_input(_async)?$");
         }
         groups.insert(event.to_owned(), json!([group]));
     }
@@ -182,6 +195,19 @@ pub(crate) fn enable_codex_feature(raw: &str) -> Result<Option<(String, bool)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_notifier_arguments_are_not_silently_discarded() {
+        for raw in
+            ["notify = 'user-tool'", "notify = ['user-tool', 3]", "notify = {command='tool'}"]
+        {
+            let doc = raw.parse::<toml_edit::DocumentMut>().unwrap();
+            assert!(codex_notify_arguments(&doc).is_err(), "{raw}");
+        }
+        let doc = "notify = ['user-tool', '--label', '中文']".parse().unwrap();
+        assert_eq!(codex_notify_arguments(&doc).unwrap(), ["user-tool", "--label", "中文"]);
+        assert!(codex_notify_arguments(&toml_edit::DocumentMut::new()).unwrap().is_empty());
+    }
 
     #[test]
     fn version_and_advertised_feature_select_the_installed_contract() {

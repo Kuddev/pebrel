@@ -403,6 +403,21 @@ class GhosttyEngineTest {
                 viewRef.get().width, (cellHeight * 2).toInt()) }
             finally { screen.recycle() }
         }
+        fun renderedBaseline(): android.graphics.Bitmap {
+            // The terminal model updates before the display. Keep the first screenshot
+            // containing the colored cell printed immediately after "second line".
+            var ready: android.graphics.Bitmap? = null
+            await {
+                if (ready == null) {
+                    val rows = firstRows()
+                    if (rows.getPixel((cellWidth * 11.5f).toInt(), (cellHeight * 1.5f).toInt()) == 0xff112137.toInt()) {
+                        ready = rows
+                    } else rows.recycle()
+                }
+                ready != null
+            }
+            return checkNotNull(ready)
+        }
         fun expectRowsRestored(expected: android.graphics.Bitmap, name: String) {
             // ActionMode 的退场动画晚于剪贴板回调，比较最终像素而非刚发出关闭请求的帧。
             try { await { firstRows().let { pixels ->
@@ -429,14 +444,14 @@ class GhosttyEngineTest {
                 resized
             }
             device.waitForIdle()
-            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\r\\n'\r"))
+            assertTrue(terminal.sendText("printf '\\033[2J\\033[Halpha beta\\r\\nsecond line\\033[48;2;17;33;55m \\033[0m\\r\\n'\r"))
             // 命令回显也含 alpha beta；必须等到真正执行后的两行，才建立像素基线。
             await { terminal.frame?.rows?.getOrNull(0)?.text?.trimEnd() == "alpha beta" &&
                 terminal.frame?.rows?.getOrNull(1)?.text?.trimEnd() == "second line" }
             awaitDraw()
             device.waitForIdle()
             instrumentation.runOnMainSync { viewRef.get().getLocationOnScreen(location) }
-            baseline = firstRows()
+            baseline = renderedBaseline()
             saveImage("selection-baseline-rows", baseline)
             val x = location[0] + cellWidth * 2.5f
             val y = location[1] + cellHeight * .4f

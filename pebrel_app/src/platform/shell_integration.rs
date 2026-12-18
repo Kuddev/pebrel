@@ -65,15 +65,34 @@ fn prepare_unix(options: &mut tty::Options) -> std::io::Result<()> {
             ));
         },
         "bash" => {
+            // Bash ignores --rcfile in a login shell. Let the login profiles run
+            // normally; a profile that sets its own prompt hook keeps ownership.
+            let login = cfg!(target_os = "macos");
+            if login
+                && (options.env.contains_key("PROMPT_COMMAND")
+                    || std::env::var_os("PROMPT_COMMAND").is_some())
+            {
+                return Ok(());
+            }
             std::fs::create_dir_all(&root)?;
             let init = root.join("bashrc");
             let content =
                 format!("{}\n{}", include_str!("../../res/shell/bashrc"), tty::connection_shell());
             crate::atomic_file::write(&init, content.as_bytes())?;
-            options.shell = Some(tty::Shell::new(
-                program,
-                vec!["--rcfile".into(), init.to_string_lossy().into_owned(), "-i".into()],
-            ));
+            if login {
+                options
+                    .env
+                    .insert("PEBREL_BASH_LOGIN_INIT".into(), init.to_string_lossy().into_owned());
+                options.env.insert(
+                    "PROMPT_COMMAND".into(),
+                    include_str!("../../res/shell/bash-login-prompt").trim().into(),
+                );
+            } else {
+                options.shell = Some(tty::Shell::new(
+                    program,
+                    vec!["--rcfile".into(), init.to_string_lossy().into_owned(), "-i".into()],
+                ));
+            }
         },
         _ => {},
     }
@@ -135,7 +154,11 @@ pub(crate) fn wsl_zsh_directory() -> Option<std::path::PathBuf> {
 fn supports(name: &str, args: &[String]) -> bool {
     match name {
         "zsh" => args.iter().all(|arg| matches!(arg.as_str(), "-l" | "--login" | "-i")),
-        "bash" => !cfg!(target_os = "macos") && args.is_empty(),
+        "bash" => {
+            args.is_empty()
+                || cfg!(target_os = "macos")
+                    && args.iter().all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+        },
         "pwsh" => args.is_empty(),
         _ => false,
     }
@@ -155,7 +178,8 @@ mod tests {
         assert!(supports("zsh", &["-l".into()]));
         assert!(supports("pwsh", &[]));
         assert!(!supports("pwsh", &["-NoProfile".into()]));
-        assert_eq!(supports("bash", &[]), !cfg!(target_os = "macos"));
+        assert!(supports("bash", &[]));
+        assert_eq!(supports("bash", &["-l".into()]), cfg!(target_os = "macos"));
     }
 
     #[test]

@@ -18,9 +18,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseMoveEvent, ParentElement as _, Render, RenderImage, Rgba as GpuiRgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored, deferred,
-    div, img, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, RenderImage,
+    Rgba as GpuiRgba, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, anchored, deferred, div, img, px,
 };
 use gpui_component::input::InputEvent;
 use gpui_component::select::{SelectEvent, SelectItem};
@@ -63,12 +63,14 @@ mod keymap;
 mod launcher_actions;
 mod localization;
 mod mobile;
+mod nav_view;
 mod navigation;
 mod notifications;
 mod plugins;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod plugins_tests;
 mod plugins_view;
+mod scrollbar;
 mod shell_picker;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod shell_picker_tests;
@@ -78,6 +80,7 @@ mod theme_advanced;
 mod theme_community;
 mod theme_community_view;
 mod theme_editor;
+mod theme_effects;
 mod theme_foreground;
 mod theme_package;
 mod theme_package_view;
@@ -87,6 +90,7 @@ mod theme_transfer;
 mod theme_transfer_view;
 
 use localization::*;
+pub(super) use navigation::SETTINGS_NAV_WIDTH;
 use navigation::*;
 use shell_picker::*;
 pub(super) use status::SshStatus;
@@ -100,6 +104,7 @@ pub enum SettingsPaneEvent {
     Close,
     Changed,
     BackupRestored,
+    WallpaperPreview,
     /// 导入 Profile 已落盘；Tab 的 Shell 面板若正打开，需要重建候选快照。
     TerminalProfilesChanged,
     /// 设置页"连接"按钮：宿主开 SSH tab（连接语义在业务层）。
@@ -119,6 +124,11 @@ pub struct SettingsPane {
     launch_at_login: bool,
     /// 当前分区（`SECTIONS` 下标）；默认落在应用主页。
     active_section: usize,
+    /// 导航子项筛选；只在属于当前大类时生效，见 `visible_nav_child`。
+    active_nav_child: Option<NavChild>,
+    nav_scroll: gpui::ScrollHandle,
+    content_scroll: gpui::ScrollHandle,
+    settings_scroll_drag: Option<(scrollbar::Region, f32)>,
     agents: agents::AgentSettingsState,
     mobile: mobile::MobileState,
     plugins: plugins::PluginsState,
@@ -170,9 +180,13 @@ pub struct SettingsPane {
     pub(super) theme_foreground_picker: theme_foreground::ThemeForegroundState,
     opacity_slider: Entity<SliderState>,
     wallpaper_opacity_slider: Entity<SliderState>,
+    wallpaper_peek: bool,
+    wallpaper_peek_changed: bool,
+    collapsed_nav_section: Option<usize>,
     scroll_speed_slider: Entity<SliderState>,
     scroll_speed_focus: FocusHandle,
     pub(super) proxy_url_input: Entity<InputState>,
+    pub(super) proxy_no_proxy_input: Entity<InputState>,
     pub(super) proxy_protocol_select: SharedSelect,
     pub(super) proxy_test_seq: u64,
     pub(super) proxy_test_status: crate::display::ProxyTestStatus,
@@ -190,6 +204,7 @@ pub struct SettingsPane {
     /// SSH 区的行为实现拆在 `ssh_settings.rs`（同类型第二个 impl 块）。
     pub(super) ssh_library: super::ssh_settings::library::HostLibraryState,
     pub(super) ssh_hosts: crate::gpui_shell::ssh_hosts::SshHostLists,
+    pub(super) ssh_icon_refresh: Option<gpui::Task<()>>,
     /// SSH 编辑器的文本字段常驻，以便所有文本改动都能使进行中的测试失效。
     pub(super) ssh_username_input: Entity<InputState>,
     pub(super) ssh_destination_input: Entity<InputState>,
@@ -261,6 +276,9 @@ pub struct SettingsPane {
     /// `keybind=` 行的工作镜像。模型层（combo 解析/展示/冲突/默认表）复用
     /// `display::keymap`，两壳同一套存储与语义。
     keymap_capture: Option<usize>,
+    keymap_shortcut_pending: bool,
+    keymap_shortcut_task: Option<Task<()>>,
+    keymap_shortcut_feedback: Option<(bool, String)>,
     keymap_capture_preview: String,
     keymap_binds: Vec<(String, String)>,
     /// 不透明度滑块的落盘 debounce。滑块只有 `Change` 事件（没有"松手"），
@@ -318,7 +336,9 @@ impl SettingsPane {
         let settings = crate::gpui_shell::config::Settings::load_with_runtime(theme, runtime);
         gpui_component::set_locale(settings.ui_language.gpui_component_locale());
         cx.set_global(settings);
-        if updates.iter().any(|(key, _)| matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url")) {
+        if updates.iter().any(|(key, _)| {
+            matches!(*key, "ssh_proxy_mode" | "ssh_proxy_url" | "ssh_proxy_no_proxy")
+        }) {
             self.invalidate_proxy_test();
         }
         cx.emit(SettingsPaneEvent::Changed);
@@ -418,7 +438,9 @@ impl SettingsPane {
                 | "focus_follows_mouse"
                 | "dim_inactive_panes"
                 | "refresh_environment"
+                | "command_history_persist"
                 | "automatic_command_views"
+                | "settings_follow_opacity"
         ) {
             if let Err(error) = self.try_persist(&[(key, (value as u8).to_string())], cx) {
                 let language = crate::gpui_shell::config::ui_language(cx);
@@ -548,11 +570,36 @@ impl SettingsPane {
             return;
         }
         self.runtime.background_image_opacity = opacity;
+        super::wallpaper::set_image_opacity_live(opacity, cx);
         cx.notify();
+        if self.wallpaper_peek {
+            self.wallpaper_peek_changed = true;
+        } else {
+            self.persist_wallpaper_opacity(cx);
+        }
+    }
+
+    fn persist_wallpaper_opacity(&mut self, cx: &mut Context<Self>) {
+        let opacity = self.runtime.background_image_opacity;
         self.schedule_slider_persist(
             vec![("background_image_opacity", format!("{opacity:.2}"))],
             cx,
         );
+    }
+
+    pub(super) fn wallpaper_peeking(&self) -> bool {
+        self.wallpaper_peek && self.active_section == 1
+    }
+
+    pub(super) fn set_wallpaper_peek(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.wallpaper_peek != active {
+            self.wallpaper_peek = active;
+            if !active && std::mem::take(&mut self.wallpaper_peek_changed) {
+                self.persist_wallpaper_opacity(cx);
+            }
+            cx.emit(SettingsPaneEvent::WallpaperPreview);
+            cx.notify();
+        }
     }
 
     /// `Change` 同时覆盖鼠标拖动和键盘调整，因此统一用 debounce 延后落盘：
@@ -662,11 +709,8 @@ impl SettingsPane {
     /// 按当前设置值重建下拉候选（导入后新增行即时可见）。
     fn refresh_shell_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::platform::shell::effective_shell_id(self.runtime.shell.as_deref());
-        let (items, selected) = shell_select_items(
-            &current,
-            window.scale_factor().max(0.5),
-            crate::gpui_shell::config::ui_language(cx),
-        );
+        let (items, selected) =
+            shell_select_items(&current, crate::gpui_shell::config::ui_language(cx));
         self.shell_select.update(cx, |state, cx| {
             state.set_items(items, window, cx);
             state.set_selected_index(Some(IndexPath::default().row(selected)), window, cx);
@@ -720,7 +764,7 @@ impl SettingsPane {
             };
             crate::gpui_shell::widgets::settings_select_frame(
                 SharedString::from(format!("settings-select-{key}")),
-                Select::new(&state).appearance(false).h_full().rounded(px(6.0)),
+                Select::new(&state).appearance(false).h_full().rounded(px(8.0)),
                 cx,
             )
             .debug_selector(move || format!("settings-select-{key}"))
@@ -737,7 +781,7 @@ impl SettingsPane {
             help("shell", language),
             crate::gpui_shell::widgets::settings_select_frame(
                 "settings-shell-select",
-                Select::new(&self.shell_select).appearance(false).h_full().rounded(px(6.0)),
+                Select::new(&self.shell_select).appearance(false).h_full().rounded(px(8.0)),
                 cx,
             )
             .w(px(SETTINGS_SELECT_WIDTH))
@@ -782,11 +826,13 @@ impl SettingsPane {
             "copy_on_select" => flag!(copy_on_select),
             "focus_follows_mouse" => Some((cur.focus_follows_mouse.is_some(), String::new())),
             "dim_inactive_panes" => flag!(dim_inactive_panes),
+            "settings_follow_opacity" => flag!(settings_follow_opacity),
             "multiline_paste_confirm" => flag!(multiline_paste_confirm),
             "tab_close_visible" => flag!(tab_close_visible),
             "static_tab_titles" => flag!(static_tab_titles),
             "terminal_proxy" => flag!(terminal_proxy),
             "refresh_environment" => flag!(refresh_environment),
+            "command_history_persist" => flag!(command_history_persist),
             "powerline" => flag!(powerline),
             "ghost" => flag!(ghost),
             "ai_toasts" => flag!(ai_toasts),
@@ -797,6 +843,7 @@ impl SettingsPane {
             "cjk_bold_regular" => flag!(cjk_bold_regular),
             "fetch" => flag!(fetch),
             "keep_session" => flag!(keep_session),
+            "tab_sleep_minutes" => pick!(tab_sleep),
             "restore_session" => flag!(restore_session),
             "resume_ai" => flag!(resume_ai),
             "tray" => flag!(tray),
@@ -1041,21 +1088,58 @@ impl SettingsPane {
         display: SharedString,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.row(
-            label,
-            desc,
-            h_flex()
-                .w(px(220.0))
-                .items_center()
-                .gap_3()
-                .child(div().flex_1().min_w_0().child(Slider::new(state)))
-                .child(div()
-                        .w(px(48.0))
-                        .flex_shrink_0()
-                        // 固定数值列宽，百分比位数变化时轨道不会左右跳动。
-                        .child(display)),
-            cx,
-        )
+        self.row(label, desc, self.slider_control(state, display, cx), cx)
+    }
+
+    fn slider_row_with_reset(
+        &self,
+        label: &'static str,
+        desc: impl Into<SettingHelp>,
+        dirty: bool,
+        on_reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        state: &Entity<SliderState>,
+        display: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let control = self.slider_control(state, display, cx);
+        self.row_with_reset(label, desc, dirty, on_reset, control, cx)
+    }
+
+    fn slider_control(
+        &self,
+        state: &Entity<SliderState>,
+        display: SharedString,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        h_flex()
+            .w(px(220.0))
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(
+                        state == &self.wallpaper_opacity_slider && cx.theme().is_dark(),
+                        |slider| {
+                            slider.capture_any_mouse_down(cx.listener(
+                                |this, event: &MouseDownEvent, _, cx| {
+                                    if event.button == MouseButton::Left
+                                        && super::wallpaper::settings_wallpaper_visible(cx)
+                                    {
+                                        this.set_wallpaper_peek(true, cx);
+                                    }
+                                },
+                            ))
+                        },
+                    )
+                    .child(Slider::new(state)),
+            )
+            .child(div()
+                    .w(px(48.0))
+                    .flex_shrink_0()
+                    // 固定数值列宽，百分比位数变化时轨道不会左右跳动。
+                    .child(display))
     }
 
     fn set_background_kind(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1196,10 +1280,8 @@ impl SettingsPane {
                 help("background_image", language)
             },
             has_image,
-            |this, _, cx| {
-                this.media_picker_generation = this.media_picker_generation.wrapping_add(1);
-                this.media_picker.take();
-                this.persist(&[("background_image", String::new())], cx);
+            |this, window, cx| {
+                this.clear_background_image(window, cx);
             },
             h_flex()
                 .items_center()
@@ -1294,7 +1376,7 @@ impl SettingsPane {
     fn section_profiles(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let language = crate::gpui_shell::config::ui_language(cx);
         let terminal = self
-            .group(language.pick("启动", "Startup"), cx)
+            .nav_group(NavChild::Startup, cx)
             .child(self.shell_select_row(cx))
             .child(self.startup_directory_row(cx))
             .when(
@@ -1310,7 +1392,7 @@ impl SettingsPane {
                 },
             );
         let alerts = self
-            .group(language.pick("提醒", "Alerts"), cx)
+            .nav_group(NavChild::Alerts, cx)
             .child(self.switch_row(
                 "ai_toasts",
                 language.text(crate::i18n::Message::SettingsNotificationsAiMessages),
@@ -1331,7 +1413,7 @@ impl SettingsPane {
                 cx,
             ));
         let completion = self
-            .group(language.pick("补全", "Completion"), cx)
+            .nav_group(NavChild::Completion, cx)
             .child(self.switch_row(
                 "ghost",
                 language.pick("启用命令补全", "Enable command completion"),
@@ -1343,6 +1425,13 @@ impl SettingsPane {
                 "completion_style",
                 language.text(crate::i18n::Message::SettingsCompletionMode),
                 help("completion_style", language),
+                cx,
+            ))
+            .child(self.switch_row(
+                "command_history_persist",
+                language.text(crate::i18n::Message::SettingsCompletionHistoryPersist),
+                language.text(crate::i18n::Message::SettingsCompletionHistoryPersistDescription),
+                self.runtime.command_history_persist,
                 cx,
             ))
             .child(self.command_history_row(cx));
@@ -1360,7 +1449,10 @@ impl SettingsPane {
             .gap(px(GROUP_GAP))
             .child(terminal)
             .child(completion)
-            .child(command_output)
+            .when(
+                self.visible_nav_child(cx).is_none_or(|child| child == NavChild::Completion),
+                |page| page.child(command_output),
+            )
             .child(alerts)
     }
 
@@ -1372,7 +1464,7 @@ impl SettingsPane {
             .w_full()
             .gap(px(GROUP_GAP))
             .child(
-                self.group(language.pick("鼠标与选区", "Mouse and selection"), cx)
+                self.nav_group(NavChild::Mouse, cx)
                     .child(
                         self.switch_row(
                             "focus_follows_mouse",
@@ -1415,7 +1507,7 @@ impl SettingsPane {
                     )),
             )
             .child(
-                self.group(language.pick("标签与窗口", "Tabs and windows"), cx)
+                self.nav_group(NavChild::Tabs, cx)
                     .child(self.switch_row(
                         "static_tab_titles",
                         language.text(crate::i18n::Message::SettingsPaneKeepTabTitles),
@@ -1493,6 +1585,12 @@ impl SettingsPane {
                     cx,
                 ))
             })
+            .child(self.select_row(
+                "tab_sleep_minutes",
+                language.text(crate::i18n::Message::TabSleepAutomatic),
+                language.text(crate::i18n::Message::TabSleepAutomaticHelp),
+                cx,
+            ))
             .child(self.switch_row(
                 "restore_session",
                 language.pick("启动时恢复上次标签", "Restore previous tabs at startup"),
@@ -1551,110 +1649,6 @@ impl SettingsPane {
         }
         .into_any_element()
     }
-
-    fn render_nav(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use gpui::IntoElement as _;
-        let language = crate::gpui_shell::config::ui_language(cx);
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        // 选中底直接取 workspace 侧栏那一枚 token。两处都是"当前在哪"的
-        // 指示，中间只隔着一条 hairline，用两种蓝会读成两套系统。
-        let active_bg = theme.sidebar_accent;
-        let active_fg = theme.sidebar_accent_foreground;
-        let active_icon = theme.primary;
-        let foreground = theme.foreground;
-        let hover_bg = crate::gpui_shell::theme::settings_hover_bg(cx, false);
-        let hairline = crate::gpui_shell::theme::settings_hairline(cx);
-        // 返回入口和分类共用紧凑菜单尺寸；字号与搜索框一致，不继承终端配置字号。
-        let mut nav = v_flex()
-            .w(px(SETTINGS_NAV_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .px_2()
-            .pt(px(12.0))
-            .pb(px(8.0))
-            .gap(px(2.0))
-            .text_sm()
-            .line_height(px(20.0))
-            .border_r_1()
-            .border_color(hairline)
-            .child(
-                div()
-                    .id("settings-back")
-                    .mx_1()
-                    .mb(px(10.0))
-                    .h(px(SETTINGS_NAV_ROW_HEIGHT))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_color(muted)
-                    .hover(move |item| item.bg(hover_bg).text_color(foreground))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsPaneEvent::Close)))
-                    .child(Icon::new(IconName::ArrowLeft).size(px(SETTINGS_NAV_ICON_SIZE)))
-                    .child(language.pick("返回工作区", "Back to workspace")),
-            )
-            .child(self.render_nav_search(window, cx));
-        let searching = !self.settings_search_input.read(cx).value().trim().is_empty();
-        let mut previous_group = None;
-        for ix in self.matching_settings_sections(cx) {
-            let group = NAV_GROUPS.iter().position(|(_, sections)| sections.contains(&ix));
-            if !searching && previous_group.is_some() && previous_group != group {
-                nav = nav.child(div().h(px(10.0)).flex_shrink_0());
-            }
-            previous_group = group;
-            let active = ix == self.active_section;
-            nav = nav.child(
-                div()
-                    .id(("settings-nav", ix))
-                    .debug_selector(move || format!("settings-nav-{ix}"))
-                    .px(px(10.0))
-                    .ml_1()
-                    .mr_1()
-                    .h(px(SETTINGS_NAV_ROW_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    // 底色和墨色表达选中，避免中文导航因字重匹配而突然变粗。
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .when(active, |item| item.bg(active_bg).text_color(active_fg))
-                    .when(!active, |item| item.text_color(muted).hover(|s| s.bg(hover_bg)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_section = ix;
-                        this.about_sponsor_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::default()
-                            .path(section_icon(ix))
-                            .size(px(SETTINGS_NAV_ICON_SIZE))
-                            .flex_shrink_0()
-                            .text_color(if active { active_icon } else { muted }),
-                    )
-                    .child(section_label(ix, language)),
-            );
-        }
-        nav.child(div().flex_1().min_h(px(24.0)))
-            .child(
-                Button::new("settings-restore-defaults")
-                    .icon(IconName::Undo2)
-                    .label(language.pick("恢复默认设置", "Restore defaults"))
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .h(px(SETTINGS_NAV_ROW_HEIGHT))
-                    .justify_start()
-                    .px_3()
-                    .text_color(muted)
-                    .tooltip(language.pick("恢复设置与快捷键；保留 SSH 主机、凭据和历史，并备份原设置。", "Restores settings and shortcuts. Keeps SSH hosts, credentials and history, and backs up current settings."))
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_reset_all_settings(window, cx))),
-            )
-            .into_any_element()
-    }
 }
 
 impl EventEmitter<SettingsPaneEvent> for SettingsPane {}
@@ -1668,7 +1662,8 @@ impl Focusable for SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::gpui_shell::theme::sync_component_focus_ring(window, cx);
-        let nav = self.render_nav(window, cx);
+        let (sidebar_bg, content_bg) = crate::gpui_shell::theme::settings_surface_colors(cx);
+        let nav = self.render_nav(sidebar_bg, window, cx);
         let content = self.section_content(window, cx);
         // 设置页复用 UI 西文与本机中文回退，终端字体不参与表单排版。
         let base_px = self.font_size_px(cx);
@@ -1686,12 +1681,23 @@ impl Render for SettingsPane {
         let application_page = self.active_section == 0;
         let mobile_page = self.active_section == MOBILE_SECTION;
         let form_page = matches!(self.active_section, 1 | 2 | 5 | 6 | 8);
-        let has_cards = form_page || mobile_page || self.active_section == 9;
+        let peeking = self.wallpaper_peeking();
 
         div()
             .size_full()
+            .relative()
             .font(crate::gpui_shell::typography::ui_font(cx))
             .track_focus(&self.focus_handle)
+            .when(peeking, |root| {
+                root.capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if event.button == MouseButton::Left {
+                        this.set_wallpaper_peek(false, cx);
+                    }
+                }))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.set_wallpaper_peek(false, cx);
+                }))
+            })
             // 旧壳 `input/chrome.rs` 的合同是页面任何左键先撤销捕获。
             // 行自身会 stop_propagation 并完成「同行取消 / 他行转移」；其它
             // 控件的 mouse_down 仍先取得自己的焦点，这里只清状态，不抢焦点，
@@ -1723,7 +1729,6 @@ impl Render for SettingsPane {
                 ))
             })
             // 背景和圆角归 workspace 卡容器；此处再次铺底会叠加不透明度。
-            .rounded(crate::gpui_shell::theme::card_radius(cx))
             .text_color(cx.theme().foreground)
             // 正文继承主字号；导航和搜索使用组件小字号，说明与徽标单独缩小。
             .text_size(px(base_px))
@@ -1731,16 +1736,32 @@ impl Render for SettingsPane {
             .flex()
             .flex_row()
             .child(nav)
+            .when(!cx.theme().is_dark(), |root| {
+                root.child(
+                    div()
+                        .debug_selector(|| "settings-nav-divider".into())
+                        .w(px(1.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(content_bg)
+                        .child(div().size_full().bg(crate::gpui_shell::theme::settings_hairline(cx)))
+                        .opacity(if peeking { 0.16 } else { 1.0 }),
+                )
+            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when(has_cards, |pane| pane.bg(crate::gpui_shell::theme::settings_canvas_tint(cx)))
+                    .debug_selector(|| "settings-content".to_owned())
+                    .relative()
+                    .bg(content_bg)
+                    .opacity(if peeking { 0.16 } else { 1.0 })
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
+                        div().id("settings-content-scroll").flex_1().min_h_0().w_full()
+                            .flex().flex_col().overflow_y_scroll().restrict_scroll_to_axis()
+                            .track_scroll(&self.content_scroll)
+                            .child(v_flex().flex_none().w_full().min_h_full()
                             .when(!form_page, |content| {
                                 content.px_5().pt(px(20.0)).pb(px(22.0))
                             })
@@ -1748,9 +1769,7 @@ impl Render for SettingsPane {
                                 content.pt(px(28.0)).pb(px(30.0))
                             })
                             .when(mobile_page || self.active_section == 3, |content| content.p_0())
-                            .overflow_y_scrollbar()
-                            // Scrollable wraps the content in a block; the full-width flex
-                            // column keeps cards aligned when the window is resized.
+                            // 内容保持自然高度，滚动视口负责裁剪，避免 flex 压缩掉溢出高度。
                             .child(
                                 div()
                                     .debug_selector(|| "settings-content-area".into())
@@ -1773,9 +1792,19 @@ impl Render for SettingsPane {
                                             .when(application_page, |content| content.max_w(px(960.0)))
                                             .child(content),
                                     ),
-                            ),
-                    ),
+                            )),
+                    )
+                    .child(self.render_settings_scrollbar(scrollbar::Region::Content, 0.0, cx)),
             )
+            .when(self.settings_scroll_drag.is_some(), |root| {
+                root.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                        this.settings_scroll_drag = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                })).child(self.settings_scrollbar_drag_overlay(cx))
+            })
             .when_some(backup_drawer, |root, drawer| root.child(drawer))
             .when_some(provider_drawer, |root, drawer| root.child(drawer))
             .when_some(ssh_editor_modal, |root, modal| root.child(modal))

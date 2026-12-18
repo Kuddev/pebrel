@@ -6,6 +6,10 @@ use crate::inline_image::{
     ImageCell, ImageFormat, ImageIdentity, ImageLayout, ImagePlacement, KittyPlacement,
 };
 
+#[path = "scrollback.rs"]
+mod scrollback;
+pub use scrollback::Scrollback;
+
 impl<T> Term<T> {
     /// 主屏显示数据；备用屏活动时仍保留普通命令的输出，不包含 TUI 内容。
     pub fn primary_grid(&self) -> &Grid<Cell> {

@@ -19,6 +19,29 @@ pub mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
 
+/// Start the shell in the requested directory or return the startup error.
+pub fn new_with_required_directory(
+    config: &Options,
+    window_size: crate::event::WindowSize,
+    window_id: u64,
+) -> io::Result<Pty> {
+    #[cfg(not(windows))]
+    {
+        unix::new_with_required_directory(config, window_size, window_id)
+    }
+    #[cfg(windows)]
+    {
+        if config.working_directory.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a working directory is required",
+            ));
+        }
+        // CreateProcessW rejects an invalid explicit working directory.
+        windows::new(config, window_size, window_id)
+    }
+}
+
 /// Shared SSH/WSL execution reports for local and bootstrapped bash/zsh shells.
 pub fn connection_shell() -> &'static str {
     static SCRIPT: LazyLock<Cow<'static, str>> = LazyLock::new(|| {
@@ -147,6 +170,11 @@ pub trait EventedPty: EventedReadWrite {
     fn child_pid(&self) -> Option<u32> {
         None
     }
+
+    /// Whether this host already received a response to its startup DA1 query.
+    fn bringup_da1_primed(&self) -> bool {
+        false
+    }
 }
 
 /// Setup environment variables.
@@ -270,6 +298,57 @@ mod tests {
                 reports,
                 ["bash:1\nprintf 'alpha\\n'", "bash:1\nprintf 'omega\\n' | cat", "bash:1\nexit"],
                 "Bash {version} must report eligible commands"
+            );
+        } else {
+            assert!(reports.is_empty(), "Bash {version} must leave capture disabled");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_report_does_not_assign_readonly_histtimeformat() {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("bash")
+            .args(["--noprofile", "--norc", "-i"])
+            .env("HISTFILE", "/dev/null")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start isolated Bash");
+        let script = format!(
+            "PS1=''\nprintf '%s %s\\n' \"${{BASH_VERSINFO[0]}}\" \"${{BASH_VERSINFO[1]}}\"\nHISTTIMEFORMAT='%F %T '\nreadonly HISTTIMEFORMAT\n__pebrel_shell_token=YmFzaDox\n{}\nprintf 'alpha\\n'\nexit\n",
+            shell_line_endings(include_str!("command.sh"))
+        );
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (version, body) = stdout.split_once('\n').expect("Bash version preamble");
+        let (major, minor) = version.split_once(' ').expect("Bash major/minor version");
+        let supports_ps0 = (major.parse::<u32>().unwrap(), minor.parse::<u32>().unwrap()) >= (4, 4);
+        assert_eq!(body, "alpha\n");
+        let wire = String::from_utf8(output.stderr).unwrap();
+        assert!(!wire.contains("readonly variable"), "{wire}");
+        let reports = wire
+            .split("\x1b]1337;SetUserVar=pebrel_command=")
+            .skip(1)
+            .map(|part| {
+                String::from_utf8(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(part.split('\x07').next().unwrap())
+                        .unwrap(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        if supports_ps0 {
+            assert_eq!(
+                reports,
+                ["bash:1\nprintf 'alpha\\n'", "bash:1\nexit"],
+                "commands must still be reported when HISTTIMEFORMAT is readonly"
             );
         } else {
             assert!(reports.is_empty(), "Bash {version} must leave capture disabled");

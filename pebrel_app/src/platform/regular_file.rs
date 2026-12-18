@@ -15,6 +15,61 @@ pub(crate) fn is_dir_no_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
+/// Open a user-owned state file for read-before-append, without following a
+/// link at the leaf. Parent directories are chosen by the caller.
+pub(crate) fn open_regular_append(path: &Path) -> io::Result<File> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    let mut options = OpenOptions::new();
+    options.read(true).append(true);
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {},
+        Ok(_) => return Err(invalid()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            options.create_new(true);
+            super::private_file::restrict_creation(&mut options);
+        },
+        Err(err) => return Err(err),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid());
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn regular_append_refuses_redirected_or_special_files() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    std::fs::write(&target, "unchanged").unwrap();
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(open_regular_append(&link).is_err());
+    assert!(open_regular_append(Path::new("/dev/null")).is_err());
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "unchanged");
+}
+
 pub(crate) fn is_dir_and_ancestors_no_symlink(path: &Path) -> bool {
     path.is_absolute()
         && !path.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir))
@@ -39,6 +94,15 @@ pub(crate) fn open_regular_under_root(root: &Path, rel_segments: &[&str]) -> io:
             "trusted root or ancestor is missing or a symlink",
         ));
     }
+    open_regular_under_verified_root(root, rel_segments)
+}
+
+/// Same regular-file verification as [`open_regular_under_root`] when the caller
+/// has already validated `is_dir_and_ancestors_no_symlink(root)` for this scan.
+pub(crate) fn open_regular_under_verified_root(
+    root: &Path,
+    rel_segments: &[&str],
+) -> io::Result<File> {
     let Some((&leaf, dirs)) = rel_segments.split_last() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing relative leaf"));
     };
@@ -162,8 +226,20 @@ pub(crate) fn open_regular_under_root(root: &Path, rel_segments: &[&str]) -> io:
     Ok(file)
 }
 
+#[cfg(test)]
 pub(crate) fn probe_regular_under_root(root: &Path, rel_segments: &[&str]) -> RegularProbe {
     match open_regular_under_root(root, rel_segments) {
+        Ok(_) => RegularProbe::RegularFile,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => RegularProbe::NotFound,
+        Err(_) => RegularProbe::InvalidOrError,
+    }
+}
+
+pub(crate) fn probe_regular_under_verified_root(
+    root: &Path,
+    rel_segments: &[&str],
+) -> RegularProbe {
+    match open_regular_under_verified_root(root, rel_segments) {
         Ok(_) => RegularProbe::RegularFile,
         Err(err) if err.kind() == io::ErrorKind::NotFound => RegularProbe::NotFound,
         Err(_) => RegularProbe::InvalidOrError,

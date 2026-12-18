@@ -5,14 +5,14 @@ use windows_sys::Win32::System::Threading::GetProcessId;
 
 fn start_probe() -> OwnedHandle {
     // An empty identity reply still leaves a healthy native worker resident.
-    assert!(probe(0, 0).is_none());
+    assert_eq!(probe(ProbeKind::Codex, 0, 0).as_deref(), Some(""));
     WORKER.lock().unwrap().as_ref().unwrap().process.try_clone().unwrap()
 }
 
 fn assert_paused() {
     std::thread::scope(|scope| {
         for _ in 0..8 {
-            scope.spawn(|| assert!(probe(0, 0).is_none()));
+            scope.spawn(|| assert!(probe(ProbeKind::Codex, 0, 0).is_none()));
         }
     });
     assert!(WORKER.lock().unwrap().is_none(), "background polls must not recreate the worker");
@@ -121,7 +121,10 @@ fn update_pause_coordinates_native_workers_and_preserves_the_process_guard() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(POLL);
     }
-    assert!(probe(0, 0).is_none(), "new probes must not queue behind preparation");
+    assert!(
+        probe(ProbeKind::Codex, 0, 0).is_none(),
+        "new probes must not queue behind preparation"
+    );
     assert!(!preparing.is_finished(), "preparation must wait for the active probe's lock");
     drop(slot);
     let mut committed = preparing.join().unwrap().unwrap();

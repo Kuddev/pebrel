@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace">工作台</string>
+    <string name="devices">设备</string>
+    <string name="sessions_local_group">SSH 与本机终端</string>
+    <string name="sessions_current">当前</string>
+    <string name="sessions_connect_ssh">连接其他 SSH</string>
+    <string name="sessions_count">%1$d 个会话</string>
+    <string name="sessions_hosts_count">%1$d 台主机</string>
+</resources>

@@ -142,4 +142,6 @@ pub(crate) fn apply_child_environment(env: &mut std::collections::HashMap<String
 pub(crate) fn shutdown() {
     #[cfg(unix)]
     unix::shutdown();
+    #[cfg(windows)]
+    windows::shutdown();
 }

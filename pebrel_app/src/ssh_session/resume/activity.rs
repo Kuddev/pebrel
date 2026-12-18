@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{PtyIdentity, ResumeTarget, SharedSession, exec};
+use super::{PtyIdentity, QueryOutcome, ResumeTarget, SharedSession, exec};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct TmuxActivity {
@@ -41,9 +41,9 @@ pub(super) async fn observe(
     target: &ResumeTarget,
     helper: &str,
     token: &str,
-) -> Option<TmuxActivity> {
-    tokio::time::timeout(super::BUDGET, async {
-        let input = serde_json::to_vec(&json!({
+) -> QueryOutcome<TmuxActivity> {
+    let Ok(outcome) = tokio::time::timeout(super::BUDGET, async {
+        let Ok(input) = serde_json::to_vec(&json!({
             "token": token,
             "tty": identity.tty,
             "pid": identity.pid,
@@ -53,13 +53,27 @@ pub(super) async fn observe(
             "identity": target.identity,
             "window": target.window,
             "pane": target.pane,
-        }))
-        .ok()?;
-        let channel = session.channel_open_session().await.ok()?;
-        let output = exec::capture_private_input(channel, helper, &input, 256 * 1024).await.ok()?;
-        let output = std::str::from_utf8(&output).ok()?;
-        let body = output.lines().find_map(|line| line.strip_prefix("PEBREL_TMUX="))?;
-        let mut activity: TmuxActivity = serde_json::from_str(body).ok()?;
+        })) else {
+            return QueryOutcome::Failed;
+        };
+        let channel = match session.channel_open_session().await {
+            Ok(channel) => channel,
+            Err(russh::Error::ChannelOpenFailure(_)) => return QueryOutcome::ChannelOpenFailed,
+            Err(_) => return QueryOutcome::Failed,
+        };
+        let Ok(output) = exec::capture_private_input(channel, helper, &input, 256 * 1024).await
+        else {
+            return QueryOutcome::Failed;
+        };
+        let Ok(output) = std::str::from_utf8(&output) else {
+            return QueryOutcome::Failed;
+        };
+        let Some(body) = output.lines().find_map(|line| line.strip_prefix("PEBREL_TMUX=")) else {
+            return QueryOutcome::Failed;
+        };
+        let Ok(mut activity) = serde_json::from_str::<TmuxActivity>(body) else {
+            return QueryOutcome::Failed;
+        };
         if activity.context.len() != 64
             || !activity.context.bytes().all(|byte| byte.is_ascii_hexdigit())
             || activity.command.len() > 1024
@@ -68,12 +82,14 @@ pub(super) async fn observe(
             || activity.title.len() > 16 * 1024
             || activity.screen.len() > 128 * 1024
         {
-            return None;
+            return QueryOutcome::Failed;
         }
         activity.observed_at = Instant::now();
-        Some(activity)
+        QueryOutcome::Ok(activity)
     })
     .await
-    .ok()
-    .flatten()
+    else {
+        return QueryOutcome::Failed;
+    };
+    outcome
 }

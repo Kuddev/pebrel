@@ -23,7 +23,7 @@ const WIDTH: i32 = 960;
 const HEIGHT: i32 = 540;
 
 struct Placement {
-    native: isize,
+    activity: crate::platform::effect_activity::EffectActivity,
     owner: StreamImageHandle,
     cancellation: BackgroundShaderCancellation,
     preparing: bool,
@@ -89,7 +89,7 @@ impl Shader {
         let jobs = compiler_budget(cx);
         let gpu = StreamImageBudgets::new(
             StreamImageBudget::new(16 * 1024 * 1024),
-            super::playback::gpu_budget(cx),
+            crate::gpui_shell::wallpaper::budgets::gpu_budget(cx),
         );
         Self {
             settings,
@@ -168,8 +168,7 @@ impl Shader {
         // 原生 HasWindowHandle 同名方法返回另一种句柄；这里必须使用 GPUI 窗口身份。
         let id = Window::window_handle(window).window_id();
         if !self.placements.contains_key(&id) {
-            let RawWindowHandle::Win32(handle) =
-                HasWindowHandle::window_handle(window).ok()?.as_raw()
+            let RawWindowHandle::Win32(_) = HasWindowHandle::window_handle(window).ok()?.as_raw()
             else {
                 return None;
             };
@@ -178,7 +177,7 @@ impl Shader {
             self.placements.insert(
                 id,
                 Placement {
-                    native: handle.hwnd.get(),
+                    activity: crate::platform::effect_activity::EffectActivity::capture(window),
                     owner: window.create_stream_image(self.gpu.clone(), cx),
                     cancellation: BackgroundShaderCancellation::default(),
                     preparing: false,
@@ -313,7 +312,10 @@ impl Shader {
             && !cx.reduce_motion()
             && self.settings.timing.speed > 0.0
             && self.program.as_ref().is_some_and(|program| program.animated)
-            && self.placements.values().any(|p| p.ready && super::playback::allowed(p.native))
+            && self
+                .placements
+                .values()
+                .any(|p| p.ready && p.activity.focused() && !p.activity.hidden())
     }
 
     fn reconcile(&mut self, cx: &mut Context<Self>) {
@@ -329,7 +331,7 @@ impl Shader {
         let capacity = self
             .placements
             .values()
-            .any(|p| p.ready && !p.blocked && super::playback::allowed(p.native));
+            .any(|p| p.ready && !p.blocked && p.activity.focused() && !p.activity.hidden());
         if !capacity || self.timer.is_some() {
             return;
         }

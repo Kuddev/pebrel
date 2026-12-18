@@ -151,6 +151,55 @@ fn pasted_proxy_scheme_updates_the_visible_protocol_and_saved_url(cx: &mut gpui:
 
 #[cfg(feature = "gpui-test-support")]
 #[gpui::test]
+fn custom_proxy_bypass_list_persists_and_clears(cx: &mut gpui::TestAppContext) {
+    use crate::gpui_shell::settings_fixture::{SettingsBytesGuard, lock_theme_studio};
+    use gpui::Focusable as _;
+
+    let _lock = lock_theme_studio();
+    let _settings = SettingsBytesGuard::capture();
+    pebrel_settings::persist_keys(&[
+        ("ssh_proxy_mode", "custom".into()),
+        ("ssh_proxy_url", "http://127.0.0.1:7890".into()),
+    ])
+    .unwrap();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(crate::gpui_shell::config::Settings::load(pebrel_settings::ThemeName::Nord));
+    });
+    let mut pane_out = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        pane.update(cx, |pane, _| pane.active_section = 5);
+        pane_out = Some(pane.clone());
+        gpui_component::Root::new(pane, window, cx)
+    });
+    let pane = pane_out.unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(900.0)));
+    let select_all = if crate::platform::Platform::current() == crate::platform::Platform::MacOS {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    for (typed, expected) in
+        [("git.internal.local, *.corp.example", "git.internal.local, *.corp.example"), ("", "")]
+    {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            pane.read(cx).proxy_no_proxy_input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_keystrokes(select_all);
+        if typed.is_empty() {
+            cx.simulate_keystrokes("backspace");
+        } else {
+            cx.simulate_input(typed);
+        }
+        cx.run_until_parked();
+        assert_eq!(pebrel_settings::RuntimeSettings::load().ssh_proxy_no_proxy, expected);
+    }
+}
+
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
 fn provider_key_dialog_blocks_clipboard_export_and_cancel_does_not_store(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -710,9 +759,9 @@ mod shell_row_geometry {
             ),
             (
                 "shell-probe-brand",
-                ShellSelectItem::new("pwsh".to_owned(), "PowerShell 7".to_owned(), 1.0),
+                ShellSelectItem::new("pwsh".to_owned(), "PowerShell 7".to_owned()),
             ),
-            ("shell-probe-glyph", ShellSelectItem::new("zsh".to_owned(), "Zsh".to_owned(), 1.0)),
+            ("shell-probe-glyph", ShellSelectItem::new("dash".to_owned(), "Dash".to_owned())),
         ];
         let (_, cx) = cx.add_window_view(|_, _| ShellRowProbe { rows });
         let heights: Vec<f32> = ["shell-probe-import", "shell-probe-brand", "shell-probe-glyph"]
@@ -728,4 +777,39 @@ mod shell_row_geometry {
             "导入行和 Shell 行必须等高，搜索改变首行时不得改变行距: {heights:?}"
         );
     }
+}
+
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
+fn appearance_parent_collapses_and_the_child_opens_its_settings(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(crate::gpui_shell::config::Settings::load(ThemeName::Nord));
+    });
+    let mut pane_out = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        pane_out = Some(pane.clone());
+        gpui_component::Root::new(pane, window, cx)
+    });
+    let pane = pane_out.unwrap();
+    cx.simulate_resize(gpui::size(px(1280.0), px(900.0)));
+    cx.run_until_parked();
+    let parent = cx.debug_bounds("settings-nav-1").unwrap().center();
+    assert!(cx.debug_bounds("settings-nav-child-1-1").is_some());
+    cx.simulate_click(parent, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-nav-child-1-1").is_none());
+    let general = cx.debug_bounds("settings-nav-0").unwrap().center();
+    cx.simulate_click(general, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_section), 0);
+    cx.simulate_click(parent, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_section), 1);
+    let terminal = cx.debug_bounds("settings-nav-child-1-1").unwrap().center();
+    cx.simulate_click(terminal, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_nav_child), Some(NavChild::TerminalLook));
+    assert!(cx.debug_bounds("font-family-cjk-input").is_some());
 }

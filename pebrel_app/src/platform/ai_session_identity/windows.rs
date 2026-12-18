@@ -51,7 +51,13 @@ pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
     // cannot silently bind this pane to a different process tree.
     let shell = open_process(shell_pid, PROCESS_QUERY_INFORMATION)?;
     let created = creation_time(shell.0)?;
-    worker::probe(shell_pid, created)
+    parse_probe_context(&worker::probe(ProbeKind::Codex, shell_pid, created)?)
+}
+
+pub(super) fn probe_antigravity(shell_pid: u32) -> Option<AntigravityPresence> {
+    let shell = open_process(shell_pid, PROCESS_QUERY_INFORMATION)?;
+    let created = creation_time(shell.0)?;
+    antigravity::parse_probe_output(&worker::probe(ProbeKind::Antigravity, shell_pid, created)?)
 }
 
 fn helper_command(shell_pid: u32, created: u64) -> Option<Command> {
@@ -89,7 +95,7 @@ pub(super) fn run_helper_if_requested() -> Option<i32> {
 }
 
 fn emit_records(shell_pid: u32, created: u64) -> i32 {
-    match collect_records(shell_pid, created) {
+    match collect_records(ProbeKind::Codex, shell_pid, created) {
         Some(output) => {
             use std::io::Write as _;
             if std::io::stdout().write_all(output.as_bytes()).is_ok() { 0 } else { 1 }
@@ -98,7 +104,15 @@ fn emit_records(shell_pid: u32, created: u64) -> i32 {
     }
 }
 
-fn collect_records(shell_pid: u32, created: u64) -> Option<String> {
+fn collect_records(kind: ProbeKind, shell_pid: u32, created: u64) -> Option<String> {
+    let presence_root = if kind == ProbeKind::Antigravity {
+        let Some(root) = antigravity::presence_root() else {
+            return Some(String::new());
+        };
+        Some(root)
+    } else {
+        None
+    };
     let rows = crate::platform::process_snapshot::snapshot().ok()?;
     let times: HashMap<_, _> = rows.iter().map(|row| (row.pid, row.created)).collect();
     if created == 0 || times.get(&shell_pid) != Some(&created) {
@@ -109,8 +123,16 @@ fn collect_records(shell_pid: u32, created: u64) -> Option<String> {
     let mut output = String::new();
     let mut records = 0;
     for row in processes {
-        let name = row.executable.to_ascii_lowercase();
-        if name != "codex.exe" && !(name.starts_with("codex-") && name.ends_with(".exe")) {
+        let matched = match kind {
+            ProbeKind::Codex => {
+                let name = row.executable.to_ascii_lowercase();
+                name == "codex.exe" || (name.starts_with("codex-") && name.ends_with(".exe"))
+            },
+            ProbeKind::Antigravity => {
+                crate::platform::process_snapshot::is_antigravity_process_name(&row.executable)
+            },
+        };
+        if !matched {
             continue;
         }
         let process = open_process(row.pid, PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE)?;
@@ -141,32 +163,65 @@ fn collect_records(shell_pid: u32, created: u64) -> Option<String> {
                 continue;
             }
             let Some(path) = file_path(copied.0) else { continue };
-            if crate::session::codex_rollout_id(&path).is_none() {
-                continue;
+            match kind {
+                ProbeKind::Codex => {
+                    if crate::session::codex_rollout_id(&path).is_none() {
+                        continue;
+                    }
+                    // Open a separate file object, checking it still denotes the same
+                    // file after resolving the live handle's path (rename/replacement).
+                    let file = std::fs::File::open(&path).ok()?;
+                    if file_identity(copied.0)? != file_identity(file.as_raw_handle())? {
+                        return None;
+                    }
+                    let line = read_metadata_line(file).ok()?;
+                    let meta: serde_json::Value = serde_json::from_str(&line).ok()?;
+                    if meta.get("type").and_then(serde_json::Value::as_str) != Some("session_meta")
+                    {
+                        continue;
+                    }
+                    // Transport identity metadata only, even if a provider adds other
+                    // fields to its first record in a future version.
+                    let payload = meta.get("payload").unwrap_or(&meta);
+                    let mut safe = serde_json::Map::new();
+                    for key in ["id", "cwd", "source", "originator", "thread_source"] {
+                        if let Some(value) = payload.get(key).or_else(|| meta.get(key)) {
+                            safe.insert(key.to_owned(), value.clone());
+                        }
+                    }
+                    let metadata = serde_json::json!({"type": "session_meta", "payload": safe});
+                    use std::fmt::Write as _;
+                    writeln!(output, "{}\t0\t{path}\t{metadata}", row.pid).ok()?;
+                },
+                ProbeKind::Antigravity => {
+                    if crate::session::antigravity_presence_lock_id(&path).is_none() {
+                        continue;
+                    }
+                    let Some(parent) =
+                        Path::new(&path).parent().and_then(|dir| std::fs::canonicalize(dir).ok())
+                    else {
+                        continue;
+                    };
+                    if !crate::platform::regular_file::paths_equal_lexically(
+                        &parent,
+                        presence_root.as_deref()?,
+                    ) {
+                        continue;
+                    }
+                    // Reopen separately to verify regular-file identity without touching
+                    // the target handle's offset or failing on read-write sharing.
+                    let file = std::fs::File::open(&path).ok()?;
+                    if !file.metadata().ok()?.is_file() {
+                        continue;
+                    }
+                    if file_identity(copied.0)? != file_identity(file.as_raw_handle())? {
+                        return None;
+                    }
+                    use std::fmt::Write as _;
+                    writeln!(output, "{}\t0\t{path}\t{}", row.pid, antigravity::RECORD_MARKER)
+                        .ok()?;
+                },
             }
-            // Open a separate file object, checking it still denotes the same
-            // file after resolving the live handle's path (rename/replacement).
-            let file = std::fs::File::open(&path).ok()?;
-            if file_identity(copied.0)? != file_identity(file.as_raw_handle())? {
-                return None;
-            }
-            let line = read_metadata_line(file).ok()?;
-            let meta: serde_json::Value = serde_json::from_str(&line).ok()?;
-            if meta.get("type").and_then(serde_json::Value::as_str) != Some("session_meta") {
-                continue;
-            }
-            // Transport identity metadata only, even if a provider adds other
-            // fields to its first record in a future version.
-            let payload = meta.get("payload").unwrap_or(&meta);
-            let mut safe = serde_json::Map::new();
-            for key in ["id", "cwd", "source", "thread_source"] {
-                if let Some(value) = payload.get(key).or_else(|| meta.get(key)) {
-                    safe.insert(key.to_owned(), value.clone());
-                }
-            }
-            let metadata = serde_json::json!({"type": "session_meta", "payload": safe});
-            use std::fmt::Write as _;
-            writeln!(output, "{}\t0\t{path}\t{metadata}", row.pid).ok()?;
             records += 1;
             if records >= MAX_PROBE_RECORDS || output.len() >= MAX_PROBE_OUTPUT {
                 return None;

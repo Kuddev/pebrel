@@ -46,6 +46,12 @@ use std::io::{Read, Write};
 
 const MAX_PAYLOAD_BYTES: usize = 1 << 20;
 const FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const LOCAL_UNAVAILABLE_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+const LOCAL_BUSY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
+const LOCAL_RETRY_INITIAL_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+const LOCAL_RETRY_MAX_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+#[cfg(windows)]
+const ERROR_PIPE_BUSY: i32 = 231;
 
 /// 其他 agent 的 hook runner 独有的环境变量。
 ///
@@ -237,6 +243,7 @@ fn known_source(source: &str) -> bool {
             | "qwen"
             | "droid"
             | "antigravity"
+            | "dsh"
     )
 }
 
@@ -257,6 +264,7 @@ fn payload_on_stdin(source: &str) -> bool {
             | "qwen"
             | "droid"
             | "antigravity"
+            | "dsh"
     )
 }
 
@@ -333,19 +341,15 @@ fn run(args: &[String]) {
     // 本地 Pane 使用命名管道；远端 Pane 没有本地管道时，把同一信封写入控制终端的私有 OSC。
     let mut outcome = Outcome::NotHosted;
     if let Some(pipe) = hook_env("NOTIFY_PIPE") {
-        // The server accepts one connection at a time and re-creates the pipe
-        // instance in between, so a raced connect fails for microseconds.
-        // Retry briefly, then give up silently: notifications are best-effort.
-        outcome = Outcome::PipeUnavailable;
-        for _ in 0..20 {
-            match send_local(&pipe, &message) {
-                Ok(()) => {
-                    outcome = Outcome::Sent;
-                    break;
-                },
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        }
+        // Under multi-session startup bursts, a busy pipe (`ERROR_PIPE_BUSY` /
+        // `WouldBlock`) is transient and gets a longer bounded budget than a
+        // missing endpoint from an already-exited host.
+        outcome = forward_local_with_retry(
+            || send_local(&pipe, &message),
+            std::thread::sleep,
+            LOCAL_UNAVAILABLE_RETRY_BUDGET,
+            LOCAL_BUSY_RETRY_BUDGET,
+        );
     } else if let Some(token) =
         hook_env("REMOTE_HOOK_TOKEN").and_then(|value| value.into_string().ok())
     {
@@ -362,6 +366,44 @@ fn run(args: &[String]) {
         }
     }
     log_outcome(source, &pane, payload.len(), &outcome);
+}
+
+fn is_transient_pipe_busy(err: &std::io::Error) -> bool {
+    if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(ERROR_PIPE_BUSY) {
+        return true;
+    }
+    false
+}
+
+fn forward_local_with_retry(
+    mut send: impl FnMut() -> std::io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+    unavailable_budget: std::time::Duration,
+    busy_budget: std::time::Duration,
+) -> Outcome {
+    let mut waited = std::time::Duration::ZERO;
+    let mut delay = LOCAL_RETRY_INITIAL_DELAY;
+    loop {
+        match send() {
+            Ok(()) => return Outcome::Sent,
+            Err(err) => {
+                let budget =
+                    if is_transient_pipe_busy(&err) { busy_budget } else { unavailable_budget };
+                let remaining = budget.saturating_sub(waited);
+                if remaining.is_zero() {
+                    return Outcome::PipeUnavailable;
+                }
+                let step = delay.min(remaining);
+                sleep(step);
+                waited += step;
+                delay = (delay * 2).min(LOCAL_RETRY_MAX_DELAY);
+            },
+        }
+    }
 }
 
 fn send_local(endpoint: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> {
@@ -482,7 +524,7 @@ mod tests {
 
     #[test]
     fn claude_style_sources_are_known_and_drain_stdin_without_an_event_contract() {
-        for source in ["qoder", "codebuddy", "qwen", "droid"] {
+        for source in ["qoder", "codebuddy", "qwen", "droid", "dsh"] {
             assert!(super::known_source(source) && super::payload_on_stdin(source), "{source}");
             let args = [source.to_owned(), "--event".to_owned(), "done".to_owned()];
             assert_eq!(super::native_event(&args), None);
@@ -550,5 +592,46 @@ mod tests {
         // 注入的引号和换行都被转义，整行仍然只有一行。
         assert_eq!(hostile.matches('\n').count(), 1);
         assert!(hostile.contains("\\\"") && hostile.contains("\\n"));
+    }
+
+    #[test]
+    fn busy_pipe_retries_longer_than_missing_endpoint() {
+        use std::io::{Error, ErrorKind};
+        use std::time::Duration;
+
+        let run = |send: &mut dyn FnMut() -> std::io::Result<()>| {
+            let mut waited = Duration::ZERO;
+            let outcome = super::forward_local_with_retry(
+                send,
+                |step| waited += step,
+                super::LOCAL_UNAVAILABLE_RETRY_BUDGET,
+                super::LOCAL_BUSY_RETRY_BUDGET,
+            );
+            (outcome, waited)
+        };
+
+        let (missing, missing_waited) = run(&mut || Err(Error::from(ErrorKind::NotFound)));
+        assert_eq!(missing.as_str(), Outcome::PipeUnavailable.as_str());
+        assert_eq!(missing_waited, super::LOCAL_UNAVAILABLE_RETRY_BUDGET);
+
+        let mut busy_attempts = 0usize;
+        let (busy_recovered, busy_waited) = run(&mut || {
+            busy_attempts += 1;
+            if busy_attempts <= 16 {
+                #[cfg(windows)]
+                return Err(Error::from_raw_os_error(super::ERROR_PIPE_BUSY));
+                #[cfg(not(windows))]
+                return Err(Error::from(ErrorKind::WouldBlock));
+            }
+            Ok(())
+        });
+        assert_eq!(busy_recovered.as_str(), Outcome::Sent.as_str());
+        assert!(busy_attempts > 10);
+        assert!(busy_waited >= Duration::from_millis(250));
+        assert!(busy_waited < super::LOCAL_BUSY_RETRY_BUDGET);
+
+        let (exhausted, exhausted_waited) = run(&mut || Err(Error::from(ErrorKind::WouldBlock)));
+        assert_eq!(exhausted.as_str(), Outcome::PipeUnavailable.as_str());
+        assert_eq!(exhausted_waited, super::LOCAL_BUSY_RETRY_BUDGET);
     }
 }

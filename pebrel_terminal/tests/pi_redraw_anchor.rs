@@ -53,6 +53,17 @@ fn complete_sync_redraw_reanchors_new_content_without_resurrecting_history() {
 }
 
 #[test]
+fn rejected_wrapped_prefix_does_not_leak_into_the_next_candidate() {
+    let (mut term, mut stream) = initial(true);
+    let lines = numbered(12);
+    let tail = lines.strip_prefix("ROW_000\r\nROW_001\r\n").unwrap();
+    let text = format!("{}{tail}", "x".repeat(term.columns()));
+    feed(&mut stream, &mut term, frame(&text).as_bytes());
+    assert_eq!(top(&term), "ROW_002");
+    assert_eq!(term.grid().display_offset(), 5);
+}
+
+#[test]
 fn disabled_policy_preserves_standard_clear_behavior() {
     let (mut term, mut stream) = initial(false);
     feed(&mut stream, &mut term, frame(&numbered(12)).as_bytes());

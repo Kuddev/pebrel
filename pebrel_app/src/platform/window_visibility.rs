@@ -17,6 +17,9 @@ pub(crate) fn set_visible(window: &Window, visible: bool) -> bool {
             let view = unsafe { &*handle.ns_view.as_ptr().cast::<objc2_app_kit::NSView>() };
             let Some(native) = view.window() else { return false };
             if visible {
+                if native.isMiniaturized() {
+                    native.deminiaturize(None);
+                }
                 native.orderFront(None);
             } else {
                 native.orderOut(None);

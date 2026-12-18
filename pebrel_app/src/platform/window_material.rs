@@ -3,6 +3,8 @@ use gpui::{Window, WindowBackgroundAppearance};
 use pebrel_settings::BlurModeName;
 #[cfg(windows)]
 use std::sync::OnceLock;
+#[cfg(windows)]
+mod aero;
 
 /// 模糊开关 → 窗口背景外观。**唯一落笔点**，启动与热应用共用。
 ///
@@ -69,6 +71,69 @@ pub(crate) fn background_appearance(blur: BlurModeName) -> WindowBackgroundAppea
     }
 }
 
+pub(crate) fn supports_opaque_subpixel_surface() -> bool {
+    cfg!(windows)
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AccentPolicy {
+    state: u32,
+    flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowCompositionAttributeData {
+    attribute: u32,
+    data: *mut core::ffi::c_void,
+    size: usize,
+}
+
+#[cfg(windows)]
+type SetWindowCompositionAttribute =
+    unsafe extern "system" fn(
+        windows_sys::Win32::Foundation::HWND,
+        *mut WindowCompositionAttributeData,
+    ) -> windows_sys::Win32::Foundation::BOOL;
+
+#[cfg(windows)]
+fn apply_native_accent(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    mut accent: AccentPolicy,
+    phase: &str,
+) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    let set_attribute: Option<SetWindowCompositionAttribute> = unsafe {
+        let user32 = GetModuleHandleA(c"user32.dll".as_ptr() as *const u8);
+        if user32.is_null() {
+            None
+        } else {
+            GetProcAddress(user32, c"SetWindowCompositionAttribute".as_ptr() as *const u8)
+                .map(|procedure| std::mem::transmute(procedure))
+        }
+    };
+    if set_attribute.is_none() {
+        log::warn!("SetWindowCompositionAttribute is unavailable in user32.dll");
+    }
+
+    let Some(set_attribute) = set_attribute else { return false };
+    let mut data = WindowCompositionAttributeData {
+        attribute: 19, // WCA_ACCENT_POLICY
+        data: &mut accent as *mut _ as *mut core::ffi::c_void,
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    // 参数只在同步调用期间借用；HWND 的有效期由窗口或已安装 subclass 保证。
+    if unsafe { set_attribute(hwnd, &mut data) } == 0 {
+        log::warn!("SetWindowCompositionAttribute({phase}) failed");
+        return false;
+    }
+    true
+}
+
 /// `GetVersionEx` 会受应用兼容清单影响；RtlGetVersion 才能可靠决定公开的
 /// `DWMWA_SYSTEMBACKDROP_TYPE` 是否存在。缓存结果，避免热应用时重复进内核。
 #[cfg(windows)]
@@ -117,35 +182,14 @@ pub(crate) fn apply_windows_accent_policy(
     blur: BlurModeName,
     appearance: WindowBackgroundAppearance,
 ) {
-    use windows_sys::Win32::Foundation::{BOOL, HWND};
     use windows_sys::Win32::Graphics::Dwm::{
         DWM_BB_ENABLE, DWM_BLURBEHIND, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
         DWMWA_SYSTEMBACKDROP_TYPE, DwmEnableBlurBehindWindow, DwmSetWindowAttribute,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct AccentPolicy {
-        state: u32,
-        flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct WindowCompositionAttributeData {
-        attribute: u32,
-        data: *mut core::ffi::c_void,
-        size: usize,
-    }
-
-    type SetWindowCompositionAttribute =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
@@ -154,33 +198,8 @@ pub(crate) fn apply_windows_accent_policy(
         return;
     };
     let hwnd = handle.hwnd.get() as *mut core::ffi::c_void;
-    let set_attribute: Option<SetWindowCompositionAttribute> = unsafe {
-        let user32 = GetModuleHandleA(c"user32.dll".as_ptr() as *const u8);
-        if user32.is_null() {
-            None
-        } else {
-            GetProcAddress(user32, c"SetWindowCompositionAttribute".as_ptr() as *const u8)
-                .map(|procedure| std::mem::transmute(procedure))
-        }
-    };
-    if set_attribute.is_none() {
-        log::warn!("SetWindowCompositionAttribute is unavailable in user32.dll");
-    }
-
-    let apply_accent = |mut accent: AccentPolicy, phase: &str| {
-        let Some(set_attribute) = set_attribute else { return false };
-        let mut data = WindowCompositionAttributeData {
-            attribute: 19, // WCA_ACCENT_POLICY
-            data: &mut accent as *mut _ as *mut core::ffi::c_void,
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-        // SAFETY: hwnd 来自当前存活的 GPUI 窗口，数据在调用期间保持有效。
-        if unsafe { set_attribute(hwnd, &mut data) } == 0 {
-            log::warn!("SetWindowCompositionAttribute({phase}) failed");
-            return false;
-        }
-        true
-    };
+    aero::configure(hwnd, false);
+    let apply_accent = |accent, phase| apply_native_accent(hwnd, accent, phase);
 
     let disabled_accent = AccentPolicy {
         state: 0,
@@ -204,7 +223,7 @@ pub(crate) fn apply_windows_accent_policy(
 
     let blur_behind = DWM_BLURBEHIND {
         dwFlags: DWM_BB_ENABLE,
-        fEnable: i32::from(blur == BlurModeName::Aero),
+        fEnable: 0,
         hRgnBlur: std::ptr::null_mut(),
         fTransitionOnMaximized: 0,
     };
@@ -247,7 +266,7 @@ pub(crate) fn apply_windows_accent_policy(
             gradient_color: 0x0100_0000,
             animation_id: 0,
         },
-        // Aero 使用 Win32 公开接口组合：实时 BlurBehind + 约 60% 深色玻璃色调。
+        // Windows 10 的实际 Aero 模糊来自 AccentPolicy；DWM 区域单独跟踪尺寸。
         BlurModeName::Aero => AccentPolicy {
             state: 3, // ACCENT_ENABLE_BLURBEHIND
             flags: 0,
@@ -268,6 +287,7 @@ pub(crate) fn apply_windows_accent_policy(
     if !controller_available && !(system_material_requested && system_material_available) {
         apply_accent(accent, "final");
     }
+    aero::configure(hwnd, blur == BlurModeName::Aero);
 
     // 重绘 GPUI 内容不足以让 DWM 重新读取 DWMSBT。材质切换是低频操作，
     // 在 AppliedBlur 门控后刷新一次非客户区 frame，不影响透明度滑块性能。

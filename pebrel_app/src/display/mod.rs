@@ -83,7 +83,7 @@ mod file_operations;
 pub mod markdown_view;
 mod message_queue_entry;
 mod network_proxy_model;
-mod program_identity;
+pub(crate) mod program_identity;
 mod proxy_editor;
 pub mod sftp_panel;
 pub mod side_panel;
@@ -128,7 +128,7 @@ pub(crate) use input_state::{
 pub(crate) use input_state::{nebula_input_from_raw_grid, nebula_raw_grid_row_preview};
 pub use program_identity::AiLogo;
 pub(crate) use program_identity::{
-    ai_logo, ai_logo_for_program, prepare_ai_logo_texture, program_icon,
+    ai_logo, ai_logo_for_program, prepare_ai_logo_texture, program_icon, recognized_program_icon,
 };
 pub use size_info::SizeInfo;
 pub use state::{
@@ -806,7 +806,7 @@ pub struct Display {
     /// Executable commands for first-token completion: PATH executables plus, on
     /// Windows, the shell's cmdlets/functions/aliases. Filled on a background
     /// thread so the PowerShell probe never blocks startup.
-    nebula_commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    nebula_commands: &'static std::sync::OnceLock<Vec<String>>,
     /// Per-displayed-tab animated draw-x, eased toward the laid-out / drag
     /// target each frame so tab reorder "make way" slides instead of snapping.
     nebula_tab_anim: Vec<crate::motion::Spring>,
@@ -2210,12 +2210,12 @@ impl Display {
         // and light marks, selected to match the chrome ink without tinting.
         let grok_uses_light_mark =
             u32::from(ink.r) * 299 + u32::from(ink.g) * 587 + u32::from(ink.b) * 114 >= 128_000;
-        let key = match logo {
-            AiLogo::Grok if grok_uses_light_mark => (logo, [255, 255, 255], target_size),
-            AiLogo::OpenAi | AiLogo::OpenCode | AiLogo::Pi | AiLogo::Kimi | AiLogo::Grok => {
-                (logo, [ink.r, ink.g, ink.b], target_size)
-            },
-            _ => (logo, [0, 0, 0], target_size),
+        let key = if logo == AiLogo::Grok && grok_uses_light_mark {
+            (logo, [255, 255, 255], target_size)
+        } else if logo.shares_theme_texture() {
+            (logo, [0, 0, 0], target_size)
+        } else {
+            (logo, [ink.r, ink.g, ink.b], target_size)
         };
         if let Some(cached) = self.nebula_ai_logo_cache.get(&key) {
             return Some(cached.clone());
@@ -5647,7 +5647,7 @@ impl Display {
         self.nebula_window_opacity = 1.0;
         self.nebula_background = None;
         self.nebula_background_image = None;
-        self.nebula_background_image_opacity = 0.38;
+        self.nebula_background_image_opacity = nebula_settings::DEFAULT_BACKGROUND_IMAGE_OPACITY;
         self.nebula_background_image_fit = BackgroundImageFit::default();
         self.nebula_background_image_alignment = BackgroundImageAlignment::default();
         self.nebula_background_image_cover_chrome = false;

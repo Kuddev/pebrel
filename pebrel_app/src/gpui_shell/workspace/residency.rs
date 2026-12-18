@@ -986,6 +986,7 @@ impl NebulaWorkspace {
                             runtime_panes,
                         )
                     },
+                    WorkspaceTab::Sleeping(_) => ("sleeping", None, None, None, Vec::new()),
                     WorkspaceTab::Settings { .. } => ("settings", None, None, None, Vec::new()),
                     WorkspaceTab::Image { .. } => ("image", None, None, None, Vec::new()),
                     WorkspaceTab::Document { .. } => ("document", None, None, None, Vec::new()),
@@ -1023,7 +1024,11 @@ impl NebulaWorkspace {
         )
     }
 
-    fn publish_runtime_snapshot(&self, window: &Window, cx: &mut App) -> RuntimeSnapshot {
+    pub(super) fn publish_runtime_snapshot(
+        &self,
+        window: &Window,
+        cx: &mut App,
+    ) -> RuntimeSnapshot {
         let (hidden, current) = self.runtime_window_snapshot(window, cx);
         crate::gpui_shell::workspace::windowing::publish_runtime_snapshot_with_current(
             hidden, current, cx,
@@ -1113,9 +1118,11 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // Private windows have no public resident discovery path.
+        // 管理员拥有同用户、同登录会话的专用交接通道；独立实例仍随窗口退出。
         if self.window_role != super::windowing::WindowRole::Regular
-            || crate::platform::startup::instance::is_private()
+            || crate::platform::startup::instance::explicitly_requested()
+            || (crate::platform::startup::instance::is_private()
+                && !crate::platform::elevation::is_elevated().is_ok_and(|value| value))
         {
             return false;
         }
@@ -1153,7 +1160,7 @@ impl NebulaWorkspace {
             );
             return true;
         }
-        self.window_hidden = crate::gpui_shell::hide_native_window(window);
+        self.set_window_hidden(crate::gpui_shell::hide_native_window(window), cx);
         self.window_hidden
     }
 

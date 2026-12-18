@@ -298,7 +298,13 @@ fn call_wait_connection(hub: &RuntimeHub, request: ApiRequest) -> ApiResponse {
 fn hub_revisions_change_only_when_semantic_state_changes() {
     let hub = RuntimeHub::new();
     let first = hub.publish(snapshot(RuntimeTaskState::Idle));
-    let duplicate = hub.publish(snapshot(RuntimeTaskState::Idle));
+    let (_, _, receiver) = hub.subscribe();
+    let input = snapshot(RuntimeTaskState::Idle);
+    let windows = input.windows.as_ptr();
+    let duplicate = hub.publish(input);
+    assert_eq!(duplicate.windows.as_ptr(), windows);
+    assert_eq!(duplicate, first);
+    assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)));
     let changed = hub.publish(snapshot(RuntimeTaskState::Running));
     assert_eq!(first.revision, 1);
     assert_eq!(duplicate.revision, 1);
@@ -576,6 +582,27 @@ fn agent_start_exposes_only_verified_launch_contracts() {
             ..
         }) if command == "codex"
     ));
+
+    for session in [None, Some("session-1")] {
+        let request = ApiRequest::new(
+            "token".into(),
+            "agent.start",
+            json!({ "name": "reviewer", "kind": "dsh", "resume_session_id": session }),
+        );
+        let expected = if session.is_some() {
+            "dsh --profile tui --resume session-1"
+        } else {
+            "dsh --profile tui"
+        };
+        assert!(matches!(
+            RuntimeCommand::from_request(&request),
+            Ok(RuntimeCommand::AgentStart {
+                kind: crate::ai_agents::AgentKind::Dsh,
+                ref command,
+                ..
+            }) if command == expected
+        ));
+    }
 
     let unsupported = ApiRequest::new(
         "token".into(),

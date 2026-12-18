@@ -34,6 +34,48 @@ fn screen(status: AgentStatus) -> Option<Detection> {
 }
 
 #[test]
+fn only_superseded_claude_prompts_are_rejected_across_compaction() {
+    let hook = |name: &str, prompt: &str| {
+        let payload = serde_json::json!({
+            "hook_event_name": name, "session_id": "primary", "prompt_id": prompt,
+        });
+        let wire = format!("nebula-hook/1 source=claude\n{payload}");
+        parse_remote_envelope(wire.as_bytes(), Some(1)).unwrap()
+    };
+    let mut activity = AgentActivity::default();
+    assert!(activity.apply_hook(&hook("UserPromptSubmit", "first")));
+    activity.input_sent();
+    assert!(activity.apply_hook(&hook("PermissionRequest", "first")));
+    assert!(activity.apply_hook(&hook("UserPromptSubmit", "second")));
+    let mut compact = hook("SessionStart", "first");
+    compact.session_compacted = true;
+    assert!(activity.apply_hook(&compact));
+    for name in ["Stop", "StopFailure", "PermissionRequest", "PostToolUse", "UserPromptSubmit"] {
+        assert!(!activity.apply_hook(&hook(name, "first")), "{name}");
+        assert_eq!(activity.status(), AgentStatus::Working);
+    }
+    assert!(activity.apply_hook(&hook("Stop", "second")));
+    assert!(activity.apply_hook(&hook("PermissionRequest", "unobserved")));
+    assert!(activity.apply_hook(&event("claude", "primary", "Stop")));
+    assert!(activity.apply_hook(&hook("SessionEnd", "first")));
+    assert!(activity.apply_hook(&hook("SessionStart", "second")));
+    assert!(activity.apply_hook(&hook("UserPromptSubmit", "first")));
+}
+
+#[test]
+fn claude_prompt_history_is_bounded_and_cleared_at_session_start() {
+    let mut activity = AgentActivity::default();
+    let mut submit = event("claude", "primary", "UserPromptSubmit");
+    for index in 0..=MAX_CLAUDE_PROMPTS {
+        submit.prompt_id = Some(index.to_string());
+        assert!(activity.apply_hook(&submit));
+    }
+    assert_eq!(activity.claude_prompts.len(), MAX_CLAUDE_PROMPTS);
+    assert!(activity.apply_hook(&event("claude", "primary", "SessionStart")));
+    assert!(activity.claude_prompts.is_empty());
+}
+
+#[test]
 fn attention_details_follow_only_the_accepted_current_interaction() {
     let mut activity = AgentActivity::default();
     let mut permission = event("claude", "primary", "PermissionRequest");
@@ -346,6 +388,37 @@ fn runtime_submission_does_not_finish_on_the_previous_idle_frame() {
         activity.observe_screen(screen(AgentStatus::Idle));
     }
     assert_eq!(activity.status(), AgentStatus::Done);
+}
+
+#[test]
+fn builtins_without_model_turns_do_not_wait_for_a_completion() {
+    for (program, text) in [
+        ("codex", " /new "),
+        ("codex", "/clear"),
+        ("codex", "/model"),
+        ("codex", "/model example"),
+        ("claude", "/model example"),
+        ("claude", "/clear previous task"),
+        ("claude", "/new"),
+        ("claude", "/reset"),
+    ] {
+        let mut activity = AgentActivity::default();
+        activity.submitted_text(program, text);
+        assert!(!activity.pending_submit, "{program} {text}");
+        assert_eq!(activity.status(), AgentStatus::Unknown);
+    }
+    for (program, text) in [
+        ("codex", "/compact"),
+        ("claude", "/compact"),
+        ("claude", "/model-info"),
+        ("other", "/model"),
+        ("codex", "/new do some work"),
+        ("claude", "/clear\nnext prompt"),
+    ] {
+        let mut activity = AgentActivity::default();
+        activity.submitted_text(program, text);
+        assert!(activity.pending_submit, "{program} {text}");
+    }
 }
 
 #[test]

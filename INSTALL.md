@@ -24,6 +24,12 @@ release workflow builds on Ubuntu 22.04 and runs the same
 Runtime API conformance suite against the final AppImage under X11 and
 Wayland, and against the installed Debian package under X11.
 
+Video wallpapers play local MP4/H.264 files up to 32 MiB, 1280 × 720 and 60 fps.
+The Debian package installs the GStreamer base, good and libav plugins.
+For the AppImage or tarball on Ubuntu or Debian, install them with
+`sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav`.
+GIF wallpapers use the built-in decoder.
+
 SSH password login works without a keyring. Saving SSH passwords or encrypted-key
 passphrases requires `libsecret-tools` and an unlocked Secret Service keyring
 (for example GNOME Keyring or a compatible KWallet setup). The Debian package

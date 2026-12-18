@@ -158,7 +158,7 @@ mkdir -p "$output_directory"
 output_directory="$(cd "$output_directory" && pwd -P)"
 
 plist_source="$repo/packaging/macos/Info.plist"
-icon_source="$repo/extra/logo/nebula.png"
+icon_source="$repo/extra/logo/nebula-macos.png"
 for required in "$plist_source" "$icon_source" "$repo/README.md" \
   "$repo/README.zh-CN.md" \
   "$repo/CHANGELOG.md" "$repo/INSTALL.md" "$repo/LICENSE" \

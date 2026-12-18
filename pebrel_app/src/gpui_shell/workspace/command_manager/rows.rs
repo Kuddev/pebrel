@@ -1,5 +1,7 @@
 //! Visible command rows, shared by folder contents and global search.
+
 use super::*;
+use crate::gpui_shell::theme::selection_glass;
 use gpui::AnyElement;
 
 impl NebulaWorkspace {
@@ -22,6 +24,7 @@ impl NebulaWorkspace {
         let mono_family = theme.mono_font_family.clone();
         let language = crate::gpui_shell::config::ui_language(cx);
         let selected = index == self.command_manager_selection.cursor;
+        let glass = selection_glass(cx);
         let selecting = self.command_manager_selection.selecting;
         let checked = self.command_manager_selection.ids.contains(&command.id);
         let select_id = command.id.clone();
@@ -54,10 +57,12 @@ impl NebulaWorkspace {
         let copy_command = command.clone();
         let edit_id = command.id.clone();
         let delete_id = command.id.clone();
+        let order_buttons =
+            self.render_command_order_buttons(OrderTarget::Command(command.id.clone()), window, cx);
         // 透明而非 hidden，保留按钮的 Tab 顺序；真实键盘聚焦时露出操作区。
         let actions_focus = window
             .use_keyed_state(
-                SharedString::from(format!("saved-command-actions-focus-{index}")),
+                SharedString::from(format!("saved-command-actions-focus-{}", command.id)),
                 cx,
                 |_, cx| cx.focus_handle().tab_stop(false),
             )
@@ -66,7 +71,7 @@ impl NebulaWorkspace {
         let actions_focused = actions_focus.contains_focused(window, cx);
 
         h_flex()
-            .id(SharedString::from(format!("saved-command-row-{index}")))
+            .id(SharedString::from(format!("saved-command-row-{}", command.id)))
             .debug_selector(move || format!("saved-command-row-{index}").into())
             .when(!selecting, |row| row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone())))
             .on_mouse_down(
@@ -87,6 +92,12 @@ impl NebulaWorkspace {
             .rounded(px(radius::CONTROL))
             .cursor_pointer()
             .when(selected, |row| row.bg(selected_bg))
+            .when_some(
+                glass,
+                |row, glass| {
+                    if selected { glass.apply(row) } else { glass.reserve(row) }
+                },
+            )
             .when(!selected, |row| row.group_hover(hover_group.clone(), |row| row.bg(hover_bg)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.command_manager_selection.cursor = index;
@@ -169,7 +180,7 @@ impl NebulaWorkspace {
             )
             .child(
                 h_flex()
-                    .id(SharedString::from(format!("saved-command-actions-{index}")))
+                    .id(SharedString::from(format!("saved-command-actions-{}", command.id)))
                     .debug_selector(move || format!("saved-command-actions-{index}"))
                     .track_focus(&actions_focus)
                     .flex_shrink_0()
@@ -177,6 +188,7 @@ impl NebulaWorkspace {
                     .gap_1()
                     .opacity(if actions_focused { 1.0 } else { 0.0 })
                     .group_hover(hover_group, |style| style.opacity(1.0))
+                    .children(order_buttons)
                     .child(
                         Button::new(SharedString::from(format!("saved-command-copy-{index}")))
                             .icon(IconName::Copy)

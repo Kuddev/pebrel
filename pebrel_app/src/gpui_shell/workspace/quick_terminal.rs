@@ -1,136 +1,140 @@
-//! 快速终端全局热键。
-//!
-//! 进程内持有一扇独立窗口，切换时保留 PTY 与终端状态。
-//! 窗口系统决定显示位置和动画能力；全局键注册与窗口生命周期分开管理。
-//!
-//! 为什么用轮询而不是阻塞接收：`global_hotkey` 的事件走进程级 channel，而 GPUI 主线程
-//! 不能阻塞。这里沿用仓库既有的 `start_ai_hook_pump` / `start_agent_screen_watchdog`
-//! 同一套「timer 让出 + `try_recv` 排空」节奏，不引入第三种调度风格。
+//! One process owns both global shortcuts and drains their native events once.
+mod bindings;
 
-use std::time::Duration;
-
+use super::NebulaWorkspace;
+use crate::platform::global_shortcut::parse;
+use futures::channel::oneshot;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, Context, Global, Window};
-
-use super::NebulaWorkspace;
-
-/// 全局热键 channel 不会主动唤醒 GPUI；按一帧的节奏排空，避免旧实现最多
-/// 80ms 的可感知迟滞。窗口位移动画本身由 GPUI 帧回调驱动，不使用这个 timer。
-const POLL_INTERVAL: Duration = Duration::from_millis(16);
+use std::time::Duration;
 
 #[cfg(windows)]
 pub(super) use crate::platform::quick_window::*;
 
-/// 每多少次轮询回读一次设置里的组合键（约 2 秒）。
-///
-/// 设置页改键后要立刻生效，但它的持久化路径（`settings_pane/keymap.rs::persist`）没有
-/// 面向进程级单例的通知通道，而 GPUI 的内存全局 `config::Settings` 里也不存这个键。
-/// 与其为一个低频动作新加一条事件链，这里在后台按固定节拍回读——它不在渲染路径上，
-/// 每次只读一个不到 1KB 的设置文件。
-const RESYNC_EVERY: u32 = 125;
-
-/// 当前注册状态。`GlobalHotKeyManager` 必须活到进程结束：它的 `Drop` 会向系统注销热键。
-struct QuickTerminalHotkey {
-    manager: GlobalHotKeyManager,
-    /// `None` = 组合键合法但系统拒绝注册（通常是被别的应用占用）。
-    hotkey: Option<HotKey>,
-    /// 已注册的原始字符串，用来判断设置是否变过。
-    combo: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shortcut {
+    QuickTerminal,
+    WindowToggle,
 }
-
-impl Global for QuickTerminalHotkey {}
-
-#[cfg(target_os = "linux")]
-struct PortalHotkey(crate::platform::global_shortcut::Portal, Option<String>);
-#[cfg(target_os = "linux")]
-impl Global for PortalHotkey {}
-
-impl NebulaWorkspace {
-    /// 注册快速终端热键并启动事件泵。只应由初始窗口调用一次。
-    pub(super) fn start_quick_terminal_hotkey(window: &Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if crate::platform::window_visibility::is_wayland(window) {
-            Self::start_portal_hotkey(cx);
-            return;
+impl Shortcut {
+    fn index(self) -> usize {
+        match self {
+            Self::QuickTerminal => 0,
+            Self::WindowToggle => 1,
         }
-        if !crate::platform::CAPABILITIES.quick_terminal_hotkey
-            || cx.has_global::<QuickTerminalHotkey>()
-        {
-            return;
+    }
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::QuickTerminal => "quick_terminal_hotkey",
+            Self::WindowToggle => "window_toggle_hotkey",
         }
-        let manager = match GlobalHotKeyManager::new() {
-            Ok(manager) => manager,
-            Err(err) => {
-                // 非致命：热键不可用时终端其余功能完好，不值得弹提示打扰用户。
-                log::warn!("quick terminal disabled: global hotkey init failed: {err}");
-                return;
-            },
-        };
-        let combo = current_combo();
-        let hotkey = register(&manager, &combo);
-        cx.set_global(QuickTerminalHotkey { manager, hotkey, combo });
-
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |_this, cx| {
-            let mut ticks: u32 = 0;
-            loop {
-                executor.timer(POLL_INTERVAL).await;
-                ticks = ticks.wrapping_add(1);
-                let resync = ticks % RESYNC_EVERY == 0;
-                let pressed = cx.update(|cx| {
-                    if resync {
-                        resync_combo(cx);
-                    }
-                    drain_pressed(cx)
-                });
-                if pressed {
-                    cx.update(super::windowing::toggle_quick_terminal_window);
-                }
-            }
-        })
-        .detach();
     }
 }
+const ACTIONS: [Shortcut; 2] = [Shortcut::QuickTerminal, Shortcut::WindowToggle];
+const POLL_INTERVAL: Duration = Duration::from_millis(16);
 
-#[cfg(target_os = "linux")]
+struct Pending {
+    action: Shortcut,
+    combo: String,
+    reply: oneshot::Sender<Result<(), String>>,
+    portal: crate::platform::global_shortcut::Portal,
+}
+type Capture = Box<dyn FnOnce(String, &mut App) -> bool>;
+struct GlobalShortcuts {
+    native: Option<GlobalHotKeyManager>,
+    keys: [Option<HotKey>; 2],
+    combos: [String; 2],
+    requested: [String; 2],
+    held: [bool; 2],
+    ready: [bool; 2],
+    desktop_triggers: [Option<String>; 2],
+    pending: Option<Pending>,
+    failure: Option<String>,
+    capture: Option<Capture>,
+    portals: Option<[crate::platform::global_shortcut::Portal; 2]>,
+}
+impl Global for GlobalShortcuts {}
+
+fn configured() -> [String; 2] {
+    let settings = pebrel_settings::RuntimeSettings::load();
+    [settings.quick_terminal_hotkey, settings.window_toggle_hotkey]
+}
+fn save(action: Shortcut, combo: &str) -> Result<(), String> {
+    pebrel_settings::persist_keys(&[(action.key(), combo.to_owned())])
+        .map_err(|error| error.to_string())
+}
+
 impl NebulaWorkspace {
-    fn start_portal_hotkey(cx: &mut Context<Self>) {
-        if cx.has_global::<PortalHotkey>() {
+    pub(super) fn start_quick_terminal_hotkey(window: &Window, cx: &mut Context<Self>) {
+        if cx.has_global::<GlobalShortcuts>() || crate::platform::startup::instance::is_private() {
             return;
         }
-        let portal = match crate::platform::global_shortcut::Portal::start(current_combo()) {
-            Ok(portal) => portal,
-            Err(error) => {
-                log::warn!("Could not start shortcut portal: {error}");
-                return;
-            },
+        let combos = configured();
+        let mut state = GlobalShortcuts {
+            native: None,
+            keys: [None; 2],
+            requested: combos.clone(),
+            combos,
+            held: [false; 2],
+            ready: [false; 2],
+            desktop_triggers: [None, None],
+            pending: None,
+            failure: None,
+            capture: None,
+            portals: None,
         };
-        cx.set_global(PortalHotkey(portal, None));
+        if crate::platform::global_shortcut::uses_portal(window) {
+            let portals = (|| {
+                Ok::<_, std::io::Error>([
+                    crate::platform::global_shortcut::Portal::start(
+                        state.combos[0].clone(),
+                        "quick-terminal",
+                        "Pebrel quick terminal",
+                    )?,
+                    crate::platform::global_shortcut::Portal::start(
+                        state.combos[1].clone(),
+                        "window-toggle",
+                        "Show or hide Pebrel",
+                    )?,
+                ])
+            })();
+            match portals {
+                Ok(portals) => state.portals = Some(portals),
+                Err(error) => state.failure = Some(error.to_string()),
+            }
+        } else {
+            initialize_native(&mut state);
+        }
+        cx.set_global(state);
         cx.spawn(async move |_, cx| {
             let mut ticks = 0u32;
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
                 ticks = ticks.wrapping_add(1);
                 cx.update(|cx| {
-                    let portal = &cx.global::<PortalHotkey>().0;
-                    if ticks % RESYNC_EVERY == 0 {
-                        portal.set_combo(current_combo());
+                    if ticks % 125 == 0 {
+                        resync(cx);
                     }
-                    let failure = portal.take_failure();
-                    let pressed = portal.take_pressed();
-                    let failure = failure.or(cx.global_mut::<PortalHotkey>().1.take());
+                    let events = drain(cx);
+                    for (action, token) in events {
+                        match action {
+                            Shortcut::QuickTerminal => {
+                                super::windowing::toggle_quick_terminal_window_with_token(
+                                    cx,
+                                    token.as_deref(),
+                                )
+                            },
+                            Shortcut::WindowToggle => {
+                                super::windowing::toggle_regular_window(cx, token.as_deref())
+                            },
+                        }
+                    }
+                    let failure = cx.global_mut::<GlobalShortcuts>().failure.take();
                     if let Some(error) = failure
-                        && !super::windowing::report_quick_terminal_failure(&error, cx)
+                        && !super::windowing::report_global_shortcut_failure(&error, cx)
                     {
-                        // 静默启动时保留错误，直到可见窗口接收，避免提示在后台过期。
-                        cx.global_mut::<PortalHotkey>().1 = Some(error);
-                    }
-                    if let Some(token) = pressed {
-                        super::windowing::toggle_quick_terminal_window_with_token(
-                            cx,
-                            token.as_deref(),
-                        );
+                        cx.global_mut::<GlobalShortcuts>().failure = Some(error);
                     }
                 });
             }
@@ -139,76 +143,289 @@ impl NebulaWorkspace {
     }
 }
 
-/// 设置里持久化的组合键；缺失或非法时回落到与旧壳同一个默认值。
-fn current_combo() -> String {
-    pebrel_settings::RuntimeSettings::load().quick_terminal_hotkey
-}
-
-/// 注册一个组合键。返回 `None` 表示解析或注册失败——两者都不影响其余功能。
-fn register(manager: &GlobalHotKeyManager, combo: &str) -> Option<HotKey> {
-    if combo.trim().is_empty() {
-        return None;
-    }
-    let hotkey = match combo.parse::<HotKey>() {
-        Ok(hotkey) => hotkey,
-        Err(err) => {
-            log::warn!("quick terminal hotkey {combo:?} is not a valid combo: {err}");
-            return None;
+fn initialize_native(state: &mut GlobalShortcuts) {
+    match GlobalHotKeyManager::new() {
+        Ok(manager) => {
+            for action in ACTIONS {
+                let index = action.index();
+                match parse(&state.combos[index]).and_then(|key| {
+                    if let Some(key) = key {
+                        manager.register(key).map_err(|e| e.to_string())?;
+                    }
+                    Ok(key)
+                }) {
+                    Ok(key) => state.keys[index] = key,
+                    Err(error) => state.failure = Some(error),
+                }
+            }
+            state.native = Some(manager);
         },
-    };
-    match manager.register(hotkey) {
-        Ok(()) => Some(hotkey),
-        Err(err) => {
-            // 开发期常见：上一个实例被硬杀、Drop 没跑，键还被系统占着。
-            log::debug!("quick terminal hotkey {combo:?} not registered: {err}");
-            None
-        },
+        Err(error) => state.failure = Some(error.to_string()),
     }
 }
 
-/// 设置改过就换键。先注册新键再注销旧键：系统拒绝新键时旧键仍然可用，
-/// 不会出现「改了一个冲突的键，结果连原来那个也没了」。
-fn resync_combo(cx: &mut App) {
-    let latest = current_combo();
-    let state = cx.global::<QuickTerminalHotkey>();
-    if state.combo == latest && (state.hotkey.is_some() || latest.trim().is_empty()) {
+/// UI changes commit only after native registration and settings persistence succeed.
+pub(crate) fn change(
+    action: Shortcut,
+    combo: String,
+    cx: &mut App,
+) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+    if !cx.has_global::<GlobalShortcuts>() {
+        return Err("Global shortcuts are unavailable in this instance".into());
+    }
+    let next = parse(&combo)?;
+    let state = cx.global::<GlobalShortcuts>();
+    if state.pending.is_some() {
+        return Err("A desktop shortcut approval is already pending".into());
+    }
+    let index = action.index();
+    if next.is_some() && parse(&state.combos[1 - index])? == next {
+        return Err("This shortcut is already assigned to the other global action".into());
+    }
+    super::windowing::reveal_shortcut_hidden_windows(cx);
+    let (reply, receive) = oneshot::channel();
+    let state = cx.global_mut::<GlobalShortcuts>();
+    if let Some(manager) = &state.native {
+        let result = bindings::replace(manager, state.keys[index], next, |replacement| {
+            save(action, if replacement { &combo } else { &state.combos[index] })
+        });
+        if result.is_ok() {
+            state.keys[index] = next;
+            state.combos[index] = combo.clone();
+            state.requested[index] = combo;
+            state.held[index] = false;
+        }
+        let _ = reply.send(result);
+        return Ok(receive);
+    }
+    if state.portals.is_some() {
+        if state.combos[index] == combo && state.ready[index] {
+            let _ = reply.send(save(action, &combo));
+        } else {
+            let (id, description) = match action {
+                Shortcut::QuickTerminal => ("quick-terminal", "Pebrel quick terminal"),
+                Shortcut::WindowToggle => ("window-toggle", "Show or hide Pebrel"),
+            };
+            // Keep the accepted session alive until replacement approval and persistence.
+            let portal =
+                crate::platform::global_shortcut::Portal::start(combo.clone(), id, description)
+                    .map_err(|error| error.to_string())?;
+            state.pending = Some(Pending { action, combo, reply, portal });
+        }
+        return Ok(receive);
+    }
+    Err("The operating system did not provide a global shortcut backend".into())
+}
+
+fn resync(cx: &mut App) {
+    let latest = configured();
+    let state = cx.global::<GlobalShortcuts>();
+    if state.pending.is_some() || state.requested == latest {
         return;
     }
-    let state = cx.global_mut::<QuickTerminalHotkey>();
-    if latest.trim().is_empty() {
-        if let Some(previous) = state.hotkey {
-            if let Err(error) = state.manager.unregister(previous) {
-                log::warn!("could not clear quick terminal shortcut: {error}");
-                return;
+    for action in ACTIONS {
+        let index = action.index();
+        if cx.global::<GlobalShortcuts>().requested[index] == latest[index] {
+            continue;
+        }
+        // External edits use the same validated registration transaction.
+        match change(action, latest[index].clone(), cx) {
+            Ok(receive) => {
+                cx.spawn(async move |cx| {
+                    if let Ok(Err(error)) = receive.await {
+                        cx.update(|cx| cx.global_mut::<GlobalShortcuts>().failure = Some(error));
+                    }
+                })
+                .detach();
+            },
+            Err(error) => cx.global_mut::<GlobalShortcuts>().failure = Some(error),
+        }
+        cx.global_mut::<GlobalShortcuts>().requested[index] = latest[index].clone();
+        if cx.global::<GlobalShortcuts>().pending.is_some() {
+            // Leave the other edited key unacknowledged until this portal approval finishes.
+            break;
+        }
+    }
+}
+
+pub(crate) fn desktop_trigger(action: Shortcut, cx: &App) -> Option<String> {
+    cx.try_global::<GlobalShortcuts>()?.desktop_triggers[action.index()].clone()
+}
+
+/// The view owns capture validity; the service holds only its weak callback.
+pub(crate) fn capture(callback: impl FnOnce(String, &mut App) -> bool + 'static, cx: &mut App) {
+    if cx.has_global::<GlobalShortcuts>() {
+        cx.global_mut::<GlobalShortcuts>().capture = Some(Box::new(callback));
+    }
+}
+
+/// A registered native key is captured through its global event, once.
+pub(crate) fn captures(combo: &str, cx: &App) -> bool {
+    cx.try_global::<GlobalShortcuts>().is_some_and(|state| {
+        state.capture.is_some()
+            && parse(combo).ok().flatten().is_some_and(|key| state.keys.contains(&Some(key)))
+    })
+}
+
+fn drain(cx: &mut App) -> Vec<(Shortcut, Option<String>)> {
+    let state = cx.global_mut::<GlobalShortcuts>();
+    let mut events = Vec::new();
+    if state.native.is_some() {
+        events.extend(
+            dispatch_events(
+                &state.keys,
+                &mut state.held,
+                GlobalHotKeyEvent::receiver().try_iter(),
+                crate::platform::global_shortcut::NATIVE_PRESSES_ARE_DISTINCT,
+            )
+            .into_iter()
+            .map(|action| (action, None)),
+        );
+    }
+    let mut retired = Vec::new();
+    {
+        let result = state.pending.as_ref().and_then(|pending| {
+            if pending.reply.is_canceled() {
+                Some(Err("Shortcut editing was cancelled".into()))
+            } else {
+                pending.portal.take_registration().map(|(_, result)| result)
+            }
+        });
+        if let Some(result) = result {
+            let pending = state.pending.take().unwrap();
+            let index = pending.action.index();
+            let result = result.and_then(|trigger| {
+                save(pending.action, &pending.combo)?;
+                Ok(trigger)
+            });
+            if let Ok(trigger) = &result {
+                state.desktop_triggers[index] = trigger.clone();
+                state.combos[index] = pending.combo.clone();
+                state.requested[index] = pending.combo;
+                state.ready[index] = true;
+                retired.push(std::mem::replace(
+                    &mut state.portals.as_mut().unwrap()[index],
+                    pending.portal,
+                ));
+            } else {
+                retired.push(pending.portal);
+            }
+            let _ = pending.reply.send(result.map(|_| ()));
+        }
+        if let Some(portals) = &state.portals {
+            for action in ACTIONS {
+                let index = action.index();
+                if let Some((_, result)) = portals[index].take_registration() {
+                    state.ready[index] = result.is_ok();
+                    match result {
+                        Ok(trigger) => state.desktop_triggers[index] = trigger,
+                        Err(error) => state.failure = Some(error),
+                    }
+                }
+                while let Some(token) = portals[index].take_pressed() {
+                    events.push((action, token));
+                }
             }
         }
-        state.hotkey = None;
-        state.combo = latest;
-        return;
     }
-    let replacement = register(&state.manager, &latest);
-    if replacement.is_some() {
-        if let Some(previous) = state.hotkey.take() {
-            let _ = state.manager.unregister(previous);
-        }
-        state.hotkey = replacement;
+    let captured = events.first().and_then(|(action, _)| {
+        state.capture.take().map(|capture| (capture, state.combos[action.index()].clone()))
+    });
+    if !retired.is_empty() {
+        // Session close/join may wait for D-Bus; never block a settings frame.
+        cx.background_executor()
+            .spawn(async move {
+                drop(retired);
+            })
+            .detach();
     }
-    state.combo = latest;
+    if let Some((capture, combo)) = captured
+        && capture(combo, cx)
+    {
+        events.clear();
+    }
+    events
 }
 
-/// 排空事件队列，返回本轮是否收到过按下。
-///
-/// 必须整队排空而不是只看第一条：连按会攒下多条，留在队列里会在后续轮次里
-/// 反复触发切换，看起来像窗口自己闪。同一轮的多次按下合并成一次切换。
-fn drain_pressed(cx: &mut App) -> bool {
-    let Some(id) = cx.global::<QuickTerminalHotkey>().hotkey.map(|hotkey| hotkey.id()) else {
-        return false;
-    };
-    let mut pressed = false;
-    while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-        if event.id == id && event.state == HotKeyState::Pressed {
-            pressed = true;
+fn dispatch_events(
+    keys: &[Option<HotKey>; 2],
+    held: &mut [bool; 2],
+    events: impl Iterator<Item = GlobalHotKeyEvent>,
+    native_presses_are_distinct: bool,
+) -> Vec<Shortcut> {
+    let mut actions = Vec::new();
+    for event in events {
+        for action in ACTIONS {
+            let index = action.index();
+            if keys[index].is_none_or(|key| key.id() != event.id) {
+                continue;
+            }
+            match event.state {
+                HotKeyState::Pressed if !held[index] || native_presses_are_distinct => {
+                    held[index] = true;
+                    actions.push(action);
+                },
+                HotKeyState::Released => held[index] = false,
+                _ => {},
+            }
         }
     }
-    pressed
+    actions
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    #[test]
+    fn one_receiver_routes_both_actions_and_preserves_distinct_presses() {
+        let quick: HotKey = "ctrl+`".parse().unwrap();
+        let toggle: HotKey = "ctrl+alt+p".parse().unwrap();
+        let event = |key: HotKey, state| GlobalHotKeyEvent { id: key.id(), state };
+        let mut held = [false; 2];
+        let events = [
+            event(toggle, HotKeyState::Pressed),
+            event(toggle, HotKeyState::Pressed),
+            event(quick, HotKeyState::Pressed),
+            event(toggle, HotKeyState::Released),
+            event(toggle, HotKeyState::Pressed),
+        ];
+        assert_eq!(
+            dispatch_events(&[Some(quick), Some(toggle)], &mut held, events.into_iter(), false),
+            [Shortcut::WindowToggle, Shortcut::QuickTerminal, Shortcut::WindowToggle]
+        );
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut [false; 2],
+                [event(toggle, HotKeyState::Pressed)].into_iter(),
+                false,
+            ),
+            [Shortcut::WindowToggle]
+        );
+    }
+
+    #[test]
+    fn native_nonrepeating_presses_do_not_wait_for_delayed_key_up() {
+        let toggle: HotKey = "ctrl+alt+p".parse().unwrap();
+        let event = |state| GlobalHotKeyEvent { id: toggle.id(), state };
+        let mut held = [false; 2];
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut held,
+                [event(HotKeyState::Pressed), event(HotKeyState::Pressed)].into_iter(),
+                true,
+            ),
+            [Shortcut::WindowToggle, Shortcut::WindowToggle]
+        );
+        assert_eq!(
+            dispatch_events(
+                &[None, Some(toggle)],
+                &mut held,
+                [event(HotKeyState::Released), event(HotKeyState::Pressed)].into_iter(),
+                true,
+            ),
+            [Shortcut::WindowToggle]
+        );
+    }
 }

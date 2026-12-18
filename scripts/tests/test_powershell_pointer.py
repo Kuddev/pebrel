@@ -74,6 +74,13 @@ class PowerShellPointerTests(unittest.TestCase):
             "$global:PebrelShellToken=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('pwsh:fixture'))\n"
             "function prompt { 'PS> ' }\n" + before + "\n" +
             f". '{bootstrap}'\n" +
+            "$global:QaPointerAction = (Get-Command Invoke-PebrelPointerAction).ScriptBlock\n"
+            "function global:Invoke-PebrelPointerAction($Argument) {\n"
+            "  & $global:QaPointerAction $Argument\n"
+            "  if ($Argument -ge 1 -and $Argument -le 12291) {\n"
+            "    [Console]::Write(\"$([char]27)]1337;SetUserVar=qa_action_done=$Argument$([char]7)\")\n"
+            "  }\n"
+            "}\n"
             "$global:QaOriginalReadLine = (Get-Command PSConsoleHostReadLine).ScriptBlock\n"
             "function global:PSConsoleHostReadLine {\n"
             "  [Console]::Write(\"$([char]27)]1337;SetUserVar=qa_ready=eA==$([char]7)\")\n"
@@ -119,6 +126,10 @@ class PowerShellPointerTests(unittest.TestCase):
         session.settle()
         digits = b"".join(b"\x1b[21;6~" + digit.encode() for digit in str(argument))
         os.write(session.master, digits + b"\x1b[24;6~")
+        if 1 <= argument <= 12291:
+            # Cursor queries share stdin with the next key. Service them until
+            # the native edit returns before sending another function key.
+            session.wait(f"SetUserVar=qa_action_done={argument}\x07".encode())
 
     def query(self, session: PowerShellSession, nonce: int = 20000) -> list[str]:
         self.action(session, nonce)

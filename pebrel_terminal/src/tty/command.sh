@@ -12,7 +12,10 @@ __pebrel_bash_command() {
     # HISTCONTROL/HISTIGNORE may omit this command. Never borrow the previous
     # history entry: unmatched/ignored input must keep its ordinary VT output.
     (( current > previous )) || return 0
-    entry=$(HISTTIMEFORMAT= builtin history 1)
+    # Do not assign HISTTIMEFORMAT: it may be readonly. `fc -l -0` reports the
+    # current history entry (number and command) without applying the
+    # timestamp format.
+    entry=$(builtin fc -l -0 2>/dev/null)
     entry="${entry#"${entry%%[![:space:]]*}"}"
     number="${entry%%[[:space:]]*}"
     [[ $number =~ ^[0-9]+$ ]] && (( number + 1 == current )) || return 0

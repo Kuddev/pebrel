@@ -9,7 +9,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,7 +67,8 @@ fun LocalTerminalScreen(session: LocalSession, repository: SessionRepository, on
     Column(Modifier.fillMaxSize()) {
         if (session.status == "ended" || (session.hasConnected && session.status != "ready"))
             TerminalDisconnected(session, if (session.host != null) retry else null)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // Keep the terminal viewport strictly above the bottom capsule so TUI input bars (e.g. Claude Code / Codex) are never occluded.
+        Box(Modifier.weight(1f).fillMaxWidth().testTag("terminal-viewport")) {
             key(session.id) {
                 // 退出动画仍保留旧视图，但它已失去输入所有权；延迟单击不得在文件页弹回键盘。
                 TerminalSurface(session, repository, Modifier.fillMaxSize(), direct && active, prefs.fontSize, keyboardRequest)
@@ -152,7 +156,7 @@ fun DesktopTerminalScreen(desktop: DesktopWorkspace, pane: DesktopPane, reposito
         }
         DesktopOutputSurface(identity, if (output.target == identity) output.text else "", prefs.fontSize,
             prefs.pinchZoom, { size -> repository.display.update { it.copy(fontSize = size) } },
-            Modifier.weight(1f).fillMaxWidth(), frame = if (output.target == identity) output.frame else null,
+            Modifier.weight(1f).fillMaxWidth().testTag("terminal-viewport"), frame = if (output.target == identity) output.frame else null,
             inputTarget = input.takeIf { enabled && direct }, keyboardRequest = keyboardRequest,
             loading = output.loading, connected = desktop.status == "ready", wrapLines = wrapLines,
             zoomScale = prefs.desktopZoom, onZoomScale = { scale -> repository.display.update { it.copy(desktopZoom = scale) } },
@@ -219,7 +223,7 @@ internal fun TerminalHeader(title: String, endpoint: String, status: String, onB
         .then(if (conversationActive) Modifier.heightIn(min = 64.dp) else Modifier.height(48.dp)),
         verticalAlignment = Alignment.CenterVertically) {
         GlyphButton(R.drawable.ic_back, stringResource(R.string.back), onBack)
-        Row(Modifier.weight(1f).heightIn(min = 48.dp)
+        Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
             .clickable(onClickLabel = stringResource(R.string.switch_session), onClick = onSessions)
             .semantics { contentDescription = connection },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

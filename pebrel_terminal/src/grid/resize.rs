@@ -116,18 +116,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let history_size = self.history_size();
         let from_history = if conpty { 0 } else { min(history_size, lines_added) };
 
-        // Move existing lines up for every line that couldn't be pulled from history.
-        if from_history != lines_added {
-            let delta = lines_added - from_history;
-            self.scroll_up(&(Line(0)..Line(target as i32)), delta);
+        // Storage grew at the oldest end. Move only the new padding to the
+        // bottom. A normal scroll would evict real history at the scroll limit.
+        let padding = lines_added - from_history;
+        if padding != 0 {
+            self.raw.rotate(-(padding as isize));
+            self.reset_region(Line((target - padding) as i32)..);
         }
 
         // Move cursor down for every line pulled from history.
         self.saved_cursor.point.line += from_history;
         self.cursor.point.line += from_history;
 
-        self.display_offset = self.display_offset.saturating_sub(lines_added);
-        self.decrease_scroll_limit(lines_added);
+        self.display_offset = self.display_offset.saturating_sub(from_history);
+        self.decrease_scroll_limit(from_history);
     }
 
     /// Remove lines from the visible area.
@@ -207,6 +209,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let mut reversed: Vec<Row<T>> = Vec::with_capacity(self.raw.len());
         let mut cursor_line_delta = 0;
+        let viewport_row = self.scrolled_top_row();
+        let mut reflowed_top = None;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
         if self.cursor.input_needs_wrap && reflow {
@@ -217,13 +221,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut rows = self.raw.take_all();
 
         for (i, mut row) in rows.drain(..).enumerate().rev() {
+            let starts_viewport = viewport_row == Some(i);
+            if starts_viewport {
+                reflowed_top = Some(reversed.len());
+            }
+
             // Check if reflowing should be performed.
-            let last_row = match reversed.last_mut() {
-                Some(last_row) if should_reflow(last_row) => last_row,
-                _ => {
-                    reversed.push(row);
-                    continue;
-                },
+            let last_row = if let Some(last_row) = reversed.last_mut()
+                && !last_row.resize_cold_padding(columns)
+                && should_reflow(last_row)
+            {
+                last_row
+            } else {
+                reversed.push(row);
+                continue;
             };
 
             // Remove wrap flag before appending additional cells.
@@ -259,7 +270,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 row.front_split_off(len)
             };
 
-            // Add removed cells to previous row and reflow content.
+            // The first cell the reader was viewing moved into the preceding row.
+            // A wide character with a single free column moves only a spacer.
+            if starts_viewport && num_wrapped != 0 {
+                reflowed_top = reflowed_top.map(|row| row - 1);
+            }
             last_row.append(&mut cells);
 
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -294,20 +309,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     // Dropping it unconditionally is safe now that the cursor is
                     // re-derived from `CursorAnchor` after the reflow rather than
                     // from these running deltas.
-                    if i < self.display_offset {
-                        self.display_offset = self.display_offset.saturating_sub(1);
-                    }
-
                     continue;
                 }
 
                 cursor_line_delta += line_delta.0 as usize;
             } else if row.is_clear() {
-                if i < self.display_offset {
-                    // Since we removed a line, rotate down the viewport.
-                    self.display_offset = self.display_offset.saturating_sub(1);
-                }
-
                 // Rotate cursor down if content below them was pulled from history.
                 if i < cursor_buffer_line {
                     self.cursor.point.line += 1;
@@ -345,7 +351,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // Reverse iterator and fill all rows that are still too short.
         let mut new_raw = Vec::with_capacity(reversed.len());
         for mut row in reversed.drain(..).rev() {
-            if row.len() < columns {
+            if !row.resize_cold_padding(columns) {
                 row.grow(columns);
             }
             new_raw.push(row);
@@ -353,8 +359,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.raw.replace_inner(new_raw);
 
-        // Clamp display offset in case lines above it got merged.
-        self.display_offset = min(self.display_offset, self.history_size());
+        self.restore_scrolled_top(reflowed_top, self.raw.len());
     }
 
     /// Shrink number of columns in each row, reflowing if necessary.
@@ -369,9 +374,24 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let mut new_raw = Vec::with_capacity(self.raw.len());
         let mut buffered: Option<Vec<T>> = None;
+        let viewport_row = self.scrolled_top_row();
+        let mut reflowed_top = None;
 
         let mut rows = self.raw.take_all();
         for (i, mut row) in rows.drain(..).enumerate().rev() {
+            if viewport_row == Some(i) {
+                let wraps_first_cell = buffered.as_ref().is_some_and(|tail| {
+                    tail.len() + 1 == columns && row[Column(0)].flags().contains(Flags::WIDE_CHAR)
+                });
+                reflowed_top = Some(new_raw.len() + usize::from(wraps_first_cell));
+            }
+
+            // A pending continuation needs real cells even if this row fits.
+            if buffered.is_none() && i >= self.lines && row.resize_cold_padding(columns) {
+                new_raw.push(row);
+                continue;
+            }
+
             // Append lines left over from the previous row.
             if let Some(buffered) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
@@ -413,6 +433,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 };
 
                 // Insert spacer if a wide char would be wrapped into the last column.
+                let mut row_width = columns;
                 if row.len() >= columns
                     && row[Column(columns - 1)].flags().contains(Flags::WIDE_CHAR)
                 {
@@ -421,6 +442,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     let wide_char = mem::replace(&mut row[Column(columns - 1)], spacer);
                     wrapped.insert(0, wide_char);
+                    row_width = columns - 1;
                 }
 
                 // Remove wide char spacer before shrinking.
@@ -461,17 +483,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 } else {
                     // Reflow cursor if a line below it is deleted.
                     let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
-                    if (i == cursor_buffer_line && self.cursor.point.column < columns)
+                    if (i == cursor_buffer_line && self.cursor.point.column < row_width)
                         || i < cursor_buffer_line
                     {
                         self.cursor.point.line = max(self.cursor.point.line - 1, Line(0));
                     }
 
-                    // Reflow the cursor if it is on this line beyond the width.
-                    if i == cursor_buffer_line && self.cursor.point.column >= columns {
-                        // Since only a single new line is created, we subtract only `columns`
-                        // from the cursor instead of reflowing it completely.
-                        self.cursor.point.column -= columns;
+                    // Reflow the cursor if it is on this line beyond the logical width
+                    // retained on the emitted row (one less when a wide char wrapped).
+                    if i == cursor_buffer_line && self.cursor.point.column >= row_width {
+                        self.cursor.point.column -= row_width;
                     }
 
                     // Make sure new row is at least as long as new width.
@@ -480,22 +501,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                         wrapped.resize_with(columns, T::default);
                     }
                     row = Row::from_vec(wrapped, occ);
-
-                    if i < self.display_offset {
-                        // Since we added a new line, rotate up the viewport.
-                        self.display_offset += 1;
-                    }
                 }
             }
         }
 
         // Reverse iterator and use it as the new grid storage.
+        let row_count = new_raw.len();
         let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
         reversed.truncate(self.max_scroll_limit + self.lines);
         self.raw.replace_inner(reversed);
 
-        // Clamp display offset in case some lines went off.
-        self.display_offset = min(self.display_offset, self.history_size());
+        self.restore_scrolled_top(reflowed_top, row_count);
 
         // Reflow the primary cursor, or clamp it if reflow is disabled.
         if !reflow {
@@ -511,6 +527,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Clamp the saved cursor to the grid.
         self.saved_cursor.point.column = min(self.saved_cursor.point.column, Column(columns - 1));
+    }
+
+    /// Input rows are numbered from the bottom of the live screen.
+    fn scrolled_top_row(&self) -> Option<usize> {
+        self.display_offset.checked_sub(1).map(|offset| self.lines + offset)
+    }
+
+    /// Output rows are emitted from oldest to newest. Count from the final
+    /// bottom, including the viewport height, then clamp if history was trimmed.
+    fn restore_scrolled_top(&mut self, row: Option<usize>, row_count: usize) {
+        self.display_offset = row
+            .map_or(0, |row| row_count.saturating_sub(row + self.lines).min(self.history_size()));
     }
 
     /// Whether this row soft-wraps into the one below it.
@@ -542,11 +570,34 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Whether every cell in this logical line is blank.
+    ///
+    /// Reflow drops blank rows, which makes the number of blank logical lines
+    /// below the cursor unstable. Anchors therefore count only non-empty
+    /// logical lines; those keep their identity and order.
+    fn logical_line_is_empty(&self, end: Line) -> bool {
+        let topmost = self.topmost_line();
+        let mut line = end;
+        while line > topmost && self.has_wrapline(line - 1) {
+            line -= 1;
+        }
+
+        while line <= end {
+            if !self[line].is_clear() {
+                return false;
+            }
+            line += 1;
+        }
+        true
+    }
+
     /// Record where the cursor sits relative to the *content*, so it can be found
     /// again after the rows underneath it have been split or merged.
     ///
-    /// Returns `None` when the cursor is outside the viewport, which leaves the
-    /// existing bookkeeping in charge rather than guessing.
+    /// Returns `None` when the cursor is outside the viewport, or when its own
+    /// logical line is blank. Reflow drops blank rows, so an anchor that counts
+    /// them cannot be located again; the existing bookkeeping stays in charge
+    /// rather than guessing.
     fn cursor_anchor(&self) -> Option<CursorAnchor> {
         let cursor = self.cursor.point;
         if cursor.line < Line(0) || cursor.line > self.bottommost_line() {
@@ -564,22 +615,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             offset += self.logical_width(start);
         }
 
-        // Find the logical line's last row, then count the logical lines below
-        // it. Reflow splits and merges rows *within* a logical line and never
-        // moves a hard line break, so this count is what survives it — physical
-        // row indices do not. Counting from the bottom also makes it immune to
+        // Find the logical line's last row, then count the non-empty logical
+        // lines below it. Reflow splits and merges rows *within* a logical line
+        // and never moves a hard line break, so non-empty logical lines are the
+        // unit that survives it — physical row indices do not, and blank lines
+        // are dropped. Counting from the bottom also makes it immune to
         // scrollback truncation, which only ever drops the oldest rows.
         let bottommost = self.bottommost_line();
         let mut end = cursor.line;
         while end < bottommost && self.has_wrapline(end) {
             end += 1;
         }
+        if self.logical_line_is_empty(end) {
+            return None;
+        }
 
         let mut logical_lines_below = 0;
         let mut line = end + 1;
         while line <= bottommost {
             // Every logical line ends in exactly one row without a wrap flag.
-            if !self.has_wrapline(line) {
+            if !self.has_wrapline(line) && !self.logical_line_is_empty(line) {
                 logical_lines_below += 1;
             }
             line += 1;
@@ -594,22 +649,32 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let topmost = self.topmost_line();
         let bottommost = self.bottommost_line();
 
-        // Walk up from the bottom of the buffer until `logical_lines_below`
-        // logical lines have been passed; the next row up ends the anchored one.
-        let mut end = bottommost;
+        // Walk up from the bottom of the buffer until the non-empty logical
+        // lines below the anchor have been passed. Blank lines are skipped:
+        // their number is not preserved by reflow, while non-empty lines and
+        // their order are.
+        let mut end = None;
         let mut seen = 0;
-        while seen < anchor.logical_lines_below {
-            if !self.has_wrapline(end) {
+        let mut line = bottommost;
+        loop {
+            if !self.has_wrapline(line) && !self.logical_line_is_empty(line) {
                 seen += 1;
+                if seen > anchor.logical_lines_below {
+                    end = Some(line);
+                    break;
+                }
             }
 
-            if end == topmost {
-                // The anchored line is no longer in the buffer; leave the
-                // cursor where the reflow put it rather than inventing a spot.
-                return;
+            if line == topmost {
+                break;
             }
-            end -= 1;
+            line -= 1;
         }
+        let Some(end) = end else {
+            // The anchored line is no longer in the buffer; leave the cursor
+            // where the reflow put it rather than inventing a spot.
+            return;
+        };
 
         // Then back up to that logical line's first row and walk down through it,
         // spending the recorded offset one row at a time.
@@ -651,7 +716,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 /// Both fields are measured against the *logical* line — the run of rows joined
 /// by [`Flags::WRAPLINE`] — because that is the unit reflow preserves.
 struct CursorAnchor {
-    /// Logical lines between the cursor's own and the bottom of the buffer.
+    /// Non-empty logical lines between the cursor's own and the bottom of the
+    /// buffer. Blank lines are excluded because reflow drops them.
     logical_lines_below: usize,
 
     /// Cursor's column offset from the start of its logical line.
