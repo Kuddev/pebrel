@@ -1083,6 +1083,15 @@ pub enum ControlCommand {
         #[clap(long = "to")]
         to_index: usize,
     },
+    /// Set a tab's color label to rrggbb or #rrggbb; `none` clears it.
+    ColorTab {
+        #[clap(long)]
+        window: Option<u64>,
+        #[clap(long = "tab")]
+        tab_index: usize,
+        #[clap(long)]
+        color: String,
+    },
     /// Split the focused pane in the target window.
     Split {
         #[clap(long)]

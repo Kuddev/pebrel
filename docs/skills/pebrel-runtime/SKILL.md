@@ -65,6 +65,7 @@ pebrel window close <window>
 pebrel tab close <tab> --window <window>
 pebrel tab rename <tab> <name> --window <window>
 pebrel tab move <tab> <to> --window <window>
+pebrel tab color <tab> <rrggbb|none> --window <window>
 ```
 
 A pane is addressed by its numeric id from `pebrel pane list`. An agent is addressed by the name or stable id from `pebrel agent list` — **not** by pane, so a session that restarted cannot silently inherit work aimed at the one it replaced.

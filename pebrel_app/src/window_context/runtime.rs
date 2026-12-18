@@ -278,6 +278,26 @@ impl WindowContext {
         Ok(())
     }
 
+    /// Same state change as the tab menu's `TabRequest::SetColor`, without its toggle.
+    pub(crate) fn runtime_color_tab(
+        &mut self,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
+    ) -> Result<(), ApiError> {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return Err(ApiError::new(
+                "target_not_found",
+                format!("tab {tab_index} does not exist in window {}", u64::from(self.id())),
+            ));
+        };
+        tab.custom_color = color;
+        self.sync_chrome_tabs();
+        self.mark_session_dirty();
+        self.dirty = true;
+        self.display.window.request_redraw();
+        Ok(())
+    }
+
     pub(crate) fn runtime_move_tab(
         &mut self,
         tab_index: usize,

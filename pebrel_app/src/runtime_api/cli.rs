@@ -429,6 +429,18 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
             )?;
             print_response(&response, options.pretty)
         },
+        CliCommand::ColorTab { window, tab_index, color } => {
+            let response = request_once(
+                "tab.color",
+                json!({
+                    "window_id": window,
+                    "tab_index": tab_index,
+                    "color": tab_color_param(&color)
+                }),
+                timeout,
+            )?;
+            print_response(&response, options.pretty)
+        },
         CliCommand::Split { window, pane, direction } => {
             let direction = match direction {
                 ControlSplitDirection::Right => RuntimeSplitDirection::LeftRight,
@@ -626,6 +638,12 @@ pub(super) fn tab_launch_params(
         params["argv"] = json!(launch.command);
     }
     Ok(params)
+}
+
+/// CLI spelling of `tab.color`: `none` clears the label, anything else is sent
+/// unchanged so the server stays the single validator.
+pub(super) fn tab_color_param(color: &str) -> Value {
+    if color.eq_ignore_ascii_case("none") { Value::Null } else { json!(color) }
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]

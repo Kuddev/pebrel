@@ -160,6 +160,9 @@ _pebrel() {
             pebrel__ctl,close-window)
                 cmd="pebrel__ctl__close__window"
                 ;;
+            pebrel__ctl,color-tab)
+                cmd="pebrel__ctl__color__tab"
+                ;;
             pebrel__ctl,describe)
                 cmd="pebrel__ctl__describe"
                 ;;
@@ -258,6 +261,9 @@ _pebrel() {
                 ;;
             pebrel__ctl__help,close-window)
                 cmd="pebrel__ctl__help__close__window"
+                ;;
+            pebrel__ctl__help,color-tab)
+                cmd="pebrel__ctl__help__color__tab"
                 ;;
             pebrel__ctl__help,describe)
                 cmd="pebrel__ctl__help__describe"
@@ -433,6 +439,9 @@ _pebrel() {
             pebrel__help__ctl,close-window)
                 cmd="pebrel__help__ctl__close__window"
                 ;;
+            pebrel__help__ctl,color-tab)
+                cmd="pebrel__help__ctl__color__tab"
+                ;;
             pebrel__help__ctl,describe)
                 cmd="pebrel__help__ctl__describe"
                 ;;
@@ -546,6 +555,9 @@ _pebrel() {
                 ;;
             pebrel__help__tab,close)
                 cmd="pebrel__help__tab__close"
+                ;;
+            pebrel__help__tab,color)
+                cmd="pebrel__help__tab__color"
                 ;;
             pebrel__help__tab,move)
                 cmd="pebrel__help__tab__move"
@@ -688,6 +700,9 @@ _pebrel() {
             pebrel__tab,close)
                 cmd="pebrel__tab__close"
                 ;;
+            pebrel__tab,color)
+                cmd="pebrel__tab__color"
+                ;;
             pebrel__tab,help)
                 cmd="pebrel__tab__help"
                 ;;
@@ -702,6 +717,9 @@ _pebrel() {
                 ;;
             pebrel__tab__help,close)
                 cmd="pebrel__tab__help__close"
+                ;;
+            pebrel__tab__help,color)
+                cmd="pebrel__tab__help__color"
                 ;;
             pebrel__tab__help,help)
                 cmd="pebrel__tab__help__help"
@@ -1281,7 +1299,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl)
-            opts="-h --pretty --timeout-ms --help describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
+            opts="-h --pretty --timeout-ms --help describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab color-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1636,6 +1654,36 @@ _pebrel() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        pebrel__ctl__color__tab)
+            opts="-h --window --tab --color --pretty --timeout-ms --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --window)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --tab)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --timeout-ms)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         pebrel__ctl__describe)
             opts="-h --pretty --timeout-ms --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -1711,7 +1759,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl__help)
-            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
+            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab color-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1865,6 +1913,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl__help__close__window)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__ctl__help__color__tab)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2901,7 +2963,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__ctl)
-            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait"
+            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab move-tab color-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3055,6 +3117,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__ctl__close__window)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__ctl__color__tab)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -3727,7 +3803,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__tab)
-            opts="new close rename move"
+            opts="new close rename move color"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3741,6 +3817,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__tab__close)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__tab__color)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -4722,7 +4812,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__tab)
-            opts="-h --help new close rename move help"
+            opts="-h --help new close rename move color help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4757,8 +4847,30 @@ _pebrel() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        pebrel__tab__color)
+            opts="-h --window --pretty --timeout-ms --help <TAB> <COLOR>"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --window)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --timeout-ms)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         pebrel__tab__help)
-            opts="new close rename move help"
+            opts="new close rename move color help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4772,6 +4884,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__tab__help__close)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__tab__help__color)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
