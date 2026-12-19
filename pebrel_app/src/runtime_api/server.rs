@@ -102,6 +102,7 @@ pub(super) fn endpoint_addr(endpoint: &Endpoint) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port))
 }
 
+
 /// 普通二次启动并入驻留实例：先恢复/聚焦窗口，再新建一个默认 shell 标签页。
 pub fn try_open_default_tab_existing(shell: Option<&str>) -> bool {
     try_open_tab_existing(None, shell)
@@ -206,11 +207,12 @@ impl RuntimeServer {
     }
 
     fn spawn_with_sink(sink: EventSink, hub: RuntimeHub) -> Option<Self> {
-        Self::spawn_at(
-            sink,
-            hub,
-            (!crate::platform::startup::instance::is_private()).then(port_file),
-        )
+        let private = crate::platform::startup::instance::is_private();
+        let server = Self::spawn_at(sink.clone(), hub.clone(), (!private).then(port_file))?;
+        if !private {
+            remote::spawn(pebrel_settings::RuntimeSettings::load().runtime_api_exposure, sink, hub);
+        }
+        Some(server)
     }
 
     fn spawn_at(sink: EventSink, hub: RuntimeHub, path: Option<PathBuf>) -> Option<Self> {
