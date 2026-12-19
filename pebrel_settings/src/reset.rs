@@ -60,6 +60,7 @@ const RESET_KEYS: &[&str] = &[
     "keep_session",
     "tab_sleep_minutes",
     "restore_session",
+    "save_command_output",
     "resume_ai",
     "tray",
     "silent_start",

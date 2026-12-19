@@ -23,6 +23,7 @@ use crate::display::color::Rgb;
 pub(crate) mod codex_profile;
 mod identity;
 pub(crate) mod launch_options;
+mod local_output;
 
 pub(crate) fn submitted_launch_options(command: &str) -> Option<launch_options::LaunchOptions> {
     let kind = crate::ai_agents::AgentKind::parse_command(command)?;
@@ -289,12 +290,23 @@ pub struct TabSession {
     /// v4: focused leaf as a depth-first index into `layout`.
     #[serde(default)]
     pub active_pane: usize,
+    /// 本机 sidecar 的逐叶引用；共享工作区序列化始终排除。
+    #[serde(skip)]
+    pub(crate) output_refs: Vec<String>,
 }
 
 impl TabSession {
     /// A v3-shaped tab: one pane at `cwd`, default shell.
     pub fn single(cwd: String, custom_name: Option<String>, color: Option<Rgb>) -> Self {
-        Self { cwd, custom_name, color, launch: None, layout: None, active_pane: 0 }
+        Self {
+            cwd,
+            custom_name,
+            color,
+            launch: None,
+            layout: None,
+            active_pane: 0,
+            output_refs: Vec::new(),
+        }
     }
 }
 
@@ -371,12 +383,16 @@ fn parse(data: &str) -> Option<Session> {
 /// Load the previous session, if any and version-compatible.
 pub fn load() -> Option<Session> {
     match session_path() {
-        Ok(path) => load_from(&path),
+        Ok(path) => load_local_from(&path),
         Err(error) => {
             log::warn!("Could not open terminal session storage: {error}");
             None
         },
     }
+}
+
+pub(crate) fn load_local_from(path: &Path) -> Option<Session> {
+    local_output::parse(&std::fs::read_to_string(path).ok()?)
 }
 
 /// Ordinary updates must not replace an unreadable workspace with an empty snapshot.
@@ -390,7 +406,7 @@ pub(crate) fn load_update_windows() -> std::io::Result<Vec<Session>> {
         },
         Err(error) => return Err(error),
     };
-    let session = parse(&data).ok_or_else(|| {
+    let session = local_output::parse(&data).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid saved workspace")
     })?;
     session.into_update_windows()
@@ -411,8 +427,12 @@ pub fn save(session: &Session) {
 }
 
 pub(crate) fn try_save(session: &Session) -> std::io::Result<()> {
-    let json = serde_json::to_string(session).map_err(std::io::Error::other)?;
-    crate::atomic_file::write(&session_path()?, json.as_bytes())
+    save_local_to(&session_path()?, session)
+}
+
+pub(crate) fn save_local_to(path: &Path, session: &Session) -> std::io::Result<()> {
+    let json = local_output::encode(session).map_err(std::io::Error::other)?;
+    crate::atomic_file::write(path, json.as_bytes())
 }
 
 /// Write a session as a named workspace file. Pretty-printed — workspace

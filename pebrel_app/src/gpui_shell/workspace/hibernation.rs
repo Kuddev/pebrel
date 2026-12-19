@@ -28,6 +28,7 @@ impl TabSleepState {
 }
 
 pub(super) struct SleepingTab {
+    pub(super) pane_id: u64,
     pub(super) title: SharedString,
     pub(super) cwd: PathBuf,
     pub(super) focus: FocusHandle,
@@ -53,6 +54,7 @@ impl SleepingTab {
             color: meta.color,
             launch: Some(self.launch.clone()),
             active_pane: 0,
+            output_refs: Vec::new(),
         }
     }
 }
@@ -157,6 +159,7 @@ impl NebulaWorkspace {
                 };
                 let truncated = history.was_truncated();
                 let saved = SleepingTab {
+                    pane_id: pane.id,
                     grid: (current.grid_cols() as u16, current.grid_rows() as u16),
                     title: current.tab_label(cx).into(),
                     cwd: candidate.cwd,

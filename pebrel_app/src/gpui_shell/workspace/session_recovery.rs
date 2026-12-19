@@ -60,15 +60,30 @@ impl NebulaWorkspace {
     ) -> usize {
         let active_tab = session.active_tab.min(session.tabs.len().saturating_sub(1));
         let mut slots = 0usize;
-        session
+        let mut output_targets = Vec::new();
+        let restored = session
             .tabs
             .iter()
             .enumerate()
             .filter(|(index, tab)| {
                 let stagger = (*index != active_tab).then_some(&mut slots);
-                self.restore_tab_with_stagger(tab, resume_ai, self.tabs.len(), stagger, window, cx)
+                self.restore_tab_with_stagger(
+                    tab,
+                    resume_ai,
+                    self.tabs.len(),
+                    stagger,
+                    &mut output_targets,
+                    window,
+                    cx,
+                )
             })
-            .count()
+            .count();
+        TerminalView::restore_output_batch(
+            crate::recent_output::storage::archive_path(),
+            output_targets,
+            cx,
+        );
+        restored
     }
 
     /// 启动恢复：断路器跳闸就隔离现场并走干净路径；标签重建后提示
@@ -140,7 +155,7 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.restore_tab_with_stagger(tab, resume_ai, at, None, window, cx)
+        self.restore_tab_with_stagger(tab, resume_ai, at, None, &mut Vec::new(), window, cx)
     }
 
     fn restore_tab_with_stagger(
@@ -149,6 +164,7 @@ impl NebulaWorkspace {
         resume_ai: bool,
         at: usize,
         mut background_agent_slots: Option<&mut usize>,
+        output_targets: &mut Vec<(String, gpui::WeakEntity<TerminalView>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -228,6 +244,9 @@ impl NebulaWorkspace {
                     view.restore_agent_with_delay(agent.clone(), delay, cx);
                 });
             }
+            if let Some(id) = tab.output_refs.get(index).filter(|id| !id.is_empty()) {
+                output_targets.push((id.clone(), pane.view.downgrade()));
+            }
             panes.push(pane);
         }
         if panes.is_empty() {
@@ -253,6 +272,38 @@ impl NebulaWorkspace {
             },
         );
         true
+    }
+
+    pub(super) fn snapshot_local_session(&self, cx: &App) -> session_persistence::LocalSnapshot {
+        let outputs = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                // 休眠标签仍在会话中占一个叶节点，但没有正在采集的终端。
+                if let WorkspaceTab::Sleeping(saved) = tab {
+                    return Some(vec![(saved.pane_id, Vec::new())]);
+                }
+                let WorkspaceTab::Terminal { panes, tree, .. } = tab else { return None };
+                Some(
+                    tree.leaves()
+                        .iter()
+                        .map(|id| {
+                            let records = panes
+                                .iter()
+                                .find(|pane| pane.id == *id)
+                                .map(|pane| pane.view.read(cx).recent_output_snapshot())
+                                .unwrap_or_default();
+                            (*id, records)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        session_persistence::LocalSnapshot {
+            session: self.snapshot_session(cx),
+            outputs,
+            window_id: self.runtime_window_id,
+        }
     }
 
     /// 当前工作区 → 共享 v4 快照。设置/文档/图片 tab 不进会话（旧壳同
@@ -326,6 +377,7 @@ impl NebulaWorkspace {
                 launch: Some(launch),
                 layout: Some(layout),
                 active_pane,
+                output_refs: Vec::new(),
             });
         }
         Session::new(active_out, tabs)
@@ -426,6 +478,7 @@ mod cold_start_tests {
                     launch: Some(launch),
                 }),
                 active_pane: 0,
+                output_refs: Vec::new(),
             }
         };
         let session = Session::new(
