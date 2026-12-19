@@ -50,6 +50,8 @@ pub enum TabCommand {
     Rename(TabRenameOptions),
     /// Move a tab to another index in the same window.
     Move(TabMoveOptions),
+    /// Set a tab's color label. Pass `none` to restore the theme default.
+    Color(TabColorOptions),
 }
 
 #[derive(Args, Debug)]
@@ -94,6 +96,25 @@ pub struct TabMoveOptions {
 
     /// Destination zero-based tab index in the same window.
     pub to: usize,
+
+    /// Window containing the tab.
+    #[clap(long)]
+    pub window: u64,
+
+    #[clap(flatten)]
+    pub output: ShortOutput,
+
+    #[clap(long, default_value_t = SHORT_TIMEOUT_MS)]
+    pub timeout_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct TabColorOptions {
+    /// Zero-based tab index from the runtime snapshot.
+    pub tab: usize,
+
+    /// rrggbb or #rrggbb (quote the # form in shells), or `none` to clear.
+    pub color: String,
 
     /// Window containing the tab.
     #[clap(long)]
@@ -172,5 +193,40 @@ mod tests {
             panic!("expected ctl new-tab");
         };
         assert_eq!(launch.command, ["sh", "-c", "printf ok"]);
+    }
+
+    #[test]
+    fn tab_color_and_ctl_color_tab_keep_the_raw_color_for_the_server() {
+        let options =
+            Options::try_parse_from(["pebrel", "tab", "color", "3", "ffffff", "--window", "7"])
+                .unwrap();
+        let Some(Subcommands::Tab(TabResourceOptions { command: TabCommand::Color(options) })) =
+            options.subcommands
+        else {
+            panic!("expected tab color");
+        };
+        assert_eq!((options.tab, options.color.as_str(), options.window), (3, "ffffff", 7));
+
+        let options = Options::try_parse_from([
+            "pebrel",
+            "ctl",
+            "color-tab",
+            "--tab",
+            "0",
+            "--color",
+            "none",
+        ])
+        .unwrap();
+        let Some(Subcommands::Ctl(ControlOptions {
+            command: ControlCommand::ColorTab { window, tab_index, color },
+            ..
+        })) = options.subcommands
+        else {
+            panic!("expected ctl color-tab");
+        };
+        assert_eq!((window, tab_index, color.as_str()), (None, 0, "none"));
+
+        // Without --window the short command cannot address a tab index.
+        assert!(Options::try_parse_from(["pebrel", "tab", "color", "3", "ffffff"]).is_err());
     }
 }

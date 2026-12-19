@@ -197,6 +197,7 @@ impl NebulaWorkspace {
             | RuntimeCommand::CloseTab { .. }
             | RuntimeCommand::RenameTab { .. }
             | RuntimeCommand::MoveTab { .. }
+            | RuntimeCommand::ColorTab { .. }
             | RuntimeCommand::ClosePane { .. }
             | RuntimeCommand::ZoomPane { .. }
             | RuntimeCommand::ResizePane { .. }
@@ -365,6 +366,32 @@ impl NebulaWorkspace {
                         "window_id": self.runtime_window_id,
                         "tab_index": tab_index,
                         "to_index": to_index
+                    }),
+                    window,
+                    cx,
+                )
+            },
+            RuntimeCommand::ColorTab { window_id, tab_index, color } => {
+                self.runtime_window_requested(*window_id)?;
+                if *tab_index >= self.tabs.len() {
+                    return Err(ApiError::new(
+                        "target_not_found",
+                        format!(
+                            "tab {tab_index} does not exist in window {}",
+                            self.runtime_window_id
+                        ),
+                    ));
+                }
+                if self.tab_meta.get(*tab_index).is_none() {
+                    return Err(ApiError::new("invalid_state", "tab metadata is unavailable"));
+                }
+                // 菜单再点同一色块会取消；Runtime 调用方直接给出目标颜色，不做切换。
+                self.set_tab_color(*tab_index, *color, cx);
+                self.runtime_result(
+                    json!({
+                        "window_id": self.runtime_window_id,
+                        "tab_index": tab_index,
+                        "color": color.map(|color| color.to_string())
                     }),
                     window,
                     cx,

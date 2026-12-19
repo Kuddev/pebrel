@@ -52,6 +52,12 @@ pub enum RuntimeCommand {
         tab_index: usize,
         to_index: usize,
     },
+    /// `None` clears the color label and returns the tab to the theme default.
+    ColorTab {
+        window_id: Option<u64>,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
+    },
     Split {
         window_id: Option<u64>,
         pane_id: Option<u64>,
@@ -253,6 +259,16 @@ struct MoveTabParams {
     window_id: Option<u64>,
     tab_index: usize,
     to_index: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColorTabParams {
+    #[serde(default)]
+    window_id: Option<u64>,
+    tab_index: usize,
+    /// Required: `"#rrggbb"` / `"rrggbb"` sets the label, `null` clears it.
+    color: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -556,6 +572,14 @@ impl RuntimeCommand {
                     to_index: params.to_index,
                 })
             },
+            "tab.color" => {
+                let params: ColorTabParams = parse_params(&request.params)?;
+                Ok(Self::ColorTab {
+                    window_id: params.window_id,
+                    tab_index: params.tab_index,
+                    color: parse_tab_color(&params.color)?,
+                })
+            },
             "pane.split" => {
                 let params: SplitParams = parse_params(&request.params)?;
                 Ok(Self::Split {
@@ -795,6 +819,22 @@ fn validate_tab_name(name: &str) -> Result<(), ApiError> {
         return Err(ApiError::invalid_params("tab name contains control characters"));
     }
     Ok(())
+}
+
+/// Tab colors accept exactly six hex digits with an optional leading `#`.
+/// `Rgb::from_str` is not reused: it also takes `0x…` and a signed radix value.
+fn parse_tab_color(value: &Value) -> Result<Option<crate::display::color::Rgb>, ApiError> {
+    let text = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => text,
+        _ => return Err(ApiError::invalid_params("tab color must be a string or null")),
+    };
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ApiError::invalid_params("tab color must be #rrggbb"));
+    }
+    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).expect("hex digits");
+    Ok(Some(crate::display::color::Rgb::new(channel(0), channel(2), channel(4))))
 }
 
 pub(crate) fn validate_prompt(text: &str) -> Result<(), ApiError> {

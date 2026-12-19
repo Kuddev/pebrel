@@ -173,7 +173,7 @@ enum RuntimeWindowPolicy {
 /// | `focus`（包括 orchestrate `Focus`） | 仅窗口已隐藏时恢复 | 是 |
 /// | `new-window`、需要新窗的 `new-tab` | 创建可见窗口（`focus=false`） | 否 |
 /// | `snapshot`、`read`、`procs`、`agent-read`、`exec` | 否 | 否 |
-/// | `close-*`、`rename-tab`、`move-tab`、`split`、`zoom`、`resize` | 否 | 否 |
+/// | `close-*`、`rename-tab`、`move-tab`、`color-tab`、`split`、`zoom`、`resize` | 否 | 否 |
 /// | `prompt`、`paste`、`notify`、`send-key`、`run`、`agent-*`、现有窗 `new-tab` | 否 | 否 |
 ///
 /// `describe`、`agents`、`wait`、`subscribe` 在 runtime server 内直接应答，
@@ -190,6 +190,7 @@ fn runtime_window_policy(command: &RuntimeCommand) -> RuntimeWindowPolicy {
         | RuntimeCommand::CloseTab { .. }
         | RuntimeCommand::RenameTab { .. }
         | RuntimeCommand::MoveTab { .. }
+        | RuntimeCommand::ColorTab { .. }
         | RuntimeCommand::Split { .. }
         | RuntimeCommand::ClosePane { .. }
         | RuntimeCommand::ZoomPane { .. }
@@ -743,7 +744,8 @@ fn route_entry(command: &RuntimeCommand, cx: &mut App) -> Result<WindowEntry, Ap
         | RuntimeCommand::CloseWindow { window_id }
         | RuntimeCommand::CloseTab { window_id, .. }
         | RuntimeCommand::RenameTab { window_id, .. }
-        | RuntimeCommand::MoveTab { window_id, .. } => (*window_id, None),
+        | RuntimeCommand::MoveTab { window_id, .. }
+        | RuntimeCommand::ColorTab { window_id, .. } => (*window_id, None),
         RuntimeCommand::Prompt { window_id, pane_id, .. }
         | RuntimeCommand::Paste { window_id, pane_id, .. }
         | RuntimeCommand::ClosePane { window_id, pane_id }
@@ -1849,6 +1851,7 @@ mod tests {
                 name: "renamed".to_owned(),
             },
             RuntimeCommand::MoveTab { window_id: Some(1), tab_index: 0, to_index: 1 },
+            RuntimeCommand::ColorTab { window_id: Some(1), tab_index: 0, color: None },
             RuntimeCommand::Split {
                 window_id: Some(1),
                 pane_id: Some(2),

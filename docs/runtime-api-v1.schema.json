@@ -75,6 +75,7 @@
             "tab.close",
             "tab.rename",
             "tab.move",
+            "tab.color",
             "pane.split",
             "pane.close",
             "pane.zoom",
@@ -408,6 +409,22 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/tab_move_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "tab.color"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/tab_color_params"
               }
             }
           }
@@ -1652,6 +1669,31 @@
         "to_index": {
           "type": "integer",
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "tab_color_params": {
+      "type": "object",
+      "required": [
+        "tab_index",
+        "color"
+      ],
+      "properties": {
+        "window_id": {
+          "$ref": "#/$defs/nullable_window_id"
+        },
+        "tab_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^#?[0-9A-Fa-f]{6}$",
+          "description": "Six hex digits, optionally prefixed with #. null clears the color label."
         }
       },
       "additionalProperties": false

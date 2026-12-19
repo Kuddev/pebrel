@@ -99,6 +99,7 @@ pebrel tab new --cwd ./project --command claude   # 在新标签中直接启动�
 pebrel tab new --window 3 --cwd ./project --command claude --resume
 pebrel tab rename 2 tests --window 3             # 按窗口内零基索引重命名 tab
 pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
+pebrel tab color 2 ffffff --window 3             # 设置 tab 颜色标记；none 恢复主题默认
 ```
 
 它们是完整协议的**薄别名**：同一个请求函数、同一套响应信封、同样的 generation 与 `after_seq`
@@ -209,6 +210,7 @@ Pane ID 当前在 Window 内稳定，而不是进程内全局唯一。存在多�
 | `tab.close` | 按窗口内零基索引关闭空闲 Tab | `window_id?`, `tab_index` |
 | `tab.rename` | 设置或清除 Tab 自定义名称 | `window_id?`, `tab_index`, `name` |
 | `tab.move` | 在同一窗口内移动 Tab | `window_id?`, `tab_index`, `to_index` |
+| `tab.color` | 设置 Tab 颜色标记（`#rrggbb` 或 `rrggbb`）；`null` 恢复主题默认 | `window_id?`, `tab_index`, `color` |
 | `pane.split` | 从当前或指定 Pane 向右/向下分屏 | `window_id?`, `pane_id?`, `direction` |
 | `pane.close` | 关闭空闲 Pane；忙碌 Pane 返回显式确认错误 | `window_id?`, `pane_id` |
 | `pane.zoom` | 幂等设置 Pane 所在 Tab 的显式缩放状态 | `window_id?`, `pane_id`, `zoomed` |
