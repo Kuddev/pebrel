@@ -439,7 +439,8 @@ mod tests {
         let external = format!("{}\r\n", serde_json::to_string(&value).unwrap());
         std::fs::write(&path, &external).unwrap();
         let marker = read(&root.path().join(MARKER)).unwrap().unwrap();
-        let original_config = read(&config).unwrap().unwrap();
+        let original_config = "# external editor\r\n[features]\r\nhooks = true";
+        std::fs::write(&config, original_config).unwrap();
 
         assert!(current_for_mode(root.path(), helper, Some(CodexHookMode::Full)).unwrap());
         assert!(!install(root.path(), helper, CodexHookMode::Full).unwrap());

@@ -110,6 +110,17 @@ fn install_repeat_upgrade_remove_restores_foreign_configuration() {
 }
 
 #[test]
+fn automatic_codex_repair_preserves_external_toml_formatting() {
+    let mut snapshot = snapshot();
+    let edits = snapshot.plan(Action::Install).unwrap().unwrap();
+    apply(&mut snapshot, edits);
+    let external = snapshot.raw("codex_config").unwrap().unwrap().trim_end().replace('\n', "\r\n");
+    put(&mut snapshot, "codex_config", &external);
+    let edits = snapshot.plan(Action::Automatic).unwrap().unwrap();
+    assert!(!edits.iter().any(|edit| edit.name == "codex_config"));
+}
+
+#[test]
 fn edited_assets_commands_and_notify_are_preserved_without_partial_plan() {
     for target in ["bridge.py", "codex_config", "codex"] {
         let mut snapshot = snapshot();
