@@ -510,6 +510,7 @@ impl TerminalView {
             structural_resize: false,
             resize_epoch: 0,
             scroll_px: 0.0,
+            wheel_zoom: Default::default(),
             selecting: false,
             selection_scroll_epoch: 0,
             selection_scroll_active: false,
