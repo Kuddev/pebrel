@@ -978,6 +978,13 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Only physical events own the gesture. Runtime scroll requests go
+        // straight to on_scroll_target and cannot suppress a user's next zoom.
+        let ctrl = event.modifiers.control && !event.modifiers.alt;
+        if self.wheel_zoom.suppress_tail(event.touch_phase, ctrl, std::time::Instant::now()) {
+            cx.stop_propagation();
+            return;
+        }
         self.on_scroll_target(event, false, window, cx);
     }
 
