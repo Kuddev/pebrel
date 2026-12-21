@@ -65,6 +65,7 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       preview_id: ${{ steps.metadata.outputs.preview_id }}
       asset_version: ${{ steps.metadata.outputs.asset_version }}
+      macos_matrix: ${{ steps.metadata.outputs.macos_matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -89,10 +90,15 @@ jobs:
             preview_id="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           fi
           VERSION="$version" PREVIEW_ID="$preview_id" python3 - <<'PY'
+          import json
           import os
+          from scripts.ci_plan import preview_macos_matrix
           from scripts.preview_release import validate_labels
 
           validate_labels(os.environ["VERSION"], os.environ["PREVIEW_ID"])
+          macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('macos_matrix=' + json.dumps(macs, separators=(',', ':')), file=output)
           PY
 
           {
@@ -319,13 +325,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            architecture: aarch64
-            native_architecture: arm64
-          - runner: macos-26-intel
-            architecture: x86_64
-            native_architecture: x86_64
+        include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}
     runs-on: ${{ matrix.runner }}
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -569,24 +569,25 @@ jobs:
         env:
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         run: |
-          notes_args=()
-          if [[ "$PUBLIC_PREVIEW" == true ]]; then
-            notes_args=(--use-reviewed-notes)
+          notes_args=(--write-notes release-dist/PREVIEW_NOTES.md)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            notes_args=(--development-check)
+          elif [[ "$PUBLIC_PREVIEW" == true ]]; then
+            notes_args+=(--use-reviewed-notes)
           fi
           python3 scripts/preview_release.py release-dist \
             --version "$PACKAGE_VERSION" \
             --preview-id "$PREVIEW_ID" \
             --write-checksums release-dist/SHA256SUMS \
-            --write-notes release-dist/PREVIEW_NOTES.md \
             --repository "$GITHUB_REPOSITORY" \
             --commit "$GITHUB_SHA" \
             --evidence-dir preview-evidence \
             --macos-signing "$MACOS_SIGNING" "${notes_args[@]}"
 
-      - name: Upload complete Preview set
+      - name: Upload verified package set
         uses: actions/upload-artifact@v4
         with:
-          name: Pebrel-v${{ needs.prepare.outputs.asset_version }}
+          name: ${{ github.event_name == 'push' && 'development-' || '' }}Pebrel-v${{ needs.prepare.outputs.asset_version }}
           path: release-dist
           if-no-files-found: error
           retention-days: 14
