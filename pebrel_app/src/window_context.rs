@@ -1544,7 +1544,7 @@ impl WindowContext {
         &mut self,
         launch: &session::LaunchSession,
         seed: PaneId,
-        targets: Vec<(PaneId, &session::AgentSession)>,
+        targets: session_snapshot::RestoredPanes<'_>,
     ) {
         if !self.display.nebula_resume_ai {
             return;
@@ -1553,7 +1553,7 @@ impl WindowContext {
             launch,
             session::LaunchSession::Default | session::LaunchSession::Shell { .. }
         );
-        for (pane_id, agent) in targets {
+        for (pane_id, agent) in targets.into_agents() {
             if pane_id == seed && !seed_is_plain_shell {
                 continue;
             }
@@ -1596,25 +1596,19 @@ impl WindowContext {
         true
     }
 
-    /// Materialize a saved split tree. `seed` is the already-spawned first
-    /// pane, adopted by the depth-first first leaf; every other leaf spawns a
-    /// default shell in its saved cwd — matching live behaviour, where only a
-    /// tab's first pane carries the launch identity. A leaf whose spawn fails
-    /// collapses its parent to the surviving side, so a partially failed
-    /// restore still yields a working tab.
+    /// Materialize a saved split tree. The caller adopts the already-spawned
+    /// first pane and spawns a default shell for each remaining saved cwd.
+    /// A failed spawn collapses the split, but not its saved focus slot.
     fn rebuild_layout<'a>(
         node: &'a session::LayoutSession,
-        targets: &mut Vec<(PaneId, &'a session::AgentSession)>,
+        targets: &mut session_snapshot::RestoredPanes<'a>,
         spawn: &mut impl FnMut(&str) -> Option<PaneId>,
     ) -> Option<Layout> {
         match node {
             session::LayoutSession::Pane { cwd, agent, .. } => {
-                let id = spawn(cwd)?;
-                // Bind before a failed sibling can collapse the tree and shift leaf indices.
-                if let Some(agent) = agent {
-                    targets.push((id, agent));
-                }
-                Some(Layout::Leaf(id))
+                let id = spawn(cwd);
+                targets.record(id, agent.as_ref());
+                id.map(Layout::Leaf)
             },
             session::LayoutSession::Split { axis, ratio_permille, first, second } => {
                 let first = Self::rebuild_layout(first, targets, spawn);
