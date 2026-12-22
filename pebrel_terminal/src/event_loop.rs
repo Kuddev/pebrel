@@ -97,12 +97,28 @@ fn trace_terminal_state<U: EventListener>(stage: &str, terminal: &Term<U>) {
 
 /// One coalesced resize waiting at a stream boundary.
 ///
-/// `notify_pty` records whether the child must see the resize: the geometry is
-/// the same either way, only the child's awareness of it differs.
+/// `notify_pty` distinguishes a full commit from a grid-only preview.
 #[derive(Copy, Clone, Debug)]
 struct PendingResize {
     window_size: WindowSize,
     notify_pty: bool,
+}
+
+/// Resolve a full PTY commit (`None` preview) or a grid-only preview under the
+/// terminal lock. The alternate screen crops cells and resets scroll margins;
+/// a cancelled drag gets no child redraw. Restore the committed geometry only
+/// if the application entered the alternate screen during a primary preview.
+pub fn grid_resize_target<T>(
+    terminal: &Term<T>,
+    pty_size: WindowSize,
+    preview: Option<WindowSize>,
+) -> Option<WindowSize> {
+    let grid_size = (terminal.columns(), terminal.screen_lines());
+    match preview {
+        Some(size) if !terminal.mode().contains(crate::term::TermMode::ALT_SCREEN) => Some(size),
+        Some(_) if grid_size == (pty_size.columns(), pty_size.screen_lines()) => None,
+        _ => Some(pty_size),
+    }
 }
 
 /// conhost 的一次光标真值读数。
@@ -462,7 +478,8 @@ pub enum Msg {
     /// Instruction to resize the PTY.
     Resize(WindowSize),
 
-    /// Reflow the local grid to a new geometry without telling the child.
+    /// Preview a new primary grid geometry without telling the child.
+    /// The alternate screen keeps the PTY's coordinates until a full resize.
     ///
     /// Keep local grid reflow separate from notifying the child. The legacy shell
     /// has always done this (`window_context/split.rs`: grids every drag tick,
@@ -800,6 +817,7 @@ where
             let mut failure: Option<String> = None;
 
             let mut last_input_offset = state.stream.input_offset;
+            let mut pty_size = None;
             'event_loop: loop {
                 let sync_deadline = state.stream.next_sync_timeout();
                 let deadline = match (sync_deadline, state.align_at) {
@@ -907,19 +925,31 @@ where
                     // the normal readable-event path below against this grid.
                     {
                         let mut terminal = self.terminal.lock();
-                        trace_terminal_state("before-resize", &terminal);
-                        terminal.resize(window_size);
-                        trace_terminal_state(
-                            if notify_pty { "after-resize" } else { "after-resize-grid" },
-                            &terminal,
-                        );
+                        // Until the first commit, the pre-preview grid is the
+                        // spawn geometry. CellMetrics never commits a PTY size.
+                        if notify_pty {
+                            pty_size = Some(window_size);
+                        }
+                        let committed = *pty_size.get_or_insert_with(|| WindowSize {
+                            num_cols: terminal.columns() as u16,
+                            num_lines: terminal.screen_lines() as u16,
+                            ..window_size
+                        });
+                        let preview = (!notify_pty).then_some(window_size);
+                        if let Some(size) = grid_resize_target(&terminal, committed, preview) {
+                            trace_terminal_state("before-resize", &terminal);
+                            terminal.resize(size);
+                            trace_terminal_state(
+                                if notify_pty { "after-resize" } else { "after-resize-grid" },
+                                &terminal,
+                            );
+                        }
                     }
                     // Grid-only: the child keeps the geometry it is producing
                     // output for, so conhost's buffer is untouched and there is
                     // nothing to reconcile against — skip both the
-                    // ResizePseudoConsole and the align probe. The reflow above
-                    // is what keeps the viewport on screen honest while a drag
-                    // is still in flight.
+                    // ResizePseudoConsole and the align probe. Keep the viewport
+                    // wakeup even when the alternate grid stays unchanged.
                     if !notify_pty {
                         self.event_proxy.send_event(Event::Wakeup);
                     } else {
@@ -1058,7 +1088,7 @@ impl event::OnResize for Notifier {
 }
 
 impl Notifier {
-    /// Reflow the grid to `window_size` and leave the child on its old size.
+    /// Preview `window_size` on the primary grid without resizing the child.
     /// See [`Msg::ResizeGrid`] for why the two halves are split.
     pub fn on_resize_grid(&mut self, window_size: WindowSize) {
         let _ = self.0.send(Msg::ResizeGrid(window_size));
