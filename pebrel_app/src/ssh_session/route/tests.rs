@@ -200,6 +200,22 @@ fn two_hops_are_supported_and_a_third_is_rejected() {
 }
 
 #[test]
+fn address_family_changes_the_pool_key_only_for_direct_tcp() {
+    let key = |family: &str, mode| {
+        let text = format!("user deploy\nhostname mesh.test\naddressfamily {family}\n");
+        let destination = super::super::parse_resolved_config("office", &text).unwrap();
+        let mut profile = SshProfiles::default().for_destination("office");
+        profile.connection.proxy_mode = mode;
+        resolve(destination, profile, &global_proxy(), &HashMap::new()).unwrap().pool_key()
+    };
+    let direct = SshHostProxyMode::Direct;
+    assert_ne!(key("inet", direct), key("inet6", direct));
+    assert_ne!(key("any", direct), key("inet", direct));
+    let proxy = SshHostProxyMode::Inherit;
+    assert_eq!(key("inet", proxy), key("inet6", proxy));
+}
+
+#[test]
 fn pool_identity_changes_when_any_hop_network_path_or_auth_changes() {
     let (destination, mut profile) = host("root@target");
     jump(&mut profile, "bastion@hop");

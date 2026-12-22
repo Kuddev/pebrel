@@ -2,6 +2,7 @@
 //! OpenSSH remains authoritative for Include, Match, tokens and other advanced options.
 
 use super::{SshDestination, default_identity_files, expand_home, parse_host_port_optional};
+use crate::platform::tcp::AddressFamily;
 use std::io;
 
 mod proxy_command;
@@ -30,6 +31,15 @@ impl Default for SshAuthConfig {
             pubkey_authentication: true,
             preferred_authentications: None,
         }
+    }
+}
+
+fn parse_address_family(value: &str) -> Option<AddressFamily> {
+    match value.to_ascii_lowercase().as_str() {
+        "any" => Some(AddressFamily::Any),
+        "inet" => Some(AddressFamily::Ipv4),
+        "inet6" => Some(AddressFamily::Ipv6),
+        _ => None,
     }
 }
 
@@ -100,6 +110,7 @@ pub(super) fn resolve_from_ssh_config_text(
     let (mut user, mut hostname, mut port, mut proxy_jump) = (None, None, None, None);
     let (mut identities_only, mut pubkey_authentication, mut preferred_authentications) =
         (None, None, None);
+    let mut address_family = None;
     let mut identities = Vec::new();
     let mut identities_specified = false;
     let mut remote_forwards = Vec::new();
@@ -155,6 +166,11 @@ pub(super) fn resolve_from_ssh_config_text(
             },
             "hostname" => {
                 hostname.get_or_insert_with(|| value.clone());
+            },
+            "addressfamily" => {
+                let parsed =
+                    parse_address_family(value).ok_or_else(|| invalid("invalid AddressFamily"))?;
+                address_family.get_or_insert(parsed);
             },
             "port" => {
                 let parsed = value
@@ -219,6 +235,7 @@ pub(super) fn resolve_from_ssh_config_text(
         user,
         host,
         port: explicit_port.or(port).unwrap_or(22),
+        address_family: address_family.unwrap_or(AddressFamily::Any),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
         proxy_command: None,
@@ -282,6 +299,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut user = None;
     let mut host = None;
     let mut port = None;
+    let mut address_family = None;
     let mut identity_files = Vec::new();
     let mut proxy_jump = None;
     let mut proxy_command = None;
@@ -310,6 +328,9 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "user" if user.is_none() => user = Some(value.to_owned()),
             "hostname" if host.is_none() => host = Some(value.to_owned()),
             "port" if port.is_none() => port = value.parse().ok(),
+            "addressfamily" if address_family.is_none() => {
+                address_family = Some(parse_address_family(&value)?);
+            },
             "identityfile" => {
                 if !value.eq_ignore_ascii_case("none") {
                     identity_files.push(expand_home(&value));
@@ -343,6 +364,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
         user: user?,
         host: host?,
         port: port.unwrap_or(22),
+        address_family: address_family.unwrap_or(AddressFamily::Any),
         identity_files,
         proxy_jump,
         proxy_command,
