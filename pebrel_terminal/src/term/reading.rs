@@ -7,7 +7,7 @@ use std::fmt;
 
 use super::cell::Flags;
 use super::{Term, TermMode};
-use crate::grid::Dimensions;
+use crate::grid::{Dimensions, Row};
 use crate::index::{Column, Line};
 
 mod guard;
@@ -216,13 +216,15 @@ impl<T> Term<T> {
             return Err(ReadingError::BudgetTooSmall);
         }
         let mut rows = Vec::new();
+        // 搜索可能分块遍历全部历史，临时解码不能让每个冷行常驻展开副本。
+        let mut scratch = Row::default();
         let mut consumed = 0;
         let mut bytes = 0;
         while point < span.end && consumed < max_cells {
             let relative = point.line as i64
                 - self.grid.scrolled_out() as i64
                 - self.grid.history_size() as i64;
-            let source = &self.grid[Line(relative as i32)];
+            let source = self.grid[Line(relative as i32)].for_text(&mut scratch);
             let limit = if point.line == span.end.line { span.end.column } else { self.columns() };
             let mut row = ReadingRow {
                 line: point.line,

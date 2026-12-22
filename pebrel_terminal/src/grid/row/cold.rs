@@ -287,6 +287,39 @@ mod tests {
     }
 
     #[test]
+    fn chunked_search_does_not_cache_expanded_history() {
+        use crate::event::VoidListener;
+        use crate::grid::Dimensions;
+        use crate::index::Line;
+        use crate::term::{Term, test::TermSize};
+        use crate::vte::ansi::Processor;
+
+        let mut term = Term::new(Default::default(), &TermSize::new(120, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "界e\u{301}\r\n".repeat(43).as_bytes());
+        assert_eq!(term.history_size(), 40);
+        let span = term.reading_span();
+        let read = |term: &Term<VoidListener>, cursor| {
+            term.reading_chunk(span, cursor, 4096, 32768).unwrap()
+        };
+        let first = read(&term, None);
+        assert_ne!(first.next.unwrap().column, 0);
+        let last = read(&term, first.next);
+        assert!(last.next.is_none());
+
+        let mut next = Some(0);
+        while let Some(offset) = next {
+            next = term.compact_scrollback_batch(offset);
+        }
+        assert_eq!(read(&term, None), first);
+        assert_eq!(read(&term, first.next), last);
+        for n in -40..0 {
+            let Cells::Cold(row) = &term.grid()[Line(n)].inner else { panic!("not compact") };
+            assert!(row.cells.get().is_none(), "expanded row {n}");
+        }
+    }
+
+    #[test]
     fn leading_marker_scan_keeps_history_cold_and_ignores_later_columns() {
         use crate::inline_content::{Marker, Packet, Registry};
 
