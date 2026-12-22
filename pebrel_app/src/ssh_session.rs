@@ -25,6 +25,7 @@ use crate::platform::tcp::AddressFamily;
 use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
 
 mod agent;
+mod agent_forward;
 mod auth;
 #[cfg(test)]
 use auth::{
@@ -76,6 +77,8 @@ struct AcquiredSession {
     reused: bool,
     jump_sessions: Vec<SharedSession>,
     lease: Option<pool::ShellLease>,
+    _remote_listeners: Vec<Arc<remote_forward::Listener>>,
+    agent_forward: Option<agent_forward::Gate>,
 }
 
 struct OpenedTransport {
@@ -169,6 +172,7 @@ pub struct SshDestination {
     pub host: String,
     pub port: u16,
     address_family: AddressFamily,
+    forward_agent: bool,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
     proxy_command: Option<config::ProxyCommand>,
@@ -199,6 +203,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            forward_agent: false,
             identity_files: Vec::new(),
             proxy_jump: None,
             proxy_command: None,
@@ -269,6 +274,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            forward_agent: false,
             identity_files: default_identity_files(),
             proxy_jump: None,
             proxy_command: None,
@@ -468,6 +474,7 @@ struct ClientHandler {
     disconnect_reason: Arc<Mutex<Option<String>>>,
     remote_forwards: Arc<remote_forward::RemoteForwardTable>,
     remote_forward_tasks: tokio::task::JoinSet<()>,
+    agent_forward: Option<agent_forward::Channels>,
     #[cfg(test)]
     known_hosts_path: Option<PathBuf>,
 }
@@ -530,6 +537,20 @@ impl client::Handler for ClientHandler {
         }
     }
 
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(forwarding) = &mut self.agent_forward {
+            forwarding.open(channel, reply);
+        }
+        // A dropped russh channel-open handle refuses the request without
+        // waiting on the event loop that is calling this handler.
+        Ok(())
+    }
+
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: russh::Channel<client::Msg>,
@@ -559,6 +580,7 @@ impl client::Handler for ClientHandler {
         &mut self,
         reason: client::DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
+        self.agent_forward.take();
         self.remote_forward_tasks.abort_all();
         self.remote_forwards.clear();
         match reason {
@@ -717,7 +739,9 @@ async fn authenticated_route<H: SshEventHost>(
     if !unattended && let Some(cached) = pool::cached(&key).await {
         return Ok(cached);
     }
-    let fresh = fresh_route(route, progress, unattended, allow_host_key_prompt, key).await?;
+    // File, jump and management connections never own a forwarding capability,
+    // even for an alias whose interactive shells explicitly opt in.
+    let fresh = fresh_route(route, progress, unattended, allow_host_key_prompt, key, None).await?;
     if !unattended && let Some(cached) = pool::publish(&fresh, &route.destination.original).await {
         return Ok(cached);
     }
@@ -730,6 +754,7 @@ async fn fresh_route<H: SshEventHost>(
     unattended: bool,
     allow_host_key_prompt: bool,
     key: String,
+    agent_forward: Option<agent_forward::Gate>,
 ) -> Result<AcquiredSession, SessionError> {
     // Same budget as the managed OpenSSH launch. 15 s × 3 ended idle panes
     // after one minute of server silence that OpenSSH survives (#816).
@@ -740,7 +765,9 @@ async fn fresh_route<H: SshEventHost>(
         ..Default::default()
     });
     report_stage(progress, SshStage::Connect);
-    let mut transport = open_transport(route, config, unattended, allow_host_key_prompt).await?;
+    let mut transport =
+        open_transport(route, config, unattended, allow_host_key_prompt, agent_forward.as_ref())
+            .await?;
     report_stage(progress, SshStage::Authenticate);
     if unattended {
         let request = SshTestRequest {
@@ -759,18 +786,36 @@ async fn fresh_route<H: SshEventHost>(
         authenticate(&mut transport.session, &route.destination, &route.profile)
             .await
             .map_err(|err| attach_disconnect_reason(err, &transport.disconnect_reason))?;
-        let rf = &route.destination.remote_forwards;
-        if !rf.is_empty() {
-            remote_forward::activate(&transport.session, &transport.remote_forwards, rf).await;
+    }
+
+    let session = Arc::new(transport.session);
+    let specs = &route.destination.remote_forwards;
+    let mut listeners = Vec::new();
+    if !unattended && !specs.is_empty() {
+        if agent_forward.is_some() {
+            listeners = remote_forward::acquire_dedicated(
+                &key,
+                &route.destination,
+                &session,
+                &transport.jump_sessions,
+                &transport.remote_forwards,
+            )
+            .await;
+        } else if !route.destination.forward_agent {
+            // A named file-transfer or jump connection must not race an opted-in
+            // interactive pane for the same fixed remote listener.
+            remote_forward::activate(&session, &transport.remote_forwards, specs).await;
         }
     }
 
     Ok(AcquiredSession {
         key,
-        session: Arc::new(transport.session),
+        session,
+        _remote_listeners: listeners,
         reused: false,
         jump_sessions: transport.jump_sessions,
         lease: None,
+        agent_forward,
     })
 }
 
@@ -787,12 +832,14 @@ async fn open_transport(
     config: Arc<client::Config>,
     unattended: bool,
     allow_host_key_prompt: bool,
+    agent_forward: Option<&agent_forward::Gate>,
 ) -> Result<OpenedTransport, SessionError> {
     let destination = &route.destination;
     let handshake = lifecycle::Handshake::default();
     let disconnect_reason = Arc::new(Mutex::new(None));
     let remote_forwards = Arc::new(remote_forward::RemoteForwardTable::default());
     let handler = ClientHandler {
+        agent_forward: agent_forward.map(agent_forward::Channels::new),
         host: destination.host.clone(),
         port: destination.port,
         allow_prompt: allow_host_key_prompt,
@@ -1342,7 +1389,7 @@ async fn test_connect(route: &ResolvedRoute, request: &SshTestRequest) -> Result
         keepalive_max: 3,
         ..Default::default()
     });
-    let mut transport = open_transport(route, config, true, true).await?;
+    let mut transport = open_transport(route, config, true, true, None).await?;
     test_authenticate(&mut transport.session, &route.destination, request)
         .await
         .map_err(|err| attach_disconnect_reason(err, &transport.disconnect_reason))

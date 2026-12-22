@@ -12,10 +12,10 @@
 //! 一次重算就有候选了。用户的体感是"第一次 Tab 没反应，之后都有" ——
 //! 而不是"每次 Tab 卡住整个 UI"。
 //!
-//! 缓存是进程级的：同一个发行版开三个 tab，`/usr/bin` 只拉一次。
+//! WSL 缓存是进程级的；直连 SSH 的缓存归补齐会话，不能跨连接复用。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::display::SuggestEnv;
@@ -35,9 +35,40 @@ pub struct RemoteEntry {
 /// 网络往返，那正是这层缓存要消灭的东西。
 const TTL: Duration = Duration::from_secs(45);
 
+#[derive(Debug)]
 struct Cached {
     entries: Vec<RemoteEntry>,
     fetched: Instant,
+}
+
+/// A direct SSH pane never consults the legacy destination cache. One pending
+/// suggestion task owns the read; only a still-current task can publish it.
+#[derive(Debug, Default)]
+pub(crate) struct PaneCache {
+    by_dir: Mutex<HashMap<(u64, String), Arc<Cached>>>,
+}
+
+impl PaneCache {
+    pub(crate) fn lookup(&self, generation: u64, dir: &str) -> Option<Vec<RemoteEntry>> {
+        // Do not hold the pane lock while copying a potentially large listing.
+        let cached = self
+            .by_dir
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(generation, dir.to_owned()))?
+            .clone();
+        (cached.fetched.elapsed() < TTL).then(|| cached.entries.clone())
+    }
+
+    pub(crate) fn insert(&self, generation: u64, dir: String, entries: Vec<RemoteEntry>) {
+        let mut cache = self.by_dir.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|(scope, _), cached| *scope == generation && cached.fetched.elapsed() < TTL);
+        cache.insert((generation, dir), Arc::new(Cached { entries, fetched: Instant::now() }));
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.by_dir.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    }
 }
 
 #[derive(Default)]
@@ -274,6 +305,21 @@ mod tests {
         assert_ne!(key(&wsl, "/home/kud"), key(&other, "/home/kud"));
         assert_ne!(key(&wsl, "/home/kud"), key(&ssh, "/home/kud"));
         assert_ne!(key(&wsl, "/home/kud"), key(&wsl, "/home/other"));
+    }
+
+    #[test]
+    fn pane_listings_do_not_cross_reconnections_or_command_boundaries() {
+        let cache = PaneCache::default();
+        let first = vec![RemoteEntry { name: "first".into(), is_dir: true }];
+        cache.insert(1, "/project".into(), first.clone());
+        assert_eq!(cache.lookup(1, "/project"), Some(first));
+        assert_eq!(cache.lookup(1, "/other"), None);
+        assert_eq!(cache.lookup(2, "/project"), None);
+        cache.insert(2, "/project".into(), Vec::new());
+        assert_eq!(cache.lookup(1, "/project"), None);
+        assert_eq!(cache.lookup(2, "/project"), Some(Vec::new()));
+        cache.invalidate();
+        assert_eq!(cache.lookup(2, "/project"), None);
     }
 
     /// 连按 Tab 不该排出一串子进程。
