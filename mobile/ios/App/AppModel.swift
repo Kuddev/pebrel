@@ -65,6 +65,8 @@ final class AppModel {
     var systemIsDark: Bool = false
 
     private let bundledDemoTranscript: [String]
+    private var demoHostIDs: Set<UUID> = []
+    private var demoComputerIDs: Set<String> = []
 
     init(
         store: WorkspaceStore = WorkspaceStore(directory: WorkspaceStore.defaultDirectory()),
@@ -207,8 +209,19 @@ final class AppModel {
 
     func loadDemoData() {
         let demo = DemoWorkspace.sampleWorkspace()
-        if hosts.isEmpty { hosts = demo.hosts }
-        if computers.isEmpty { computers = demo.computers }
+        // Track only fixtures inserted for this launch, never infer provenance from saved IDs.
+        if hosts.isEmpty {
+            hosts = demo.hosts
+            demoHostIDs = Set(demo.hosts.map(\.id))
+        }
+        if computers.isEmpty {
+            computers = demo.computers
+            demoComputerIDs = Set(demo.computers.map(\.id))
+        }
+        loadDemoSessions()
+    }
+
+    private func loadDemoSessions() {
         if sessions.isEmpty {
             let fixtures = DemoWorkspace.sampleSessions(defaultTranscript: bundledDemoTranscript)
             sessions = fixtures.map { fixture in
@@ -231,15 +244,15 @@ final class AppModel {
 
     func openDemoSession() {
         connectionOnboardingCompleted = true
-        loadDemoData()
+        loadDemoSessions()
         activeSessionID = sessions.first?.id
         persist()
     }
 
     func persist() {
         let snapshot = PersistedWorkspace(
-            hosts: hosts,
-            computers: computers,
+            hosts: hosts.filter { !demoHostIDs.contains($0.id) },
+            computers: computers.filter { !demoComputerIDs.contains($0.id) },
             settings: settings,
             connectionOnboardingCompleted: connectionOnboardingCompleted
         )
