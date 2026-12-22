@@ -1,8 +1,8 @@
 //! Find the current Codex conversation when no session ID was reported by its hook.
 //!
 //! Inspect rollouts held open by a process belonging to the pane. In Linux and
-//! WSL the PTY launcher supplies the pane ID, and the process must still have a
-//! controlling terminal. Linux also verifies the shell's terminal and session.
+//! WSL the PTY launcher supplies the pane ID, and the process must be in its
+//! terminal's foreground group. Linux also verifies the shell's terminal and session.
 //! Only the first metadata record is read, without conversation content.
 //! The lookup is bounded and is only called by a background
 //! task; UI code must never scan `/proc` or start `wsl.exe` synchronously.
@@ -94,12 +94,12 @@ for proc in /proc/[0-9]*; do
     fi
     process_id=$(printf '%s\n' "$environment" | sed -n "s/^PEBREL_PROCESS_ID=//p" | head -n 1)
     [ "$pane_id" = "$pane" ] && [ "$process_id" = "$instance" ] || continue
-    # A shared backend can keep the pane's environment after leaving its PTY.
+    # A background job can retain both the pane environment and its terminal.
     IFS= read -r stat < "$proc/stat" 2>/dev/null || continue
-    IFS=' ' read -r state ppid pgrp sid tty rest <<EOF
+    IFS=' ' read -r state ppid pgrp sid tty tpgid rest <<EOF
 ${stat##*) }
 EOF
-    [ "${tty:-0}" -ne 0 ] 2>/dev/null || continue
+    [ "${tty:-0}" -ne 0 ] && [ "${pgrp:-0}" -gt 0 ] && [ "$pgrp" = "$tpgid" ] || continue
     codex_root=$(printf '%s\n' "$environment" | sed -n "s/^CODEX_HOME=//p" | head -n 1)
     if [ -z "$codex_root" ]; then
         guest_home=$(printf '%s\n' "$environment" | sed -n "s/^HOME=//p" | head -n 1)
@@ -462,7 +462,9 @@ fn probe_local_proc(pane_id: &str, instance: &str, shell_pid: u32) -> Option<Cod
         ) {
             continue;
         }
-        if linux_process(pid).is_none_or(|process| process.terminal != terminal) {
+        if linux_process(pid)
+            .is_none_or(|process| process.terminal != terminal || !process.in_foreground)
+        {
             continue;
         }
         let Some(codex_home) = codex_home_from_environment(&environment) else {
@@ -657,6 +659,61 @@ mod tests {
         assert_eq!(args[args.len() - 2], "7");
         assert_eq!(args.last().map(String::as_str), Some("42"));
         assert_eq!(args[args.len() - 3], "pebrel-ai-session-probe");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guest_probe_follows_the_foreground_job_across_projects() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let sessions = home.join(".codex/sessions/2026");
+        fs::create_dir_all(&sessions).unwrap();
+        let jobs = [(42, 41, ROOT_ID, "/project-a"), (43, 43, GUARDIAN_ID, "/project-b")];
+        for (pid, _, id, cwd) in jobs {
+            let proc = home.join(pid.to_string());
+            fs::create_dir_all(proc.join("fd")).unwrap();
+            fs::write(proc.join("comm"), "codex\n").unwrap();
+            fs::write(
+                proc.join("environ"),
+                format!("PEBREL_PANE_ID=7\0PEBREL_PROCESS_ID=99\0HOME={}\0", home.display()),
+            )
+            .unwrap();
+            let rollout = sessions.join(format!("rollout-x-{id}.jsonl"));
+            let meta = serde_json::json!({"type":"session_meta","payload":{
+                "id":id,"cwd":cwd,"source":"vscode",
+                "originator":"codex-tui","thread_source":"user"
+            }});
+            fs::write(&rollout, format!("{meta}\n")).unwrap();
+            symlink(&rollout, proc.join("fd/7")).unwrap();
+        }
+
+        let script = PROBE_SCRIPT.replace("/proc/[0-9]*", "./[0-9]*");
+        assert!(!script.contains("/proc/"));
+        for (foreground, expected) in
+            [(41, Some(ROOT_ID)), (43, Some(GUARDIAN_ID)), (44, None), (-1, None)]
+        {
+            for (pid, group, _, _) in jobs {
+                fs::write(
+                    home.join(format!("{pid}/stat")),
+                    format!("{pid} (codex) S 9 {group} 9 34818 {foreground} 0\n"),
+                )
+                .unwrap();
+            }
+            let output = Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .current_dir(&home)
+                .args(["-c", &script, "probe", "7", "99"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let records = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(records.is_empty(), expected.is_none(), "tpgid={foreground}");
+            assert_eq!(parse_probe_records(&records).as_deref(), expected, "tpgid={foreground}");
+        }
     }
 
     #[test]
