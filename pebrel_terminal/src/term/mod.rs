@@ -1151,18 +1151,16 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_up(&mut self, lines: usize) {
         trace!("Moving up: {lines}");
 
-        let line = self.cursor_address_line() - lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let point = self.grid.cursor.point;
+        self.set_relative_cursor_position(point.line - lines, point.column);
     }
 
     #[inline]
     fn move_down(&mut self, lines: usize) {
         trace!("Moving down: {lines}");
 
-        let line = self.cursor_address_line() + lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let point = self.grid.cursor.point;
+        self.set_relative_cursor_position(point.line + lines, point.column);
     }
 
     #[inline]
@@ -1281,16 +1279,14 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_down_and_cr(&mut self, lines: usize) {
         trace!("Moving down and cr: {lines}");
 
-        let line = self.cursor_address_line() + lines;
-        self.goto(line.0, 0)
+        self.set_relative_cursor_position(self.grid.cursor.point.line + lines, Column(0));
     }
 
     #[inline]
     fn move_up_and_cr(&mut self, lines: usize) {
         trace!("Moving up and cr: {lines}");
 
-        let line = self.cursor_address_line() - lines;
-        self.goto(line.0, 0)
+        self.set_relative_cursor_position(self.grid.cursor.point.line - lines, Column(0));
     }
 
     /// Insert tab at cursor position.
@@ -1357,6 +1353,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         self.reset_input_cluster();
+        self.grid.cursor.input_needs_wrap = false;
         trace!("Linefeed");
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
@@ -1734,6 +1731,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn reverse_index(&mut self) {
         self.reset_input_cluster();
+        self.grid.cursor.input_needs_wrap = false;
         trace!("Reversing index");
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {

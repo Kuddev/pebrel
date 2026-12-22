@@ -66,6 +66,57 @@ fn backward_tab_stops_at_column_one_after_the_last_stop() {
 }
 
 #[test]
+fn relative_vertical_moves_stop_at_scroll_margins_without_origin_mode() {
+    for (sequence, expected) in [
+        ("\x1b[4;1H\x1b[B", "HABXF"),
+        ("\x1b[2;1H\x1b[A", "HXBCF"),
+        ("\x1b[3;3H\x1b[9E", "HABXF"),
+        ("\x1b[3;3H\x1b[9F", "HXBCF"),
+        // Absolute positioning can still reach the fixed header and footer.
+        ("\x1b[1;1H\x1b[A", "XABCF"),
+        ("\x1b[5;1H\x1b[B", "HABCX"),
+        // Entering the region from outside stops at the opposite margin.
+        ("\x1b[1;1H\x1b[9B", "HABXF"),
+        ("\x1b[5;1H\x1b[9A", "HXBCF"),
+    ] {
+        let mut term = Term::new(Config::default(), &TermSize::new(6, 5), VoidListener);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut term, b"H\r\nA\r\nB\r\nC\r\nF\x1b[2;4r");
+        for byte in sequence.as_bytes().chunks(1) {
+            parser.advance(&mut term, byte);
+        }
+        parser.advance(&mut term, b"X");
+        let rows: String = (0..5).map(|row| term.grid()[Line(row)][Column(0)].c).collect();
+        assert_eq!(rows, expected, "{sequence:?}");
+    }
+}
+
+#[test]
+fn vertical_index_after_a_full_row_cancels_pending_wrap() {
+    for (region, motion, row, col) in [
+        ("", "\n", 2, 3),
+        ("", "\x1bD", 2, 3),
+        ("", "\x1bM", 0, 3),
+        // In xterm CBT/CHT do not consume the pending wrap, unlike LF/IND/RI.
+        ("", "\x1b[Z", 2, 0),
+        ("", "\x1b[I", 2, 0),
+        ("\x1b[1;2r", "\n", 1, 3),
+        ("\x1b[2;3r", "\x1bM", 1, 3),
+        // Without explicit motion the next character still wraps normally.
+        ("", "", 2, 0),
+    ] {
+        let input = format!("{region}\x1b[2;1HABCD{motion}X");
+        for split in 0..=input.len() {
+            let mut term = Term::new(Config::default(), &TermSize::new(4, 4), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &input.as_bytes()[..split]);
+            parser.advance(&mut term, &input.as_bytes()[split..]);
+            assert_eq!(term.grid()[Line(row)][Column(col)].c, 'X', "{input:?} split={split}");
+        }
+    }
+}
+
+#[test]
 fn relative_cursor_movements_use_the_origin_margin_only_once() {
     for (command, row, col) in [
         ("\x1b[7G", 3, 6),
