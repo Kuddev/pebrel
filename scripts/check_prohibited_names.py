@@ -106,6 +106,30 @@ MOBILE_BUILD_REFERENCE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"(?<=notices / )[\"']Ghostty[\"']",
     r"[\"']include/ghostty/vt\.h[\"']",
 ))
+# Match the binding syntax, not every occurrence of a filename in the file.
+# Leave adjacent prose visible to the ordinary name check.
+IOS_BUILD_REFERENCES = {
+    "mobile/ios/tools/build_vt.py": (
+        re.compile(r'^\s*verify_apple_slices\(prefix / "lib/ghostty-vt\.xcframework"\)'),
+    ),
+    "mobile/ios/project.yml": (
+        re.compile(r'^\s*- framework: \.\./\.\./tmp/ios-vt/apple/lib/ghostty-vt\.xcframework(?=\s|;|$)'),
+    ),
+    ".github/workflows/ios.yml": (
+        re.compile(r'^\s*tmp/ios-vt/apple/lib/ghostty-vt\.xcframework(?=\s|;|$)'),
+        re.compile(r"(?<=hashFiles\()'mobile/android/ghostty/UPSTREAM\.json'"),
+    ),
+    "mobile/ios/tools/assets.py": (
+        re.compile(r'^\s*shutil\.copytree\(ROOT/"tmp/ios-vt/licenses", licenses/"Ghostty",'),
+    ),
+    "mobile/ios/tools/audit_ipa.py": (
+        re.compile(r'^\s*for component in \("Ghostty", "SSH", "Fonts"\):'),
+    ),
+    "mobile/ios/tools/test_audit_ipa.py": (
+        re.compile(r'"Licenses/Ghostty/LICENSE"'),
+    ),
+}
+
 REMOTE_SESSION_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"\bSshSessionMode\.HERDR\b",
     r"\bexec herdr(?=[\"'\s])",
@@ -164,8 +188,10 @@ def mobile_reference_remainder(path: str, text: str) -> str:
             text = pattern.sub("", text)
     if path in {"mobile/android/settings.gradle.kts", "mobile/android/app/build.gradle.kts"}:
         text = text.replace('\":ghostty\"', "")
-    if path == "mobile/android/ghostty/src/main/cpp/bridge.h":
+    if path in {"mobile/android/ghostty/src/main/cpp/bridge.h", "mobile/terminal-bridge/src/state.h"}:
         text = re.sub(r"^\s*#include <ghostty/vt\.h>", "", text)
+    for pattern in IOS_BUILD_REFERENCES.get(path, ()):
+        text = pattern.sub("", text)
     if path in {"mobile/android/ghostty/UPSTREAM.json", "mobile/ssh/licenses/SOURCE.json"}:
         text = re.sub(
             r'"(?:project|source_url|url)":\s*"https://(?:github\.com|codeload\.github\.com|raw\.githubusercontent\.com)/[^"\s]+"',
