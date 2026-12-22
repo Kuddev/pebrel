@@ -145,6 +145,12 @@ Agent 投递时，状态结束不能单独证明某一条请求已完成。`sett
 屏幕重绘或固定延时来推断输入已经接收。普通 shell 保留回显屏障，`--no-submit` 不附加
 边界键或 Enter。此处的提交只说明已交给 PTY 输入链路，不是服务端模型请求成功的保证。
 
+对当前占据前台的 Pi（`pane.prompt`、`agent.prompt` / `agent send`、`agent.delegate`），
+在终端已启用 bracketed paste 时会将单行非空文本作为粘贴块写入，避免逐字符输入触发
+编辑器补全弹窗吞掉回车。`--no-submit` 仅写入文本，不附加提交键；需要提交时仍沿用
+回显屏障并按当前键盘协议发送一次 Enter（不附加 Right）。未启用 bracketed paste 时
+保持原生文本输入，也不放宽 Prompt 的单行、控制字符和大小限制。
+
 `agent send` 与 `agent delegate` 的结果合同不同：前者只负责投递（可选同步等待），后者从
 `PEBREL_PANE_ID` 记录调用 Agent 的位置和会话身份，登记并提交成功后立即返回。目标 Agent 的
 完成 Hook 到达后，Pebrel 把最多 4000 字符的结构化最终消息作为不可信 `worker_output` 自动提交

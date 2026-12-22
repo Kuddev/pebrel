@@ -300,11 +300,37 @@ pub(crate) fn build_runtime_sequence(
     result
 }
 
+fn append_bracketed_paste_bytes(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend_from_slice(b"\x1b[200~");
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    bytes.extend_from_slice(normalized.replace("\x1b[201~", "").as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~");
+}
+
 /// Runtime 文本始终走终端的原生文本路径；ConPTY 会在 `WriteString` 中按当前
 /// Console/键盘布局生成事件。强制伪造成 `VK_PACKET` 会被旧 PSReadLine 丢弃。
 /// Enter 等控制键由 submit barrier 在下一批按当前协议单独编码。
 pub(crate) fn build_runtime_text_sequence(text: &str, _mode: TermMode) -> Vec<u8> {
     text.as_bytes().to_vec()
+}
+
+/// Pi's TUI editor treats raw character bursts as interactive typing, so
+/// trigger characters such as `#` or `@` schedule debounced autocomplete
+/// that can open before the deferred submit Enter arrives and swallow it.
+/// When Pi has negotiated bracketed paste, wrap non-empty prompt text as
+/// one paste block so the editor inserts it atomically without autocomplete.
+/// Other programs and unnegotiated modes stay on the native text path.
+pub(crate) fn build_runtime_prompt_sequence(
+    agent_kind: Option<&str>,
+    text: &str,
+    mode: TermMode,
+) -> Vec<u8> {
+    if agent_kind == Some("pi") && !text.is_empty() && mode.contains(TermMode::BRACKETED_PASTE) {
+        let mut bytes = Vec::with_capacity(text.len() + 12);
+        append_bracketed_paste_bytes(&mut bytes, text);
+        return bytes;
+    }
+    build_runtime_text_sequence(text, mode)
 }
 
 /// Codex flushes its buffered paste on a non-character key before handling that
@@ -316,10 +342,7 @@ pub(crate) fn build_runtime_codex_submission(text: &str, mode: TermMode) -> Vec<
     let mut bytes = Vec::new();
     if !text.is_empty() {
         if mode.contains(TermMode::BRACKETED_PASTE) {
-            bytes.extend_from_slice(b"\x1b[200~");
-            let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-            bytes.extend_from_slice(normalized.replace("\x1b[201~", "").as_bytes());
-            bytes.extend_from_slice(b"\x1b[201~");
+            append_bracketed_paste_bytes(&mut bytes, text);
         } else {
             bytes.extend_from_slice(text.as_bytes());
         }
@@ -1327,6 +1350,36 @@ mod vt_tests {
             build_runtime_codex_submission("prompt", TermMode::APP_CURSOR),
             b"prompt\x1bOC\r",
         );
+    }
+
+    #[test]
+    fn runtime_prompt_pi_wraps_non_empty_text_only_when_bracketed_paste_is_enabled() {
+        let prompt = "测试：PR #96 然后只回复OK。";
+        assert_eq!(
+            build_runtime_prompt_sequence(Some("pi"), prompt, TermMode::BRACKETED_PASTE),
+            format!("\x1b[200~{prompt}\x1b[201~").into_bytes(),
+        );
+        assert_eq!(
+            build_runtime_prompt_sequence(
+                Some("pi"),
+                "first\r\nsecond\n\x1b[201~tail",
+                TermMode::BRACKETED_PASTE,
+            ),
+            b"\x1b[200~first\rsecond\rtail\x1b[201~",
+        );
+        assert!(
+            build_runtime_prompt_sequence(Some("pi"), "", TermMode::BRACKETED_PASTE).is_empty()
+        );
+        assert_eq!(
+            build_runtime_prompt_sequence(Some("pi"), prompt, TermMode::empty()),
+            prompt.as_bytes(),
+        );
+        for program in [None, Some("bash"), Some("claude"), Some("droid")] {
+            assert_eq!(
+                build_runtime_prompt_sequence(program, prompt, TermMode::BRACKETED_PASTE),
+                prompt.as_bytes(),
+            );
+        }
     }
 
     #[test]
