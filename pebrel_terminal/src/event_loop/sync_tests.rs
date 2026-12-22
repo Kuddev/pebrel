@@ -179,6 +179,35 @@ fn initial_resize_replies_to_a_quiet_child_waiting_for_cell_size() {
 }
 
 #[test]
+fn silent_synchronized_frame_expires_even_when_every_poll_is_readable() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
+    // A half-closed socket stays readable at EOF, so no idle poll is needed
+    // to reproduce the starvation. Use the production poller, parser and grid.
+    let (mut event_loop, _, _, _slave) = setup();
+    let (controller, mut peer) = UnixStream::pair().unwrap();
+    controller.set_nonblocking(true).unwrap();
+    event_loop.pty.0 = File::from(OwnedFd::from(controller));
+    let sender = event_loop.channel();
+    let terminal = Arc::clone(&event_loop.terminal);
+    peer.write_all(b"A\x1b[?2026hB").unwrap();
+    peer.shutdown(std::net::Shutdown::Write).unwrap();
+    let worker = event_loop.spawn();
+
+    let deadline = Instant::now() + SYNC_UPDATE_TIMEOUT + Duration::from_secs(2);
+    while Instant::now() < deadline && terminal.lock().grid()[Line(0)][Column(1)].c != 'B' {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sender.send(Msg::Shutdown).unwrap();
+    let (_, state) = worker.join().unwrap();
+    let term = terminal.lock();
+    assert_eq!(term.grid()[Line(0)][Column(0)].c, 'A');
+    assert_eq!(term.grid()[Line(0)][Column(1)].c, 'B');
+    assert_eq!(state.stream.sync_bytes_count(), 0);
+    assert!(state.stream.next_sync_timeout().is_none());
+}
+
+#[test]
 fn committed_prefix_has_actual_wakeup_before_open_image_batch() {
     for graphics in [image(), "\x1bPq~\x1b\\"] {
         assert_eq!(observe(graphics, "A", 1, false), 1);

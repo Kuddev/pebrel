@@ -795,14 +795,29 @@ where
             // and the tab turns into a zombie (unresponsive input, no notice).
             let mut failure: Option<String> = None;
 
+            let mut last_input_offset = state.stream.input_offset;
             'event_loop: loop {
-                // Wakeup the event loop when a synchronized update timeout or
-                // the pending ConPTY align deadline was reached.
-                let deadline = match (state.stream.next_sync_timeout(), state.align_at) {
+                let sync_deadline = state.stream.next_sync_timeout();
+                let deadline = match (sync_deadline, state.align_at) {
                     (Some(sync), Some(align)) => Some(sync.min(align)),
                     (sync, align) => sync.or(align),
                 };
-                let timeout = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+                let timeout = if let Some(at) = deadline {
+                    let now = Instant::now();
+                    // A read can yield at MAX_LOCKED_READ just before the end
+                    // marker. Give ready bytes another nonblocking poll, but
+                    // don't let unrelated events starve a silent stream's timer.
+                    let made_progress = state.stream.input_offset != last_input_offset;
+                    last_input_offset = state.stream.input_offset;
+                    if !made_progress && sync_deadline.is_some_and(|sync| now >= sync) {
+                        state.stream.stop_sync(&mut *self.terminal.lock());
+                        self.event_proxy.send_event(Event::Wakeup);
+                        continue;
+                    }
+                    Some(at.saturating_duration_since(now))
+                } else {
+                    None
+                };
 
                 events.clear();
                 if let Err(err) = self.poll.wait(&mut events, timeout) {
@@ -825,14 +840,7 @@ where
                     self.realign_to_conpty("align", None);
                 }
 
-                // Handle synchronized update timeout. The align deadline can
-                // wake the loop early with empty events — only a genuinely
-                // expired sync window may force-stop the synchronized update.
                 if events.is_empty() && self.rx.peek().is_none() {
-                    if state.stream.next_sync_timeout().is_some_and(|st| Instant::now() >= st) {
-                        state.stream.stop_sync(&mut *self.terminal.lock());
-                        self.event_proxy.send_event(Event::Wakeup);
-                    }
                     continue;
                 }
 
