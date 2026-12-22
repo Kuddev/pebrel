@@ -718,6 +718,7 @@ pub(super) struct NebulaRuntimeSettings {
     pub(super) language: LanguagePreference,
     pub(super) ghost: bool,
     pub(super) accept: AcceptKey,
+    pub(super) inline_shell_tab: Option<bool>,
     /// Inline ghost remainder vs popup candidate list.
     pub(super) completion_style: CompletionStyle,
     pub(super) shell: NebulaShell,
@@ -823,6 +824,7 @@ pub(super) fn nebula_settings_load(config: &UiConfig) -> NebulaRuntimeSettings {
         language: LanguagePreference::System,
         ghost: true,
         accept: AcceptKey::Both,
+        inline_shell_tab: None,
         completion_style: CompletionStyle::Inline,
         shell: NebulaShell::PowerShell,
         shell_id: None,
@@ -897,6 +899,9 @@ pub(super) fn nebula_settings_load(config: &UiConfig) -> NebulaRuntimeSettings {
                 Some(("accept", "right")) => settings.accept = AcceptKey::Right,
                 Some(("accept", "tab")) => settings.accept = AcceptKey::Tab,
                 Some(("accept", "both")) => settings.accept = AcceptKey::Both,
+                Some(pair) if let Some(enabled) = super::completion::inline_shell_tab(pair) => {
+                    settings.inline_shell_tab = Some(enabled);
+                },
                 Some(("completion_style", v)) => {
                     if let Some(style) = CompletionStyle::from_settings(v) {
                         settings.completion_style = style;
@@ -1051,11 +1056,7 @@ pub(super) fn nebula_settings_load(config: &UiConfig) -> NebulaRuntimeSettings {
 }
 
 fn parse_bool(value: &str, default: bool) -> bool {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => true,
-        "0" | "false" | "no" | "off" => false,
-        _ => default,
-    }
+    pebrel_settings::parse_bool(value.trim()).unwrap_or(default)
 }
 
 /// Project the shared material parser into the legacy shell's boolean switch.
@@ -1122,12 +1123,11 @@ pub(super) fn nebula_settings_mtime() -> Option<std::time::SystemTime> {
 
 /// Persist runtime settings next to the history file.
 pub(super) fn nebula_settings_write(settings: &NebulaRuntimeSettings) {
-    let accept = match settings.accept {
-        AcceptKey::Right => "right",
-        AcceptKey::Tab => "tab",
-        AcceptKey::Both => "both",
-    };
-    let completion_style = settings.completion_style.settings_value();
+    let completion = super::completion::settings_text(
+        settings.accept,
+        settings.completion_style,
+        settings.inline_shell_tab,
+    );
     let background = settings.background.map(format_hex_rgb).unwrap_or_default();
     let background_image = settings.background_image.as_deref().unwrap_or("");
     // A picked detected-shell id (cmd/pwsh/nu/wsl:X) is written verbatim; the
@@ -1156,7 +1156,7 @@ pub(super) fn nebula_settings_write(settings: &NebulaRuntimeSettings) {
     let _ = std::fs::write(
         path,
         format!(
-            "language={}\ntheme={theme}\nfollow_system_theme={}\nghost={}\naccept={accept}\ncompletion_style={completion_style}\nshell={shell}\nstartup_directory={startup_directory}\nfont_family={}\nfont_size={font_size}\ncursor_shape={}\ncursor_blink={}\ncopy_on_select={}\ncjk_bold_regular={}\ntabs_position={}\ntab_reveal={}\ndensity={}\nnew_tab_position={}\ncell_width_mode={}\nfetch={}\npowerline={}\nkeep_session={}\nrestore_session={}\nresume_ai={}\ntray={}\nblur={}\nopacity={:.2}\nbackground={background}\nbackground_image={background_image}\nbackground_image_opacity={:.2}\nbackground_image_fit={}\nbackground_image_alignment={}\nbackground_image_cover_chrome={}\npanel_resize={}\nsidebar_w={:.0}\ndrawer_w={:.0}\nhosts_band={:.0}\npinned_hosts={pinned_hosts}\nsaved_hosts={saved_hosts}\nhidden_hosts={hidden_hosts}\nssh_proxy_mode={ssh_proxy_mode}\nssh_proxy_url={ssh_proxy_url}\nssh_proxy_no_proxy={ssh_proxy_no_proxy}\nquick_terminal_hotkey={quick_terminal_hotkey}\n{keybinds}",
+            "language={}\ntheme={theme}\nfollow_system_theme={}\nghost={}\n{completion}\nshell={shell}\nstartup_directory={startup_directory}\nfont_family={}\nfont_size={font_size}\ncursor_shape={}\ncursor_blink={}\ncopy_on_select={}\ncjk_bold_regular={}\ntabs_position={}\ntab_reveal={}\ndensity={}\nnew_tab_position={}\ncell_width_mode={}\nfetch={}\npowerline={}\nkeep_session={}\nrestore_session={}\nresume_ai={}\ntray={}\nblur={}\nopacity={:.2}\nbackground={background}\nbackground_image={background_image}\nbackground_image_opacity={:.2}\nbackground_image_fit={}\nbackground_image_alignment={}\nbackground_image_cover_chrome={}\npanel_resize={}\nsidebar_w={:.0}\ndrawer_w={:.0}\nhosts_band={:.0}\npinned_hosts={pinned_hosts}\nsaved_hosts={saved_hosts}\nhidden_hosts={hidden_hosts}\nssh_proxy_mode={ssh_proxy_mode}\nssh_proxy_url={ssh_proxy_url}\nssh_proxy_no_proxy={ssh_proxy_no_proxy}\nquick_terminal_hotkey={quick_terminal_hotkey}\n{keybinds}",
             settings.language.as_str(),
             settings.follow_system_theme as u8,
             settings.ghost as u8,

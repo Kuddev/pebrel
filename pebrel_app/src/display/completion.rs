@@ -1,8 +1,90 @@
 //! Legacy completion adapter; ownership rules live in completion_context.
 
-use super::{Display, NebulaPaneState, nebula_clear_line, nebula_debug_log, suggest_engine};
+use super::{
+    Display, NebulaPaneState, nebula_clear_line, nebula_debug_log, settings, suggest_engine,
+};
+
+/// Even an empty or unrecognized saved value masks a script default.
+pub(super) fn inline_shell_tab((key, value): (&str, &str)) -> Option<bool> {
+    key.trim()
+        .eq_ignore_ascii_case("inline_shell_tab")
+        .then(|| pebrel_settings::parse_bool(value.trim()).unwrap_or(false))
+}
+
+/// The legacy writer replaces the whole file. Preserve an explicit opt-out, but don't
+/// manufacture an override that would hide a GPUI script default.
+pub(super) fn settings_text(
+    accept: super::AcceptKey,
+    style: super::CompletionStyle,
+    inline_shell_tab: Option<bool>,
+) -> String {
+    let accept = match accept {
+        super::AcceptKey::Right => "right",
+        super::AcceptKey::Tab => "tab",
+        super::AcceptKey::Both => "both",
+    };
+    let mut text = format!("accept={accept}\ncompletion_style={}", style.settings_value());
+    if let Some(enabled) = inline_shell_tab {
+        text.push_str(if enabled { "\ninline_shell_tab=1" } else { "\ninline_shell_tab=0" });
+    }
+    text
+}
+
+#[test]
+fn legacy_completion_save_keeps_absence_distinct_from_an_explicit_override() {
+    use pebrel_settings::{AcceptKeyName, RawSettings, RuntimeSettings};
+
+    for style in super::CompletionStyle::ALL {
+        for (saved, value) in [
+            ("ghost=0", None),
+            ("inline_shell_tab=0", Some(false)),
+            ("inline_shell_tab=", Some(false)),
+            ("inline_shell_tab=bogus", Some(false)),
+            (" INLINE_SHELL_TAB = Yes ", Some(true)),
+        ] {
+            let parsed = saved.split_once('=').and_then(inline_shell_tab);
+            let text = settings_text(super::AcceptKey::Right, style, parsed);
+            let raw = RawSettings::from_text(&text);
+            // Model a true Luau default without installing process-wide settings.
+            let inherited = RawSettings::from_text(&format!("inline_shell_tab=1\n{text}"));
+            assert_eq!(
+                RuntimeSettings::from_raw(&inherited).inline_shell_tab,
+                value.unwrap_or(true)
+            );
+            assert_eq!(raw.bool_on("inline_shell_tab"), value);
+            let settings = RuntimeSettings::from_raw(&raw);
+            assert_eq!(settings.completion_style, style);
+            assert_eq!(settings.accept, AcceptKeyName::Right);
+            assert_eq!(settings.inline_shell_tab, value.unwrap_or_default());
+        }
+    }
+}
 
 impl Display {
+    pub fn toggle_ghost(&mut self) {
+        self.nebula_ghost_enabled = !self.nebula_ghost_enabled;
+        self.persist_nebula_settings();
+        self.pending_update.dirty = true;
+    }
+
+    /// Cycle the three completion modes (palette /
+    /// keybinding path; the settings page goes through
+    /// [`Self::set_completion_style_option`]).
+    pub fn cycle_completion_style(&mut self) {
+        self.nebula_completion_style = self.nebula_completion_style.cycle();
+        self.persist_nebula_settings();
+        self.pending_update.dirty = true;
+    }
+
+    pub fn set_completion_style_option(&mut self, index: usize) {
+        if let Some(style) = settings::COMPLETION_STYLE_OPTIONS.get(index) {
+            self.nebula_completion_style = *style;
+            self.persist_nebula_settings();
+        }
+        self.nebula_settings_dropdown = None;
+        self.pending_update.dirty = true;
+    }
+
     /// Commit the current line to history (on Enter) and reset the buffer.
     ///
     /// `screen_line` (the input read off the grid, i.e. what the shell's own

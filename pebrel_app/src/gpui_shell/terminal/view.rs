@@ -541,6 +541,7 @@ pub struct TerminalView {
     editor_query_task: Option<gpui::Task<()>>,
     ghost_enabled: bool,
     completion_style: crate::display::CompletionStyle,
+    inline_shell_tab: bool,
     /// BEL 后暂停侧栏转圈，直到用户再往 PTY 打字（旧壳 `awaiting_input`）。
     awaiting_input: bool,
     /// 上一条命令的退出码非 0（OSC 133;D 报的）。下一条命令起跑即作废
@@ -1264,6 +1265,7 @@ impl TerminalView {
         let cursor_style_changed = self.default_cursor_style != default_cursor_style;
         self.ghost_enabled = settings.ghost;
         self.completion_style = settings.completion_style;
+        self.inline_shell_tab = settings.inline_shell_tab;
         // 样式/开关热切换即作废当前提示：缓存键留着会挡住新样式的首次重算。
         self.suggestion_task = None;
         self.suggest.clear_completion_hints();
@@ -1624,8 +1626,7 @@ impl TerminalView {
         }
     }
 
-    /// 截住组件 Root 的 Tab 焦点遍历后回灌既有终端按键路径；有补齐时只接受补齐，
-    /// 否则仍由原编码器发送 Tab，避免产生第二套按键语义。
+    /// 将组件 Root 的 Tab 焦点遍历回灌终端按键路径，未被补全接管时走当前协议编码。
     fn dispatch_terminal_tab(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut modifiers = gpui::Modifiers::default();
         modifiers.shift = shift;

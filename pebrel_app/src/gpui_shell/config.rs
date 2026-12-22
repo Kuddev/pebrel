@@ -85,11 +85,11 @@ pub struct Settings {
     pub static_tab_titles: bool,
     pub tab_reveal: pebrel_settings::TabRevealName,
     pub tab_sleep: pebrel_settings::TabSleep,
-    /// 命令补全设置（settings.txt 的 `ghost`/`completion_style`），
-    /// 类型直接用旧壳 display 的语义枚举：接受键判定与样式分支两壳同源。
+    /// Cached completion preferences for existing and newly created panes.
     pub ghost: bool,
     pub prompt_suggestions_enabled: bool,
     pub completion_style: crate::display::CompletionStyle,
+    pub inline_shell_tab: bool,
     /// Mirrored into the history write gate by `completion_history::init`.
     pub command_history_persist: bool,
     /// 单元格宽度取整方式；同一窗口宽度下必须与旧壳得到相同列数。
@@ -317,6 +317,7 @@ impl Settings {
             ghost: runtime.ghost,
             prompt_suggestions_enabled: runtime.prompt_suggestions.enabled,
             completion_style: runtime.completion_style,
+            inline_shell_tab: runtime.inline_shell_tab,
             command_history_persist: runtime.command_history_persist,
             cell_width_mode: runtime.cell_width_mode,
             cjk_bold_regular: runtime.cjk_bold_regular,

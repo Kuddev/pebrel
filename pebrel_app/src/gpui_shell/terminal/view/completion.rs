@@ -16,6 +16,10 @@ impl TerminalView {
 
     pub(super) fn handle_completion_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         use crate::display::CompletionStyle;
+        // Yield before editor queries as well as ghost acceptance, even with no visible hint.
+        if key == "tab" && self.completion_style.passes_tab_to_shell(self.inline_shell_tab) {
+            return false;
+        }
         let hybrid = self.completion_style == CompletionStyle::Hybrid;
         if key == "escape"
             && (hybrid && self.suggest.completion_popup_requested
