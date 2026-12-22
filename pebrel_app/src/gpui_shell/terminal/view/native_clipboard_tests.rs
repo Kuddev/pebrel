@@ -36,6 +36,36 @@ fn input(receiver: &std::sync::mpsc::Receiver<Msg>) -> Vec<u8> {
 }
 
 #[gpui::test]
+fn confirmed_text_is_not_written_or_broadcast_after_held_session_exit(cx: &mut TestAppContext) {
+    let (view, window, receiver) = open(cx);
+    let events = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event, _| {
+            if matches!(event, TerminalViewEvent::UserInput(_)) {
+                events.set(events.get() + 1);
+            }
+        })
+    });
+    view.update(window, |view, cx| {
+        view.hold_on_exit();
+        feed(view, b"\x1b[?2004l");
+        view.paste_now(TEXT, cx);
+    });
+    assert_eq!(input(&receiver), TEXT.replace("\r\n", "\r").as_bytes());
+    assert_eq!(events.get(), 1);
+
+    view.update(window, |view, cx| {
+        view.process_event(TermEvent::Exit, cx);
+        assert!(view.retain_on_exit());
+        // The dialog holds a weak view, which still upgrades for a held pane.
+        view.paste_now(TEXT, cx);
+    });
+    assert!(input(&receiver).is_empty());
+    assert_eq!(events.get(), 1);
+}
+
+#[gpui::test]
 fn repeated_image_pastes_deliver_readable_png_paths_to_one_pane(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     let mut encoded = std::io::Cursor::new(Vec::new());

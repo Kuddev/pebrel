@@ -1398,6 +1398,11 @@ impl TerminalView {
     }
 
     fn paste_now(&mut self, text: &str, cx: &mut Context<Self>) {
+        // A held pane can outlive its session while paste confirmation is open.
+        // Reject the stale action before updating the input mirror or broadcasting.
+        if self.session.is_none() || self.exited.is_some() {
+            return;
+        }
         self.paste_now_impl(text, true, cx);
     }
 
