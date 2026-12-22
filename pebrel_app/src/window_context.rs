@@ -1500,17 +1500,19 @@ impl WindowContext {
     /// the seed is dismantled unless the CLI pinned its working directory.
     fn restore_session_tabs(&mut self, session: &session::Session, keep_seed: bool) {
         let first_new = self.tabs.len();
-        for tab in &session.tabs {
-            self.append_session_tab(tab);
+        let mut focused = None;
+        for (saved_index, tab) in session.tabs.iter().enumerate() {
+            if self.append_session_tab(tab) && saved_index == session.active_tab {
+                // Record the actual tab before any later successful append takes focus.
+                focused = Some(self.active_tab);
+            }
         }
-        let restored = self.tabs.len() - first_new;
-        if restored == 0 {
+        if self.tabs.len() == first_new {
             // Every spawn failed: keep the seed rather than an empty window.
             return;
         }
-        // Guarded: a failed spawn above leaves fewer tabs than were saved.
-        if session.active_tab < restored {
-            self.active_tab = first_new + session.active_tab;
+        if let Some(index) = focused {
+            self.active_tab = index;
         }
         if !keep_seed {
             // The seed is a plain single-pane tab at index 0 that never saw
@@ -1534,12 +1536,8 @@ impl WindowContext {
 
     /// 冷恢复接续 AI 对话（T1-2）：只给成功重建的叶子发送自己的恢复命令。
     ///
-    /// 注入走 ConPTY 输入队列（fastfetch intro 同款机制）：字节安静排队，
-    /// shell 就绪后读到第一行输入才执行，不需要等提示符出现。首叶继承 tab
-    /// 的 launch 身份，只有确定它是裸 shell（Default / Shell）才注入——
-    /// Profile 可能直接启动任意程序（甚至就是 claude，命令会变成发给新
-    /// 对话的假消息），SSH 连接期还有密码/口令交互，字节会落进错误的
-    /// 输入框；其余叶子由 `rebuild_layout` 统一以默认 shell 重建，安全。
+    /// 恢复命令经 PTY 输入队列发往已经确认是普通 shell 的窗格。Profile
+    /// 命令可以接管所有分屏的输入，SSH 首窗格则可能仍在等待认证。
     fn resume_agent_sessions(
         &mut self,
         launch: &session::LaunchSession,
@@ -1549,14 +1547,7 @@ impl WindowContext {
         if !self.display.nebula_resume_ai {
             return;
         }
-        let seed_is_plain_shell = matches!(
-            launch,
-            session::LaunchSession::Default | session::LaunchSession::Shell { .. }
-        );
-        for (pane_id, agent) in targets.into_agents() {
-            if pane_id == seed && !seed_is_plain_shell {
-                continue;
-            }
+        for (pane_id, agent) in targets.into_agents(launch, seed) {
             let Some(command) = agent.resume_command() else { continue };
             let Some(i) = self.pane_index(pane_id) else { continue };
             let pane = &mut self.panes[i];
@@ -1597,7 +1588,7 @@ impl WindowContext {
     }
 
     /// Materialize a saved split tree. The caller adopts the already-spawned
-    /// first pane and spawns a default shell for each remaining saved cwd.
+    /// first pane and starts each remaining pane in its saved cwd.
     /// A failed spawn collapses the split, but not its saved focus slot.
     fn rebuild_layout<'a>(
         node: &'a session::LayoutSession,

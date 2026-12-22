@@ -18,8 +18,23 @@ impl<'a> RestoredPanes<'a> {
         self.slots.get(index).and_then(|(id, _)| *id).unwrap_or(fallback)
     }
 
-    pub(super) fn into_agents(self) -> impl Iterator<Item = (PaneId, &'a session::AgentSession)> {
-        self.slots.into_iter().filter_map(|(id, agent)| id.zip(agent))
+    pub(super) fn into_agents(
+        self,
+        launch: &session::LaunchSession,
+        seed: PaneId,
+    ) -> impl Iterator<Item = (PaneId, &'a session::AgentSession)> {
+        use session::LaunchSession;
+
+        // spawn_pane_for_profile inherits the profile command on every split.
+        // For SSH only the seed is remote; subsequent leaves are local shells.
+        self.slots.into_iter().filter_map(move |(id, agent)| {
+            let pair = id.zip(agent)?;
+            match launch {
+                LaunchSession::Default | LaunchSession::Shell { .. } => Some(pair),
+                LaunchSession::Ssh { .. } if pair.0 != seed => Some(pair),
+                _ => None,
+            }
+        })
     }
 }
 
@@ -252,7 +267,39 @@ mod tests {
         assert_eq!(targets.focused(1, 10), 10);
         assert_eq!(targets.focused(2, 10), 30);
         assert_eq!(targets.focused(3, 10), 40);
-        assert_eq!(targets.into_agents().count(), 0);
+        assert_eq!(targets.into_agents(&session::LaunchSession::Default, 10).count(), 0);
+    }
+
+    #[test]
+    fn inherited_profile_commands_never_receive_resume_input_on_any_split() {
+        use session::LaunchSession;
+
+        let profile = LaunchSession::Profile {
+            name: "fixture".into(),
+            command: "not-a-shell".into(),
+            args: Vec::new(),
+            cwd: None,
+            shell_id: None,
+            profile_id: None,
+            env_snapshot: None,
+        };
+        let agent = session::AgentSession {
+            source: "codex".into(),
+            session_id: Some("fixture".into()),
+            session_file: None,
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
+        };
+        let recipients = |launch: &LaunchSession| {
+            let mut targets = RestoredPanes::default();
+            targets.record(Some(10), Some(&agent));
+            targets.record(Some(20), Some(&agent));
+            targets.into_agents(launch, 10).map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert!(recipients(&profile).is_empty());
+        assert_eq!(recipients(&LaunchSession::Default), [10, 20]);
+        assert_eq!(recipients(&LaunchSession::Ssh { host: "fixture.invalid".into() }), [20]);
     }
 
     #[test]
@@ -290,8 +337,10 @@ mod tests {
             assert_eq!(targets.focused(2, 10), 30);
             assert_eq!(targets.focused(1, 10), 10);
             assert_eq!(targets.focused(3, 10), 10);
-            let commands: Vec<_> =
-                targets.into_agents().map(|(pane, agent)| (pane, agent.resume_command())).collect();
+            let commands: Vec<_> = targets
+                .into_agents(&session::LaunchSession::Default, 10)
+                .map(|(pane, agent)| (pane, agent.resume_command()))
+                .collect();
             let third = last.map(|_| "codex resume third".to_owned());
             assert_eq!(commands, [(10, Some("codex resume first".into())), (30, third)]);
         }
