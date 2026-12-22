@@ -44,8 +44,7 @@ use super::{
 pub(super) struct TabContextMenu {
     menu: AnyView,
     position: Point<Pixels>,
-    /// 菜单里每条命令捕获的都是下标。标签集合在菜单挂着的时候变了（远端
-    /// 或 AI 侧自动关标签），这一份就不该再画。
+    /// 打开时的下标只能检查越界，不能识别补位的标签。关闭命令另存标签身份。
     ix: usize,
     pub(super) pane: Option<u64>,
     _subscription: Subscription,
@@ -207,6 +206,7 @@ impl NebulaWorkspace {
             }
             if can_sleep || sleeping {
                 let target = workspace.clone();
+                let tab_id = tab_id.clone();
                 let action = if sleeping { Message::TabSleepWake } else { Message::TabSleepAction };
                 menu = menu
                     .item(
@@ -230,7 +230,7 @@ impl NebulaWorkspace {
                     )
                     .separator();
             }
-            Self::tab_popup_menu(menu, workspace, ix, terminal, ai_fork, color, language)
+            Self::tab_popup_menu(menu, workspace, ix, tab_id, terminal, ai_fork, color, language)
         });
         let returning = menu.clone();
         window.defer(cx, move |window, cx| {
@@ -297,6 +297,7 @@ impl NebulaWorkspace {
         mut menu: TabMenuSurface,
         workspace: gpui::WeakEntity<Self>,
         ix: usize,
+        tab_id: crate::runtime_api::tabs::TabId,
         terminal: bool,
         ai_fork: bool,
         color: Option<Rgb>,
@@ -407,7 +408,11 @@ impl NebulaWorkspace {
                     .on_click(move |_, window, cx| {
                         if let Some(workspace) = close.upgrade() {
                             workspace.update(cx, |workspace, cx| {
-                                workspace.request_close_tab(ix, window, cx);
+                                // A terminal may exit while the menu is open, shifting a
+                                // different tab (including all its splits) into the old slot.
+                                if let Ok(current) = workspace.runtime_tab_index(&tab_id.0) {
+                                    workspace.request_close_tab(current, window, cx);
+                                }
                             });
                         }
                     }),

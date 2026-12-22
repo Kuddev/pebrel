@@ -380,6 +380,18 @@ impl NebulaWorkspace {
             }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |workspace, cx| {
+                    // The close was approved for the views captured before the wait. A new
+                    // tab, split or replacement has not gone through the busy-process check.
+                    let approved = panes
+                        .iter()
+                        .map(|view| view.entity_id())
+                        .collect::<std::collections::HashSet<_>>();
+                    if workspace.terminal_views().any(|view| !approved.contains(&view.entity_id()))
+                    {
+                        workspace.window_close_pending = false;
+                        cx.notify();
+                        return;
+                    }
                     if workspace.tabs.iter().filter_map(|tab| tab.file_editor(cx)).any(|file| {
                         let view = file.read(cx);
                         view.is_saving()
@@ -418,20 +430,22 @@ impl NebulaWorkspace {
         .detach();
     }
 
-    pub(super) fn prepare_session_save(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<Entity<TerminalView>> {
-        let panes = self
-            .tabs
+    fn terminal_views(&self) -> impl Iterator<Item = &Entity<TerminalView>> {
+        self.tabs
             .iter()
             .filter_map(|tab| match tab {
                 WorkspaceTab::Terminal { panes, .. } => Some(panes),
                 _ => None,
             })
             .flatten()
-            .map(|pane| pane.view.clone())
-            .collect::<Vec<_>>();
+            .map(|pane| &pane.view)
+    }
+
+    pub(super) fn prepare_session_save(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<Entity<TerminalView>> {
+        let panes = self.terminal_views().cloned().collect::<Vec<_>>();
         for pane in &panes {
             pane.update(cx, |view, cx| view.prepare_ai_session_save(cx));
         }
