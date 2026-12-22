@@ -98,6 +98,141 @@ fn successful_exit_still_closes_the_tab(cx: &mut TestAppContext) {
     });
 }
 
+fn close_from_open_tab_menu_after_exit(exited: usize, cx: &mut TestAppContext) {
+    let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 1, 2], cx);
+    for terminal in &terminals {
+        terminal.update(&mut window, |view, _| view.running_program = None);
+    }
+    draw_controls(&mut window);
+    let row = window.debug_bounds("sidebar-tab-1").unwrap().center();
+    window.simulate_mouse_down(row, MouseButton::Right, Modifiers::default());
+    window.simulate_mouse_up(row, MouseButton::Right, Modifiers::default());
+    draw_controls(&mut window);
+    assert!(window.debug_bounds("tab-menu-panel").is_some());
+
+    // A successful child exit refocuses the terminal, but the menu is still clickable.
+    exit(&terminals[exited], 0, &mut window);
+    workspace.read_with(&window, |workspace, _| {
+        assert_eq!(workspace.tabs.len(), 2);
+        assert_eq!(workspace.locate_pane(terminals[2].entity_id()).unwrap().0, 1);
+    });
+    draw_controls(&mut window);
+    // Close follows Rename on a plain terminal without sleep or AI actions.
+    let close = window.debug_bounds("tab-menu-row-10").expect("visible Close row");
+    window.simulate_click(close.center(), Modifiers::default());
+    window.run_until_parked();
+    if exited == 0 {
+        assert!(receivers[1].try_iter().any(|message| matches!(message, Msg::Shutdown)));
+    }
+    workspace.read_with(&window, |workspace, _| {
+        assert!(workspace.tab_menu.is_none());
+        assert!(workspace.locate_pane(terminals[1].entity_id()).is_none());
+        for (terminal, receiver) in terminals.iter().zip(&receivers).skip(2) {
+            assert!(workspace.locate_pane(terminal.entity_id()).is_some());
+            assert!(!receiver.try_iter().any(|message| matches!(message, Msg::Shutdown)));
+        }
+        assert_eq!(workspace.locate_pane(terminals[0].entity_id()).is_none(), exited == 0);
+    });
+}
+
+#[gpui::test]
+fn tab_menu_close_follows_the_target_when_an_earlier_tab_exits(cx: &mut TestAppContext) {
+    close_from_open_tab_menu_after_exit(0, cx);
+}
+
+#[gpui::test]
+fn tab_menu_close_ignores_the_replacement_when_its_target_exits(cx: &mut TestAppContext) {
+    close_from_open_tab_menu_after_exit(1, cx);
+}
+
+fn confirm_close_waiting_for_identity(
+    workspace: &Entity<NebulaWorkspace>,
+    terminal: &Entity<TerminalView>,
+    window: &mut VisualTestContext,
+) -> gpui::AnyWindowHandle {
+    terminal.update(window, |view, _| view.running_program = Some("pi".into()));
+    let handle = window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(!workspace.close_window_after_documents(window, cx));
+        });
+        window.window_handle()
+    });
+    draw_controls(window);
+    let force = window.debug_bounds("busy-window-force").expect("busy window confirmation");
+    window.simulate_click(force.center(), Modifiers::default());
+    window.run_until_parked();
+    assert!(workspace.read_with(window, |workspace, _| workspace.window_close_pending));
+    assert!(terminal.read_with(window, |view, _| view.ai_session_save_pending()));
+    handle
+}
+
+fn finish_identity_wait(terminal: &Entity<TerminalView>, window: &mut VisualTestContext) {
+    terminal.update(window, |view, cx| {
+        view.seed_ai_session("pi".into(), "test-session".into(), cx);
+        assert!(!view.ai_session_save_pending());
+    });
+    // Advance the session-ID poll, not the three-second fallback prompt.
+    window.executor().advance_clock(Duration::from_millis(25));
+}
+
+#[gpui::test]
+fn pending_window_close_rejects_a_replacement_even_at_the_same_count(cx: &mut TestAppContext) {
+    let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+    let handle = confirm_close_waiting_for_identity(&workspace, &terminals[0], &mut window);
+    exit(&terminals[1], 0, &mut window);
+    let directory = tempfile::tempdir().unwrap();
+    let (replacement, receiver) = window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.window_close_pending);
+            workspace.add_terminal_with(
+                crate::session::LaunchSession::Shell {
+                    name: "fixture".into(),
+                    program: directory.path().join("missing-shell").to_string_lossy().into_owned(),
+                    args: Vec::new(),
+                },
+                Some(directory.path().to_owned()),
+                None,
+                window,
+                cx,
+            );
+            let view = workspace.tabs[workspace.active].focused_view().unwrap().clone();
+            let receiver = view.update(cx, |view, _| {
+                let receiver = view.install_completion_test_session();
+                view.running_program = Some("build".into());
+                receiver
+            });
+            (view, receiver)
+        })
+    });
+    finish_identity_wait(&terminals[0], &mut window);
+    cx.run_until_parked();
+    assert!(cx.windows().contains(&handle));
+    workspace.read_with(&window, |workspace, _| {
+        assert!(!workspace.window_close_pending);
+        assert_eq!(workspace.tabs.len(), 2);
+        assert!(workspace.locate_pane(replacement.entity_id()).is_some());
+    });
+    assert!(!receiver.try_iter().any(|message| matches!(message, Msg::Shutdown)));
+}
+
+#[gpui::test]
+fn pending_window_close_allows_exit_and_reordering_of_approved_views(cx: &mut TestAppContext) {
+    let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1, 1], cx);
+    let handle = confirm_close_waiting_for_identity(&workspace, &terminals[0], &mut window);
+    exit(&terminals[1], 0, &mut window);
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.window_close_pending);
+            assert_eq!(workspace.tabs.len(), 2);
+            workspace.move_tab(0, 1, window, cx);
+            assert_eq!(workspace.tabs[1].focused_view(), Some(&terminals[0]));
+        });
+    });
+    finish_identity_wait(&terminals[0], &mut window);
+    cx.run_until_parked();
+    assert!(!cx.windows().contains(&handle));
+}
+
 #[gpui::test]
 fn held_exit_keeps_output_and_records_exit_until_explicitly_closed(cx: &mut TestAppContext) {
     let (workspace, terminals, _, mut window) = open_painted_workspace(&[1, 1], cx);
