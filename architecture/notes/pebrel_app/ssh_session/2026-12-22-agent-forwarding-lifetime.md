@@ -26,7 +26,8 @@ paths and incompatible agent overrides do not select the default endpoint.
 The [shell owner](../../../../pebrel_app/src/ssh_session/lifecycle.rs) skips
 both reuse and publication for such connections. Only the final interactive
 exec or shell requests forwarding after PTY, host and login checks. An exec
-fallback needs a new request. Auxiliary probes get none.
+fallback needs a new request. Only the interactive path creates the gate;
+initial and reused auxiliary connections, jumps and probes get none.
 
 The [handler](../../../../pebrel_app/src/ssh_session/agent_forward.rs) admits
 channels only while that shell retains its lease. Closing it cancels in-flight
@@ -34,8 +35,21 @@ relays even if the transport is still referenced. A transport-owned task set
 bounds concurrency independently of TCP forwarding. Native connection and frame timeouts
 keep approval waits off the packet loop. The relay passes identity queries and
 sign requests to the system agent without parsing keys or deciding approval.
-Agent administration and extensions are not supported. No new credential
-storage, key export, persistence or background thread is introduced.
+Agent administration and extensions are not supported. Waiting for the next
+frame and processing it have separate deadlines, so idle time never consumes
+an approval budget. Windows does not treat an environment override as the
+platform pipe. On Unix the two environment spellings refer to the same socket.
+No new credential storage, key export, persistence or background thread is
+introduced.
+
+Dedicated panes with identical routing, destination and forwarding options
+share only a fixed remote listener's lifetime. A weak registry holds no shell
+or agent capability. A successful bind keeps that transport and its jumps
+alive until the last listener owner leaves. Dynamic port allocations remain
+per-connection. The listener is unregistered before cancellation; a new bind
+waits for bounded cleanup without holding the registry lock. Auxiliary handles
+must not claim those listeners. Pane-owned completion is tracked separately
+in [#1329](https://github.com/Kuddev/pebrel/pull/1329).
 
 ## Rejected alternatives
 

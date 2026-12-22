@@ -16,6 +16,7 @@ const MAX_CHANNELS: usize = 16;
 const MAX_FRAME: usize = 256 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Only `ShellChannel` holds the sender. Dropping it also cancels connections
 /// already in progress, even if a pane-local file operation retains the handle.
@@ -107,8 +108,9 @@ async fn relay(
     const FAILURE: u8 = 5;
     let mut frame = Vec::new();
     loop {
-        tokio::time::timeout(IDLE_TIMEOUT, async {
-            read_frame(&mut remote, &mut frame).await?;
+        tokio::time::timeout(IDLE_TIMEOUT, read_frame(&mut remote, &mut frame)).await??;
+        // Waiting for a request must not consume an interactive approval's budget.
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
             if matches!(frame[0], REQUEST_IDENTITIES | SIGN_REQUEST) {
                 write_frame(&mut local, &frame).await?;
                 read_frame(&mut local, &mut frame).await?;

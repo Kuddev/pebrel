@@ -168,6 +168,7 @@ pub(super) fn resolve_from_ssh_config_text(
             "hostname" => {
                 hostname.get_or_insert_with(|| value.clone());
             },
+            "identityagent" if crate::platform::ssh_agent::default_agent_selector(value) => {},
             "forwardagent" => {
                 let parsed = parse_ssh_yes_no(value)
                     .ok_or_else(|| invalid("unsupported ForwardAgent value"))?;
@@ -342,7 +343,9 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "forwardagent" => {
                 forward_agent.get_or_insert(parse_ssh_yes_no(&value).unwrap_or(false));
             },
-            "identityagent" => custom_agent |= value != "SSH_AUTH_SOCK",
+            "identityagent" => {
+                custom_agent |= !crate::platform::ssh_agent::default_agent_selector(&value)
+            },
             "addressfamily" if address_family.is_none() => {
                 address_family = Some(parse_address_family(&value)?);
             },

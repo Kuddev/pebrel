@@ -749,6 +749,22 @@ impl Fixture {
 }
 
 #[test]
+fn opted_in_host_has_no_forwarding_gate_on_fresh_or_reused_auxiliary_routes() {
+    check(async {
+        let mut fixture = Fixture::new(Mode::Open).await;
+        fixture.route.destination.forward_agent = true;
+        let fresh = fixture.connect().await;
+        let cached = fixture.connect().await;
+        assert!(!fresh.reused && cached.reused);
+        assert!(Arc::ptr_eq(&fresh.session, &cached.session));
+        assert!(fresh.agent_forward.is_none());
+        assert!(cached.agent_forward.is_none());
+        assert!(fixture.data.try_recv().is_err());
+        fixture.forget(&fresh.session).await;
+    });
+}
+
+#[test]
 fn agent_forwarding_is_dedicated_to_the_opted_in_shell_not_the_pool() {
     check(async {
         let mut fixture = Fixture::new(Mode::Open).await;

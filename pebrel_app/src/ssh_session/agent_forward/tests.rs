@@ -70,6 +70,29 @@ fn shell_drop_cancels_an_active_agent_request_without_waiting_for_a_reply() {
 }
 
 #[test]
+fn a_request_at_the_idle_boundary_gets_a_fresh_reply_budget() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::time::pause();
+        let (mut caller, remote) = tokio::io::duplex(32);
+        let (mut fixture, local) = tokio::io::duplex(32);
+        let task = tokio::spawn(relay(remote, local));
+        tokio::task::yield_now().await;
+        tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+        write_frame(&mut caller, &[13, 42]).await.unwrap();
+        let mut frame = Vec::new();
+        read_frame(&mut fixture, &mut frame).await.unwrap();
+        assert_eq!(frame, [13, 42]);
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::task::yield_now().await;
+        write_frame(&mut fixture, &[5]).await.unwrap();
+        read_frame(&mut caller, &mut frame).await.unwrap();
+        assert_eq!(frame, [5]);
+        tokio::time::advance(IDLE_TIMEOUT + Duration::from_secs(1)).await;
+        assert_eq!(task.await.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    });
+}
+
+#[test]
 fn invalid_frame_lengths_are_rejected_before_allocating() {
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
         let mut frame = Vec::new();

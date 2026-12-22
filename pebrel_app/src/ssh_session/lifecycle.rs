@@ -372,10 +372,19 @@ async fn connect_shell<H: SshEventHost>(
     progress: &H,
 ) -> Result<(super::AcquiredSession, ShellChannel, String), SessionError> {
     let key = route.pool_key();
-    let fresh = || super::fresh_route(route, Some(progress), false, true, key.clone());
-    // Agent channels carry no originating PTY id. Never grant forwarding on a
-    // transport shared with another tab, a jump, or an auxiliary client.
+    // Agent channels carry no originating PTY id. Only this interactive path
+    // creates a gate; give each new transport its own, including retries.
     let dedicated = route.destination.forward_agent;
+    let fresh = || {
+        super::fresh_route(
+            route,
+            Some(progress),
+            false,
+            true,
+            key.clone(),
+            dedicated.then(super::agent_forward::Gate::default),
+        )
+    };
     let first = if dedicated {
         fresh().await?
     } else if let Some(cached) = super::pool::cached_for_shell(&key).await {

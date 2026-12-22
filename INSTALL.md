@@ -96,8 +96,11 @@ keep forwarding off. Using an agent to log in does not turn forwarding on.
 Only enable this for hosts you trust: while the shell is open the remote host
 can request public identities and signatures. Private keys stay with the local
 agent, whose own policy determines whether approval is required. Forwarding
-uses the OpenSSH pipe on Windows or `SSH_AUTH_SOCK` on Unix. Custom agent
-paths, Pageant, agent management and extension requests are not forwarded.
+uses the OpenSSH pipe on Windows or `SSH_AUTH_SOCK` on Unix. On Unix both
+`IdentityAgent SSH_AUTH_SOCK` and `IdentityAgent $SSH_AUTH_SOCK` name the system
+endpoint. On Windows omit `IdentityAgent`: the named pipe is not selected by
+that environment variable. Custom paths, Pageant, agent management and extensions
+are not forwarded.
 The server must allow agent forwarding. Forwarded shells use dedicated
 connections; other saved hosts, jumps and standalone file transfers do not
 inherit the grant.

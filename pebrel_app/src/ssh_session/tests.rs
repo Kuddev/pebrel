@@ -64,6 +64,19 @@ fn agent_forwarding_needs_explicit_system_agent_opt_in() {
             "{options}"
         );
     }
+    for selector in ["SSH_AUTH_SOCK", "$SSH_AUTH_SOCK"] {
+        use crate::platform::ssh_agent::{ENDPOINTS, Endpoint};
+        let text =
+            format!("user alice\nhostname home.test\nforwardagent yes\nidentityagent {selector}\n");
+        let environment_agent = ENDPOINTS.contains(&Endpoint::Environment);
+        assert_eq!(parse_resolved_config("home", &text).unwrap().forward_agent, environment_agent);
+        let fallback = resolve_from_ssh_config_text("home", &text);
+        if environment_agent {
+            assert!(fallback.unwrap().unwrap().forward_agent);
+        } else {
+            assert!(fallback.is_err());
+        }
+    }
     let config = "User alice\nHost home !away\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n";
     for (name, allowed) in [("home", true), ("away", false)] {
         let dest = resolve_from_ssh_config_text(name, config).unwrap().unwrap();

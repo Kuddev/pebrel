@@ -362,7 +362,7 @@ impl TerminalView {
         self.suggest.completion_suppressed_line = None;
         let cancellation = suggest::Cancellation::default();
         let worker_cancellation = cancellation.clone();
-        let mut request = self.completion_session.request_with_syntax(
+        let request = self.completion_session.request_with_syntax(
             context.cwd.clone(),
             context.env.clone(),
             context.line.clone(),
@@ -371,11 +371,6 @@ impl TerminalView {
             self.exec_context.as_ref(),
             editor.as_ref().map(|snapshot| snapshot.syntax),
         );
-        let ssh_owner = self.ssh_destination.as_deref().and_then(|destination| {
-            request.bind_ssh_pane(destination, || {
-                self.session.as_ref()?.remote_connection.lock().ok()?.clone()
-            })
-        });
         // 本地目录也可能位于慢盘/网络挂载；扫描和历史首次加载都不能进入绘制回调。
         let calculation =
             cx.background_spawn(async move { request.calculate(&worker_cancellation) });
@@ -385,7 +380,6 @@ impl TerminalView {
             let _ = this.update(cx, |view, cx| {
                 // 按键、取消与 shell 切换都会使 key 或环境失效，旧结果不得回填。
                 if !view.suggest.completion_query_matches(&key)
-                    || ssh_owner.as_ref().is_some_and(|owner| owner.scope_closed())
                     || crate::completion::history_revision() != history_revision
                     || view.suggest.cwd != expected_context.cwd
                     || view.suggest.suggest_env != expected_context.env
