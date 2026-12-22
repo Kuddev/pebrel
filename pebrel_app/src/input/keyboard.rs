@@ -987,13 +987,19 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // through `process_key_bindings` below (spec 002).
 
         // 模式决定接受键，避免旧配置的 accept 与当前选择互相覆盖。
-        let hybrid = self.ctx.nebula_completion_style() == crate::display::CompletionStyle::Hybrid;
+        let style = self.ctx.nebula_completion_style();
+        let hybrid = style == crate::display::CompletionStyle::Hybrid;
         let popup_active = self.ctx.nebula_completion_popup_active();
-        let completion_input = mods.is_empty()
+        let tab = matches!(&key.logical_key, Key::Named(NamedKey::Tab));
+        let completion_context = (mods.is_empty() || tab && mods == ModifiersState::SHIFT)
             && !mode.intersects(TermMode::ALT_SCREEN | TermMode::VI)
             && self.ctx.nebula_chrome_active()
             && !self.ctx.display().hint_state.active()
             && !self.ctx.search_active();
+        let shell_tab = completion_context
+            && tab
+            && style.passes_tab_to_shell(self.ctx.display().nebula_inline_shell_tab == Some(true));
+        let completion_input = completion_context && mods.is_empty() && !shell_tab;
         if completion_input
             && matches!(&key.logical_key, Key::Named(NamedKey::Escape))
             && self.ctx.nebula_completion_popup_dismiss()
@@ -1003,7 +1009,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         if completion_input
             && hybrid
             && !popup_active
-            && matches!(&key.logical_key, Key::Named(NamedKey::Tab))
+            && tab
             && self.ctx.nebula_completion_popup_request()
         {
             return;
@@ -1027,7 +1033,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             };
             if popup_accept {
                 let mut item = self.ctx.nebula_completion_popup_take();
-                if item.is_none() && matches!(&key.logical_key, Key::Named(NamedKey::Tab)) {
+                if item.is_none() && tab {
                     self.ctx.nebula_completion_popup_move(1);
                     item = self.ctx.nebula_completion_popup_take();
                 }
@@ -1050,8 +1056,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
 
         // 无候选时继续交给 shell；混合模式的 Tab 仅打开列表。
         let is_accept = completion_input
-            && (matches!(&key.logical_key, Key::Named(NamedKey::ArrowRight))
-                || !hybrid && matches!(&key.logical_key, Key::Named(NamedKey::Tab)));
+            && (matches!(&key.logical_key, Key::Named(NamedKey::ArrowRight)) || !hybrid && tab);
         if is_accept {
             let ghost = self.ctx.nebula_take_suggestion();
             if !ghost.is_empty() {
@@ -1083,8 +1088,13 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Reset search delay when the user is still typing.
         self.reset_search_delay();
 
-        // Key bindings suppress the character input.
-        if self.process_key_bindings(&key) {
+        // Keep explicit overrides. Only the built-in VT BackTab must yield to native records.
+        let win32_shell_tab =
+            cfg!(windows) && shell_tab && terminal_input::use_win32_input_mode(mode);
+        if self.process_key_bindings(&key, win32_shell_tab) {
+            if shell_tab {
+                self.ctx.nebula_clear_line();
+            }
             return;
         }
 
@@ -1348,8 +1358,9 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     ///
     /// The provided mode, mods, and key must match what is allowed by a binding
     /// for its action to be executed.
-    fn process_key_bindings(&mut self, key: &KeyEvent) -> bool {
-        let mode = BindingMode::new(self.ctx.terminal().mode(), self.ctx.search_active());
+    fn process_key_bindings(&mut self, key: &KeyEvent, win32_shell_tab: bool) -> bool {
+        let mut mode = BindingMode::new(self.ctx.terminal().mode(), self.ctx.search_active());
+        mode.set(BindingMode::WIN32_SHELL_TAB, win32_shell_tab);
         let mods = self.ctx.modifiers().state();
 
         // Don't suppress char if no bindings were triggered.

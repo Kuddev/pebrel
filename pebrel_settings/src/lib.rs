@@ -133,14 +133,18 @@ impl RawSettings {
 
     /// `1/true/yes/on` → true；`0/false/no/off` → false；其余 `None`。
     pub fn bool_on(&self, key: &str) -> Option<bool> {
-        let value = self.value(key)?;
-        if ["1", "true", "yes", "on"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
-            Some(true)
-        } else if ["0", "false", "no", "off"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
-            Some(false)
-        } else {
-            None
-        }
+        self.value(key).and_then(parse_bool)
+    }
+}
+
+/// Parse a trimmed settings value, including values from the legacy line reader.
+pub fn parse_bool(value: &str) -> Option<bool> {
+    if ["1", "true", "yes", "on"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+        Some(true)
+    } else if ["0", "false", "no", "off"].iter().any(|s| value.eq_ignore_ascii_case(s)) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -610,6 +614,11 @@ impl CompletionStyleName {
         }
     }
 
+    /// Only explicit Inline can yield Tab. Hybrid also renders inline before its first Tab.
+    pub fn passes_tab_to_shell(self, inline_shell_tab: bool) -> bool {
+        self == Self::Inline && inline_shell_tab
+    }
+
     /// 混合模式仅在用户请求后显示列表，候选生成仍复用已有两种呈现。
     pub fn active_style(self, popup_requested: bool) -> Self {
         match self {
@@ -640,6 +649,33 @@ impl CompletionStyleName {
 #[cfg(test)]
 mod completion_mode_tests {
     use super::*;
+
+    #[test]
+    fn inline_shell_tab_requires_an_explicit_opt_in_and_never_changes_other_modes() {
+        assert_eq!(ui_value_kind("inline_shell_tab"), Some(UiValueKind::Boolean));
+        for mode in CompletionStyleName::ALL {
+            let original = format!("completion_style={}\naccept=right\n", mode.settings_value());
+            let load = |text: &str| RuntimeSettings::from_raw(&RawSettings::from_text(text));
+            assert!(!load(&original).inline_shell_tab);
+            for value in ["1", "true", "on", "yes"] {
+                let saved = apply_updates(&original, &[("inline_shell_tab", value.into())]);
+                let settings = load(&saved);
+                assert_eq!(settings.accept, AcceptKeyName::Right);
+                assert_eq!(settings.completion_style, mode);
+                assert!(settings.inline_shell_tab);
+                assert_eq!(
+                    settings.completion_style.passes_tab_to_shell(settings.inline_shell_tab),
+                    mode == CompletionStyleName::Inline
+                );
+                for off in ["0", "false", "off", "no", "", "invalid"] {
+                    let updated = apply_updates(&saved, &[("inline_shell_tab", off.into())]);
+                    let settings = load(&updated);
+                    assert!(!settings.inline_shell_tab);
+                    assert!(!mode.passes_tab_to_shell(settings.inline_shell_tab));
+                }
+            }
+        }
+    }
 
     #[test]
     fn modes_round_trip_preserve_other_settings_and_reset_to_inline() {
@@ -974,6 +1010,7 @@ pub struct RuntimeSettings {
     pub ghost: bool,
     pub accept: AcceptKeyName,
     pub completion_style: CompletionStyleName,
+    pub inline_shell_tab: bool,
     /// Append submitted commands to `pebrel_history*.jsonl`. Off keeps new commands
     /// in memory only; saved history still loads. Open terminals follow at once.
     pub command_history_persist: bool,
@@ -1184,6 +1221,7 @@ impl RuntimeSettings {
                 .value("completion_style")
                 .and_then(CompletionStyleName::from_settings)
                 .unwrap_or_default(),
+            inline_shell_tab: raw.bool_on("inline_shell_tab").unwrap_or(false),
             command_history_persist: raw.command_history_persists(),
             prompt_suggestions: PromptSuggestions::from_raw(raw),
             cjk_bold_regular: raw.bool_on("cjk_bold_regular").unwrap_or(true),

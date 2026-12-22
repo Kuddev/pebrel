@@ -358,9 +358,12 @@ impl TerminalView {
             },
         };
 
-        let (ghost_enabled, completion_style) = match cx.try_global::<Settings>() {
-            Some(settings) => (settings.ghost, settings.completion_style),
-            None => (true, Default::default()),
+        let (ghost_enabled, completion_style, inline_shell_tab) = match cx.try_global::<Settings>()
+        {
+            Some(settings) => {
+                (settings.ghost, settings.completion_style, settings.inline_shell_tab)
+            },
+            None => (true, Default::default(), false),
         };
 
         let focus_handle = cx.focus_handle();
@@ -553,6 +556,7 @@ impl TerminalView {
             completion_viewport: super::super::completion_viewport::CompletionViewport::default(),
             ghost_enabled,
             completion_style,
+            inline_shell_tab,
             awaiting_input: false,
             last_command_failed: false,
             completed_at: None,
