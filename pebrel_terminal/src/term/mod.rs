@@ -687,8 +687,7 @@ impl<T> Term<T> {
             // Set alt screen cursor to the current primary screen cursor.
             self.inactive_grid.copy_cursor_from(&self.grid);
 
-            // Drop information about the primary screens saved cursor.
-            self.grid.saved_cursor = self.grid.cursor.clone();
+            self.save_cursor_state();
 
             // Reset alternate screen contents.
             self.inactive_grid.reset_region(..);
@@ -701,6 +700,9 @@ impl<T> Term<T> {
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
+        if !self.mode.contains(TermMode::ALT_SCREEN) {
+            self.restore_cursor_origin();
+        }
         self.selection = None;
         self.mark_fully_damaged();
     }
@@ -1543,19 +1545,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn save_cursor_position(&mut self) {
-        trace!("Saving cursor position");
-
-        self.grid.saved_cursor = self.grid.cursor.clone();
+        self.save_cursor_state();
     }
 
     #[inline]
     fn restore_cursor_position(&mut self) {
-        self.reset_input_cluster();
-        trace!("Restoring cursor position");
-
-        self.damage_cursor();
-        self.grid.cursor = self.grid.saved_cursor.clone();
-        self.damage_cursor();
+        self.restore_cursor_state();
     }
 
     #[inline]
