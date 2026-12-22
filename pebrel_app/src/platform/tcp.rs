@@ -8,15 +8,39 @@ use tokio::net::TcpStream;
 
 const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
-pub(crate) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    let addresses = tokio::net::lookup_host((host, port)).await?.collect();
-    connect_resolved(interleave(addresses), TcpStream::connect).await
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressFamily {
+    Any,
+    Ipv4,
+    Ipv6,
 }
 
-fn interleave(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
-    let first_v6 = addresses.first().is_some_and(SocketAddr::is_ipv6);
+pub(crate) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
+    connect_with_family(host, port, AddressFamily::Any).await
+}
+
+pub(crate) async fn connect_with_family(
+    host: &str,
+    port: u16,
+    family: AddressFamily,
+) -> io::Result<TcpStream> {
+    let addresses = tokio::net::lookup_host((host, port)).await?;
+    connect_resolved(select_addresses(addresses, family), TcpStream::connect).await
+}
+
+fn select_addresses(
+    addresses: impl Iterator<Item = SocketAddr>,
+    family: AddressFamily,
+) -> Vec<SocketAddr> {
+    match family {
+        AddressFamily::Ipv4 => return addresses.filter(SocketAddr::is_ipv4).collect(),
+        AddressFamily::Ipv6 => return addresses.filter(SocketAddr::is_ipv6).collect(),
+        AddressFamily::Any => {},
+    }
+    let mut addresses = addresses.peekable();
+    let first_v6 = addresses.peek().is_some_and(SocketAddr::is_ipv6);
     let (mut preferred, mut other): (std::collections::VecDeque<_>, _) =
-        addresses.into_iter().partition(|address| address.is_ipv6() == first_v6);
+        addresses.partition(|address| address.is_ipv6() == first_v6);
     let mut ordered = Vec::with_capacity(preferred.len() + other.len());
     while !preferred.is_empty() || !other.is_empty() {
         if let Some(address) = preferred.pop_front() {
@@ -141,9 +165,28 @@ mod tests {
             .map(|value| value.parse().unwrap())
             .into();
         assert_eq!(
-            interleave(addresses).iter().map(SocketAddr::port).collect::<Vec<_>>(),
+            select_addresses(addresses.into_iter(), AddressFamily::Any)
+                .iter()
+                .map(SocketAddr::port)
+                .collect::<Vec<_>>(),
             [1, 3, 2, 4]
         );
+    }
+
+    #[test]
+    fn explicit_family_keeps_resolver_order_without_cross_family_fallback() {
+        let addresses: [SocketAddr; 4] = ["[::1]:1", "127.0.0.1:2", "127.0.0.1:3", "[::1]:4"]
+            .map(|value| value.parse().unwrap());
+        let [first_v6, first_v4, second_v4, second_v6] = addresses;
+        assert_eq!(
+            select_addresses(addresses.into_iter(), AddressFamily::Ipv4),
+            [first_v4, second_v4]
+        );
+        assert_eq!(
+            select_addresses(addresses.into_iter(), AddressFamily::Ipv6),
+            [first_v6, second_v6]
+        );
+        assert!(select_addresses([first_v4].into_iter(), AddressFamily::Ipv6).is_empty());
     }
 
     #[test]

@@ -45,6 +45,35 @@ fn parses_resolved_ssh_config() {
     assert_eq!(destination.identity_files.len(), 1);
 }
 
+#[test]
+fn expanded_alias_preserves_address_family() {
+    use crate::platform::tcp::AddressFamily;
+
+    for (family, expected) in
+        [("inet", AddressFamily::Ipv4), ("inet6", AddressFamily::Ipv6), ("any", AddressFamily::Any)]
+    {
+        let text = format!("user deploy\nhostname mesh.test\naddressfamily {family}\n");
+        assert_eq!(parse_resolved_config("office", &text).unwrap().address_family, expected);
+    }
+    let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
+    assert_eq!(plain.address_family, AddressFamily::Any);
+    let invalid = "user deploy\nhostname mesh.test\naddressfamily broken\n";
+    assert!(parse_resolved_config("office", invalid).is_none());
+}
+
+#[test]
+fn fallback_alias_uses_the_first_matching_address_family() {
+    for family in ["inet", "inet6", "any"] {
+        let text = format!(
+            "Host office\n User deploy\n HostName mesh.test\n IdentityFile none\n \
+             AddressFamily={family}\nHost *\n AddressFamily inet6\n"
+        );
+        let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
+        let expanded = format!("user deploy\nhostname mesh.test\naddressfamily {family}\n");
+        assert_eq!(fallback, parse_resolved_config("office", &expanded).unwrap());
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
@@ -183,6 +212,7 @@ fn fallback_refuses_incomplete_routes_instead_of_connecting_directly() {
         "ProxyCommand nc proxy 22",
         "HostName %h.example",
         "Port broken",
+        "AddressFamily broken",
         "HostName \"unterminated",
     ] {
         let config = format!("Host rain\n User root\n {directive}\n");

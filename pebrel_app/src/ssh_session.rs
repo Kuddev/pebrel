@@ -21,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(feature = "legacy-shell")]
 use crate::event::EventProxy;
+use crate::platform::tcp::AddressFamily;
 use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
 
 mod agent;
@@ -167,6 +168,7 @@ pub struct SshDestination {
     pub user: String,
     pub host: String,
     pub port: u16,
+    address_family: AddressFamily,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
     proxy_command: Option<config::ProxyCommand>,
@@ -196,6 +198,7 @@ impl SshDestination {
             user: user.to_owned(),
             host,
             port,
+            address_family: AddressFamily::Any,
             identity_files: Vec::new(),
             proxy_jump: None,
             proxy_command: None,
@@ -265,6 +268,7 @@ impl SshDestination {
             user,
             host,
             port,
+            address_family: AddressFamily::Any,
             identity_files: default_identity_files(),
             proxy_jump: None,
             proxy_command: None,
@@ -865,7 +869,11 @@ async fn open_transport(
         RouteTransport::Direct => {
             let stream = lifecycle::network(
                 "TCP connection",
-                crate::platform::tcp::connect(&destination.host, destination.port),
+                crate::platform::tcp::connect_with_family(
+                    &destination.host,
+                    destination.port,
+                    destination.address_family,
+                ),
             )
             .await?;
             stream.set_nodelay(true)?;

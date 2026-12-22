@@ -1,3 +1,4 @@
+use crate::platform::tcp::AddressFamily;
 use crate::ssh_profiles::{SshHostJumpMode, SshHostProxyMode, SshProfileAuth};
 use crate::ssh_proxy::{ProxyLink, ProxyMode, ProxyScheme, ProxyServer, SshProxyConfig};
 
@@ -49,7 +50,11 @@ impl ResolvedRoute {
                     current = jump;
                 },
                 RouteTransport::Direct => {
-                    digest.update(b"direct");
+                    digest.update(match current.destination.address_family {
+                        AddressFamily::Any => "direct",
+                        AddressFamily::Ipv4 => "direct:inet",
+                        AddressFamily::Ipv6 => "direct:inet6",
+                    });
                     break;
                 },
                 RouteTransport::Server(server) => {
