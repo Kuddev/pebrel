@@ -25,6 +25,7 @@ use crate::platform::tcp::AddressFamily;
 use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
 
 mod agent;
+mod agent_forward;
 mod auth;
 #[cfg(test)]
 use auth::{
@@ -76,10 +77,12 @@ struct AcquiredSession {
     reused: bool,
     jump_sessions: Vec<SharedSession>,
     lease: Option<pool::ShellLease>,
+    agent_forward: Option<agent_forward::Gate>,
 }
 
 struct OpenedTransport {
     session: ClientSession,
+    agent_forward: Option<agent_forward::Gate>,
     jump_sessions: Vec<SharedSession>,
     disconnect_reason: Arc<Mutex<Option<String>>>,
     remote_forwards: Arc<remote_forward::RemoteForwardTable>,
@@ -169,6 +172,7 @@ pub struct SshDestination {
     pub host: String,
     pub port: u16,
     address_family: AddressFamily,
+    forward_agent: bool,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
     proxy_command: Option<config::ProxyCommand>,
@@ -199,6 +203,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            forward_agent: false,
             identity_files: Vec::new(),
             proxy_jump: None,
             proxy_command: None,
@@ -269,6 +274,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            forward_agent: false,
             identity_files: default_identity_files(),
             proxy_jump: None,
             proxy_command: None,
@@ -468,6 +474,7 @@ struct ClientHandler {
     disconnect_reason: Arc<Mutex<Option<String>>>,
     remote_forwards: Arc<remote_forward::RemoteForwardTable>,
     remote_forward_tasks: tokio::task::JoinSet<()>,
+    agent_forward: Option<agent_forward::Channels>,
     #[cfg(test)]
     known_hosts_path: Option<PathBuf>,
 }
@@ -530,6 +537,20 @@ impl client::Handler for ClientHandler {
         }
     }
 
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(forwarding) = &mut self.agent_forward {
+            forwarding.open(channel, reply);
+        }
+        // A dropped russh channel-open handle refuses the request without
+        // waiting on the event loop that is calling this handler.
+        Ok(())
+    }
+
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
         channel: russh::Channel<client::Msg>,
@@ -559,6 +580,7 @@ impl client::Handler for ClientHandler {
         &mut self,
         reason: client::DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
+        self.agent_forward.take();
         self.remote_forward_tasks.abort_all();
         self.remote_forwards.clear();
         match reason {
@@ -771,6 +793,7 @@ async fn fresh_route<H: SshEventHost>(
         reused: false,
         jump_sessions: transport.jump_sessions,
         lease: None,
+        agent_forward: transport.agent_forward,
     })
 }
 
@@ -792,7 +815,10 @@ async fn open_transport(
     let handshake = lifecycle::Handshake::default();
     let disconnect_reason = Arc::new(Mutex::new(None));
     let remote_forwards = Arc::new(remote_forward::RemoteForwardTable::default());
+    let agent_forward =
+        (destination.forward_agent && !unattended).then(agent_forward::Gate::default);
     let handler = ClientHandler {
+        agent_forward: agent_forward.as_ref().map(agent_forward::Channels::new),
         host: destination.host.clone(),
         port: destination.port,
         allow_prompt: allow_host_key_prompt,
@@ -880,7 +906,13 @@ async fn open_transport(
             handshake.connect(client::connect_stream(config, stream, handler)).await?
         },
     };
-    Ok(OpenedTransport { session, jump_sessions, disconnect_reason, remote_forwards })
+    Ok(OpenedTransport {
+        session,
+        jump_sessions,
+        disconnect_reason,
+        remote_forwards,
+        agent_forward,
+    })
 }
 
 /// 在目标主机上跑一条命令并收集它的标准输出，脚本经标准输入送入。

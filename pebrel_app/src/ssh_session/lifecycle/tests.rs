@@ -349,6 +349,15 @@ impl server::Handler for Loopback {
         Ok(())
     }
 
+    async fn agent_request(
+        &mut self,
+        _channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.data.send(b"agent-forward".to_vec()).unwrap();
+        Ok(true)
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,
@@ -737,6 +746,68 @@ impl Fixture {
     async fn forget(&self, session: &SharedSession) {
         super::super::evict_pooled_session(&self.route.pool_key(), session).await;
     }
+}
+
+#[test]
+fn agent_forwarding_is_dedicated_to_the_opted_in_shell_not_the_pool() {
+    check(async {
+        let mut fixture = Fixture::new(Mode::Open).await;
+        let events = Events::default();
+        let ordinary = fixture.connect().await;
+        fixture.route.destination.forward_agent = true;
+        let (first, mut first_shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"agent-forward");
+        assert!(!first.reused);
+        assert!(!Arc::ptr_eq(&ordinary.session, &first.session));
+        let (second, mut second_shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"agent-forward");
+        assert!(!Arc::ptr_eq(&first.session, &second.session));
+        first_shell.finish().await.unwrap();
+        second_shell.finish().await.unwrap();
+        fixture.route.destination.forward_agent = false;
+        let (again, mut shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert!(again.reused);
+        assert!(Arc::ptr_eq(&ordinary.session, &again.session));
+        assert!(fixture.data.try_recv().is_err());
+        shell.finish().await.unwrap();
+        fixture.forget(&ordinary.session).await;
+    });
+}
+
+#[test]
+fn forwarded_agent_is_requested_only_for_the_final_exec_and_its_shell_fallback() {
+    check(async {
+        for mode in [Mode::Integration, Mode::RejectIntegration] {
+            let mut fixture = Fixture::new(mode).await;
+            fixture.route.destination.forward_agent = true;
+            let (acquired, mut shell, _) =
+                connect_shell(&fixture.route, size(), None, None, &Events::default())
+                    .await
+                    .unwrap();
+            // Setup is optional when hooks are disabled. Neither probes nor a
+            // setup exec can get an agent. Shell confirmation orders these events.
+            let mut observed = Vec::new();
+            while let Ok(event) = fixture.data.try_recv() {
+                observed.push(event);
+            }
+            let mut expected = Vec::new();
+            if observed.first().is_some_and(|event| event == b"snapshot") {
+                expected.extend([b"snapshot".to_vec(), b"apply".to_vec()]);
+            }
+            expected.extend([b"agent-forward".to_vec(), b"bootstrap".to_vec()]);
+            if mode == Mode::RejectIntegration {
+                expected.push(b"agent-forward".to_vec());
+            }
+            assert_eq!(observed, expected);
+            assert!(super::super::pool::cached(&acquired.key).await.is_none());
+            assert!(shell.agent_lease.is_some());
+            shell.finish().await.unwrap();
+            assert!(shell.agent_lease.is_none());
+        }
+    });
 }
 
 #[test]

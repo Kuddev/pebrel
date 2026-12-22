@@ -1,5 +1,6 @@
-//! Pane-scoped authenticated transport for transcripts and explicit local file intake.
+//! Pane-scoped authenticated transport for transcripts, completion and explicit local file intake.
 //! It never resolves a changed alias or reauthenticates after its pane ends.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -11,14 +12,22 @@ use super::{ClientSession, SessionError, SharedSession, exec};
 pub struct PaneConnection {
     session: Weak<ClientSession>,
     closed: watch::Receiver<bool>,
+    generation: u64,
 }
 
 pub(super) struct PaneConnectionScope(watch::Sender<bool>);
 
 impl PaneConnectionScope {
     pub(super) fn new(session: &SharedSession) -> (Self, PaneConnection) {
+        Self::from_weak(Arc::downgrade(session))
+    }
+
+    fn from_weak(session: Weak<ClientSession>) -> (Self, PaneConnection) {
+        // A new pane scope must never reuse a previous metadata snapshot, even on a shared transport.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let (sender, closed) = watch::channel(false);
-        (Self(sender), PaneConnection { session: Arc::downgrade(session), closed })
+        (Self(sender), PaneConnection { session, closed, generation })
     }
 }
 
@@ -29,6 +38,19 @@ impl Drop for PaneConnectionScope {
 }
 
 impl PaneConnection {
+    #[cfg(test)]
+    pub(crate) fn detached_for_test() -> (impl Drop, Self) {
+        PaneConnectionScope::from_weak(Weak::new())
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) fn completion_session(&self) -> Option<SharedSession> {
+        self.session.upgrade().filter(|session| !self.scope_closed() && !session.is_closed())
+    }
+
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
         self.closed.same_channel(&other.closed)
     }
@@ -90,12 +112,11 @@ mod tests {
 
     #[test]
     fn ended_or_missing_owner_cannot_open_a_replacement_connection() {
-        let (sender, closed) = watch::channel(false);
-        let reader = PaneConnection { session: Weak::new(), closed };
+        let (owner, reader) = PaneConnection::detached_for_test();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert!(runtime.block_on(reader.capture(b"unreachable")).is_err());
         assert!(runtime.block_on(reader.open_sftp()).is_err());
-        sender.send_replace(true);
+        drop(owner);
         assert!(runtime.block_on(reader.capture(b"unreachable")).is_err());
         assert!(runtime.block_on(reader.open_sftp()).is_err());
     }

@@ -65,6 +65,7 @@ impl PooledSession {
             key: key.to_owned(),
             session: self.session.clone(),
             reused: true,
+            agent_forward: None,
             jump_sessions: Vec::new(),
             lease: None,
         }
@@ -91,6 +92,7 @@ impl PooledSession {
                         session: self.session.clone(),
                         reused: true,
                         jump_sessions: Vec::new(),
+                        agent_forward: None,
                         lease: Some(ShellLease { active_shells: self.active_shells.clone() }),
                     });
                 },

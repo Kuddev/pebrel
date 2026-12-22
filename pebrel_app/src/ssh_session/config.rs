@@ -111,6 +111,7 @@ pub(super) fn resolve_from_ssh_config_text(
     let (mut identities_only, mut pubkey_authentication, mut preferred_authentications) =
         (None, None, None);
     let mut address_family = None;
+    let mut forward_agent = None;
     let mut identities = Vec::new();
     let mut identities_specified = false;
     let mut remote_forwards = Vec::new();
@@ -166,6 +167,11 @@ pub(super) fn resolve_from_ssh_config_text(
             },
             "hostname" => {
                 hostname.get_or_insert_with(|| value.clone());
+            },
+            "forwardagent" => {
+                let parsed = parse_ssh_yes_no(value)
+                    .ok_or_else(|| invalid("unsupported ForwardAgent value"))?;
+                forward_agent.get_or_insert(parsed);
             },
             "addressfamily" => {
                 let parsed =
@@ -236,6 +242,7 @@ pub(super) fn resolve_from_ssh_config_text(
         host,
         port: explicit_port.or(port).unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        forward_agent: forward_agent.unwrap_or(false),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
         proxy_command: None,
@@ -300,6 +307,8 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut host = None;
     let mut port = None;
     let mut address_family = None;
+    let mut forward_agent = None;
+    let mut custom_agent = false;
     let mut identity_files = Vec::new();
     let mut proxy_jump = None;
     let mut proxy_command = None;
@@ -328,6 +337,12 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "user" if user.is_none() => user = Some(value.to_owned()),
             "hostname" if host.is_none() => host = Some(value.to_owned()),
             "port" if port.is_none() => port = value.parse().ok(),
+            // Only the system endpoint is supported. An explicit socket path or
+            // IdentityAgent override must never silently select a different agent.
+            "forwardagent" => {
+                forward_agent.get_or_insert(parse_ssh_yes_no(&value).unwrap_or(false));
+            },
+            "identityagent" => custom_agent |= value != "SSH_AUTH_SOCK",
             "addressfamily" if address_family.is_none() => {
                 address_family = Some(parse_address_family(&value)?);
             },
@@ -365,6 +380,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
         host: host?,
         port: port.unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        forward_agent: forward_agent.unwrap_or(false) && !custom_agent,
         identity_files,
         proxy_jump,
         proxy_command,

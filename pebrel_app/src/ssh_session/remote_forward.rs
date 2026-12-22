@@ -446,6 +446,7 @@ remoteforward 7890 [127.0.0.1]:7897
                         handshake: super::super::lifecycle::Handshake::default(),
                         disconnect_reason: Default::default(),
                         remote_forwards: table.clone(),
+                        agent_forward: None,
                         remote_forward_tasks: tokio::task::JoinSet::new(),
                         known_hosts_path: Some(known_hosts),
                     },

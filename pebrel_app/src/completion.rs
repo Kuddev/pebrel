@@ -9,6 +9,7 @@ use crate::display::suggest_engine::{self, HistorySource, Input, SuggestSources}
 use crate::display::{CompletionStyle, SuggestEnv};
 use crate::nebula_history::{HistoryScope, NebulaHistory};
 use crate::runtime_exec::PaneExecContext;
+use crate::ssh_session::PaneConnection;
 use pebrel_completions::command_context::ShellSyntax;
 use pebrel_completions::semantic::{Context as SemanticContext, Source};
 
@@ -161,6 +162,7 @@ impl Session {
             line,
             cursor,
             style,
+            ssh_pane: None,
             git,
             semantic,
             scripts,
@@ -179,6 +181,7 @@ pub(crate) struct Request {
     line: String,
     cursor: usize,
     style: CompletionStyle,
+    ssh_pane: Option<PaneConnection>,
     git: Option<(Arc<crate::git_completion::Cache>, metadata::Execution)>,
     semantic: Option<SemanticContext>,
     scripts: Option<(Arc<project_scripts::Cache>, metadata::Execution)>,
@@ -187,18 +190,40 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Only SSH metadata needs a pane handle. Return its guard for the final UI handoff.
+    pub(crate) fn bind_ssh_pane(
+        &mut self,
+        destination: &str,
+        capture: impl FnOnce() -> Option<PaneConnection>,
+    ) -> Option<PaneConnection> {
+        let SuggestEnv::Ssh { destination: target } = &self.env else { return None };
+        if self.git.is_none() && self.scripts.is_none() {
+            return None;
+        }
+        self.ssh_pane = if target == destination { capture() } else { None };
+        if self.ssh_pane.is_none() {
+            // A direct pane without a live owner may use scoped history, not another session.
+            self.git = None;
+            self.scripts = None;
+        }
+        self.ssh_pane.clone()
+    }
+
     pub(crate) fn calculate(mut self, cancellation: &Cancellation) -> Candidates {
         let cancelled = || {
-            cancellation.is_cancelled() || self.revision.load(Ordering::Acquire) != self.captured
+            cancellation.is_cancelled()
+                || self.revision.load(Ordering::Acquire) != self.captured
+                || self.ssh_pane.as_ref().is_some_and(PaneConnection::scope_closed)
         };
         let finish = |result| if cancelled() { Candidates::default() } else { result };
         if cancelled() || self.semantic.is_none() && self.cursor != self.line.len() {
             return Candidates::default();
         }
-        if self.git.as_mut().is_some_and(|(_, execution)| !execution.prepare()) {
+        let pane = self.ssh_pane.as_ref();
+        if self.git.as_mut().is_some_and(|(_, execution)| !execution.prepare(pane)) {
             self.git = None;
         }
-        if self.scripts.as_mut().is_some_and(|(_, execution)| !execution.prepare()) {
+        if self.scripts.as_mut().is_some_and(|(_, execution)| !execution.prepare(pane)) {
             self.scripts = None;
         }
         let semantic = self.semantic.as_ref().and_then(|context| match context.source {
@@ -387,6 +412,45 @@ pub(crate) fn history_hint_for_test(scope: &HistoryScope, prefix: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_ssh_metadata_pins_its_owner_and_never_reverts_to_destination_lookup() {
+        let session = Session::default();
+        let destination = "pane.invalid";
+        let request = |line: &str| {
+            session.request(
+                "/fixture".into(),
+                SuggestEnv::Ssh { destination: destination.into() },
+                line.into(),
+                CompletionStyle::Popup,
+                None,
+            )
+        };
+        for line in ["git switch fe", "npm run bu", "npm -w app run bu"] {
+            let (owner, pane) = PaneConnection::detached_for_test();
+            let mut bound = request(line);
+            let guard = bound.bind_ssh_pane(destination, || Some(pane.clone())).unwrap();
+            assert!(guard.same_scope(&pane));
+            assert!(bound.ssh_pane.as_ref().unwrap().same_scope(&pane));
+            assert_eq!(bound.git.is_some(), line.starts_with("git"));
+            assert_eq!(bound.scripts.is_some(), line.starts_with("npm"));
+            drop(owner);
+            assert!(guard.scope_closed());
+            let result = bound.calculate(&Cancellation::default());
+            assert!(result.completion_items.is_empty() && result.suggestion.is_empty());
+
+            let mut missing = request(line);
+            assert!(missing.bind_ssh_pane(destination, || None).is_none());
+            assert!(missing.git.is_none() && missing.scripts.is_none());
+            let mut mismatch = request(line);
+            assert!(mismatch.bind_ssh_pane("other.invalid", || panic!("wrong pane")).is_none());
+            assert!(mismatch.git.is_none() && mismatch.scripts.is_none());
+        }
+        let mut ordinary = request("git sw");
+        assert!(ordinary.bind_ssh_pane(destination, || panic!("not metadata")).is_none());
+        let context = ordinary.semantic.unwrap();
+        assert!(context.static_candidates().iter().any(|item| item.value == "switch"));
+    }
 
     #[test]
     fn directory_reports_leave_command_history_unloaded_until_first_use() {
