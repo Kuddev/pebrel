@@ -46,6 +46,46 @@ fn parses_resolved_ssh_config() {
 }
 
 #[test]
+fn agent_forwarding_needs_explicit_system_agent_opt_in() {
+    assert!(!SshDestination::parse("alice@host").unwrap().forward_agent);
+    for (options, expected) in [
+        ("", false),
+        ("forwardagent no", false),
+        ("forwardagent YES", true),
+        ("forwardagent no\nforwardagent yes", false),
+        ("forwardagent /custom.sock", false),
+        ("identityagent none\nforwardagent yes", false),
+        ("forwardagent yes\nidentityagent /custom.sock", false),
+    ] {
+        let text = format!("hostname home.test\nuser alice\n{options}\n");
+        assert_eq!(
+            parse_resolved_config("home", &text).unwrap().forward_agent,
+            expected,
+            "{options}"
+        );
+    }
+    for selector in ["SSH_AUTH_SOCK", "$SSH_AUTH_SOCK"] {
+        use crate::platform::ssh_agent::{ENDPOINTS, Endpoint};
+        let text =
+            format!("user alice\nhostname home.test\nforwardagent yes\nidentityagent {selector}\n");
+        let environment_agent = ENDPOINTS.contains(&Endpoint::Environment);
+        assert_eq!(parse_resolved_config("home", &text).unwrap().forward_agent, environment_agent);
+        let fallback = resolve_from_ssh_config_text("home", &text);
+        if environment_agent {
+            assert!(fallback.unwrap().unwrap().forward_agent);
+        } else {
+            assert!(fallback.is_err());
+        }
+    }
+    let config = "User alice\nHost home !away\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n";
+    for (name, allowed) in [("home", true), ("away", false)] {
+        let dest = resolve_from_ssh_config_text(name, config).unwrap().unwrap();
+        assert_eq!(dest.forward_agent, allowed);
+    }
+    assert!(resolve_from_ssh_config_text("home", "Host home\nForwardAgent /custom.sock").is_err());
+}
+
+#[test]
 fn expanded_alias_preserves_address_family() {
     use crate::platform::tcp::AddressFamily;
 
@@ -100,6 +140,7 @@ fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let handler = super::ClientHandler {
+        agent_forward: None,
         host: "fixture.example".into(),
         port: 22,
         allow_prompt: true,
@@ -138,6 +179,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let changed = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let mut handler = super::ClientHandler {
+        agent_forward: None,
         host: "fixture.example".into(),
         port: 2200,
         allow_prompt: false,
