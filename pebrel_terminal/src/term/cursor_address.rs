@@ -1,8 +1,35 @@
 //! Convert between VT cursor addresses and physical grid rows at the current origin.
 
+use log::trace;
+
 use super::{Column, Dimensions, Line, Term, TermMode};
 
 impl<T> Term<T> {
+    pub(super) fn save_cursor_state(&mut self) {
+        trace!("Saving cursor position");
+        self.grid.saved_cursor = self.grid.cursor.clone();
+        self.grid.saved_origin = self.mode.contains(TermMode::ORIGIN);
+    }
+
+    pub(super) fn restore_cursor_state(&mut self) {
+        self.reset_input_cluster();
+        trace!("Restoring cursor position");
+        self.damage_cursor();
+        self.grid.cursor = self.grid.saved_cursor.clone();
+        self.restore_cursor_origin();
+        self.damage_cursor();
+    }
+
+    pub(super) fn restore_cursor_origin(&mut self) {
+        self.mode.set(TermMode::ORIGIN, self.grid.saved_origin);
+        if self.grid.saved_origin {
+            // Saved rows are physical. Margins may have changed since DECSC, so
+            // constrain the row without adding the origin or clearing pending wrap.
+            let line = &mut self.grid.cursor.point.line;
+            *line = (*line).clamp(self.scroll_region.start, self.scroll_region.end - 1);
+        }
+    }
+
     fn cursor_address_origin(&self) -> Line {
         if self.mode.contains(TermMode::ORIGIN) { self.scroll_region.start } else { Line(0) }
     }
