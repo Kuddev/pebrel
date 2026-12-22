@@ -68,6 +68,29 @@ def terminal_ansi(name: str, source: str, settings: str) -> list[list[int]]:
     return [[value >> 16 & 255, value >> 8 & 255, value & 255] for value in values]
 
 
+def host_icons(icon_source: str) -> list[dict]:
+    """Parse desktop's authoritative OS/platform Nerd Font host icon catalog."""
+    catalog = icon_source.split("pub(crate) const CATALOG:", 1)[1].split("];", 1)[0]
+    icons = []
+    for body in re.findall(r"OsIcon \{ (.*?) \}", catalog):
+        def field(name: str) -> str:
+            return re.search(rf'{name}: "([^"]+)"', body).group(1)
+        codepoint = re.search(r"glyph: '\\u\{([0-9a-f]+)\}'", body).group(1)
+        ink_match = re.search(r"ink_em:\s*([0-9.]+)", body)
+        entry = {
+            "id": field("id"),
+            "glyph": chr(int(codepoint, 16)),
+            "zh": field("zh"),
+            "en": field("en"),
+        }
+        if ink_match is not None:
+            entry["ink_em"] = float(ink_match.group(1))
+        icons.append(entry)
+    if len(icons) != catalog.count("OsIcon {") or not any(icon["id"] == "term" for icon in icons):
+        raise ValueError("Unparsed desktop host icon catalog")
+    return icons
+
+
 def generate(output: Path, resources: Path | None = None) -> None:
     root = Path(__file__).resolve().parents[2]
     palettes = theme_palettes((root / "pebrel_settings/src/themes.rs").read_text(encoding="utf-8"),
@@ -75,17 +98,7 @@ def generate(output: Path, resources: Path | None = None) -> None:
     output.mkdir(parents=True, exist_ok=True)
     (output / "themes.json").write_text(json.dumps(palettes, separators=(",", ":")), encoding="utf-8")
     # Keep icon identity, glyph metrics and both labels in the desktop authority.
-    icon_source = (root / "pebrel_app/src/display/ui/os_icons.rs").read_text(encoding="utf-8")
-    catalog = icon_source.split("pub(crate) const CATALOG:", 1)[1].split("];", 1)[0]
-    icons = []
-    for body in re.findall(r"OsIcon \{ (.*?) \}", catalog):
-        def field(name: str) -> str:
-            return re.search(rf'{name}: "([^"]+)"', body).group(1)
-        codepoint = re.search(r"glyph: '\\u\{([0-9a-f]+)\}'", body).group(1)
-        icons.append({"id": field("id"), "glyph": chr(int(codepoint, 16)),
-                      "zh": field("zh"), "en": field("en")})
-    if len(icons) != catalog.count("OsIcon {") or not any(icon["id"] == "term" for icon in icons):
-        raise ValueError("Unparsed desktop host icon catalog")
+    icons = host_icons((root / "pebrel_app/src/display/ui/os_icons.rs").read_text(encoding="utf-8"))
     (output / "host-icons.json").write_text(json.dumps(icons, ensure_ascii=False), encoding="utf-8")
     shutil.copyfile(root / "assets/fonts/MapleMono-NF-CN-Regular.ttf", output / "terminal.ttf")
     fonts = output / "fonts"
