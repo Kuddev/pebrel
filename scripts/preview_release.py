@@ -47,7 +47,8 @@ def verify_binary_freshness(binary: Path, repo: Path) -> None:
         raise ManifestError(f"binary is older than {stale.relative_to(repo)}; rebuild GPUI before packaging")
 
 
-def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = False) -> None:
+def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = False,
+                      development: bool = False) -> None:
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -56,6 +57,10 @@ def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = Fal
     golden = Path(__file__).resolve().parent / "conformance/golden"
     reports = []
     required_reports = dict(RUNTIME_REPORTS)
+    if development:
+        if windows_arm64:
+            raise ManifestError('stable evidence must include Intel macOS')
+        del required_reports['macos-x86_64-report.json']
     if windows_arm64:
         required_reports["windows-arm64-report.json"] = "windows-aarch64"
     for name, platform in required_reports.items():
@@ -73,7 +78,7 @@ def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = Fal
     errors = compare_reports(reports, golden)
     if errors:
         raise ManifestError("cross-platform mismatch: " + "; ".join(errors))
-    for architecture in ("aarch64", "x86_64"):
+    for architecture in (('aarch64',) if development else ('aarch64', 'x86_64')):
         name = f"macos-{architecture}-launch.json"
         report = json.loads((directory / name).read_text(encoding="utf-8"))
         if (report.get("status") != "passed" or report.get("commit") != commit
@@ -213,8 +218,10 @@ def _check_magic(path: Path) -> None:
         raise ManifestError(f"DMG has no UDIF trailer: {path.name}")
 
 
-def validate_assets(directory: Path, version: str, preview_id: str) -> list[Path]:
+def validate_assets(directory: Path, version: str, preview_id: str, *, development: bool = False) -> list[Path]:
     expected = set(expected_asset_names(version, preview_id))
+    if development:
+        expected.remove(f'Pebrel-v{asset_version(version, preview_id)}-macos-x86_64.dmg')
     generated = {"SHA256SUMS", "PREVIEW_NOTES.md"}
     if not directory.is_dir():
         raise ManifestError(f"asset directory does not exist: {directory}")
@@ -356,6 +363,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--check-reviewed-notes", action="store_true")
     parser.add_argument("--use-reviewed-notes", action="store_true")
     parser.add_argument("--evidence-dir", type=Path)
+    parser.add_argument("--development-check", action="store_true",
+                        help="check a non-publishable main push without an Intel Mac package")
     parser.add_argument("--macos-signing", choices=("adhoc", "developer-id"), default="adhoc")
     parser.add_argument("--verify-release", type=Path)
     parser.add_argument("--tag-commit")
@@ -365,6 +374,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
+        if args.development_check and (
+            os.environ.get('GITHUB_EVENT_NAME') != 'push' or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            or not args.evidence_dir or args.write_notes or args.check_reviewed_notes
+            or args.use_reviewed_notes or args.verify_release or args.print_package_version or args.check_binary
+        ):
+            raise ManifestError('development checks require a non-publishing main push and native evidence')
         if args.print_package_version:
             print(read_cargo_package_version(args.print_package_version.resolve()))
             return 0
@@ -382,12 +397,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.evidence_dir:
             if not args.commit:
                 raise ManifestError("--evidence-dir requires --commit")
-            validate_evidence(args.evidence_dir.resolve(), args.commit)
+            validate_evidence(args.evidence_dir.resolve(), args.commit, development=args.development_check)
         if args.directory is None or not args.version or not args.preview_id:
             raise ManifestError(
                 "asset validation requires directory, --version, and --preview-id"
             )
-        assets = validate_assets(args.directory.resolve(), args.version, args.preview_id)
+        assets = validate_assets(args.directory.resolve(), args.version, args.preview_id,
+                                 development=args.development_check)
         if args.verify_release:
             if not args.commit or not args.tag_commit:
                 raise ManifestError("--verify-release requires --commit and --tag-commit")

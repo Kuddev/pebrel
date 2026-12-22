@@ -72,6 +72,8 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/linux-lua.yml
+    with:
+      release_validation: true
 
   prepare:
     name: Validate stable release inputs

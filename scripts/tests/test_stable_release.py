@@ -104,6 +104,7 @@ class StableReleaseTests(unittest.TestCase):
         native = workflow.split("\n  native-tests:\n", 1)[1].split("\n  prepare:\n", 1)[0]
         self.assertIn("if: ${{ !inputs.windows_only }}", native)
         self.assertIn("uses: ./.github/workflows/linux-lua.yml", native)
+        self.assertIn("with:\n      release_validation: true", native)
         self.assertIn("actions: read", native)
         self.assertNotIn("continue-on-error", native)
         publish = workflow.split("\n  publish:\n", 1)[1]
@@ -122,9 +123,12 @@ class StableReleaseTests(unittest.TestCase):
         for output in ("native_matrix", "check_matrix"):
             self.assertIn(f"fromJSON(needs.lint.outputs.{output})", shared)
         self.assertIn("runs-on: ${{ matrix.os }}", shared)
-        for event in ("push", "merge_group", "workflow_call", "workflow_dispatch"):
+        self.assertIn('release_validation:', shared)
+        self.assertIn('--release-validation "${{ inputs.release_validation || false }}"', shared)
+        self.assertIn('- runner: macos-26-intel', workflow)
+        for event in ("push", "workflow_call", "workflow_dispatch"):
             with self.subTest(event=event):
-                native, release = plan_matrices(event, {})
+                native, release = plan_matrices(event, {}, release_validation=True)
                 self.assertCountEqual(
                     [row["os"] for row in native],
                     ["ubuntu-24.04", "windows-2022", "windows-11-arm", "macos-26", "macos-26-intel"],
@@ -157,6 +161,7 @@ class StableReleaseTests(unittest.TestCase):
         mutations = (
             ("needs: [prepare, native-tests, aggregate]", "needs: [prepare, aggregate]"),
             ("uses: ./.github/workflows/linux-lua.yml", "uses: ./unrelated.yml"),
+            ("release_validation: true", "release_validation: false"),
             ("  native-tests:\n    if: ${{ !inputs.windows_only }}", "  native-tests:\n    if: false"),
             ("  native-tests:\n", "  native-tests:\n    continue-on-error: true\n"),
         )

@@ -170,13 +170,18 @@ cargo check -p pebrel --bin pebrel --features gpui-shell --tests --locked
 run the complete Linux suite; OS-specific paths and Rust conditional compilation
 add the relevant native architectures. Documentation-only PRs retain repository
 contracts without a native application build. Dependencies, toolchains, CI,
-packaging, shared host boundaries and unknown code roots select all five platforms.
-Main pushes, daily scheduled runs, merge groups and manual/reusable calls retain
-the complete matrix. The authoritative selector is [`scripts/ci_plan.py`](scripts/ci_plan.py).
+packaging, shared host boundaries and unknown code roots select all four development
+runners: Linux x64, Windows x64 and ARM64, and Apple Silicon. Main pushes, daily
+scheduled runs, merge groups and standalone manual tests use the same four runners.
+Intel macOS is release-only. The stable release caller explicitly requests all five
+platforms on its own commit, including both macOS release-profile checks. The
+authoritative selector is [`scripts/ci_plan.py`](scripts/ci_plan.py).
 New commits cancel obsolete PR runs. Pull requests run tests and
 compile checks without building distribution packages. Package validation runs
-after matching changes reach `main`, or by explicit manual dispatch; a package
-job does not replace the native test suite. These triggers do not configure
+after matching changes reach `main`, or by explicit manual dispatch. Automatic
+Preview checks validate the development asset set without an Intel DMG and cannot
+publish. Manual Preview packaging retains both Mac architectures and all release
+evidence. A package job does not replace the native test suite. These triggers do not configure
 required status checks.
 
 GitHub may show **Waiting for approval** for a first-time fork contributor. A
@@ -210,8 +215,8 @@ Mac release compilation still runs on the selected native Mac, sharing its check
 and toolchain while keeping the existing separate compiled caches.
 
 Shared-code regressions specific to another host may now be found after merge.
-Full main/daily validation and existing release packaging/conformance remain;
-dispatch the complete native workflow on the intended release commit when needed.
+Intel-only issues can first surface during release validation. Run the stable
+release workflow in non-publishing mode for a complete release rehearsal.
 See the [policy decision](architecture/notes/scripts/ci/2026-09-29-path-based-native-validation.md).
 Every required check must succeed before merging. Marking a draft ready without changing its commits does
 not repeat the matrix; source updates and reopen events run it again. Native CI
@@ -243,7 +248,7 @@ feature work; there is no routine `--skip-architecture` option.
 
 - 先读架构图、工程合同和决策记录；按职责拆分，不按行号切片。
 - PR 以完整、可独立验证的功能模块为主，按职责边界拆分，不机械切片。源码增删行默认门槛为 1500（不计文档、lockfile、资源）；维护者可说明理由并用 `size-exempt` 批准个别例外，但任何 PR 都不得超过 5000 行。豁免不替代 review、测试、依赖规则或单文件行数约束。
-- Draft 和 Ready PR 共用路径策略：文档不构建原生应用，普通共享代码跑完整 Linux 测试，平台路径及条件编译追加相应原生架构，依赖/CI/打包等改动跑全量。main、每日定时和手动验证保留五平台。十项必需检查名称不变，结果汇总明确注明未运行的平台，已选择的测试失败仍阻止合并；原生套件和 doctest 不删减。
+- Draft 和 Ready PR 共用路径策略：文档不构建原生应用，普通共享代码跑完整 Linux 测试，平台路径及条件编译追加相应原生架构。开发矩阵最多四平台（Linux x64、Windows x64/ARM64、macOS Apple Silicon），main、合并队列、每日定时和独立手动验证也不申请 Intel Mac。正式发布验证保留五平台，手动 Preview 打包仍产出两种 Mac 安装包。十项必需检查名称不变，结果汇总明确注明未运行的平台，已选择的测试失败仍阻止合并；原生套件和 doctest 不删减。
 - 附加截图留在贡献者 fork 中生成；上游按需执行，不重复自动跑整套截图构建，也不上传 PR 专属的大型编译缓存。截图与原生回归测试不能互相替代。
 - 2000 行是现有仓库的防灾上限，800 行只提示审查，不是“大厂标准”。
 - 普通功能 PR 不得增加存量债务；有问题的规则可以修订，但要有反例、测试和维护者审批。

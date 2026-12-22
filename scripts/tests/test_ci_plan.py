@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.ci_plan import PLATFORMS, PlanError, _source_platforms, plan_matrices
+from scripts.ci_plan import PLATFORMS, PlanError, _source_platforms, plan_matrices, preview_macos_matrix
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_plan.py"
 
@@ -59,7 +59,7 @@ class CiPlanCliTests(unittest.TestCase):
         lines = path.read_text(encoding="utf-8").splitlines()
         return {name: json.loads(value) for name, value in (line.split("=", 1) for line in lines)}
 
-    def test_dependency_changes_have_the_same_full_coverage_in_draft_and_ready_prs(self) -> None:
+    def test_dependency_changes_have_the_same_development_coverage_in_draft_and_ready_prs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "github-output"
             result = self.run_cli("pull_request", {"pull_request": {"draft": True}}, output)
@@ -68,8 +68,8 @@ class CiPlanCliTests(unittest.TestCase):
             self.assertTrue(
                 output.read_text(encoding="utf-8").startswith(
                 'native_matrix=[{"os":"ubuntu-24.04"},{"os":"windows-2022"},{"os":"macos-26"},'
-                '{"os":"windows-11-arm"},{"os":"macos-26-intel"}]\n'
-                'release_matrix=[{"os":"macos-26"},{"os":"macos-26-intel"}]\n'),
+                '{"os":"windows-11-arm"}]\n'
+                'release_matrix=[{"os":"macos-26"}]\n'),
             )
             plan = self.outputs(output)
             ready_output = Path(directory) / "ready-output"
@@ -77,9 +77,11 @@ class CiPlanCliTests(unittest.TestCase):
             self.assertEqual(ready.returncode, 0, ready.stderr)
             self.assertEqual(plan, self.outputs(ready_output))
             self.assertEqual(len(plan["check_matrix"]), 7)
-            self.assertTrue(all(row["scheduled"] == "true" for row in plan["check_matrix"]))
+            self.assertEqual({row['name'] for row in plan['check_matrix'] if row['scheduled'] == 'false'},
+                             {'Tests (macos-26-intel)', 'Release workspace (macos-26-intel)'})
+            self.assertEqual(sum(row['scheduled'] == 'true' for row in plan['check_matrix']), 5)
 
-    def test_ready_pr_has_all_native_and_release_checks(self) -> None:
+    def test_ready_pr_has_all_development_checks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "github-output"
             result = self.run_cli("pull_request", {"pull_request": {"draft": False}}, output)
@@ -88,11 +90,11 @@ class CiPlanCliTests(unittest.TestCase):
             plan = self.outputs(output)
             self.assertEqual(
                 [row["os"] for row in plan["native_matrix"]],
-                ["ubuntu-24.04", "windows-2022", "macos-26", "windows-11-arm", "macos-26-intel"],
+                ["ubuntu-24.04", "windows-2022", "macos-26", "windows-11-arm"],
             )
             self.assertEqual(
                 [row["os"] for row in plan["release_matrix"]],
-                ["macos-26", "macos-26-intel"],
+                ["macos-26"],
             )
 
     def test_success_appends_outputs_without_replacing_existing_lines(self) -> None:
@@ -107,7 +109,7 @@ class CiPlanCliTests(unittest.TestCase):
             self.assertTrue(lines[1].startswith("native_matrix=[{"))
             self.assertTrue(lines[2].startswith("release_matrix=[{"))
 
-    def test_merge_group_and_non_pr_events_have_full_coverage(self) -> None:
+    def test_non_pr_development_events_do_not_allocate_an_intel_mac(self) -> None:
         events = ("merge_group", "push", "workflow_dispatch", "workflow_call", "schedule")
         with tempfile.TemporaryDirectory() as directory:
             for event_name in events:
@@ -118,12 +120,40 @@ class CiPlanCliTests(unittest.TestCase):
                     plan = self.outputs(output)
                     self.assertEqual(
                         [row["os"] for row in plan["native_matrix"]],
-                        ["ubuntu-24.04", "windows-2022", "macos-26", "windows-11-arm", "macos-26-intel"],
+                        ["ubuntu-24.04", "windows-2022", "macos-26", "windows-11-arm"],
                     )
-                    self.assertEqual(
-                        [row["os"] for row in plan["release_matrix"]],
-                        ["macos-26", "macos-26-intel"],
-                    )
+                    self.assertEqual([row["os"] for row in plan["release_matrix"]], ["macos-26"])
+                    self.assertEqual(len(plan['check_matrix']), 7)
+
+    def test_release_caller_includes_intel_even_with_inherited_push_or_dispatch(self):
+        for event in ('push', 'workflow_dispatch', 'workflow_call'):
+            native, release = plan_matrices(event, {}, release_validation=True)
+            self.assertEqual([row['os'] for row in native], [p.runner for p in PLATFORMS])
+            self.assertEqual([row['os'] for row in release], ['macos-26', 'macos-26-intel'])
+        for event in ('pull_request', 'merge_group', 'schedule', 'bogus'):
+            with self.assertRaises(PlanError):
+                plan_matrices(event, {'pull_request': {'draft': False}}, [], release_validation=True)
+
+    def test_preview_push_checks_arm_and_dispatch_builds_both_macs(self):
+        arm = {'runner': 'macos-26', 'architecture': 'aarch64', 'native_architecture': 'arm64'}
+        intel = {'runner': 'macos-26-intel', 'architecture': 'x86_64', 'native_architecture': 'x86_64'}
+        self.assertEqual(preview_macos_matrix('push'), [arm])
+        self.assertEqual(preview_macos_matrix('workflow_dispatch'), [arm, intel])
+        with self.assertRaises(PlanError):
+            preview_macos_matrix('pull_request')
+
+    def test_release_cli_returns_the_complete_native_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / 'event.json'
+            payload.write_text('{}', encoding='utf-8')
+            output = root / 'plan'
+            subprocess.run([sys.executable, str(SCRIPT), '--event-name', 'push', '--release-validation', 'true',
+                            '--event-path', str(payload), '--output', str(output)], check=True)
+            plan = self.outputs(output)
+            self.assertEqual(len(plan['native_matrix']), 5)
+            self.assertEqual(len(plan['release_matrix']), 2)
+            self.assertTrue(all(row['scheduled'] == 'true' for row in plan['check_matrix']))
 
     def test_invalid_events_fail_without_matrix_outputs(self) -> None:
         cases = (
@@ -247,10 +277,10 @@ class PrPathPolicyTests(unittest.TestCase):
     def test_platform_functions_inside_shared_paths_keep_native_coverage(self) -> None:
         cases = (
             ('#[cfg(windows)]\nfn welcome() {}', {"windows-2022", "windows-11-arm"}),
-            ('#[cfg(all(feature = "ui", target_os = "macos"))]\nfn notify() {}', {"macos-26", "macos-26-intel"}),
-            ('if cfg!(unix) { true } else { false }', {"macos-26", "macos-26-intel"}),
+            ('#[cfg(all(feature = "ui", target_os = "macos"))]\nfn notify() {}', {"macos-26"}),
+            ('if cfg!(unix) { true } else { false }', {"macos-26"}),
             ('use windows_sys::Win32;', {"windows-2022", "windows-11-arm"}),
-            ('#[cfg(target_arch = "x86_64")]\nfn scan() {}', {p.runner for p in PLATFORMS}),
+            ('#[cfg(target_arch = "x86_64")]\nfn scan() {}', {p.runner for p in PLATFORMS} - {"macos-26-intel"}),
             ('#[cfg(feature = "gpui-test-support")]\nfn test() {}', set()),
         )
         for source, expected in cases:
@@ -258,16 +288,16 @@ class PrPathPolicyTests(unittest.TestCase):
                 self.assertEqual(_source_platforms(source), expected)
 
     def test_representative_prs_select_only_the_required_native_hosts(self) -> None:
-        full = {p.runner for p in PLATFORMS}
+        full = {p.runner for p in PLATFORMS} - {"macos-26-intel"}
         cases = (
             (["README.md", "docs/user-guide.md", "architecture/notes/scripts/ci/example.md"], set()),
             (["pebrel_app/src/gpui_shell/settings_pane/colors.rs"], {"ubuntu-24.04"}),
             (["pebrel_terminal/src/term/mod.rs", "pebrel_app/src/backup_remote.rs"], {"ubuntu-24.04"}),
             (["pebrel_terminal/src/tty/windows/mod.rs"], {"ubuntu-24.04", "windows-2022", "windows-11-arm"}),
             (["scripts/prepare-windows-runtime.ps1"], {"ubuntu-24.04", "windows-2022", "windows-11-arm"}),
-            (["pebrel_app/src/platform/macos/notifications.rs"], {"ubuntu-24.04", "macos-26", "macos-26-intel"}),
-            (["pebrel_app/src/notify_macos.rs"], {"ubuntu-24.04", "macos-26", "macos-26-intel"}),
-            (["pebrel_terminal/src/tty/unix.rs"], {"ubuntu-24.04", "macos-26", "macos-26-intel"}),
+            (["pebrel_app/src/platform/macos/notifications.rs"], {"ubuntu-24.04", "macos-26"}),
+            (["pebrel_app/src/notify_macos.rs"], {"ubuntu-24.04", "macos-26"}),
+            (["pebrel_terminal/src/tty/unix.rs"], {"ubuntu-24.04", "macos-26"}),
             (["pebrel_app/src/platform/process.rs"], full),
             (["Cargo.lock"], full),
             (["pebrel_terminal/Cargo.toml"], full),
