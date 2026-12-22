@@ -2,6 +2,7 @@ use super::command::wait_state_matches;
 use super::*;
 
 mod delegation_submission;
+mod pane_lifecycle;
 use delegation_submission::submitted_delegation;
 
 #[cfg(feature = "gpui-test-support")]
