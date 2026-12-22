@@ -549,9 +549,8 @@ where
 
     /// Drain the channel.
     ///
-    /// Returns `Err(())` when a shutdown message was received; otherwise the
-    /// last resize in this channel batch is returned for an ordered commit.
-    fn drain_recv_channel(&mut self, state: &mut State) -> Result<Option<PendingResize>, ()> {
+    /// Returns `Err(())` on shutdown. Coalesce sizes until the old geometry drains.
+    fn drain_recv_channel(&mut self, state: &mut State) -> Result<(), ()> {
         // Resize storms (live window drags) queue faster than
         // ResizePseudoConsole drains them — the console host performs a full
         // viewport reflow per call. Within one drain only the newest size
@@ -565,28 +564,33 @@ where
         // told about the geometry it is already producing output for. The
         // reverse is fine — a full resize supersedes a pending grid-only one,
         // because it reflows the grid too.
-        let mut resize: Option<PendingResize> = None;
+        let resize = &mut state.pending_resize;
         while let Some(msg) = self.rx.recv() {
             match msg {
                 Msg::Input(input) => state.write_list.push_back(input),
                 Msg::Resize(window_size) => {
-                    resize = Some(PendingResize { window_size, notify_pty: true })
+                    *resize = Some(PendingResize { window_size, notify_pty: true })
                 },
                 Msg::ResizeGrid(window_size) => {
                     let notify_pty = resize.is_some_and(|pending| pending.notify_pty);
-                    resize = Some(PendingResize { window_size, notify_pty });
+                    *resize = Some(PendingResize { window_size, notify_pty });
                 },
                 Msg::CellMetrics(window_size) => {
                     // Metrics only: the console keeps its geometry, but the
                     // stream can now answer cell-size queries — including ones
                     // that arrived before the first layout.
+                    // A later commit must not restore stale cell metrics.
+                    if let Some(pending) = resize {
+                        pending.window_size.cell_width = window_size.cell_width;
+                        pending.window_size.cell_height = window_size.cell_height;
+                    }
                     state.stream.resize_and_answer(window_size, &self.event_proxy);
                 },
                 Msg::Shutdown => return Err(()),
             }
         }
 
-        Ok(resize)
+        Ok(())
     }
 
     /// 向 conhost 要光标真值并把本地网格滚到同一坐标系。
@@ -819,6 +823,10 @@ where
                     None
                 };
 
+                // A full batch may be the last output before the child goes quiet.
+                // Poll without blocking until the pending resize sees a short read.
+                let timeout =
+                    if state.pending_resize.is_some() { Some(Duration::ZERO) } else { timeout };
                 events.clear();
                 if let Err(err) = self.poll.wait(&mut events, timeout) {
                     match err.kind() {
@@ -840,27 +848,47 @@ where
                     self.realign_to_conpty("align", None);
                 }
 
-                if events.is_empty() && self.rx.peek().is_none() {
+                if state.pending_resize.is_none() && events.is_empty() && self.rx.peek().is_none() {
                     continue;
                 }
+                if self.drain_recv_channel(&mut state).is_err() {
+                    break;
+                }
 
-                // Handle channel events, if there are any.
-                let pending_resize = match self.drain_recv_channel(&mut state) {
-                    Ok(resize) => resize,
-                    Err(()) => break,
-                };
+                let child_ready =
+                    events.iter().any(|event| event.key == tty::PTY_CHILD_EVENT_TOKEN);
+                if state.needs_write() && !child_ready {
+                    // Fresh input can try the nonblocking writer immediately. After
+                    // backpressure, retry only once per writable batch, before reads.
+                    let mut writable = !interest.writable;
+                    for event in
+                        events.iter().filter(|event| event.key == tty::PTY_READ_WRITE_TOKEN)
+                    {
+                        if event.is_interrupt() {
+                            writable = false;
+                            break;
+                        }
+                        writable |= event.writable;
+                    }
+                    if writable && let Err(err) = self.pty_write(&mut state) {
+                        error!("Error writing to PTY in event loop: {err}");
+                        failure = Some(format!("PTY write failed: {err}"));
+                        break 'event_loop;
+                    }
+                }
 
-                if let Some(PendingResize { window_size, notify_pty }) = pending_resize {
-                    // A resize is a stream boundary, not a UI-side property.
-                    // Drain everything already readable while the grid still
-                    // has the old geometry; otherwise old-width absolute CUP
-                    // output can be parsed into a new-width grid. This is the
-                    // Drain readable bytes against the old grid before the
-                    // size change lands, so CUP sequences keep their geometry.
+                // Keep old-width CUP output on the old grid. Between full batches
+                // service input, shutdown and superseding sizes. A queued child
+                // exit needs the original final drain because there is no next poll.
+                let mut read_serviced = state.pending_resize.is_some();
+                let resize = if read_serviced {
                     loop {
                         match self.pty_read(&mut state, &mut buf, pipe.as_mut()) {
-                            Ok(processed) if processed >= MAX_LOCKED_READ => continue,
-                            Ok(_) => break,
+                            Ok(processed) if processed < MAX_LOCKED_READ => {
+                                break state.pending_resize.take();
+                            },
+                            Ok(_) if child_ready => continue,
+                            Ok(_) => break None,
                             Err(err) => {
                                 error!("PTY read before resize failed: {err}");
                                 failure = Some(format!("PTY read before resize failed: {err}"));
@@ -868,7 +896,11 @@ where
                             },
                         }
                     }
+                } else {
+                    None
+                };
 
+                if let Some(PendingResize { window_size, notify_pty }) = resize {
                     // Match ConPTY's order: reflow the client model
                     // first, then ask ConPTY to resize. ResizePseudoConsole is
                     // synchronous; repaint bytes it produces are consumed by
@@ -920,7 +952,17 @@ where
                                     self.event_proxy.send_event(Event::ChildExit(status));
                                 }
                                 if self.drain_on_exit {
-                                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
+                                    // No next poll will service a full final batch. Allow one
+                                    // buffer of output, not an unbounded descendant stream.
+                                    let mut remaining = READ_BUFFER_SIZE;
+                                    while remaining > 0 {
+                                        match self.pty_read(&mut state, &mut buf, pipe.as_mut()) {
+                                            Ok(n) if n >= MAX_LOCKED_READ => {
+                                                remaining = remaining.saturating_sub(n);
+                                            },
+                                            _ => break,
+                                        }
+                                    }
                                 }
                                 self.terminal.lock().exit();
                                 self.event_proxy.send_event(Event::Wakeup);
@@ -934,7 +976,9 @@ where
                                 continue;
                             }
 
-                            if event.readable {
+                            // Level-triggered duplicates are not separate read budgets.
+                            if event.readable && (!read_serviced || child_ready) {
+                                read_serviced = true;
                                 if let Err(err) = self.pty_read(&mut state, &mut buf, pipe.as_mut())
                                 {
                                     // On Linux, a `read` on the master side of a PTY can fail
@@ -949,14 +993,6 @@ where
 
                                     error!("Error reading from PTY in event loop: {err}");
                                     failure = Some(format!("PTY read failed: {err}"));
-                                    break 'event_loop;
-                                }
-                            }
-
-                            if event.writable {
-                                if let Err(err) = self.pty_write(&mut state) {
-                                    error!("Error writing to PTY in event loop: {err}");
-                                    failure = Some(format!("PTY write failed: {err}"));
                                     break 'event_loop;
                                 }
                             }
@@ -1098,6 +1134,7 @@ impl EventLoopSender {
 pub struct State {
     write_list: VecDeque<Cow<'static, [u8]>>,
     writing: Option<Writing>,
+    pending_resize: Option<PendingResize>,
     stream: StreamProcessor,
     /// ConPTY 光标对账的死线：resize 提交后 `ALIGN_DELAY` 触发，见
     /// `conpty_cursor_probe`。
@@ -1192,6 +1229,112 @@ mod tests {
     use crate::event::VoidListener;
     use crate::term::Config;
     use crate::term::test::TermSize;
+
+    #[test]
+    fn resize_services_input_between_full_reads_before_committing_the_new_width() {
+        // Only channel notifications wake this controller. The final full read
+        // leaves a quiet PTY, so the loop must probe it again without a new event.
+        #[derive(Default)]
+        struct Burst {
+            sender: Option<EventLoopSender>,
+            reads: usize,
+            writes: Vec<(usize, Vec<u8>)>,
+            resized: Option<Sender<(usize, u16)>>,
+        }
+        impl tty::EventedReadWrite for Burst {
+            type Reader = Self;
+            type Writer = Self;
+
+            unsafe fn register(
+                &mut self,
+                _: &Arc<Poller>,
+                _: PollingEvent,
+                _: PollMode,
+            ) -> io::Result<()> {
+                Ok(())
+            }
+            fn reregister(
+                &mut self,
+                _: &Arc<Poller>,
+                _: PollingEvent,
+                _: PollMode,
+            ) -> io::Result<()> {
+                Ok(())
+            }
+            fn deregister(&mut self, _: &Arc<Poller>) -> io::Result<()> {
+                Ok(())
+            }
+            fn reader(&mut self) -> &mut Self {
+                self
+            }
+            fn writer(&mut self) -> &mut Self {
+                self
+            }
+        }
+        impl tty::EventedPty for Burst {
+            fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+                None
+            }
+        }
+        impl event::OnResize for Burst {
+            fn on_resize(&mut self, size: WindowSize) {
+                self.resized.as_ref().unwrap().send((self.reads, size.num_cols)).unwrap();
+            }
+        }
+        impl Read for Burst {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                let tx = self.sender.as_ref().unwrap();
+                if self.reads == 1 {
+                    tx.send(Msg::Input(Cow::Borrowed(b"a"))).unwrap();
+                    tx.send(Msg::ResizeGrid(WindowSize { num_cols: 30, ..SIZE })).unwrap();
+                    tx.send(Msg::Input(Cow::Borrowed(b"b"))).unwrap();
+                } else if self.reads >= 3 {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                buf[..MAX_LOCKED_READ].fill(0);
+                if self.reads == 2 {
+                    buf[..8].copy_from_slice(b"\x1b[1;25HX");
+                }
+                Ok(MAX_LOCKED_READ)
+            }
+        }
+        impl Write for Burst {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes.push((self.reads, bytes.to_vec()));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        const SIZE: WindowSize =
+            WindowSize { num_cols: 25, num_lines: 8, cell_width: 9, cell_height: 19 };
+        let term = Term::new(Config::default(), &TermSize::new(20, 8), VoidListener);
+        let mut controller = EventLoop::new(
+            Arc::new(FairMutex::new(term)),
+            VoidListener,
+            Burst::default(),
+            false,
+            false,
+        )
+        .unwrap();
+        let sender = controller.channel();
+        let (tx, rx) = mpsc::channel();
+        controller.pty.sender = Some(sender.clone());
+        controller.pty.resized = Some(tx);
+        sender.send(Msg::Resize(SIZE)).unwrap();
+        let thread = controller.spawn();
+        let resized = rx.recv_timeout(Duration::from_secs(5));
+        sender.send(Msg::Shutdown).unwrap();
+        let (controller, _) = thread.join().unwrap();
+        assert_eq!(controller.pty.writes, [(1, vec![b'a']), (1, vec![b'b'])]);
+        assert_eq!(resized.unwrap(), (3, 30));
+        assert!(rx.try_recv().is_err());
+        // CUP 25 is clamped to column 20 before reflow, not after it.
+        assert_eq!(controller.terminal.lock().grid()[Line(0)][Column(19)].c, 'X');
+    }
 
     #[test]
     fn ordinary_command_view_preserves_grid_cursor_and_chunk_boundaries() {
