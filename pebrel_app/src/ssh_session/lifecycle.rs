@@ -9,10 +9,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use pebrel_terminal::event::{Event as TerminalEvent, WindowSize};
-use pebrel_terminal::event_loop::{Msg, StreamProcessor};
-use pebrel_terminal::grid::Dimensions;
+use pebrel_terminal::event_loop::{Msg, StreamProcessor, grid_resize_target};
 use pebrel_terminal::sync::FairMutex;
-use pebrel_terminal::term::{Term, TermMode};
+use pebrel_terminal::term::Term;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
 use tokio::sync::{mpsc, watch};
 
@@ -586,15 +585,7 @@ fn resize_grid<H: SshEventHost>(
     preview: Option<WindowSize>,
 ) {
     let mut term = terminal.lock();
-    // The alternate screen is cropped, not reflowed. A drag back to the original
-    // size gets no remote redraw, so keep its cells and scroll margins intact.
-    // If the application entered it mid-preview, restore the PTY geometry first.
-    let grid_size = (term.columns(), term.screen_lines());
-    let size = match preview {
-        Some(size) if !term.mode().contains(TermMode::ALT_SCREEN) => size,
-        Some(_) if grid_size == (pty_size.columns(), pty_size.screen_lines()) => return,
-        _ => pty_size,
-    };
+    let Some(size) = grid_resize_target(&term, pty_size, preview) else { return };
     term.resize(size);
     drop(term);
     stream.resize(size);

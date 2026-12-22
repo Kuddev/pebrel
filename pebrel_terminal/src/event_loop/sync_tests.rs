@@ -136,6 +136,87 @@ fn only_a_preanswered_host_skips_one_primary_device_attributes_reply() {
     }
 }
 
+// Keep previews in separate poll cycles. For child output, CSI 5 n marks the
+// end of the update even if the PTY splits it across several reads.
+fn wait_for_frame(sender: &EventLoopSender, listener: &Listener, mut awaiting_reply: bool) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        for event in listener.0.lock().unwrap().drain(..) {
+            match event {
+                Event::PtyWrite(reply) if reply == "\x1b[0n" => awaiting_reply = false,
+                Event::Wakeup if !awaiting_reply => return,
+                _ => (),
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = sender.send(Msg::Shutdown);
+            panic!("no PTY frame before deadline");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn grid_previews_preserve_alternate_screen_cells_and_scroll_region() {
+    let (controller, state, listener, mut child) = setup();
+    let original = state.stream.window_size.unwrap();
+    let narrow = WindowSize { num_cols: 10, num_lines: 4, ..original };
+    let sender = controller.channel();
+    let worker = controller.spawn();
+
+    child.write_all(b"\x1b[?1049h\x1b[8;19HS\x1b[1;7r\x1b[5n").unwrap();
+    wait_for_frame(&sender, &listener, true);
+    sender.send(Msg::ResizeGrid(narrow)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    child.write_all(b"\x1b[7;1Hlog\x1bD\x1b[5n").unwrap();
+    wait_for_frame(&sender, &listener, true);
+    sender.send(Msg::ResizeGrid(original)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    sender.send(Msg::Shutdown).unwrap();
+    let (mut controller, mut state) = worker.join().unwrap();
+
+    // No full resize or application redraw follows a drag back to the start.
+    assert_eq!(controller.terminal.lock().grid()[Line(7)][Column(18)].c, 'S');
+    assert_eq!(controller.terminal.lock().grid()[Line(5)][Column(0)].c, 'l');
+    read(&mut controller, &mut state, &mut child, b"\x1b[S");
+    assert_eq!(controller.terminal.lock().grid()[Line(7)][Column(18)].c, 'S');
+}
+
+#[test]
+fn alternate_screen_entered_mid_preview_returns_to_last_pty_size() {
+    let (controller, state, listener, mut child) = setup();
+    let original = state.stream.window_size.unwrap();
+    let committed = WindowSize { num_cols: 16, num_lines: 6, ..original };
+    let sender = controller.channel();
+    let terminal = Arc::clone(&controller.terminal);
+    let geometry = || {
+        let term = terminal.lock();
+        (term.columns(), term.screen_lines())
+    };
+    let worker = controller.spawn();
+    sender.send(Msg::Resize(committed)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    sender.send(Msg::ResizeGrid(original)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    let primary_preview = geometry();
+
+    child.write_all(b"\x1b[?1049h\x1b[5n").unwrap();
+    wait_for_frame(&sender, &listener, true);
+    sender.send(Msg::ResizeGrid(WindowSize { num_cols: 22, ..original })).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    let restored = geometry();
+
+    sender.send(Msg::Resize(original)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    sender.send(Msg::ResizeGrid(committed)).unwrap();
+    wait_for_frame(&sender, &listener, false);
+    sender.send(Msg::Shutdown).unwrap();
+    worker.join().unwrap();
+    assert_eq!(primary_preview, (20, 8));
+    assert_eq!(restored, (16, 6));
+    assert_eq!(geometry(), (20, 8));
+}
+
 #[test]
 fn initial_resize_replies_to_a_quiet_child_waiting_for_cell_size() {
     let (event_loop, _, listener, mut child) = setup();
