@@ -53,8 +53,16 @@ def audit(path, version, *, adhoc=False):
                   "Provisioned or extended payload")
             if not adhoc:
                 check("_CodeSignature" not in parts, "Signed payload")
+        files = {entry.filename for entry in ipa.infolist() if not entry.is_dir() and entry.file_size}
+        for resource in ("Assets.car", "themes.json", "host-icons.json", "Session.json",
+                         "JetBrainsMono-Regular.ttf", "MapleMono-NF-CN-Regular.ttf"):
+            check(APP + resource in files, f"Missing iOS resource: {resource}")
+        for component in ("Ghostty", "SSH", "Fonts"):
+            check(any(name.startswith(APP + f"Licenses/{component}/") for name in files),
+                  f"Missing iOS notices for {component}")
+        check(ipa.testzip() is None, "Damaged IPA entry (CRC)")
         if adhoc:
-            check(APP + "_CodeSignature/CodeResources" in names, "Missing _CodeSignature/CodeResources in ad-hoc IPA")
+            check(APP + "_CodeSignature/CodeResources" in files, "Missing _CodeSignature/CodeResources in ad-hoc IPA")
         info = plistlib.loads(ipa.read(APP + "Info.plist"))
         check(info["CFBundleIdentifier"] == BUNDLE_ID, "Bundle identifier")
         check(info["CFBundleShortVersionString"] == version and info["CFBundleVersion"] == "1", "Version")

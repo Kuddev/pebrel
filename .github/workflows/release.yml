@@ -82,6 +82,7 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       asset_version: ${{ steps.metadata.outputs.asset_version }}
       include_android: ${{ steps.metadata.outputs.include_android }}
+      include_ios: ${{ steps.metadata.outputs.include_ios }}
       main_source: ${{ steps.source.outputs.main_source }}
     steps:
       - uses: actions/checkout@v4
@@ -139,8 +140,10 @@ jobs:
           validate_notes(Path(f"docs/release-notes/v{version}.md"), version)
           validate_changelog(Path("CHANGELOG.md"), version)
           include_android = any(name.endswith(".apk") for name in expected_asset_names(version))
+          include_ios = any(name.endswith(".ipa") for name in expected_asset_names(version))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"include_android={str(include_android).lower()}\n")
+              output.write(f"include_ios={str(include_ios).lower()}\n")
           PY
           {
             echo "version=$version"
@@ -676,17 +679,27 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
 
+  ios:
+    name: iOS device Preview
+    if: ${{ !inputs.windows_only && needs.prepare.outputs.include_ios == 'true' }}
+    needs: prepare
+    uses: ./.github/workflows/ios.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
   aggregate:
     name: Verify stable assets and upload complete set
-    # Optional Android skips must not propagate past verified desktop jobs.
+    # Only historically absent mobile packages may be skipped.
     if: >-
       ${{ !cancelled() && !inputs.windows_only &&
           needs.prepare.result == 'success' && needs.linux.result == 'success' &&
           needs.macos.result == 'success' && needs.windows.result == 'success' &&
           needs.windows-arm64.result == 'success' &&
           ((needs.prepare.outputs.include_android == 'true' && needs.android.result == 'success') ||
-           (needs.prepare.outputs.include_android == 'false' && needs.android.result == 'skipped')) }}
-    needs: [prepare, linux, macos, windows, windows-arm64, android]
+           (needs.prepare.outputs.include_android == 'false' && needs.android.result == 'skipped')) &&
+          ((needs.prepare.outputs.include_ios == 'true' && needs.ios.result == 'success') ||
+           (needs.prepare.outputs.include_ios == 'false' && needs.ios.result == 'skipped')) }}
+    needs: [prepare, linux, macos, windows, windows-arm64, android, ios]
     runs-on: ubuntu-22.04
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -709,7 +722,13 @@ jobs:
       - name: Validate conformance evidence and stable manifest
         env:
           SOURCE_COMMIT: ${{ github.sha }}
+          INCLUDE_IOS: ${{ needs.prepare.outputs.include_ios }}
+          IOS_SHA256: ${{ needs.ios.outputs.package_sha256 }}
         run: |
+          if [[ "$INCLUDE_IOS" == true ]]; then
+            [[ "$IOS_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+            printf '%s  %s\n' "$IOS_SHA256" "release-dist/Pebrel-v$PACKAGE_VERSION-ios-arm64-preview.ipa" | sha256sum --check --strict
+          fi
           python3 - <<'PY'
           import os
           from pathlib import Path
@@ -750,6 +769,7 @@ jobs:
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
       INCLUDE_ANDROID: ${{ needs.prepare.outputs.include_android }}
+      INCLUDE_IOS: ${{ needs.prepare.outputs.include_ios }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -808,10 +828,14 @@ jobs:
           if [[ "$INCLUDE_ANDROID" == true ]]; then
             android_assets=(release-dist/*.apk)
           fi
+          ios_assets=()
+          if [[ "$INCLUDE_IOS" == true ]]; then
+            ios_assets=("release-dist/Pebrel-v$PACKAGE_VERSION-ios-arm64-preview.ipa")
+          fi
           gh release create "$tag" \
             release-dist/*.AppImage release-dist/*.deb release-dist/*.dmg \
             release-dist/*.tar.gz release-dist/*.zip release-dist/*-setup.exe \
-            "${android_assets[@]}" release-dist/SHA256SUMS \
+            "${ios_assets[@]}" "${android_assets[@]}" release-dist/SHA256SUMS \
             --target "$GITHUB_SHA" --title "Pebrel $PACKAGE_VERSION" \
             --notes-file release-dist/RELEASE_NOTES.md
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >"$RUNNER_TEMP/stable-release.json"

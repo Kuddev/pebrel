@@ -34,7 +34,8 @@ def make_superblob(*, flags=CS_ADHOC, cms_payload=b""):
 
 
 class AuditTests(unittest.TestCase):
-    def fixture(self, *, cpu=0x100000c, platform=2, minimum=17 << 16, extra=None, sig_blob=None, **properties):
+    def fixture(self, *, cpu=0x100000c, platform=2, minimum=17 << 16, extra=None, sig_blob=None,
+                omit=None, **properties):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         path = Path(directory.name) / "fixture.ipa"
@@ -55,6 +56,11 @@ class AuditTests(unittest.TestCase):
         with zipfile.ZipFile(path, "w") as ipa:
             ipa.writestr(APP + "Info.plist", plistlib.dumps(info | properties))
             ipa.writestr(APP + "Pebrel", header + commands + blob)
+            for resource in ("Assets.car", "themes.json", "host-icons.json", "Session.json",
+                             "JetBrainsMono-Regular.ttf", "MapleMono-NF-CN-Regular.ttf",
+                             "Licenses/Ghostty/LICENSE", "Licenses/SSH/LICENSE", "Licenses/Fonts/LICENSE"):
+                if resource != omit:
+                    ipa.writestr(APP + resource, b"fixture")
             if extra:
                 ipa.writestr(extra, b"fixture")
         return path
@@ -77,6 +83,17 @@ class AuditTests(unittest.TestCase):
             with self.subTest(bad_kwargs=bad_kwargs):
                 with self.assertRaises(ValueError):
                     audit(self.fixture(**bad_kwargs), "2.5.0", adhoc=True)
+
+    def test_missing_resource_or_damaged_entry_blocks_delivery(self):
+        for resource in ("themes.json", "host-icons.json", "Session.json", "Assets.car",
+                         "JetBrainsMono-Regular.ttf", "MapleMono-NF-CN-Regular.ttf",
+                         "Licenses/Ghostty/LICENSE", "Licenses/Fonts/LICENSE", "Licenses/SSH/LICENSE"):
+            with self.subTest(resource=resource), self.assertRaises(ValueError):
+                audit(self.fixture(omit=resource), "2.5.0")
+        path = self.fixture()
+        path.write_bytes(path.read_bytes().replace(b"fixture", b"corrupt", 1))
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            audit(path, "2.5.0")
 
     def test_reject_mismatched_binary_plist_or_payload(self):
         for case in [dict(cpu=0x1000007), dict(platform=7), dict(minimum=18 << 16),

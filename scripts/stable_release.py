@@ -6,17 +6,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
+import struct
 import sys
 import zipfile
 
-if __package__:
-    from scripts.preview_release import MIN_ASSET_SIZE, VERSION_PATTERN, sha256, write_atomic
-else:
-    # The release workflow invokes this file directly. In that mode Python puts
-    # `scripts/` on sys.path rather than the repository root.
-    from preview_release import MIN_ASSET_SIZE, VERSION_PATTERN, sha256, write_atomic
+if not __package__:
+    # The CLI runs as scripts/stable_release.py, including from a different cwd.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.preview_release import MIN_ASSET_SIZE, VERSION_PATTERN, sha256, write_atomic
 
 
 STABLE_SHA256_PLACEHOLDER = "<!-- STABLE_SHA256 -->"
@@ -57,6 +58,9 @@ def expected_asset_names(version: str) -> tuple[str, ...]:
     # 已发布的 2.1.1 及更早资产集合保持不变；后续移动发布带上配套离线中转包。
     if include_android and version_parts >= (2, 1, 2):
         names += (f"Pebrel-v{version}-relay-manual.tar.gz",)
+    # Through 2.6.81 the public manifest had no iOS package.
+    if version_parts > (2, 6, 81):
+        names += (f"Pebrel-v{version}-ios-arm64-preview.ipa",)
     # The old-name installer was retired from 1.7.0; retain historical manifests.
     if version_parts < (1, 7, 0):
         names += (f"NebulaTerminal-{version}-windows-x64-setup.exe",)
@@ -132,6 +136,13 @@ def validate_assets(directory: Path, version: str) -> list[Path]:
         if path.stat().st_size < MIN_ASSET_SIZE:
             raise StableReleaseError(f"asset is unexpectedly small: {path.name}")
         _check_magic(path)
+        if path.suffix == ".ipa":
+            from mobile.ios.tools.audit_ipa import audit
+            try:
+                audit(path, version, adhoc=True)
+            except (KeyError, ValueError, plistlib.InvalidFileException, struct.error,
+                    zipfile.BadZipFile, OSError) as error:
+                raise StableReleaseError(f"invalid iOS device package {path.name}: {error}") from error
 
     installer = directory / f"Pebrel-v{version}-windows-x64-setup.exe"
     legacy = directory / f"NebulaTerminal-{version}-windows-x64-setup.exe"

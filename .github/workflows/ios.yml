@@ -1,14 +1,24 @@
-name: iOS foundation
+name: iOS device preview
 on:
   push:
     branches: ['feat/mobile-ios-**']
+  workflow_call:
+    inputs:
+      version:
+        description: Stable version from the same source commit
+        required: true
+        type: string
+    outputs:
+      package_sha256:
+        description: SHA256 of the audited device archive
+        value: ${{ jobs.simulator.outputs.package_sha256 }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  group: ios-${{ github.ref }}-${{ inputs.version || 'development' }}
+  cancel-in-progress: ${{ !inputs.version }}
 
 jobs:
   native-contracts:
@@ -62,6 +72,8 @@ jobs:
 
   simulator:
     runs-on: macos-26
+    outputs:
+      package_sha256: ${{ steps.device.outputs.sha256 }}
     timeout-minutes: 90
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
@@ -71,6 +83,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Verify the selected application source
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=$(python3 scripts/preview_release.py --print-package-version pebrel_app/Cargo.toml)
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            test "$REQUESTED_VERSION" = "$version"
+          fi
+          echo "PEBREL_VERSION=$version" >> "$GITHUB_ENV"
       - name: Identify Apple toolchain
         id: apple
         run: echo "build=$(xcodebuild -version | tail -1 | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
@@ -121,8 +143,6 @@ jobs:
             -output tmp/PebrelSSH.xcframework
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           python3 mobile/ios/tools/assets.py
-          export PEBREL_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("pebrel_app/Cargo.toml","rb"))["package"]["version"])')
-          echo "PEBREL_VERSION=$PEBREL_VERSION" >> "$GITHUB_ENV"
           xcodegen generate --spec mobile/ios/project.yml
       - name: Test PebrelCore
         run: swift test --package-path mobile/ios/PebrelCore
@@ -135,18 +155,22 @@ jobs:
             -derivedDataPath tmp/DerivedData -resultBundlePath tmp/Simulator.xcresult
           python3 mobile/ios/tools/simulator.py tmp/Simulator.xcresult tmp/screenshots
       - name: Archive, ad-hoc sign, and audit the IPA
+        id: device
         run: |
           xcodebuild archive -project mobile/ios/Pebrel.xcodeproj -scheme Pebrel \
             -destination 'generic/platform=iOS' -archivePath tmp/Pebrel.xcarchive CODE_SIGNING_ALLOWED=NO
           mkdir -p tmp/ipa/Payload
           cp -R tmp/Pebrel.xcarchive/Products/Applications/Pebrel.app tmp/ipa/Payload/
           codesign --force --sign - --timestamp=none tmp/ipa/Payload/Pebrel.app
-          (cd tmp/ipa && /usr/bin/zip -qry "../Pebrel-$PEBREL_VERSION-ios-adhoc.ipa" Payload)
-          python3 mobile/ios/tools/audit_ipa.py --adhoc "tmp/Pebrel-$PEBREL_VERSION-ios-adhoc.ipa" "$PEBREL_VERSION"
+          codesign --verify --strict tmp/ipa/Payload/Pebrel.app
+          ipa="Pebrel-v$PEBREL_VERSION-ios-arm64-preview.ipa"
+          (cd tmp/ipa && /usr/bin/zip -qry "../$ipa" Payload)
+          python3 mobile/ios/tools/audit_ipa.py --adhoc "tmp/$ipa" "$PEBREL_VERSION"
+          echo "sha256=$(shasum -a 256 "tmp/$ipa" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-adhoc
-          path: tmp/*-ios-adhoc.ipa
+          name: ${{ inputs.version && 'stable-package-ios' || 'ios-adhoc' }}
+          path: tmp/*-ios-arm64-preview.ipa
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
