@@ -1532,8 +1532,7 @@ impl WindowContext {
         self.dirty = true;
     }
 
-    /// 冷恢复接续 AI 对话（T1-2）：把保存的叶子与重建后的活动布局按同一
-    /// DFS 序配对，给记录了前台对话的 pane 敲入 resume 命令。
+    /// 冷恢复接续 AI 对话（T1-2）：只给成功重建的叶子发送自己的恢复命令。
     ///
     /// 注入走 ConPTY 输入队列（fastfetch intro 同款机制）：字节安静排队，
     /// shell 就绪后读到第一行输入才执行，不需要等提示符出现。首叶继承 tab
@@ -1541,26 +1540,21 @@ impl WindowContext {
     /// Profile 可能直接启动任意程序（甚至就是 claude，命令会变成发给新
     /// 对话的假消息），SSH 连接期还有密码/口令交互，字节会落进错误的
     /// 输入框；其余叶子由 `rebuild_layout` 统一以默认 shell 重建，安全。
-    fn resume_agent_sessions(&mut self, tab: &session::TabSession) {
+    fn resume_agent_sessions(
+        &mut self,
+        launch: &session::LaunchSession,
+        seed: PaneId,
+        targets: Vec<(PaneId, &session::AgentSession)>,
+    ) {
         if !self.display.nebula_resume_ai {
             return;
         }
-        let Some(saved) = tab.layout.as_ref() else { return };
-        let mut live = Vec::new();
-        self.tabs[self.active_tab].layout.leaves(&mut live);
-        let launch = tab.launch.as_ref().unwrap_or(&session::LaunchSession::Default);
         let seed_is_plain_shell = matches!(
             launch,
             session::LaunchSession::Default | session::LaunchSession::Shell { .. }
         );
-        // 某个叶子 spawn 失败时 rebuild_layout 会折叠父节点，后续配对右移
-        // 错位——zip 在较短一侧截止。错位注入最多把 resume 敲进错的兄弟
-        // pane，claude/codex 自己会报「找不到会话」，不会破坏任何数据。
-        for (index, (leaf, pane_id)) in saved.leaves().iter().zip(live).enumerate() {
-            let session::LayoutSession::Pane { agent: Some(agent), .. } = leaf else {
-                continue;
-            };
-            if index == 0 && !seed_is_plain_shell {
+        for (pane_id, agent) in targets {
+            if pane_id == seed && !seed_is_plain_shell {
                 continue;
             }
             let Some(command) = agent.resume_command() else { continue };
@@ -1608,22 +1602,23 @@ impl WindowContext {
     /// tab's first pane carries the launch identity. A leaf whose spawn fails
     /// collapses its parent to the surviving side, so a partially failed
     /// restore still yields a working tab.
-    fn rebuild_layout(
-        &mut self,
-        node: &session::LayoutSession,
-        seed: &mut Option<PaneId>,
+    fn rebuild_layout<'a>(
+        node: &'a session::LayoutSession,
+        targets: &mut Vec<(PaneId, &'a session::AgentSession)>,
+        spawn: &mut impl FnMut(&str) -> Option<PaneId>,
     ) -> Option<Layout> {
         match node {
-            session::LayoutSession::Pane { cwd, .. } => {
-                if let Some(id) = seed.take() {
-                    return Some(Layout::Leaf(id));
+            session::LayoutSession::Pane { cwd, agent, .. } => {
+                let id = spawn(cwd)?;
+                // Bind before a failed sibling can collapse the tree and shift leaf indices.
+                if let Some(agent) = agent {
+                    targets.push((id, agent));
                 }
-                let cwd = session::valid_dir(cwd).or_else(|| self.display.startup_directory());
-                self.spawn_pane_for_profile(cwd, self.display.size_info).map(Layout::Leaf)
+                Some(Layout::Leaf(id))
             },
             session::LayoutSession::Split { axis, ratio_permille, first, second } => {
-                let first = self.rebuild_layout(first, seed);
-                let second = self.rebuild_layout(second, seed);
+                let first = Self::rebuild_layout(first, targets, spawn);
+                let second = Self::rebuild_layout(second, targets, spawn);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Layout::Split {
                         direction: match axis {

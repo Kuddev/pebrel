@@ -51,9 +51,18 @@ impl WindowContext {
         // The new tab is active now. Grow the saved split tree around its
         // first pane, then re-apply the saved presentation.
         let first_pane = self.tabs[self.active_tab].active_pane;
-        if let Some(saved) = tab.layout.as_ref().filter(|layout| layout.pane_count() > 1) {
+        let mut targets = Vec::new();
+        if let Some(saved) = &tab.layout {
             let mut seed = Some(first_pane);
-            if let Some(built) = self.rebuild_layout(saved, &mut seed) {
+            let mut spawn = |cwd: &str| {
+                seed.take().or_else(|| {
+                    let cwd = session::valid_dir(cwd).or_else(|| self.display.startup_directory());
+                    self.spawn_pane_for_profile(cwd, self.display.size_info)
+                })
+            };
+            if let Some(built) = Self::rebuild_layout(saved, &mut targets, &mut spawn)
+                && matches!(saved, session::LayoutSession::Split { .. })
+            {
                 let entry = &mut self.tabs[self.active_tab];
                 entry.layout = built;
                 let mut leaves = Vec::new();
@@ -70,7 +79,7 @@ impl WindowContext {
             entry.custom_name = tab.custom_name.clone();
         }
         entry.custom_color = tab.color;
-        self.resume_agent_sessions(tab);
+        self.resume_agent_sessions(launch, first_pane, targets);
         true
     }
 
@@ -207,6 +216,50 @@ impl WindowContext {
                     second: Box::new(Self::layout_session(second, pane_cwd, pane_agent)),
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_split_cannot_lend_its_conversation_to_a_sibling_with_the_same_cwd() {
+        let leaf = |id: Option<&str>| session::LayoutSession::Pane {
+            cwd: "/shared".into(),
+            custom_name: None,
+            launch: None,
+            agent: Some(session::AgentSession {
+                source: "codex".into(),
+                session_id: id.map(str::to_owned),
+                session_file: None,
+                launch_options: None,
+                codex_profile: None,
+                permission_mode: None,
+            }),
+        };
+        let split = |first, second| session::LayoutSession::Split {
+            axis: session::SplitAxis::LeftRight,
+            ratio_permille: 500,
+            first: Box::new(first),
+            second: Box::new(second),
+        };
+        for last in [None, Some("third")] {
+            let saved = split(leaf(Some("first")), split(leaf(Some("failed")), leaf(last)));
+            let mut spawns = [Some(10), None, Some(30)].into_iter();
+            let mut targets = Vec::new();
+            let layout = WindowContext::rebuild_layout(&saved, &mut targets, &mut |_| {
+                spawns.next().unwrap()
+            })
+            .unwrap();
+            let mut live = Vec::new();
+            layout.leaves(&mut live);
+            assert_eq!(live, [10, 30]);
+            let commands: Vec<_> =
+                targets.into_iter().map(|(pane, agent)| (pane, agent.resume_command())).collect();
+            let third = last.map(|_| "codex resume third".to_owned());
+            assert_eq!(commands, [(10, Some("codex resume first".into())), (30, third)]);
         }
     }
 }
