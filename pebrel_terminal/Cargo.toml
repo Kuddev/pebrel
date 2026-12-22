@@ -1,6 +1,6 @@
 [package]
 name = "pebrel_terminal"
-version = "2.6.81"
+version = "2.6.82"
 license = "GPL-3.0-or-later"
 description = "Nebula terminal emulation core"
 readme = "../README.md"
