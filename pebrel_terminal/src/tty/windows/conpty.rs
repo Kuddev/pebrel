@@ -266,7 +266,7 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
 
     // ConPTY duplicates these handles; it does not take ownership of ours.
     // Retaining our output writer prevents EOF even after the host exits,
-    // stranding both the reader/drain threads and their bounded pipe buffer.
+    // stranding the native reader thread.
     drop(conin_pty_handle);
     drop(conout_pty_handle);
 
@@ -281,7 +281,7 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
     let child_watcher = match spawn_shell(config, &shell, &conpty) {
         Ok(watcher) => watcher,
         Err(error) => {
-            conout.drain_detached();
+            conout.drain_on_teardown();
             return Err(error);
         },
     };

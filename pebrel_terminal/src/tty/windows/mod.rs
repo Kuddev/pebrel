@@ -77,10 +77,9 @@ impl Drop for Pty {
         // `backend` drops right after this body, and its ClosePseudoConsole
         // blocks until the host has flushed conout. Nothing polls the
         // terminal anymore at that point: a full pipe would park the reader
-        // thread forever and deadlock the close — the "window closed but
-        // nebula.exe lingers in task manager" failure. Hand conout to a
-        // detached drain thread so the flush always has a consumer.
-        self.conout.drain_detached();
+        // thread forever and deadlock the close. Switch the existing native
+        // reader to discard mode before the backend starts closing.
+        self.conout.drain_on_teardown();
     }
 }
 
