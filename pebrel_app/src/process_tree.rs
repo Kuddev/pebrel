@@ -735,36 +735,44 @@ mod tests {
         rows.iter().map(|&(pid, parent, exe)| (pid, (parent, exe.to_owned()))).collect()
     }
 
+    // nearest_ancestor stops at the application PID. The test executable can
+    // itself be assigned any of these synthetic IDs, including on Windows.
+    fn ancestor_fixture_ids() -> [u32; 6] {
+        let app = std::process::id();
+        [100, 200, 300, 400, 500, 600].map(|pid| if pid == app { pid + 1 } else { pid })
+    }
+
     /// hook helper 的父进程往往不是 agent 本身：Windows 上 claude 通过
     /// `cmd.exe` 执行 hook 命令。只看父进程会把 agent 身份漏掉，必须往上找。
     #[test]
     fn agent_identity_comes_from_the_nearest_ancestor_not_the_parent() {
-        // pwsh(100) → claude(200) → cmd(300) → nebula-hook(400)
+        let [shell, agent, cmd, helper, nested_agent, nested_helper] = ancestor_fixture_ids();
         let processes = named_table(&[
-            (100, 4, "pwsh.exe"),
-            (200, 100, "claude.exe"),
-            (300, 200, "cmd.exe"),
-            (400, 300, "nebula-hook.exe"),
+            (shell, 0, "pwsh.exe"),
+            (agent, shell, "claude.exe"),
+            (cmd, agent, "cmd.exe"),
+            (helper, cmd, "nebula-hook.exe"),
         ]);
-        let (pid, slug) = resolve_agent_ancestor(&processes, 400).expect("claude 应被找到");
-        assert_eq!(pid, 200);
+        let (pid, slug) = resolve_agent_ancestor(&processes, helper).expect("claude 应被找到");
+        assert_eq!(pid, agent);
         assert_eq!(slug, "claude");
 
-        // 嵌套子代理：主 claude(200) 之下又起了一个 claude(500)。从子代理这条链
-        // 上溯，拿到的是子代理自己的 pid——两条流因此能被区分开，短命的子会话
-        // 不会顶掉活着的那个。
+        // 嵌套子代理的 hook 必须找到子代理自己，而不是外层仍存活的主会话。
         let nested = named_table(&[
-            (100, 4, "pwsh.exe"),
-            (200, 100, "claude.exe"),
-            (500, 200, "claude.exe"),
-            (600, 500, "nebula-hook.exe"),
+            (shell, 0, "pwsh.exe"),
+            (agent, shell, "claude.exe"),
+            (nested_agent, agent, "claude.exe"),
+            (nested_helper, nested_agent, "nebula-hook.exe"),
         ]);
-        assert_eq!(resolve_agent_ancestor(&nested, 600).map(|(pid, _)| pid), Some(500));
-        assert_eq!(resolve_agent_ancestor(&nested, 200).map(|(pid, _)| pid), Some(200));
+        assert_eq!(
+            resolve_agent_ancestor(&nested, nested_helper).map(|(pid, _)| pid),
+            Some(nested_agent)
+        );
+        assert_eq!(resolve_agent_ancestor(&nested, agent).map(|(pid, _)| pid), Some(agent));
 
         // 链上没有任何认得的 CLI：不许瞎猜。
-        let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "nebula-hook.exe")]);
-        assert_eq!(resolve_agent_ancestor(&plain, 200), None);
+        let plain = named_table(&[(shell, 0, "pwsh.exe"), (helper, shell, "nebula-hook.exe")]);
+        assert_eq!(resolve_agent_ancestor(&plain, helper), None);
     }
 
     #[test]
@@ -800,21 +808,26 @@ mod tests {
         let _guard = cache_test_state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         static INCLUDE_HELPER: AtomicBool = AtomicBool::new(false);
         fn fake_snapshot() -> Result<HashMap<u32, (u32, String)>, String> {
-            let mut map = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "claude.exe")]);
+            let [shell, agent, cmd, helper, ..] = ancestor_fixture_ids();
+            let mut map = named_table(&[(shell, 0, "pwsh.exe"), (agent, shell, "claude.exe")]);
             if INCLUDE_HELPER.load(Ordering::SeqCst) {
-                map.extend(named_table(&[(300, 200, "cmd.exe"), (400, 300, "pebrel-hook.exe")]));
+                map.extend(named_table(&[
+                    (cmd, agent, "cmd.exe"),
+                    (helper, cmd, "pebrel-hook.exe"),
+                ]));
             }
             Ok(map)
         }
+        let [_, agent, _, helper, ..] = ancestor_fixture_ids();
         INCLUDE_HELPER.store(false, Ordering::SeqCst);
         super::set_test_snapshot_hook(Some(fake_snapshot));
         super::reset_snapshot_cache_for_test();
-        assert_eq!(super::nearest_agent_ancestor(400), None);
+        assert_eq!(super::nearest_agent_ancestor(helper), None);
 
         INCLUDE_HELPER.store(true, Ordering::SeqCst);
-        assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
+        assert_eq!(super::nearest_agent_ancestor_live(helper), Some((agent, "claude".to_owned())));
         let calls = super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst);
-        assert_eq!(super::nearest_agent_ancestor_live(400), Some((200, "claude".to_owned())));
+        assert_eq!(super::nearest_agent_ancestor_live(helper), Some((agent, "claude".to_owned())));
         assert_eq!(super::TEST_ENUMERATION_CALLS.load(Ordering::SeqCst), calls);
         super::set_test_snapshot_hook(None);
         super::reset_snapshot_cache_for_test();
