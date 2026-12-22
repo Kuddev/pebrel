@@ -179,17 +179,19 @@ pub(crate) fn enable_codex_feature(raw: &str) -> Result<Option<(String, bool)>, 
     if current.is_some_and(|item| item.as_bool().is_none()) {
         return Err("features.hooks must be a boolean".into());
     }
-    let introduced = current.is_none();
-    if introduced {
-        if doc.get("features").is_none() {
-            doc["features"] = toml_edit::Item::Table(toml_edit::Table::new());
-        }
-        if !doc["features"].is_table_like() {
-            return Err("features must be a table".into());
-        }
-        doc["features"]["hooks"] = toml_edit::value(true);
+    if current.is_some() {
+        // toml_edit normalizes CRLF and can add a final newline. No feature
+        // change means no file replacement, including after an external edit.
+        return Ok(Some((raw.to_owned(), false)));
     }
-    Ok(Some((doc.to_string(), introduced)))
+    if doc.get("features").is_none() {
+        doc["features"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    if !doc["features"].is_table_like() {
+        return Err("features must be a table".into());
+    }
+    doc["features"]["hooks"] = toml_edit::value(true);
+    Ok(Some((doc.to_string(), true)))
 }
 
 #[cfg(test)]
@@ -257,6 +259,18 @@ mod tests {
         assert!(merge_groups(Some(&edited.to_string()), Some(&marker), &desired).is_err());
         for bad in ["[]", "{broken", r#"{"hooks":[]}"#, r#"{"hooks":{"Stop":true}}"#] {
             assert!(merge_groups(Some(bad), None, &desired).is_err());
+        }
+    }
+
+    #[test]
+    fn enabled_codex_feature_keeps_the_original_toml_bytes() {
+        for raw in [
+            "# user\r\n[features]\r\nhooks = true\r\n",
+            "features = { hooks = true } # no final newline",
+        ] {
+            let (config, introduced) = enable_codex_feature(raw).unwrap().unwrap();
+            assert!(!introduced);
+            assert_eq!(config, raw);
         }
     }
 
