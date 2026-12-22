@@ -155,7 +155,8 @@ pub(super) struct SshEditorState {
     pub(super) original_connection: crate::ssh_profiles::SshConnectionOptions,
     pub(super) clear_proxy_password: bool,
     pub(super) jump_picker_open: bool,
-    pub(super) jump_choices: Vec<(String, String)>,
+    /// `(identity, label, connection target)`；跳板字段保存的仍是 identity。
+    pub(super) jump_choices: Vec<(String, String, String)>,
     pub(super) auth: crate::ssh_profiles::SshAuthMode,
     pub(super) icon: Option<String>,
     pub(super) private_keys: Vec<std::path::PathBuf>,
@@ -265,7 +266,11 @@ impl SettingsPane {
                 return;
             },
         };
-        let dependents = profiles.jump_dependents(host);
+        let dependents: Vec<String> = profiles
+            .jump_dependents(host)
+            .into_iter()
+            .map(|dependent| profiles.display_name(&dependent))
+            .collect();
         if !dependents.is_empty() {
             let language = crate::gpui_shell::config::ui_language(cx);
             self.ssh_status = Some(SshStatus::Error(format!(
@@ -362,8 +367,9 @@ impl SettingsPane {
             cx.notify();
             return;
         }
+        let restored = undo.lists_before.profiles.display_name(&undo.host);
         self.ssh_hosts = undo.lists_before;
-        self.ssh_status = Some(SshStatus::Restored(undo.host));
+        self.ssh_status = Some(SshStatus::Restored(restored));
         cx.notify();
     }
 
@@ -423,12 +429,14 @@ impl SettingsPane {
             .into_iter()
             .filter(|host| editor.original_destination.as_deref() != Some(host))
             .map(|host| {
-                let label = labels.get(&host).cloned().unwrap_or_else(|| host.clone());
-                (host, label)
+                let target = profiles.connection_destination(&host).to_owned();
+                let label = labels.get(&host).cloned().unwrap_or_else(|| target.clone());
+                (host, label, target)
             })
             .collect();
         for host in self.ssh_hosts.merged() {
-            let (address, _) = crate::display::split_destination_port(&host);
+            let (address, _) =
+                crate::display::split_destination_port(profiles.connection_destination(&host));
             let (username, _) = crate::display::split_destination_user(&address);
             push_username_suggestion(&mut editor.username_suggestions, &username);
         }

@@ -428,6 +428,11 @@ fn show_port_forward_dialog(
             .map(|forward| (forward.local_port(), forward.remote_port()))
             .collect::<Vec<_>>(),
     );
+    let display_destination = view
+        .read(cx)
+        .ssh_display_target()
+        .map(str::to_owned)
+        .unwrap_or_else(|| destination.clone());
     let remote_input = cx.new(|cx| InputState::new(window, cx).placeholder("3000"));
     let local_input = cx.new(|cx| InputState::new(window, cx).placeholder("3000"));
     let focus_input = remote_input.clone();
@@ -444,12 +449,12 @@ fn show_port_forward_dialog(
         let content_forwards = forwards.clone();
         let content_remote = remote_input.clone();
         let content_local = local_input.clone();
-        let content_destination = destination.clone();
+        let content_destination = display_destination.clone();
         confirm_dialog(
             dialog,
             window,
             language.text(Message::SshPortsTitle),
-            destination.clone(),
+            display_destination.clone(),
             language.text(Message::SshPortsForward),
             language.text(Message::CommonCancel),
             ButtonVariant::Primary,
@@ -610,6 +615,7 @@ fn start_port_forward_task(
                 if view.ready_ssh_destination() != Some(destination.as_str()) {
                     return None;
                 }
+                let host = view.ssh_display_target().unwrap_or(destination.as_str()).to_owned();
                 match result {
                     Some(Ok(forward)) => {
                         view.port_forwards.push(forward);
@@ -619,7 +625,7 @@ fn start_port_forward_task(
                                 Message::SshPortsStarted,
                                 &[
                                     ("local", &local.to_string()),
-                                    ("host", &destination),
+                                    ("host", &host),
                                     ("remote", &remote.to_string()),
                                 ],
                             ),

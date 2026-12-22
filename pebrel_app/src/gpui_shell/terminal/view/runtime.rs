@@ -813,7 +813,7 @@ impl TerminalView {
         &self,
         origin: InputOrigin,
     ) -> Result<(), crate::runtime_api::ApiError> {
-        match local_context_refusal(origin, self.ssh_destination.as_deref()) {
+        match local_context_refusal(origin, self.ssh_display_target()) {
             Some(reason) => Err(crate::runtime_api::ApiError::new("remote_target_refused", reason)),
             None => Ok(()),
         }

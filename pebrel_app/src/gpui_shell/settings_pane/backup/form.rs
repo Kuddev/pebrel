@@ -111,30 +111,43 @@ impl SettingsPane {
                 .when(stacked, |d| d.w_full())
                 .when(!stacked, |d| d.w(px(300.0)).flex_shrink_0());
             if protocol == BackupProtocol::Sftp && index == 0 {
-                let hosts = self.ssh_hosts.merged_with_labels();
+                let hosts: Vec<(String, String)> = self
+                    .ssh_hosts
+                    .merged_with_labels()
+                    .into_iter()
+                    .map(|(destination, label)| {
+                        let target =
+                            self.ssh_hosts.profiles.connection_destination(&destination).to_owned();
+                        let display = if label.is_empty() {
+                            target
+                        } else if label == target {
+                            label
+                        } else {
+                            format!("{label} · {target}")
+                        };
+                        (destination, display)
+                    })
+                    .collect();
                 let owner = cx.entity().downgrade();
                 let selected = self.backup_remote_inputs[0].read(cx).value();
+                let selected_label: SharedString = if selected.is_empty() {
+                    l.text(Message::CloudSshHost).into()
+                } else {
+                    self.ssh_hosts.profiles.display_name(selected.as_ref()).into()
+                };
                 control = control.child(
                     Button::new("backup-ssh-host")
                         .map(|button| crate::gpui_shell::widgets::settings_button(button, true, cx))
                         .flex_1()
                         .min_w_0()
                         .dropdown_caret(true)
-                        .label(if selected.is_empty() {
-                            l.text(Message::CloudSshHost).into()
-                        } else {
-                            selected
-                        })
+                        .label(selected_label)
                         .disabled(self.backup_busy || hosts.is_empty())
                         .dropdown_menu(move |mut menu, _, _| {
                             for (destination, label) in &hosts {
                                 let owner = owner.clone();
                                 let destination = destination.clone();
-                                let label = if label.is_empty() {
-                                    destination.clone()
-                                } else {
-                                    format!("{label} · {destination}")
-                                };
+                                let label = label.clone();
                                 menu = menu.item(PopupMenuItem::new(label).on_click(
                                     move |_, window, cx| {
                                         let _ = owner.update(cx, |this, cx| {

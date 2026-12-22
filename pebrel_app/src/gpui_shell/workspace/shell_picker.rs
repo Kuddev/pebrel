@@ -88,11 +88,13 @@ pub(super) fn ssh_palette_rows(
         .map(|(host, label)| {
             let icon =
                 crate::display::ui::os_icons::resolve(ssh_icons.get(&host).map(String::as_str));
-            // 空串 = 没起名：`ssh_host_display` 回落地址本身，hint 保持 "SSH"。
+            // 副本的 host 是内部身份；展示和搜索都用真实连接目标。
+            let target = hosts.profiles.connection_destination(&host).to_owned();
+            // 空串 = 没起名：`ssh_host_display` 回落连接目标，hint 保持 "SSH"。
             let named = (!label.is_empty()).then_some(label.as_str());
-            let (label, hint) = ssh_host_display(named, &host);
+            let (label, hint) = ssh_host_display(named, &target);
             let metadata = search_texts.get(host.as_str()).map(String::as_str).unwrap_or_default();
-            let search = format!("{metadata} {label} {host} ssh host remote lianjie 远程 连接")
+            let search = format!("{metadata} {label} {target} ssh host remote lianjie 远程 连接")
                 .to_lowercase();
             WorkspacePaletteRow {
                 group_order,
@@ -146,6 +148,7 @@ mod tests {
             let rows = ssh_palette_rows(&hosts, group_order, "SSH hosts");
             assert_eq!(rows.len(), 3, "hidden hosts remain excluded");
             assert_eq!(rows[0].label, "Production database", "pinned host stays first");
+            assert_eq!(rows[0].hint, "root@db.example", "copies show their target, not identity");
             assert_eq!(rows[0].group_order, group_order);
             assert!(matches!(&rows[0].action,
                 WorkspacePaletteAction::LaunchSshHost(host) if host == "copy-id"));
@@ -159,5 +162,35 @@ mod tests {
             assert_eq!(rows[2].label, "config-only");
             assert!(rows[2].search.contains("config-only"));
         }
+    }
+
+    #[test]
+    fn ssh_palette_rows_show_connection_target_for_copied_hosts() {
+        let mut hosts = crate::gpui_shell::ssh_hosts::SshHostLists::default();
+        let mut named = hosts.profiles.for_destination("pebrel-host-copy");
+        named.label = Some("Rocky-56.20".into());
+        hosts.profiles.upsert(named);
+        hosts.profiles.set_connection_destination("pebrel-host-copy", "sre@192.168.56.20").unwrap();
+        let mut unnamed = hosts.profiles.for_destination("pebrel-host-plain");
+        unnamed.label = None;
+        hosts.profiles.upsert(unnamed);
+        hosts.profiles.set_connection_destination("pebrel-host-plain", "ops@10.0.0.5").unwrap();
+
+        let rows = ssh_palette_rows(&hosts, 2, "SSH hosts");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Rocky-56.20");
+        assert_eq!(rows[0].hint, "sre@192.168.56.20");
+        assert!(rows[0].search.contains("sre@192.168.56.20"));
+        assert!(!rows[0].search.contains("pebrel-host-copy"));
+        assert!(matches!(
+            &rows[0].action,
+            WorkspacePaletteAction::LaunchSshHost(host) if host == "pebrel-host-copy"
+        ));
+        assert_eq!(rows[1].label, "ops@10.0.0.5");
+        assert_eq!(rows[1].hint, "SSH");
+        assert!(matches!(
+            &rows[1].action,
+            WorkspacePaletteAction::LaunchSshHost(host) if host == "pebrel-host-plain"
+        ));
     }
 }

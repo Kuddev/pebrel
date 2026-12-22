@@ -447,15 +447,19 @@ impl SettingsPane {
         let pinned = self.ssh_hosts.is_pinned(&host);
         let from_config = self.ssh_hosts.is_from_config(&host);
         let confirm = self.ssh_delete_confirm.as_deref() == Some(host.as_str());
-        let label = labels.get(&host).cloned().unwrap_or_else(|| host.clone());
+        let target = self.ssh_hosts.profiles.connection_destination(&host).to_owned();
+        let label = labels.get(&host).cloned().unwrap_or_else(|| target.clone());
         let group = self.ssh_hosts.profiles.organization(&host).group.clone();
         let profile = self.ssh_hosts.profiles.for_destination(&host);
-        let mut detail = self.ssh_hosts.profiles.connection_destination(&host).to_owned();
+        let mut detail = target;
         if profile.connection.jump_mode == crate::ssh_profiles::SshHostJumpMode::Host {
+            let jump = self
+                .ssh_hosts
+                .profiles
+                .connection_destination(profile.connection.jump_host.trim())
+                .to_owned();
             detail.push_str(" · ");
-            detail.push_str(
-                &language.format(Message::HostsVia, &[("host", &profile.connection.jump_host)]),
-            );
+            detail.push_str(&language.format(Message::HostsVia, &[("host", &jump)]));
         }
         detail.push_str(" · ");
         detail.push_str(&host_auth_label(&profile, language));
@@ -705,7 +709,10 @@ impl SettingsPane {
                 .collect::<Vec<_>>()
         });
 
-        let undo_bar = self.ssh_delete_undo.as_ref().map(|undo| (undo.host.clone(), undo.seq));
+        let undo_bar = self
+            .ssh_delete_undo
+            .as_ref()
+            .map(|undo| (undo.lists_before.profiles.display_name(&undo.host), undo.seq));
 
         div()
             .flex()

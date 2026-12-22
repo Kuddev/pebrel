@@ -38,8 +38,10 @@ impl NebulaWorkspace {
         if let Some(controller) = self.remote_browser.transfer.as_ref() {
             let snapshot = controller.snapshot();
             if snapshot.phase == SftpPhase::Working {
-                return Err(workspace_ui_language()
-                    .format(Message::TransferBusyAt, &[("host", &snapshot.destination)]));
+                let host = self.remote_display_destination_for(&snapshot.destination, cx);
+                return Err(
+                    workspace_ui_language().format(Message::TransferBusyAt, &[("host", &host)])
+                );
             }
         }
 
@@ -300,7 +302,14 @@ impl NebulaWorkspace {
             PendingRemoteTransfer::Download { local_directory, .. } => {
                 local_directory.display().to_string()
             },
-            _ => format!("{}: {}", target.destination, target.path),
+            _ => {
+                let destination = if target.destination == self.remote_browser.destination {
+                    self.remote_display_destination(cx)
+                } else {
+                    target.destination.clone()
+                };
+                format!("{destination}: {}", target.path)
+            },
         };
         window.open_dialog(cx, move |dialog, window, _cx| {
             let skip_workspace = workspace.clone();

@@ -15,6 +15,27 @@ fn sidebar_grip_exchanges_existing_views_and_escape_cancels(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn copied_host_pane_title_uses_the_connection_target(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let (workspace, mut window, ids) =
+        open_split_fixture(cx, pebrel_settings::TabsPositionName::Top, directory.path());
+    window.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let WorkspaceTab::Terminal { panes, .. } = &this.tabs[0] else { panic!() };
+            let pane = panes.iter().find(|pane| pane.id == ids[0]).unwrap();
+            pane.view.update(cx, |view, _| {
+                view.ssh_destination = Some("pebrel-host-copy".into());
+                view.ssh_target = Some("sre@192.168.56.20".into());
+            });
+            let title = this.pane_title(&pane.view, cx, false);
+            assert_eq!(title.text, gpui::SharedString::from("sre@192.168.56.20"));
+            assert!(title.glyph.is_some());
+        });
+        window.refresh();
+    });
+}
+
+#[gpui::test]
 fn directional_focus_from_zoom_uses_the_neighbour_in_the_split_layout(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let (workspace, mut window, ids) =

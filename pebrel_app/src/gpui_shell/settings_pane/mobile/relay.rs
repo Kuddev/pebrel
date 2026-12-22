@@ -9,23 +9,18 @@ impl SettingsPane {
             .merged()
             .into_iter()
             .map(|destination| {
-                let label = self
-                    .ssh_hosts
-                    .profiles
-                    .for_destination(&destination)
-                    .label
-                    .filter(|label| !label.is_empty())
-                    .unwrap_or_else(|| destination.clone());
+                let label = self.ssh_hosts.profiles.display_name(&destination);
                 (destination, label)
             })
             .collect();
         let labels = hosts
             .iter()
             .map(|(destination, label)| {
-                SharedString::from(if label == destination {
-                    destination.clone()
+                let target = self.ssh_hosts.profiles.connection_destination(destination);
+                SharedString::from(if label.as_str() == target {
+                    target.to_owned()
                 } else {
-                    format!("{label} · {destination}")
+                    format!("{label} · {target}")
                 })
             })
             .collect();

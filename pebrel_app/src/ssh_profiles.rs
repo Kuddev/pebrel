@@ -212,6 +212,22 @@ impl SshProfiles {
             .collect()
     }
 
+    /// 界面展示用的主机名：有名字用名字，否则用真实连接目标。副本的
+    /// `pebrel-host-…` 只是内部身份，不能直接给用户看。
+    pub(crate) fn display_name(&self, identity: &str) -> String {
+        let label = self
+            .profiles
+            .iter()
+            .find(|profile| profile.destination == identity)
+            .and_then(|profile| profile.label.as_deref())
+            .map(str::trim)
+            .filter(|label| !label.is_empty());
+        match label {
+            Some(label) => label.to_owned(),
+            None => self.connection_destination(identity).to_owned(),
+        }
+    }
+
     /// Explicit icon choices take priority over the last system learned for a host.
     pub fn icons(&self) -> std::collections::HashMap<String, String> {
         let mut icons: std::collections::HashMap<_, _> =
@@ -428,6 +444,23 @@ mod tests {
             imported.filter_hosts(vec!["copy-b".into()], "example.com", false, None),
             vec!["copy-b"]
         );
+    }
+
+    #[test]
+    fn display_name_prefers_label_and_falls_back_to_connection_target() {
+        let mut profiles = SshProfiles::default();
+        let mut named = profiles.for_destination("pebrel-host-abc");
+        named.label = Some("Rocky-56.20".into());
+        profiles.upsert(named);
+        profiles.set_connection_destination("pebrel-host-abc", "sre@192.168.56.20").unwrap();
+        assert_eq!(profiles.display_name("pebrel-host-abc"), "Rocky-56.20");
+
+        let mut unnamed = profiles.for_destination("pebrel-host-plain");
+        unnamed.label = None;
+        profiles.upsert(unnamed);
+        profiles.set_connection_destination("pebrel-host-plain", "ops@10.0.0.5").unwrap();
+        assert_eq!(profiles.display_name("pebrel-host-plain"), "ops@10.0.0.5");
+        assert_eq!(profiles.display_name("root@plain"), "root@plain");
     }
 
     #[test]

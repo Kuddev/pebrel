@@ -332,6 +332,26 @@ impl NebulaWorkspace {
         Some((view.pane_id, destination, view.remote_cwd()))
     }
 
+    /// 展示用的远端地址：副本在界面显示真实连接目标，而不是内部身份。
+    fn remote_display_destination_for(&self, destination: &str, cx: &App) -> String {
+        for tab in &self.tabs {
+            let super::WorkspaceTab::Terminal { panes, .. } = tab else { continue };
+            for pane in panes {
+                let view = pane.view.read(cx);
+                if view.ssh_destination.as_deref() == Some(destination)
+                    && let Some(target) = view.ssh_display_target()
+                {
+                    return target.to_owned();
+                }
+            }
+        }
+        destination.to_owned()
+    }
+
+    fn remote_display_destination(&self, cx: &App) -> String {
+        self.remote_display_destination_for(&self.remote_browser.destination, cx)
+    }
+
     /// 每帧把抽屉路由到聚焦 pane 的身份上。
     ///
     /// 返回抽屉这一帧是否该画远端内容。这是**唯一**的判据入口：渲染、跟随、
@@ -679,7 +699,7 @@ impl NebulaWorkspace {
         } else {
             displayed_path.to_owned()
         };
-        let location_tip = format!("{} · {}", self.remote_browser.destination, path);
+        let location_tip = format!("{} · {}", self.remote_display_destination(cx), path);
         let at_root = matches!(displayed_path, "" | "/");
 
         v_flex()
@@ -903,7 +923,7 @@ impl NebulaWorkspace {
                     .map(|p| p.label.clone())
                     .unwrap_or_else(|| language.text(Message::RemotePreparing).to_owned())
             }
-        } else if let Some(notice) = self.remote_notice(language) {
+        } else if let Some(notice) = self.remote_notice(language, cx) {
             notice
         } else if !selected.is_empty() {
             let mut label = language
@@ -1339,7 +1359,7 @@ impl NebulaWorkspace {
     ///
     /// 三种情况必须分开说。"读不到"和"是空的"混为一谈，用户就不知道该重试
     /// 还是该换目录——这是空态里最常见也最误导人的一处偷懒。
-    fn remote_notice(&self, language: crate::display::UiLanguage) -> Option<String> {
+    fn remote_notice(&self, language: crate::display::UiLanguage, cx: &App) -> Option<String> {
         if self.remote_browser.deletion.is_some() {
             return Some(language.text(Message::RemoteDeleting).to_owned());
         }
@@ -1358,9 +1378,9 @@ impl NebulaWorkspace {
             && snapshot.phase == SftpPhase::Working
             && snapshot.destination != self.remote_browser.destination
         {
+            let destination = self.remote_display_destination_for(&snapshot.destination, cx);
             return Some(
-                language
-                    .format(Message::RemoteBusyOther, &[("destination", &snapshot.destination)]),
+                language.format(Message::RemoteBusyOther, &[("destination", &destination)]),
             );
         }
         if self.remote_browser.loading {

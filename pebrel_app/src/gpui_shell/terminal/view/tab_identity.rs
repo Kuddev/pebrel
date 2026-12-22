@@ -30,12 +30,28 @@ pub(super) struct ManualSshLabel {
     label: String,
 }
 
-fn ssh_label(destination: Option<&str>, directory: &std::path::Path) -> Option<String> {
-    let destination = destination?;
+struct SavedSshIdentity {
+    label: Option<String>,
+    target: String,
+}
+
+/// 已保存主机的展示信息：名字和真实连接地址。副本的 destination 是内部
+/// 身份，不能直接显示给用户。
+fn saved_ssh_identity(destination: &str, directory: &std::path::Path) -> Option<SavedSshIdentity> {
     let profiles = crate::ssh_profiles::SshProfiles::load(&directory.join("ssh_profiles.json"))
         .map_err(|error| log::warn!("Could not load SSH tab names: {error}"))
         .ok()?;
-    profiles.labels().remove(destination)
+    let label = profiles
+        .for_destination(destination)
+        .label
+        .map(|label| label.trim().to_owned())
+        .filter(|label| !label.is_empty());
+    let target = profiles.connection_destination(destination).to_owned();
+    Some(SavedSshIdentity { label, target })
+}
+
+fn ssh_label(destination: Option<&str>, directory: &std::path::Path) -> Option<String> {
+    saved_ssh_identity(destination?, directory)?.label
 }
 
 /// Resolve a tab title without looking up the directory if a title is already known.
@@ -108,8 +124,24 @@ impl TerminalView {
     }
 
     pub(super) fn refresh_ssh_label(&mut self) {
-        self.ssh_label =
-            ssh_label(self.ssh_destination.as_deref(), &crate::display::nebula_data_dir());
+        let identity = self.ssh_destination.as_deref().and_then(|destination| {
+            saved_ssh_identity(destination, &crate::display::nebula_data_dir())
+        });
+        match identity {
+            Some(identity) => {
+                self.ssh_label = identity.label;
+                self.ssh_target = Some(identity.target);
+            },
+            None => {
+                self.ssh_label = None;
+                self.ssh_target = None;
+            },
+        }
+    }
+
+    /// 展示用的连接目标：副本的 `ssh_destination` 是内部身份，界面显示真实地址。
+    pub(crate) fn ssh_display_target(&self) -> Option<&str> {
+        self.ssh_target.as_deref().or(self.ssh_destination.as_deref())
     }
 
     /// The existing connection stack owns the lifetime; OSC 133;D only ends a
@@ -146,7 +178,9 @@ impl TerminalView {
         let ssh = self
             .ssh_destination
             .as_deref()
-            .map(|destination| (destination, self.ssh_label.as_deref()))
+            .map(|destination| {
+                (self.ssh_target.as_deref().unwrap_or(destination), self.ssh_label.as_deref())
+            })
             .or(manual_ssh);
         resolve_label(
             static_titles,
@@ -206,13 +240,14 @@ impl TerminalView {
     pub(crate) fn tab_tooltip(&self, tab_name: &str) -> String {
         let mut lines = vec![tab_name.to_owned()];
         if let Some(destination) = &self.ssh_destination {
+            let target = self.ssh_target.as_deref().unwrap_or(destination);
             if let Some(label) = &self.ssh_label
                 && label != tab_name
             {
                 lines.push(label.clone());
             }
-            if destination != tab_name {
-                lines.push(destination.clone());
+            if target != tab_name && Some(target) != self.ssh_label.as_deref() {
+                lines.push(target.to_owned());
             }
         }
         if !self.cwd.trim().is_empty() && !lines.contains(&self.cwd) {
@@ -262,6 +297,26 @@ mod tests {
         assert_eq!(
             ssh_label(Some("root@192.0.2.10:2222"), &directory.path().join("isolated")),
             None
+        );
+    }
+
+    #[test]
+    fn saved_copy_identity_resolves_label_and_connection_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut profiles = crate::ssh_profiles::SshProfiles::default();
+        let mut copy = profiles.for_destination("pebrel-host-copy");
+        copy.label = Some("Rocky-56.20".into());
+        profiles.upsert(copy);
+        profiles.set_connection_destination("pebrel-host-copy", "sre@192.168.56.20").unwrap();
+        profiles.save(&directory.path().join("ssh_profiles.json")).unwrap();
+
+        let identity = saved_ssh_identity("pebrel-host-copy", directory.path()).unwrap();
+        assert_eq!(identity.label.as_deref(), Some("Rocky-56.20"));
+        assert_eq!(identity.target, "sre@192.168.56.20");
+        assert_eq!(
+            saved_ssh_identity("sre@192.168.56.20", directory.path())
+                .map(|identity| identity.target),
+            Some("sre@192.168.56.20".into())
         );
     }
 

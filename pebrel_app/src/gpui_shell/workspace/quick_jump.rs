@@ -82,8 +82,8 @@ fn tab_rows(
             let view = pane.view.read(cx);
             let pane_title = view.tab_label(cx);
             let location = view
-                .ssh_destination
-                .clone()
+                .ssh_display_target()
+                .map(str::to_owned)
                 .or_else(|| view.local_cwd().map(|path| path.display().to_string()))
                 .unwrap_or_else(|| view.cwd.clone());
             let pane_hint = if tab_ix == workspace.active && pane.id == *focused {

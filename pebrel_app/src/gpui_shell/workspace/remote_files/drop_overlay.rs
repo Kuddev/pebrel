@@ -14,10 +14,11 @@ const FRAME_INSET: f32 = 10.0;
 
 impl NebulaWorkspace {
     pub(super) fn render_remote_drop_overlay(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let display_destination = self.remote_display_destination(cx);
         let destination = if self.remote_browser.path.is_empty() {
-            self.remote_browser.destination.clone()
+            display_destination
         } else {
-            format!("{}:{}", self.remote_browser.destination, self.remote_browser.path)
+            format!("{display_destination}:{}", self.remote_browser.path)
         };
         remote_drop_overlay(destination, cx)
     }

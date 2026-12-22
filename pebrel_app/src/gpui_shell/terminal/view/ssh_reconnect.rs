@@ -102,7 +102,7 @@ impl TerminalView {
             .ssh_label
             .as_deref()
             .filter(|label| !label.trim().is_empty())
-            .or(self.ssh_destination.as_deref())
+            .or(self.ssh_display_target())
             .map(str::to_owned);
         let destination = self.ssh_destination.clone();
 

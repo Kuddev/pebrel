@@ -307,7 +307,7 @@ impl NebulaWorkspace {
                 };
                 let agent_name: SharedString = agent.display_name.into();
                 let remote: Option<SharedString> =
-                    view.ssh_destination.clone().map(SharedString::from);
+                    view.ssh_display_target().map(|target| SharedString::from(target.to_owned()));
                 targets.push(SendToChatTarget {
                     pane_id: pane.id,
                     search: format!(

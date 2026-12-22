@@ -404,7 +404,10 @@ impl SettingsPane {
                 SshHostJumpMode::Inherit => steps
                     .push(language.pick("SSH config 跳板规则", "SSH config jump rules").to_owned()),
                 SshHostJumpMode::None => {},
-                SshHostJumpMode::Host => steps.push(connection.jump_host),
+                SshHostJumpMode::Host => {
+                    let jump = connection.jump_host.trim();
+                    steps.push(self.ssh_hosts.profiles.connection_destination(jump).to_owned());
+                },
             }
             steps.push(if destination.is_empty() {
                 language.pick("目标主机", "Target host").to_owned()
@@ -508,7 +511,7 @@ impl SettingsPane {
                                 )
                                 .child(editor_input(&self.ssh_jump_host_input, language.pick("跳板主机", "Jump host"), window, cx))
                                 .when(editor.jump_picker_open, |section| {
-                                    let choices = editor.jump_choices.iter().filter(|(host, _)| host != &destination).collect::<Vec<_>>();
+                                    let choices = editor.jump_choices.iter().filter(|(host, _, _)| host != &destination).collect::<Vec<_>>();
                                     if choices.is_empty() {
                                         return section.child(editor_hint(language.pick(
                                             "没有其他已保存主机；可直接填写地址或 SSH config 别名。",
@@ -518,7 +521,7 @@ impl SettingsPane {
                                     section.child(
                                         v_flex().h(px((choices.len() as f32 * 42.0).min(168.0)))
                                             .overflow_y_scrollbar().rounded_md().border_1().border_color(theme.border)
-                                            .child(v_flex().children(choices.into_iter().enumerate().map(|(index, (host, label))| {
+                                            .child(v_flex().children(choices.into_iter().enumerate().map(|(index, (host, label, target))| {
                                                 let host = host.clone();
                                                 let selected = host == self.ssh_jump_host_input.read(cx).value().as_ref();
                                                 v_flex().id(SharedString::from(format!("ssh-jump-choice-{index}")))
@@ -526,7 +529,7 @@ impl SettingsPane {
                                                     .cursor_pointer().hover(|row| row.bg(theme.list_hover))
                                                     .when(selected, |row| row.bg(theme.list_active))
                                                     .child(div().text_sm().truncate().child(label.clone()))
-                                                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(host.clone()))
+                                                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(target.clone()))
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         this.ssh_jump_host_input.update(cx, |input, cx| input.set_value(host.clone(), window, cx));
                                                         if let Some(editor) = this.ssh_editor.as_mut() {

@@ -265,9 +265,9 @@ impl NebulaWorkspace {
             .filter(|_| logo.is_none())
             .map(crate::display::program_icon)
             .or(view.ssh_destination.as_ref().map(|_| "\u{f0716}"));
-        let text = match (&program, &view.ssh_destination) {
+        let text = match (&program, view.ssh_display_target()) {
             (Some(program), _) => SharedString::from(program.clone()),
-            (None, Some(destination)) => SharedString::from(destination.clone()),
+            (None, Some(target)) => SharedString::from(target.to_owned()),
             (None, None) => SharedString::from(view.tab_label(cx)),
         };
         PaneTitle { logo, logo_pending, glyph, text }

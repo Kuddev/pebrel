@@ -477,6 +477,7 @@ impl TerminalView {
             port_forwards: Vec::new(),
             port_forward_task: None,
             ssh_label: None,
+            ssh_target: None,
             manual_ssh_label: None,
             exec_context,
             ssh_stage: None,

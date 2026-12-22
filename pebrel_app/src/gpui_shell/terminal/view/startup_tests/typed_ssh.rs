@@ -22,6 +22,22 @@ fn ssh_tab_name_and_hover_preserve_host_identity_across_remote_titles(cx: &mut T
 }
 
 #[gpui::test]
+fn copied_host_tooltip_and_fallback_use_the_connection_target(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        view.ssh_destination = Some("pebrel-host-copy".into());
+        view.ssh_target = Some("sre@192.168.56.20".into());
+        view.ssh_label = Some("Rocky-56.20".into());
+        assert_eq!(view.tab_label(cx), "Rocky-56.20");
+        let tooltip = view.tab_tooltip("Rocky-56.20");
+        assert!(tooltip.contains("sre@192.168.56.20"), "{tooltip}");
+        assert!(!tooltip.contains("pebrel-host-copy"), "{tooltip}");
+        view.ssh_label = None;
+        assert_eq!(view.tab_label(cx), "sre@192.168.56.20");
+    });
+}
+
+#[gpui::test]
 fn typed_ssh_names_a_local_tab_only_while_ssh_runs(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, cx| {

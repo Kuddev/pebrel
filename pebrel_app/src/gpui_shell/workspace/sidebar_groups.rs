@@ -229,8 +229,8 @@ impl NebulaWorkspace {
         let Some(terminal) = tab.focused_view() else { return TabGroup::Files };
         let terminal = terminal.read(cx);
         if self.sidebar_tab_layout.grouping == SidebarGrouping::Project {
-            if let Some(host) = terminal.ssh_destination.as_ref() {
-                return TabGroup::Host(host.clone());
+            if let Some(host) = terminal.ssh_display_target() {
+                return TabGroup::Host(host.to_owned());
             }
             if let Some(group) = local_tab_directory_group(&terminal.cwd, terminal.wsl_distro()) {
                 return group;
