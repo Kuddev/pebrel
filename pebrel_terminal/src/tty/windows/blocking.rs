@@ -2,6 +2,7 @@
 
 use std::io::prelude::*;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{io, thread};
@@ -39,8 +40,11 @@ pub struct UnblockedReader<R> {
     /// The event to send about completion.
     interest: Arc<Registration>,
 
-    /// The pipe that we are reading from.
-    pipe: Reader,
+    /// Taken only when the terminal stops consuming output for good.
+    pipe: Option<Reader>,
+
+    /// Only explicit ConPTY teardown needs reads to outlive the consumer.
+    drain: Arc<AtomicBool>,
 
     /// Is this the first time registering?
     first_register: bool,
@@ -51,9 +55,10 @@ pub struct UnblockedReader<R> {
 
 impl<R: Read + Send + 'static> UnblockedReader<R> {
     /// Spawn a new unblocked reader.
-    pub fn new(mut source: R, pipe_capacity: usize) -> Self {
-        // Create a new pipe.
+    pub fn new(source: R, pipe_capacity: usize) -> Self {
         let (reader, mut writer) = pipe(pipe_capacity);
+        let drain = Arc::new(AtomicBool::new(false));
+        let drain_requested = drain.clone();
         let interest = Arc::new(Registration {
             interest: Mutex::<Option<Interest>>::new(None),
             end: PipeEnd::Reader,
@@ -64,57 +69,51 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
             let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
             let mut context = Context::from_waker(&waker);
 
-            loop {
-                // Read from the reader into the pipe.
+            // poll_fill can report a byte count even when its last read hit EOF.
+            // Fuse native EOF across polls and a concurrent switch to draining.
+            let mut source = source.chain(io::empty());
+            let result = loop {
                 match writer.poll_fill(&mut context, &mut source) {
                     Poll::Ready(Ok(0)) => {
-                        // Either the pipe is closed or the reader is at its EOF.
-                        // In any case, we are done.
-                        crate::pty_trace("conout reader thread: EOF");
-                        return;
+                        // poll_fill also returns zero on consumer close. is_closed
+                        // acquires piper's close before we check the teardown flag.
+                        if writer.is_closed() && drain_requested.load(Ordering::Acquire) {
+                            drop(writer);
+                            break io::copy(&mut source, &mut io::sink()).map(|_| ());
+                        }
+                        break Ok(());
                     },
-
-                    Poll::Ready(Ok(_)) => {
-                        // Keep reading.
-                        continue;
-                    },
-
-                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {
-                        // We were interrupted; continue.
-                        continue;
-                    },
-
-                    // Windows reports normal anonymous-pipe EOF this way.
-                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
-                        crate::pty_trace("conout reader thread: broken pipe");
-                        return;
-                    },
-
-                    Poll::Ready(Err(e)) => {
-                        log::error!("error writing to pipe: {}", e);
-                        crate::pty_trace("conout reader thread: read error");
-                        return;
-                    },
-
-                    Poll::Pending => {
-                        // We are now waiting on the other end to advance. Park the
-                        // thread until they do.
-                        thread::park();
-                    },
+                    Poll::Ready(Ok(_)) => continue,
+                    Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Poll::Ready(Err(e)) => break Err(e),
+                    Poll::Pending => thread::park(),
                 }
+            };
+
+            match result {
+                Ok(()) => crate::pty_trace("conout reader thread: EOF"),
+                // Windows reports normal anonymous-pipe EOF this way.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    crate::pty_trace("conout reader thread: broken pipe");
+                },
+                Err(e) => {
+                    log::error!("error reading conout: {}", e);
+                    crate::pty_trace("conout reader thread: read error");
+                },
             }
         });
 
-        Self { interest, pipe: reader, first_register: true, _reader: PhantomData }
+        Self { interest, pipe: Some(reader), drain, first_register: true, _reader: PhantomData }
     }
 
     /// Register interest in the reader.
     pub fn register(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) {
+        let Some(pipe) = &self.pipe else { return };
         let mut interest = self.interest.interest.lock().unwrap();
         *interest = Some(Interest { event, poller: poller.clone(), mode });
 
         // Send the event to start off with if we have any data.
-        if (!self.pipe.is_empty() && event.readable) || self.first_register {
+        if (!pipe.is_empty() && event.readable) || self.first_register {
             self.first_register = false;
             poller.post(CompletionPacket::new(event)).ok();
         }
@@ -128,9 +127,10 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
 
     /// Try to read from the reader.
     pub fn try_read(&mut self, buf: &mut [u8]) -> usize {
+        let Some(pipe) = &mut self.pipe else { return 0 };
         let waker = Waker::from(self.interest.clone());
 
-        let read = match self.pipe.poll_drain_bytes(&mut Context::from_waker(&waker), buf) {
+        let read = match pipe.poll_drain_bytes(&mut Context::from_waker(&waker), buf) {
             Poll::Pending => 0,
             Poll::Ready(n) => n,
         };
@@ -164,28 +164,12 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
         read
     }
 
-    /// Hand the receiving end to a detached thread that keeps consuming until
-    /// the source hits EOF. Called on teardown, right before the pseudoconsole
-    /// is closed: `ClosePseudoConsole` blocks until the console host has
-    /// flushed its remaining output, and once the terminal stops draining, a
-    /// full pipe parks the reader thread forever — the close call deadlocks
-    /// and the process lingers after its window is gone.
-    pub fn drain_detached(&mut self) {
-        let (dead_reader, _dead_writer) = pipe(1);
-        let mut real = std::mem::replace(&mut self.pipe, dead_reader);
-        spawn_named("nebula-tty-drain-thread", move || {
-            let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
-            let mut context = Context::from_waker(&waker);
-            let mut sink = [0u8; 8192];
-            loop {
-                match real.poll_drain_bytes(&mut context, &mut sink) {
-                    // Writer closed: the reader thread saw EOF — host is gone.
-                    Poll::Ready(0) => return,
-                    Poll::Ready(_) => continue,
-                    Poll::Pending => thread::park(),
-                }
-            }
-        });
+    /// Before ClosePseudoConsole, let the existing reader discard output until
+    /// native EOF. Dropping piper's consumer wakes a producer parked on a full
+    /// pipe; an in-flight native read can finish when the host flushes or exits.
+    pub(super) fn drain_on_teardown(&mut self) {
+        self.drain.store(true, Ordering::Release);
+        drop(self.pipe.take());
     }
 }
 
@@ -381,6 +365,131 @@ mod tests {
         cond()
     }
 
+    // A request marks entry into a nonempty native read. The test controls
+    // when that read completes; disconnection proves the source was dropped.
+    struct ControlledSource {
+        requests: mpsc::Sender<thread::ThreadId>,
+        replies: mpsc::Receiver<io::Result<Option<u8>>>,
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    impl Read for ControlledSource {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            // piper may issue an empty read when the last byte filled the ring.
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.requests.send(thread::current().id()).unwrap();
+            match self.replies.recv_timeout(TIMEOUT).unwrap()? {
+                Some(byte) => {
+                    buf[0] = byte;
+                    Ok(1)
+                },
+                None => Ok(0),
+            }
+        }
+    }
+
+    struct Driver {
+        requests: mpsc::Receiver<thread::ThreadId>,
+        replies: mpsc::Sender<io::Result<Option<u8>>>,
+        worker: thread::ThreadId,
+    }
+
+    impl Driver {
+        fn start(capacity: usize) -> (UnblockedReader<ControlledSource>, Self) {
+            let (tx, requests) = mpsc::channel();
+            let (replies, rx) = mpsc::channel();
+            let reader =
+                UnblockedReader::new(ControlledSource { requests: tx, replies: rx }, capacity);
+            let worker = requests.recv_timeout(TIMEOUT).unwrap();
+            assert_ne!(worker, thread::current().id());
+            (reader, Self { requests, replies, worker })
+        }
+
+        fn reply(&self, result: io::Result<Option<u8>>) {
+            self.replies.send(result).unwrap();
+        }
+
+        fn next_read(&self) {
+            assert_eq!(self.requests.recv_timeout(TIMEOUT), Ok(self.worker));
+        }
+
+        fn finished(&self) {
+            assert_eq!(
+                self.requests.recv_timeout(TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+        }
+    }
+
+    #[test]
+    fn teardown_during_idle_read_keeps_draining_on_original_thread() {
+        let (mut reader, driver) = Driver::start(1);
+        reader.drain_on_teardown();
+        drop(reader);
+        driver.reply(Ok(Some(1)));
+        driver.next_read();
+        driver.reply(Err(io::ErrorKind::Interrupted.into()));
+        driver.next_read();
+        driver.reply(Ok(Some(2)));
+        driver.next_read();
+        driver.reply(Ok(None));
+        driver.finished();
+    }
+
+    #[test]
+    fn teardown_releases_full_pipe_and_stops_on_native_errors() {
+        for error in [io::ErrorKind::BrokenPipe, io::ErrorKind::Other] {
+            let (mut reader, driver) = Driver::start(1);
+            driver.reply(Ok(Some(1)));
+            assert!(wait_until(TIMEOUT, || reader.pipe.as_ref().unwrap().is_full()));
+            reader.drain_on_teardown();
+            reader.drain_on_teardown();
+            assert_eq!(reader.try_read(&mut [0]), 0);
+            driver.next_read();
+            driver.reply(Ok(Some(2)));
+            driver.next_read();
+            driver.reply(Err(error.into()));
+            driver.finished();
+        }
+    }
+
+    #[test]
+    fn teardown_does_not_read_again_after_in_flight_eof() {
+        let (mut reader, driver) = Driver::start(8);
+        reader.drain_on_teardown();
+        driver.reply(Ok(None));
+        driver.finished();
+    }
+
+    #[test]
+    fn ordinary_drop_does_not_request_a_drain() {
+        let (reader, driver) = Driver::start(1);
+        driver.reply(Ok(Some(1)));
+        assert!(wait_until(TIMEOUT, || reader.pipe.as_ref().unwrap().is_full()));
+        drop(reader);
+        driver.finished();
+    }
+
+    #[test]
+    fn normal_reads_preserve_buffered_output_through_interrupt_and_eof() {
+        let (mut reader, driver) = Driver::start(8);
+        driver.reply(Ok(Some(1)));
+        driver.next_read();
+        driver.reply(Err(io::ErrorKind::Interrupted.into()));
+        driver.next_read();
+        driver.reply(Ok(Some(2)));
+        driver.next_read();
+        driver.reply(Ok(None));
+        driver.finished();
+        let mut bytes = [0; 8];
+        assert!(wait_until(TIMEOUT, || reader.try_read(&mut bytes) == 2));
+        assert_eq!(bytes[..2], [1, 2]);
+        assert_eq!(reader.try_read(&mut bytes), 0);
+    }
+
     fn readable_arrived(poller: &Poller, key: usize) -> bool {
         let mut events = Events::new();
         poller.wait(&mut events, Some(Duration::from_secs(2))).unwrap();
@@ -425,14 +534,17 @@ mod tests {
 
         tx.send(b"hello".to_vec()).unwrap();
         assert!(
-            wait_until(Duration::from_secs(2), || !reader.pipe.is_empty()),
+            wait_until(Duration::from_secs(2), || !reader.pipe.as_ref().unwrap().is_empty()),
             "读线程没有把数据搬进管道"
         );
 
         let mut buf = [0u8; 64];
         assert_eq!(read_chunk(&mut reader, &mut buf), 5);
         assert_eq!(&buf[..5], b"hello");
-        assert!(reader.pipe.is_empty(), "这一读须把管道读空，否则测不到 TOCTOU 的那一半");
+        assert!(
+            reader.pipe.as_ref().unwrap().is_empty(),
+            "这一读须把管道读空，否则测不到 TOCTOU 的那一半"
+        );
 
         assert!(
             readable_arrived(&poller, KEY),
