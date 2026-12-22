@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use pebrel_terminal::event::{Event as TerminalEvent, WindowSize};
 use pebrel_terminal::event_loop::{Msg, StreamProcessor};
+use pebrel_terminal::grid::Dimensions;
 use pebrel_terminal::sync::FairMutex;
-use pebrel_terminal::term::Term;
+use pebrel_terminal::term::{Term, TermMode};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
 use tokio::sync::{mpsc, watch};
 
@@ -559,7 +560,8 @@ async fn pump<H: SshEventHost>(
     let mut stream = StreamProcessor::default();
     stream.resize(initial_size);
     stream.set_remote_hook_token(hook_token);
-    let result = pump_stream(channel, &mut stream, terminal, event_proxy, input).await;
+    let result =
+        pump_stream(channel, &mut stream, initial_size, terminal, event_proxy, input).await;
     if let Some(filter) = &mut channel.identity_input {
         let trailing = filter.finish();
         if !trailing.is_empty() {
@@ -576,9 +578,33 @@ async fn pump<H: SshEventHost>(
     result
 }
 
+fn resize_grid<H: SshEventHost>(
+    terminal: &FairMutex<Term<H>>,
+    stream: &mut StreamProcessor,
+    event_proxy: &H,
+    pty_size: WindowSize,
+    preview: Option<WindowSize>,
+) {
+    let mut term = terminal.lock();
+    // The alternate screen is cropped, not reflowed. A drag back to the original
+    // size gets no remote redraw, so keep its cells and scroll margins intact.
+    // If the application entered it mid-preview, restore the PTY geometry first.
+    let grid_size = (term.columns(), term.screen_lines());
+    let size = match preview {
+        Some(size) if !term.mode().contains(TermMode::ALT_SCREEN) => size,
+        Some(_) if grid_size == (pty_size.columns(), pty_size.screen_lines()) => return,
+        _ => pty_size,
+    };
+    term.resize(size);
+    drop(term);
+    stream.resize(size);
+    event_proxy.send_event(TerminalEvent::Wakeup);
+}
+
 async fn pump_stream<H: SshEventHost>(
     channel: &mut ShellChannel,
     stream: &mut StreamProcessor,
+    mut pty_size: WindowSize,
     terminal: &FairMutex<Term<H>>,
     event_proxy: &H,
     input: &mut mpsc::UnboundedReceiver<Msg>,
@@ -610,13 +636,8 @@ async fn pump_stream<H: SshEventHost>(
                     }));
                 },
                 Some(Msg::Resize(size)) => {
-                    // SSH has no local EventLoop to apply the grid half of a
-                    // resize. Keep the terminal model in lockstep with the
-                    // stream and the remote PTY, just as the local event loop
-                    // does before calling ResizePseudoConsole.
-                    terminal.lock().resize(size);
-                    stream.resize(size);
-                    event_proxy.send_event(TerminalEvent::Wakeup);
+                    pty_size = size;
+                    resize_grid(terminal, stream, event_proxy, pty_size, None);
                     let writer = writer.clone();
                     writing = Some(Box::pin(async move {
                         network("channel resize", writer.window_change(
@@ -627,9 +648,7 @@ async fn pump_stream<H: SshEventHost>(
                     }));
                 },
                 Some(Msg::ResizeGrid(size)) => {
-                    terminal.lock().resize(size);
-                    stream.resize(size);
-                    event_proxy.send_event(TerminalEvent::Wakeup);
+                    resize_grid(terminal, stream, event_proxy, pty_size, Some(size));
                 },
                 Some(Msg::CellMetrics(size)) => stream.resize(size),
                 Some(Msg::Shutdown) | None => return Ok(()),
