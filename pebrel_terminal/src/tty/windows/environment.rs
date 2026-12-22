@@ -228,24 +228,35 @@ fn apply_registry_hive(
     final_plain_values: &CaseInsensitiveEnv,
     values: &[RegistryValue],
 ) {
-    // REG_SZ 先落表，随后 REG_EXPAND_SZ 才能引用同一 hive 中已经载入的变量。
-    for expand_pass in [false, true] {
-        for registry_value in values {
-            let is_path = is_path_variable(&registry_value.name);
-            let is_expand = registry_value.kind == RegistryValueKind::ExpandString
-                || (is_path && registry_value.kind == RegistryValueKind::String);
-            let supported = registry_value.kind != RegistryValueKind::Unsupported;
-            if !supported || is_expand != expand_pass {
-                continue;
-            }
+    // RegEnumValueW 不保证顺序。即使旧 hive 已提供同名变量，也要等本层的
+    // 覆盖值就绪后再展开引用它的 PATH。最终普通字符串已预装，无需等待。
+    let mut pending: Vec<_> = values
+        .iter()
+        .filter(|value| value.kind != RegistryValueKind::Unsupported && !value.value.is_empty())
+        .collect();
+    let mut unresolved: HashSet<_> = pending
+        .iter()
+        .filter(|value| final_plain_values.get(&value.name).is_none())
+        .map(|value| normalize_name(&value.name))
+        .collect();
 
-            let value = if is_expand {
-                expand_environment_variables(&registry_value.value, expansion_environment)
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|registry_value| {
+            let is_path = is_path_variable(&registry_value.name);
+            let value = if is_path || registry_value.kind == RegistryValueKind::ExpandString {
+                let Some(value) =
+                    try_expand_value(registry_value, expansion_environment, &unresolved)
+                else {
+                    return true;
+                };
+                value
             } else {
                 registry_value.value.clone()
             };
+            unresolved.remove(&normalize_name(&registry_value.name));
             if value.is_empty() {
-                continue;
+                return false;
             }
             if is_path {
                 environment.append_path(registry_value.name.clone(), value.clone());
@@ -258,17 +269,33 @@ fn apply_registry_hive(
                     expansion_environment.insert(registry_value.name.clone(), value);
                 }
             }
+            false
+        });
+        if pending.len() == before {
+            // 循环引用无法继续，剩余项沿用原来的单次展开，不反复替换结果。
+            unresolved.clear();
         }
     }
 }
 
-fn expand_environment_variables(input: &str, environment: &CaseInsensitiveEnv) -> String {
+// None 表示引用了同层尚未就绪的值；未知变量仍保留原文。
+fn try_expand_value(
+    entry: &RegistryValue,
+    environment: &CaseInsensitiveEnv,
+    unresolved: &HashSet<String>,
+) -> Option<String> {
+    let input = &entry.value;
     let mut output = String::with_capacity(input.len());
     let mut variable = None::<String>;
 
     for character in input.chars() {
         if character == '%' {
             if let Some(name) = variable.take() {
+                // 自引用（如 %PATH%）仍读取上一层的值。
+                let key = normalize_name(&name);
+                if unresolved.contains(&key) && key != normalize_name(&entry.name) {
+                    return None;
+                }
                 if let Some(value) = environment.get(&name) {
                     output.push_str(value);
                 } else {
@@ -290,7 +317,7 @@ fn expand_environment_variables(input: &str, environment: &CaseInsensitiveEnv) -
         output.push('%');
         output.push_str(&name);
     }
-    output
+    Some(output)
 }
 
 fn is_path_variable(name: &str) -> bool {
@@ -527,6 +554,60 @@ mod tests {
         );
 
         assert_eq!(merged.get("PROFILE"), Some(r"C:\Users\test"));
+    }
+
+    #[test]
+    fn path_sees_expandable_tool_directory_in_either_registry_order() {
+        let path = expanded("Path", r"%node_home%\bin");
+        let home = expanded("NODE_HOME", r"%USERPROFILE%\工具\node");
+        for user in [vec![path.clone(), home.clone()], vec![home, path]] {
+            let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+            let machine = vec![plain("PATH", r"C:\Windows")];
+            let volatile = vec![plain("USERPROFILE", r"C:\Users\test")];
+            let merged =
+                state.merge(snapshot(vec![machine, user, volatile]), CaseInsensitiveEnv::default());
+
+            assert_eq!(merged.get("PATH"), Some(r"C:\Windows;C:\Users\test\工具\node\bin"));
+        }
+    }
+
+    #[test]
+    fn path_and_its_consumers_use_the_user_tool_directory() {
+        let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+        let merged = state.merge(
+            snapshot(vec![
+                vec![plain("Path", r"C:\Windows"), plain("NODE_HOME", r"C:\old")],
+                vec![
+                    expanded("TOOLS", r"%PATH%;%UNKNOWN%"),
+                    plain("Path", r"%NODE_HOME%\bin"),
+                    expanded("NODE_HOME", r"%TOOLS_ROOT%\node"),
+                    expanded("TOOLS_ROOT", r"%USERPROFILE%\tools"),
+                ],
+                vec![plain("USERPROFILE", r"C:\Users\test")],
+            ]),
+            CaseInsensitiveEnv::default(),
+        );
+
+        assert_eq!(merged.get("PATH"), Some(r"C:\Windows;C:\Users\test\tools\node\bin"));
+        assert_eq!(merged.get("TOOLS"), Some(r"C:\Windows;C:\Users\test\tools\node\bin;%UNKNOWN%"));
+    }
+
+    #[test]
+    fn cyclic_references_keep_single_pass_expansion_and_plain_strings_stay_literal() {
+        let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+        let machine = vec![plain("BASE", r"C:\root")];
+        let user = vec![
+            expanded("A", "%B%"),
+            expanded("B", "%A%"),
+            expanded("BASE", r"%BASE%\local"),
+            plain("LITERAL", "%BASE%"),
+            expanded("Path", "%LITERAL%;%BASE%"),
+        ];
+        let merged = state.merge(snapshot(vec![machine, user]), CaseInsensitiveEnv::default());
+
+        assert_eq!(merged.get("A"), Some("%B%"));
+        assert_eq!(merged.get("B"), Some("%B%"));
+        assert_eq!(merged.get("PATH"), Some(r"%BASE%;C:\root\local"));
     }
 
     #[test]
