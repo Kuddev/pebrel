@@ -235,10 +235,17 @@ impl Request {
         if !paths && self.git.is_none() && self.scripts.is_none() {
             return None;
         }
-        self.ssh_pane = if target == destination { capture() } else { None };
+        self.ssh_pane = if target == destination {
+            capture().filter(PaneConnection::allows_auxiliary_channels)
+        } else {
+            None
+        };
         if self.ssh_pane.is_none() {
-            // A direct pane without a live owner may use scoped history, not another session.
+            // Match request_with_syntax for a shell with no directory channel.
+            // A pre-parsed path context would otherwise suppress scoped history.
             self.env = SuggestEnv::Shell { scope: self.env.history_scope() };
+            self.semantic =
+                self.semantic.take().filter(|c| !matches!(c.source, Source::Paths { .. }));
             self.git = None;
             self.scripts = None;
         }
@@ -637,6 +644,35 @@ mod tests {
         let cancelled = Cancellation::default();
         cancelled.cancel();
         assert!(query(&line, CompletionStyle::Popup, &cancelled).completion_items.is_empty());
+    }
+
+    #[test]
+    fn unavailable_ssh_directory_preserves_scoped_history_without_a_fetch() {
+        let session = Session::default();
+        let destination = "history-without-a-channel.invalid";
+        let env = SuggestEnv::Ssh { destination: destination.into() };
+        record_command(&env.history_scope(), "cat readme", "/guest");
+        let (owner, old) = PaneConnection::detached_for_test();
+        drop(owner);
+        for style in [CompletionStyle::Inline, CompletionStyle::Popup, CompletionStyle::Hybrid] {
+            for missing in [None, Some(old.clone())] {
+                let mut request =
+                    session.request("/guest".into(), env.clone(), "cat re".into(), style, None);
+                assert!(matches!(
+                    request.semantic.as_ref().map(|c| &c.source),
+                    Some(Source::Paths { .. })
+                ));
+                assert!(request.bind_ssh_pane(destination, || missing).is_none());
+                assert!(request.semantic.is_none());
+                let result = request.calculate(&Cancellation::default());
+                assert!(result.pending_remote_dir.is_none());
+                if style == CompletionStyle::Popup {
+                    assert_eq!(result.completion_items[0].insert, "adme");
+                } else {
+                    assert_eq!(result.suggestion, "adme");
+                }
+            }
+        }
     }
 
     #[test]
