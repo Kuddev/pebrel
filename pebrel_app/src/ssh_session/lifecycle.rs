@@ -198,8 +198,10 @@ pub(super) async fn run<H: SshEventHost>(
             &event_proxy,
         )
         .await?;
-        let (_pane_connection_scope, connection) =
-            super::pane_connection::PaneConnectionScope::new(&acquired.session);
+        let (_pane_connection_scope, connection) = super::pane_connection::PaneConnectionScope::new(
+            &acquired.session,
+            channel.allows_auxiliary_channels,
+        );
         event_proxy.ssh_pane_connection(Some(connection));
         super::report_stage(Some(&event_proxy), SshStage::Ready);
         let identity = channel.identity.clone();

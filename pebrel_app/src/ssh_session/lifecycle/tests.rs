@@ -1595,6 +1595,14 @@ fn shell_only_gateways_receive_terminal_input_on_their_first_channel() {
                     .unwrap();
             assert!(shell.identity_input.is_none());
             assert!(!shell.allows_auxiliary_channels);
+            let (_scope, pane) = super::super::pane_connection::PaneConnectionScope::new(
+                &acquired.session,
+                shell.allows_auxiliary_channels,
+            );
+            assert!(!pane.allows_auxiliary_channels());
+            assert!(super::super::completion::Connection::from_pane(&pane).is_none());
+            assert!(pane.open_sftp().await.is_err());
+            assert!(pane.capture(b"must not execute").await.is_err());
             assert!(super::super::pool::cached(&acquired.key).await.is_none());
             if mode == Mode::DisconnectOnExec {
                 assert_eq!(fixture.data.recv().await.unwrap(), b"forbidden-exec");
