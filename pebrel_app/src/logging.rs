@@ -40,6 +40,11 @@ pub const LOG_TARGET_WINIT: &str = "nebula_winit_event";
 const EXTRA_LOG_TARGETS_ENV: &str = "PEBREL_EXTRA_LOG_TARGETS";
 
 pub(crate) fn debug_log(message: impl AsRef<str>) {
+    debug_log_lazy(|| message);
+}
+
+/// Avoid formatting the entire prompt on every edit when diagnostics are off.
+pub(crate) fn debug_log_lazy<S: AsRef<str>>(message: impl FnOnce() -> S) {
     use std::io::Write as _;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -58,7 +63,7 @@ pub(crate) fn debug_log(message: impl AsRef<str>) {
         .unwrap_or_else(|_| "0.000".to_owned());
     let path = crate::platform::dirs::data_dir().join("pebrel_debug.log");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "[{timestamp} pid={}] {}", process::id(), message.as_ref());
+        let _ = writeln!(file, "[{timestamp} pid={}] {}", process::id(), message().as_ref());
     }
 }
 
@@ -307,5 +312,38 @@ impl Write for OnDemandLogFile {
 
     fn flush(&mut self) -> Result<(), io::Error> {
         self.file()?.flush()
+    }
+}
+
+#[test]
+fn prompt_debug_formatting_runs_only_for_enabled_logging() {
+    const CHILD: &str = "PEBREL_TEST_LAZY_INPUT_DIAGNOSTICS";
+    if let Ok(mode) = env::var(CHILD) {
+        let mut formatted = false;
+        debug_log_lazy(|| {
+            formatted = true;
+            "synthetic input diagnostic"
+        });
+        assert_eq!(formatted, mode == "1");
+        return;
+    }
+
+    // The debug flag is cached process-wide; never change the parent test environment.
+    for mode in ["0", "1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = process::Command::new(env::current_exe().unwrap())
+            .arg("prompt_debug_formatting_runs_only_for_enabled_logging")
+            .env(CHILD, mode)
+            .env("PEBREL_DEBUG_LOG", mode)
+            .env("PEBREL_CONFIG_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let path = dir.path().join("pebrel_debug.log");
+        if mode == "1" {
+            assert!(std::fs::read_to_string(path).unwrap().contains("synthetic input diagnostic"));
+        } else {
+            assert!(!path.exists());
+        }
     }
 }
