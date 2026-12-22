@@ -901,6 +901,47 @@ fn shell_confirmation_preserves_early_output_and_remote_directory() {
 }
 
 #[test]
+fn ssh_grid_previews_preserve_alternate_screen_until_pty_resize() {
+    use pebrel_terminal::index::{Column, Line};
+
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+    stream.resize(size());
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h\x1b[24;79HS\x1b[1;23r");
+
+    // A preview does not send window-change. Output still uses the old PTY
+    // coordinates, and returning to the original viewport gets no redraw.
+    resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[23;1Hlog\x1bD");
+    resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+    assert_eq!(terminal.lock().grid()[Line(21)][Column(0)].c, 'l');
+    assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[S");
+    assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+
+    resize_grid(&terminal, &mut stream, &events, narrow, None);
+    resize_grid(&terminal, &mut stream, &events, narrow, Some(size()));
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (40, 12));
+}
+
+#[test]
+fn ssh_primary_preview_can_return_to_pty_size_after_entering_alternate_screen() {
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let preview = WindowSize { num_cols: 100, num_lines: 30, ..size() };
+    resize_grid(&terminal, &mut stream, &events, size(), Some(preview));
+    assert_eq!(terminal.lock().columns(), 100);
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h");
+    resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (80, 24));
+}
+
+#[test]
 fn ssh_resize_updates_grid_and_remote_pty() {
     check(async {
         let mut fixture = Fixture::new(Mode::Open).await;
