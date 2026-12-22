@@ -277,6 +277,8 @@ pub(super) struct ShellChannel {
     reader: ChannelReadHalf,
     pending: VecDeque<ChannelMsg>,
     pending_bytes: usize,
+    // The shell, not an SFTP client or another owner of the transport, grants access.
+    agent_lease: Option<watch::Sender<()>>,
     allows_auxiliary_channels: bool,
     identity: Arc<std::sync::Mutex<Option<resume::PtyIdentity>>>,
     identity_input: Option<resume::IdentityInput>,
@@ -291,6 +293,7 @@ pub(super) fn own_channel(channel: Channel<client::Msg>) -> ShellChannel {
         reader,
         pending: VecDeque::new(),
         pending_bytes: 0,
+        agent_lease: None,
         allows_auxiliary_channels: false,
         identity: Default::default(),
         identity_input: None,
@@ -322,7 +325,21 @@ impl ShellChannel {
         }
     }
 
+    async fn request_agent(
+        &mut self,
+        acquired: &super::AcquiredSession,
+    ) -> Result<(), SessionError> {
+        if let Some(gate) = &acquired.agent_forward {
+            // OpenSSH sends this optional request without a reply. In particular,
+            // never consume a shell/exec acknowledgement as a forwarding response.
+            self.agent_forward(false).await?;
+            self.agent_lease = Some(gate.enable());
+        }
+        Ok(())
+    }
+
     pub(super) async fn finish(&mut self) -> Result<(), SessionError> {
+        self.agent_lease.take();
         if let Some(channel) = &self.channel {
             // Retain ownership across await: cancellation still runs close-on-drop.
             network("channel close", channel.close()).await?;
@@ -357,10 +374,25 @@ async fn connect_shell<H: SshEventHost>(
     progress: &H,
 ) -> Result<(super::AcquiredSession, ShellChannel, String), SessionError> {
     let key = route.pool_key();
-    let fresh = || super::fresh_route(route, Some(progress), false, true, key.clone());
-    let first = match super::pool::cached_for_shell(&key).await {
-        Some(cached) => cached,
-        None => fresh().await?,
+    // Agent channels carry no originating PTY id. Only this interactive path
+    // creates a gate; give each new transport its own, including retries.
+    let dedicated = route.destination.forward_agent;
+    let fresh = || {
+        super::fresh_route(
+            route,
+            Some(progress),
+            false,
+            true,
+            key.clone(),
+            dedicated.then(super::agent_forward::Gate::default),
+        )
+    };
+    let first = if dedicated {
+        fresh().await?
+    } else if let Some(cached) = super::pool::cached_for_shell(&key).await {
+        cached
+    } else {
+        fresh().await?
     };
     let (mut acquired, channel, token) =
         match open_shell(&first, size, remote_cwd, target, progress).await {
@@ -388,7 +420,7 @@ async fn connect_shell<H: SshEventHost>(
                 (replacement, channel, token)
             },
         };
-    if !acquired.reused && channel.allows_auxiliary_channels {
+    if !dedicated && !acquired.reused && channel.allows_auxiliary_channels {
         // An already open shell keeps its own transport if another pane won publication.
         super::pool::publish_for_shell(&mut acquired, &route.destination.original).await;
     }
@@ -421,7 +453,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
     let result = network_with_budget(
         "shell channel",
         budget,
-        open_shell_channel(&acquired.session, acquired.reused, size, remote_cwd, target, probe),
+        open_shell_channel(acquired, size, remote_cwd, target, probe),
     )
     .await;
     if result.is_ok() {
@@ -431,13 +463,13 @@ async fn open_shell_with_budget<H: SshEventHost>(
 }
 
 async fn open_shell_channel(
-    session: &SharedSession,
-    reused: bool,
+    acquired: &super::AcquiredSession,
     size: WindowSize,
     remote_cwd: Option<&str>,
     target: Option<&ResumeTarget>,
     probe: bool,
 ) -> Result<(ShellChannel, String), SessionError> {
+    let session = &acquired.session;
     let hook_token = super::remote_hook_token()?;
     // Gateways which grant only one session must give it to the user's shell.
     let mut channel = open_pty(session, size).await?;
@@ -449,7 +481,7 @@ async fn open_shell_channel(
     // A reused pooled transport already proved multi-channel support; a ChannelOpenFailure
     // here means the server hit MaxSessions, so spill onto a fresh transport instead of
     // silently downgrading the new pane to SingleChannel (#1287).
-    if reused && capability == resume::ShellCapability::SingleChannel {
+    if acquired.reused && capability == resume::ShellCapability::SingleChannel {
         let _ = channel.finish().await;
         super::pool::mark_saturated(session).await;
         return Err(io::Error::new(
@@ -468,6 +500,7 @@ async fn open_shell_channel(
             target,
             remote_cwd,
         );
+        channel.request_agent(acquired).await?;
         match super::integration::start(&mut channel, &command).await {
             Ok(()) => {
                 channel.allows_auxiliary_channels = true;
@@ -488,6 +521,7 @@ async fn open_shell_channel(
         channel.set_env(false, "NEBULA_REMOTE_HOOK_TOKEN", hook_token.clone()).await?;
         let _ = channel.set_env(false, "NEBULA_PANE_REMOTE", "1").await;
     }
+    channel.request_agent(acquired).await?;
     channel.request_shell(true).await?;
     wait_request_success(&mut channel, "shell").await?;
     if let Some(command) = super::initial_remote_cd_command(remote_cwd) {

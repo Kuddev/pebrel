@@ -65,6 +65,7 @@ fn isolated_openssh_reconnect_preserves_pooled_pane_targets() {
                 remote_forwards: Arc::new(
                     crate::ssh_session::remote_forward::RemoteForwardTable::default(),
                 ),
+                agent_forward: None,
                 remote_forward_tasks: tokio::task::JoinSet::new(),
                 known_hosts_path: Some(root.join("known_hosts")),
             };

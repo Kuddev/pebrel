@@ -266,6 +266,7 @@ impl Fixture {
             Arc::new(russh::client::Config::default()),
             true,
             false,
+            None,
         )
         .await?;
         let mut remaining_methods =
