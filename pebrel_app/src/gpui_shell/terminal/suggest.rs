@@ -10,6 +10,7 @@ use crate::display::{CompletionStyle, NebulaPaneState, SuggestEnv};
 pub(super) struct QueryContext {
     pub cwd: String,
     pub env: SuggestEnv,
+    pub ssh_generation: Option<u64>,
     pub line: String,
     pub cursor: usize,
     pub mode: CompletionStyle,
