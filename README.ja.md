@@ -59,11 +59,11 @@
 </p>
 
 <p align="center">
-  <a href="extra/community/wechat-group-2026-12-16.jpg"><img src="extra/community/wechat-group-2026-12-16.jpg" alt="Pebrel の WeChat グループの QR コード（2026 年 12 月 16 日以降は無効）" width="300" /></a>
+  <a href="extra/community/wechat-group-2026-12-29.jpg"><img src="extra/community/wechat-group-2026-12-29.jpg" alt="Pebrel の WeChat グループの QR コード（2026 年 12 月 29 日以降は無効）" width="300" /></a>
 </p>
 
 <p align="center">
-  2026 年 12 月 16 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
+  2026 年 12 月 29 日より前に WeChat でスキャンして参加してください。画像をクリックすると原寸で表示されます。
 </p>
 
 ## 主な特徴
