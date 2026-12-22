@@ -634,6 +634,7 @@ impl TerminalView {
                 self.cursor_blink_tick = None;
                 self.cursor_visible = true;
                 self.output_trailing_frame = None;
+                self.native_results.prune_hidden(cx);
                 self.schedule_history_compaction(cx);
                 // 隐藏即输出帧时间线的终结：恢复可见后的第一批输出按「无上一
                 // 帧」立即渲染。不清的话，快速翻转（隐藏不足 8ms）会让恢复后
@@ -1135,6 +1136,7 @@ impl TerminalView {
     /// 的并发，持续输出流仍近似逐帧——这里的下限才是风暴期的节流阀。
     fn schedule_output_frame(&mut self, cx: &mut Context<Self>) {
         if !self.output_visible {
+            self.native_results.prune_hidden(cx);
             if self.history_compaction.is_none() {
                 self.schedule_history_compaction(cx);
             }
