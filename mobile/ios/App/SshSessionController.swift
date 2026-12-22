@@ -276,6 +276,28 @@ final class LiveTerminalSession: Identifiable {
         }
     }
 
+    func applyConnected() {
+        state = .connected
+        shouldAutoReconnect = true
+        statusMessage = nil
+    }
+
+    func applyEOF(exitStatus: Int32) {
+        // Rust uses -1 when the channel closed without an exit-status message.
+        if hostProfile?.sessionMode == .standard, exitStatus != -1 {
+            shouldAutoReconnect = false
+        }
+        state = .disconnected
+        statusMessage = lastError ?? L10n.disconnected
+    }
+
+    func applyWriteFailure(code: String) {
+        // CLOSED can race with a successful shell exit. Let the reader drain output
+        // and decide reconnect eligibility before transitioning to disconnected.
+        guard state == .connected else { return }
+        lastError = InputValidation.sshErrorSummary(code, chinese: L10n.isChinese)
+    }
+
     func applyDisconnect(code: String) {
         state = .disconnected
         if !InputValidation.allowsAutoReconnect(forSshError: code) {
@@ -370,9 +392,7 @@ final class LiveTerminalSession: Identifiable {
                 }
                 // Strict FIFO on main queue guarantees .connected runs before any readLoop chunk.
                 dispatchMain(generation: gen) { session in
-                    session.state = .connected
-                    session.shouldAutoReconnect = true
-                    session.statusMessage = nil
+                    session.applyConnected()
                     session.pendingHostKey = nil
                     let current = session.ioState.currentHandle()
                     if current == handle {
@@ -398,23 +418,23 @@ final class LiveTerminalSession: Identifiable {
         var buffer = [UInt8](repeating: 0, count: 16384)
         while true {
             var count: Int = 0
-            let err = pebrel_ssh_read(handle, false, &buffer, buffer.count, &count)
-            if let err {
-                let code = String(cString: err)
+            var err = pebrel_ssh_read(handle, false, &buffer, buffer.count, &count)
+            if err != nil || count == 0 {
+                var exitStatus: Int32 = -1
+                if err == nil {
+                    // The worker publishes its outcome before EOF; closing removes the handle.
+                    err = pebrel_ssh_await_exit(handle, &exitStatus)
+                }
+                let code = err.map { String(cString: $0) }
                 pebrel_string_free(err)
                 releaseHandle(for: gen)
-                dispatchMain(generation: gen) { session in
+                dispatchMain(generation: gen) { [exitStatus] session in
                     session.drainPendingOutput(generation: gen)
-                    session.applyDisconnect(code: code)
-                }
-                return
-            }
-            if count == 0 {
-                releaseHandle(for: gen)
-                dispatchMain(generation: gen) { session in
-                    session.drainPendingOutput(generation: gen)
-                    session.state = .disconnected
-                    session.statusMessage = L10n.disconnected
+                    if let code {
+                        session.applyDisconnect(code: code)
+                    } else {
+                        session.applyEOF(exitStatus: exitStatus)
+                    }
                 }
                 return
             }
@@ -467,18 +487,34 @@ final class LiveTerminalSession: Identifiable {
         }
         let current = ioState.currentHandle()
         guard current > 0, state == .connected else { return }
-        writeQueue.async {
-            data.withUnsafeBytes { raw in
-                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                var offset = 0
-                while offset < data.count {
-                    let chunk = min(8192, data.count - offset)
-                    let bytes = PebrelBytes(data: base.advanced(by: offset), len: chunk)
-                    let err = pebrel_ssh_write(current, bytes)
-                    pebrel_string_free(err)
-                    offset += chunk
+        let gen = generation
+        writeQueue.async { [weak self] in
+            guard let self, self.ioState.currentHandle() == current else { return }
+            let code = Self.writeInput(data) { pebrel_ssh_write(current, $0) }
+            if let code {
+                self.dispatchMain(generation: gen) { session in
+                    session.applyWriteFailure(code: code)
                 }
             }
+        }
+    }
+
+    nonisolated static func writeInput(
+        _ data: Data, write: (PebrelBytes) -> UnsafeMutablePointer<CChar>?
+    ) -> String? {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            var offset = 0
+            while offset < data.count {
+                let chunk = min(8192, data.count - offset)
+                let bytes = PebrelBytes(data: base.advanced(by: offset), len: chunk)
+                if let err = write(bytes) {
+                    defer { pebrel_string_free(err) }
+                    return String(cString: err)
+                }
+                offset += chunk
+            }
+            return nil
         }
     }
 

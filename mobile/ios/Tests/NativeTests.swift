@@ -46,8 +46,8 @@ final class NativeTests: XCTestCase {
     }
 
     @MainActor
-    func testReconnectPreservesStateAndFatalDisconnectBlocksAutoReconnect() {
-        let host = HostProfile(name: "Local", host: "127.0.0.1", port: 1, username: "test")
+    private func makeSession(mode: SshSessionMode) -> LiveTerminalSession {
+        let host = HostProfile(name: "Local", host: "127.0.0.1", port: 1, username: "test", sessionMode: mode)
         let rgb = RGB(packed: 0x102030)
         let palette = Palette(
             background: rgb,
@@ -59,13 +59,78 @@ final class NativeTests: XCTestCase {
             red: rgb,
             ansi: Array(repeating: rgb, count: 16)
         )
-        let session = LiveTerminalSession(
+        return LiveTerminalSession(
             hostProfile: host,
             title: host.displayTitle,
             subtitle: host.endpointLabel,
             state: .disconnected,
             palette: palette
         )
+    }
+
+    @MainActor
+    func testStandardShellExitDoesNotRestartOnActivation() {
+        for status in [Int32(0), 7] {
+            let session = makeSession(mode: .standard)
+            session.applyConnected()
+            XCTAssertTrue(session.shouldAutoReconnect)
+            session.applyEOF(exitStatus: status)
+            XCTAssertFalse(session.shouldAutoReconnect)
+            session.handleSceneDidBecomeActive()
+            XCTAssertEqual(session.state, .disconnected)
+            XCTAssertEqual(session.statusMessage, L10n.disconnected)
+        }
+    }
+
+    @MainActor
+    func testMissingExitStatusNetworkFailureAndTmuxKeepReconnectEligibility() {
+        let shell = makeSession(mode: .standard)
+        shell.applyConnected()
+        shell.applyEOF(exitStatus: -1)
+        XCTAssertTrue(shell.shouldAutoReconnect)
+        shell.applyConnected()
+        shell.applyDisconnect(code: "NETWORK")
+        XCTAssertEqual(shell.state, .disconnected)
+        XCTAssertTrue(shell.shouldAutoReconnect)
+
+        let tmux = makeSession(mode: .persistentTmux)
+        tmux.applyConnected()
+        tmux.applyEOF(exitStatus: 0)
+        XCTAssertTrue(tmux.shouldAutoReconnect)
+    }
+
+    @MainActor
+    func testInputFailureStopsAtFailedChunkAndDoesNotPreemptShellExit() throws {
+        let data = Data(repeating: 65, count: 16385)
+        var lengths: [Int] = []
+        XCTAssertNil(LiveTerminalSession.writeInput(data) { bytes in
+            lengths.append(bytes.len)
+            return nil
+        })
+        XCTAssertEqual(lengths, [8192, 8192, 1])
+
+        lengths.removeAll()
+        let error = LiveTerminalSession.writeInput(data) { bytes in
+            lengths.append(bytes.len)
+            // An invalid handle returns an owned CLOSED error without opening a connection.
+            return lengths.count == 2 ? pebrel_ssh_write(-1, bytes) : nil
+        }
+        XCTAssertEqual(lengths, [8192, 8192])
+        XCTAssertEqual(error, "CLOSED")
+
+        let session = makeSession(mode: .standard)
+        session.applyConnected()
+        session.applyWriteFailure(code: try XCTUnwrap(error))
+        XCTAssertNotNil(session.lastError)
+        XCTAssertEqual(session.state, .connected)
+        session.applyEOF(exitStatus: 7)
+        XCTAssertEqual(session.statusMessage, session.lastError)
+        XCTAssertFalse(session.shouldAutoReconnect)
+    }
+
+    @MainActor
+    func testReconnectPreservesStateAndFatalDisconnectBlocksAutoReconnect() {
+        let session = makeSession(mode: .persistentTmux)
         // Before any successful connection, foreground activation must not auto-reconnect.
         session.handleSceneDidBecomeActive()
         XCTAssertEqual(session.state, .disconnected)
