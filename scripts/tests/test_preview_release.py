@@ -5,8 +5,10 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.preview_release import (
+    main,
     MIN_ASSET_SIZE,
     ManifestError,
     asset_version,
@@ -134,6 +136,36 @@ class PreviewReleaseTests(unittest.TestCase):
             assets = validate_assets(directory, "1.5.0", "42")
             self.assertEqual(len(assets), 5)
 
+    def test_development_assets_are_not_a_complete_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in expected_asset_names('1.5.0', '42'):
+                if not name.endswith('-macos-x86_64.dmg'):
+                    write_fake_asset(root / name)
+            self.assertEqual(len(validate_assets(root, '1.5.0', '42', development=True)), 4)
+            with self.assertRaisesRegex(ManifestError, 'macos-x86_64'):
+                validate_assets(root, '1.5.0', '42')
+            (root / 'Pebrel-v1.5.0-preview.42-macos-aarch64.dmg').unlink()
+            with self.assertRaisesRegex(ManifestError, 'macos-aarch64'):
+                validate_assets(root, '1.5.0', '42', development=True)
+
+    def test_development_check_cannot_create_notes_or_verify_a_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = [directory, '--version', '1.5.0', '--preview-id', '42', '--commit', 'a' * 40,
+                    '--development-check', '--evidence-dir', directory]
+            for event, ref, extra in (
+                ('workflow_dispatch', 'refs/heads/main', []),
+                ('push', 'refs/tags/v1.5.0', []),
+                ('push', 'refs/heads/main', ['--write-notes', 'notes.md']),
+                ('push', 'refs/heads/main', ['--verify-release', 'metadata.json']),
+                ('push', 'refs/heads/main', ['--use-reviewed-notes']),
+            ):
+                with self.subTest(event=event, ref=ref, extra=extra), patch.dict(
+                    os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref
+                ), patch('sys.stderr') as errors:
+                    self.assertEqual(main(args + extra), 1)
+                    self.assertIn('non-publishing main push', str(errors.write.call_args_list))
+
     def test_unexpected_asset_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as raw_directory:
             directory = Path(raw_directory)
@@ -221,9 +253,32 @@ class PreviewReleaseTests(unittest.TestCase):
                     launch_path.write_text(json.dumps({**launch, field: value}), encoding="utf-8")
                     with self.assertRaisesRegex(ManifestError, "LaunchServices"):
                         validate_evidence(root, "a" * 40)
+            launch_path.write_text('{}', encoding='utf-8')
+            with self.assertRaisesRegex(ManifestError, 'LaunchServices'):
+                validate_evidence(root, 'a' * 40)
+            launch_path.write_text(json.dumps(launch), encoding='utf-8')
+            (root / 'macos-x86_64-report.json').unlink()
+            (root / 'macos-x86_64-launch.json').unlink()
+            validate_evidence(root, 'a' * 40, development=True)
+            assets = root / 'development'
+            assets.mkdir()
+            for name in expected_asset_names('1.5.0', '42'):
+                if not name.endswith('-macos-x86_64.dmg'):
+                    write_fake_asset(assets / name)
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main'), patch('sys.stdout'):
+                result = main([str(assets), '--version', '1.5.0', '--preview-id', '42', '--commit', 'a' * 40,
+                               '--evidence-dir', str(root), '--development-check',
+                               '--write-checksums', str(assets / 'SHA256SUMS')])
+            self.assertEqual(result, 0)
+            self.assertEqual(len((assets / 'SHA256SUMS').read_text().splitlines()), 4)
+            self.assertFalse((assets / 'PREVIEW_NOTES.md').exists())
+            with self.assertRaises(FileNotFoundError):
+                validate_evidence(root, 'a' * 40)
+            with self.assertRaises(ManifestError):
+                validate_evidence(root, 'a' * 40, windows_arm64=True, development=True)
             (root / "macos-aarch64-launch.json").write_text('{}', encoding="utf-8")
             with self.assertRaisesRegex(ManifestError, "LaunchServices"):
-                validate_evidence(root, "a" * 40)
+                validate_evidence(root, "a" * 40, development=True)
 
     def test_remote_release_checks_assets_notes_labels_and_tag_commit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

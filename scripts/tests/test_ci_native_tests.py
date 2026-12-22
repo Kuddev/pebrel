@@ -76,6 +76,10 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertIsNotNone(push)
         self.assertIn("branches: [main]", push.group(1))
         self.assertIn("paths:", push.group(1))
+        self.assertIn("preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])", workflow)
+        self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == push ]]; then\n            notes_args=(--development-check)', workflow)
+        self.assertNotIn('runner: macos-26-intel', workflow)
         # Packaging still needs explicit dispatch to create a public release.
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.publish == true", workflow)
         stable = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
