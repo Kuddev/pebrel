@@ -1,6 +1,6 @@
 {
   "base": "v2.6.81",
-  "main": "0ed28711c82fa0d314477064b34b154015b4b047",
+  "main": "d466fbc490aa5324f1dbb6294089cd7aa4f695a7",
   "fixes": [
     {
       "id": "mouse-report-tracking-transition",
@@ -96,6 +96,11 @@
       "id": "windows-child-early-wakeup",
       "commit": "0ed28711c82fa0d314477064b34b154015b4b047",
       "verification": "Early child exit wakes the registered poller once, including a real exit between poller registrations. PR #1331 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51073818830"
+    },
+    {
+      "id": "guest-root-path-completion",
+      "commit": "d466fbc490aa5324f1dbb6294089cd7aa4f695a7",
+      "verification": "Bare and relative path completion preserve the POSIX root directory without adding a second slash. PR #1333 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51084611607"
     }
   ]
 }
