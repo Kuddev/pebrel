@@ -4,6 +4,13 @@ use super::{
     Display, NebulaPaneState, nebula_clear_line, nebula_debug_log, settings, suggest_engine,
 };
 
+/// Even an empty or unrecognized saved value masks a script default.
+pub(super) fn inline_shell_tab((key, value): (&str, &str)) -> Option<bool> {
+    key.trim()
+        .eq_ignore_ascii_case("inline_shell_tab")
+        .then(|| pebrel_settings::parse_bool(value.trim()).unwrap_or(false))
+}
+
 /// The legacy writer replaces the whole file. Preserve an explicit opt-out, but don't
 /// manufacture an override that would hide a GPUI script default.
 pub(super) fn settings_text(
@@ -28,8 +35,22 @@ fn legacy_completion_save_keeps_absence_distinct_from_an_explicit_override() {
     use pebrel_settings::{AcceptKeyName, RawSettings, RuntimeSettings};
 
     for style in super::CompletionStyle::ALL {
-        for value in [None, Some(false), Some(true)] {
-            let raw = RawSettings::from_text(&settings_text(super::AcceptKey::Right, style, value));
+        for (saved, value) in [
+            ("ghost=0", None),
+            ("inline_shell_tab=0", Some(false)),
+            ("inline_shell_tab=", Some(false)),
+            ("inline_shell_tab=bogus", Some(false)),
+            (" INLINE_SHELL_TAB = Yes ", Some(true)),
+        ] {
+            let parsed = saved.split_once('=').and_then(inline_shell_tab);
+            let text = settings_text(super::AcceptKey::Right, style, parsed);
+            let raw = RawSettings::from_text(&text);
+            // Model a true Luau default without installing process-wide settings.
+            let inherited = RawSettings::from_text(&format!("inline_shell_tab=1\n{text}"));
+            assert_eq!(
+                RuntimeSettings::from_raw(&inherited).inline_shell_tab,
+                value.unwrap_or(true)
+            );
             assert_eq!(raw.bool_on("inline_shell_tab"), value);
             let settings = RuntimeSettings::from_raw(&raw);
             assert_eq!(settings.completion_style, style);

@@ -899,8 +899,8 @@ pub(super) fn nebula_settings_load(config: &UiConfig) -> NebulaRuntimeSettings {
                 Some(("accept", "right")) => settings.accept = AcceptKey::Right,
                 Some(("accept", "tab")) => settings.accept = AcceptKey::Tab,
                 Some(("accept", "both")) => settings.accept = AcceptKey::Both,
-                Some((k, v)) if k.trim().eq_ignore_ascii_case("inline_shell_tab") => {
-                    settings.inline_shell_tab = pebrel_settings::parse_bool(v.trim());
+                Some(pair) if let Some(enabled) = super::completion::inline_shell_tab(pair) => {
+                    settings.inline_shell_tab = Some(enabled);
                 },
                 Some(("completion_style", v)) => {
                     if let Some(style) = CompletionStyle::from_settings(v) {

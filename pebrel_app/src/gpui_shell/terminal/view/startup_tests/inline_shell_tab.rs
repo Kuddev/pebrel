@@ -14,8 +14,10 @@ fn input(receiver: &Receiver<Msg>) -> Vec<u8> {
 
 #[gpui::test]
 fn inline_history_keeps_right_acceptance_but_yields_both_tabs(cx: &mut TestAppContext) {
-    let (view, window, receiver) = open(cx);
+    let (view, window, _) = open(cx);
+    let (session, receiver, _events, proxy) = session::test_session_with_events();
     view.update(window, |view, cx| {
+        view.session = Some(session);
         let settings = cx.global_mut::<Settings>();
         settings.ghost = true;
         settings.completion_style = CompletionStyle::Inline;
@@ -23,9 +25,19 @@ fn inline_history_keeps_right_acceptance_but_yields_both_tabs(cx: &mut TestAppCo
         view.apply_settings(cx);
         let scope = crate::nebula_history::HistoryScope::Wsl("issue1300-inline".into());
         view.suggest.suggest_env = crate::display::SuggestEnv::Shell { scope };
-        feed(view, "❯ tool.exe --option value".as_bytes());
+        // A plain prompt requires OSC 133;B once shell completion clears the key mirror.
+        let mut stream = pebrel_terminal::event_loop::StreamProcessor::default();
+        stream.feed(
+            &mut view.session.as_ref().unwrap().term.lock(),
+            &proxy,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07tool.exe --option value",
+        );
         view.commit_line(cx);
-        feed(view, "\r\n❯ tool".as_bytes());
+        stream.feed(
+            &mut view.session.as_ref().unwrap().term.lock(),
+            &proxy,
+            b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07tool",
+        );
         refresh_completion_from_grid(view, cx);
     });
     window.run_until_parked();
@@ -50,8 +62,11 @@ fn inline_history_keeps_right_acceptance_but_yields_both_tabs(cx: &mut TestAppCo
     window.update(|window, cx| {
         view.update(cx, |view, cx| {
             assert_eq!(view.suggest.suggestion, ".exe --option value");
+            let term = view.session.as_ref().unwrap().term.clone();
+            let start = term.lock().nebula_prompt_input_point().expect("Tab lost input boundary");
             view.on_terminal_back_tab(&TerminalBackTab, window, cx);
             assert_eq!(input(&receiver), b"\x1b[Z");
+            assert_eq!(term.lock().nebula_prompt_input_point(), Some(start));
             assert!(view.suggest.completion_items.is_empty());
             refresh_completion_from_grid(view, cx);
         });
@@ -59,6 +74,7 @@ fn inline_history_keeps_right_acceptance_but_yields_both_tabs(cx: &mut TestAppCo
     window.run_until_parked();
     window.update(|window, cx| {
         view.update(cx, |view, cx| {
+            assert_eq!(view.suggest.suggestion, ".exe --option value");
             view.on_key_down(
                 &KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("right").unwrap(),

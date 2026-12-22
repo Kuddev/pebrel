@@ -15,6 +15,32 @@ use crate::event::TYPING_SEARCH_DELAY;
 use crate::input::{ActionContext, Execute, Processor, terminal_input};
 use crate::scheduler::{TimerId, Topic};
 
+#[test]
+fn shell_tab_bindings_distinguish_consumption_from_untracked_input() {
+    for (name, suppress, sent) in [
+        ("None", true, false),
+        ("Copy", true, false),
+        ("Paste", true, false),
+        ("ReceiveChar", false, false),
+        (r#"SendString:"""#, true, false),
+        (r#"SendString:"abc""#, true, true),
+    ] {
+        let pairs = pebrel_settings::keybind_pairs_from_text(&format!("keybind=tab:{name}"));
+        let bindings = crate::display::keymap::build_bindings(&pairs);
+        let mut result = BindingResult::default();
+        result.record(&bindings[0].action);
+        assert_eq!(result.suppress_chars, Some(suppress), "{name}");
+        assert_eq!(result.sent_sequence, sent, "{name}");
+    }
+    let mut result = BindingResult::default();
+    result.record(&Action::Esc("\x1b[Z".into()));
+    assert_eq!(result.suppress_chars, Some(true));
+    assert!(result.sent_sequence);
+    result.record(&Action::ReceiveChar);
+    assert_eq!(result.suppress_chars, Some(false));
+    assert!(result.sent_sequence);
+}
+
 /// Modifiers physically held right now, tracked from the key events this
 /// module actually saw. `ctx.modifiers()` cannot serve focus-loss key-up
 /// synthesis: winit's Windows backend clears it (`ModifiersChanged(empty)`)
@@ -40,6 +66,21 @@ fn track_modifier_transition(key: &KeyEvent) {
         _ => return,
     };
     HELD_MODIFIERS.lock().unwrap().set(flag, key.state == ElementState::Pressed);
+}
+
+#[derive(Default)]
+struct BindingResult {
+    suppress_chars: Option<bool>,
+    sent_sequence: bool,
+}
+
+impl BindingResult {
+    fn record(&mut self, action: &Action) {
+        // ReceiveChar on any matching binding keeps the normal key path alive.
+        *self.suppress_chars.get_or_insert(true) &= *action != Action::ReceiveChar;
+        // Esc (BackTab or SendString) writes untracked bytes. Paste tracks its own edits.
+        self.sent_sequence |= matches!(action, Action::Esc(text) if !text.is_empty());
+    }
 }
 
 impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
@@ -1091,10 +1132,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         // Keep explicit overrides. Only the built-in VT BackTab must yield to native records.
         let win32_shell_tab =
             cfg!(windows) && shell_tab && terminal_input::use_win32_input_mode(mode);
-        if self.process_key_bindings(&key, win32_shell_tab) {
-            if shell_tab {
-                self.ctx.nebula_clear_line();
-            }
+        let bindings = self.process_key_bindings(&key, win32_shell_tab);
+        if shell_tab && bindings.sent_sequence {
+            self.ctx.nebula_clear_line();
+        }
+        if bindings.suppress_chars.unwrap_or(false) {
             return;
         }
 
@@ -1358,13 +1400,12 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     ///
     /// The provided mode, mods, and key must match what is allowed by a binding
     /// for its action to be executed.
-    fn process_key_bindings(&mut self, key: &KeyEvent, win32_shell_tab: bool) -> bool {
+    fn process_key_bindings(&mut self, key: &KeyEvent, win32_shell_tab: bool) -> BindingResult {
         let mut mode = BindingMode::new(self.ctx.terminal().mode(), self.ctx.search_active());
         mode.set(BindingMode::WIN32_SHELL_TAB, win32_shell_tab);
         let mods = self.ctx.modifiers().state();
 
-        // Don't suppress char if no bindings were triggered.
-        let mut suppress_chars = None;
+        let mut result = BindingResult::default();
 
         // We don't want the key without modifier, because it means something else most of
         // the time. However what we want is to manually lowercase the character to account
@@ -1398,8 +1439,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             };
 
             if binding.is_triggered_by(mode, mods, &key) {
-                // Pass through the key if any of the bindings has the `ReceiveChar` action.
-                *suppress_chars.get_or_insert(true) &= binding.action != Action::ReceiveChar;
+                result.record(&binding.action);
 
                 // Binding was triggered; run the action.
                 Some(binding.action.clone())
@@ -1415,7 +1455,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             let binding = self.ctx.display().nebula_keymap[i].clone();
             if let Some(action) = binding_action(&binding) {
                 action.execute(&mut self.ctx);
-                return suppress_chars.unwrap_or(false);
+                return result;
             }
         }
 
@@ -1440,7 +1480,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             }
         }
 
-        suppress_chars.unwrap_or(false)
+        result
     }
 
     /// Handle key release.
