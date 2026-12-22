@@ -24,6 +24,13 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[Endpoint::Environment];
 #[cfg(not(any(windows, unix)))]
 pub(crate) const ENDPOINTS: &[Endpoint] = &[];
 
+/// Unix OpenSSH accepts the literal variable name with or without `$`.
+/// On Windows the native endpoint is a fixed named pipe; an environment
+/// selector is not evidence that it designates that particular agent.
+pub(crate) fn default_agent_selector(value: &str) -> bool {
+    cfg!(unix) && matches!(value, "SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK")
+}
+
 pub(crate) async fn connect(endpoint: Endpoint) -> Result<Connection, Error> {
     match endpoint {
         #[cfg(windows)]

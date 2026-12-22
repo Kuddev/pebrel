@@ -1282,6 +1282,53 @@ fn native_result_unsupported_diff_preserves_raw_output(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn hidden_command_results_drop_expired_copies_without_a_frame(cx: &mut TestAppContext) {
+    use pebrel_terminal::index::{Column, Line};
+    use pebrel_terminal::inline_content::Status;
+
+    let (view, mut cx, _, proxy) = open_with_cache(cx, true);
+    let mut stream = StreamProcessor::default();
+    // Single-row automatic git status results. Keep one registry across all writes.
+    let output = b"\x1b]1337;SetUserVar=pebrel_shell=cHdzaDox\x07\x1b]1337;SetUserVar=pebrel_command=cHdzaDoxCmdpdCBzdGF0dXM=\x07\x1b]133;C\x07changed\r\n\x1b]133;D;0\x07";
+    let term = view.update(&mut cx, |view, cx| {
+        let term = Arc::clone(&view.session.as_ref().unwrap().term);
+        stream.feed(&mut term.lock(), &proxy, &output.repeat(3));
+        cx.notify();
+        term
+    });
+    draw(&mut cx);
+    view.update(&mut cx, |view, cx| {
+        let [first, second, third] = [0, 1, 2].map(|line| {
+            let term = term.lock();
+            let marker = term.grid()[Line(line)][Column(0)].inline_marker().unwrap();
+            Arc::downgrade(&marker.surface)
+        });
+        let id = third.upgrade().unwrap().id;
+        let identity = view.native_results.entities[&id].entity_id();
+        assert_eq!(view.native_results.len(), 3);
+
+        // Hide between a visible wakeup and the next draw.
+        stream.feed(&mut term.lock(), &proxy, b"\x1b[1;1HX");
+        assert!(first.upgrade().is_none());
+        view.process_event(TermEvent::Wakeup, cx);
+        view.set_output_visible(false, cx);
+        assert_eq!(view.native_results.len(), 2);
+
+        stream.feed(&mut term.lock(), &proxy, b"\x1b[2;1HX\x1b[4;1H");
+        assert!(second.upgrade().is_none());
+        view.process_event(TermEvent::Wakeup, cx);
+        assert_eq!(view.native_results.len(), 1);
+        assert_eq!(view.native_results.entities[&id].entity_id(), identity);
+
+        // The third marker is still in scrollback, but no longer owns any chunks.
+        stream.feed(&mut term.lock(), &proxy, &output.repeat(32));
+        assert_eq!(third.upgrade().unwrap().update_since(0).status, Status::Evicted);
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(view.native_results.is_empty());
+    });
+}
+
+#[gpui::test]
 fn native_result_eviction_releases_offscreen_parsed_state(cx: &mut TestAppContext) {
     use pebrel_terminal::inline_content::Packet;
     let (view, mut cx, _, proxy) = open(cx);

@@ -135,6 +135,16 @@ impl Views {
             self.expanded_folds.insert(id);
         }
     }
+
+    /// Hidden panes may never draw another frame. Keep live renderer state, but
+    /// drop expired copies without layout, notifications or a terminal lock.
+    pub fn prune_hidden(&mut self, cx: &gpui::App) {
+        self.entities.retain(|_, entity| {
+            let Some(source) = entity.read(cx).source.upgrade() else { return false };
+            source.update_since(usize::MAX).status != Status::Evicted
+        });
+    }
+
     pub fn reconcile_retention(&mut self, cx: &mut gpui::App) {
         for entity in self.entities.values() {
             let result = entity.read(cx);
