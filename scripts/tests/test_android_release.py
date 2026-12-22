@@ -141,7 +141,7 @@ class AndroidReleaseTests(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/android-release.yml", workflow)
         android_job = workflow.split("\n  android:\n", 1)[1].split("\n  aggregate:\n", 1)[0]
         self.assertIn("needs.prepare.outputs.include_android == 'true'", android_job)
-        self.assertIn("needs: [prepare, linux, macos, windows, windows-arm64, android]", workflow)
+        self.assertIn("needs: [prepare, linux, macos, windows, windows-arm64, android, ios]", workflow)
         self.assertIn("release-dist/*.apk", workflow)
         self.assertIn("android_assets=()", workflow)
         self.assertIn('"${android_assets[@]}" release-dist/SHA256SUMS', workflow)

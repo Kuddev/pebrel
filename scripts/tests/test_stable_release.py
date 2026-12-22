@@ -78,7 +78,7 @@ def notes(checksum_placeholder: bool = True) -> str:
 class StableReleaseTests(unittest.TestCase):
     def release_job_runs(
         self, workflow: str, job: str, results: dict[str, str], include_android: str,
-        *, cancelled: bool = False, windows_only: bool = False,
+        *, include_ios: str = "false", cancelled: bool = False, windows_only: bool = False,
         event: str = "workflow_dispatch", publish: bool = False, ref_type: str = "tag",
     ) -> bool:
         section = workflow.split(f"\n  {job}:\n", 1)[1]
@@ -91,6 +91,8 @@ class StableReleaseTests(unittest.TestCase):
             "inputs.publish": repr(publish), "github.event_name": repr(event),
             "github.ref_type": repr(ref_type),
             "needs.prepare.outputs.include_android": repr(include_android),
+            "needs.prepare.outputs.include_ios": repr(include_ios),
+            "needs.ios.result": repr(results.get("ios", "skipped")),
         }
         values.update({f"needs.{name}.result": repr(value) for name, value in results.items()})
         for name, value in values.items():
@@ -143,7 +145,7 @@ class StableReleaseTests(unittest.TestCase):
         self.assertIn("tools/i18n-contract/Cargo.toml", shared)
         self.assertNotIn("continue-on-error", shared)
         aggregate = workflow.split("\n  aggregate:\n", 1)[1].split("\n  publish:\n", 1)[0]
-        self.assertIn("needs: [prepare, linux, macos, windows, windows-arm64, android]", aggregate)
+        self.assertIn("needs: [prepare, linux, macos, windows, windows-arm64, android, ios]", aggregate)
         self.assertIn("--verify-evidence", aggregate)
         self.assertIn("windows_arm64=True", aggregate)
         arm = workflow.split("\n  windows-arm64:\n", 1)[1].split("\n  aggregate:\n", 1)[0]
@@ -202,6 +204,57 @@ class StableReleaseTests(unittest.TestCase):
         self.assertTrue(self.release_job_runs(workflow, "publish", verified, "false", event="push", ref_type="branch", publish=True))
         self.assertFalse(self.release_job_runs(workflow, "publish", verified, "false", publish=True, cancelled=True))
         self.assertFalse(self.release_job_runs(workflow, "publish", verified, "false", publish=True, windows_only=True))
+
+    def test_ios_preview_requires_both_mobile_packages_and_native_success(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        ios = (root / ".github/workflows/ios.yml").read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/workflows/ios.yml", workflow)
+        self.assertIn('name.endswith(".ipa") for name in expected_asset_names(version)', workflow)
+        self.assertIn('"${ios_assets[@]}"', workflow)
+        self.assertIn('needs.ios.outputs.package_sha256', workflow)
+        self.assertIn('sha256sum --check --strict', workflow)
+        self.assertIn("workflow_call:", ios)
+        for required in ('stable-package-ios', 'xcodebuild test', 'xcodebuild archive',
+                         'codesign --verify --strict', 'audit_ipa.py --adhoc',
+                         'git rev-parse HEAD', 'aarch64-apple-ios-sim', 'aarch64-apple-ios'):
+            self.assertIn(required, ios)
+        self.assertNotIn('continue-on-error', ios)
+        passed = dict.fromkeys(("prepare", "linux", "macos", "windows", "windows-arm64", "android", "ios"), "success")
+        for include, status, expected in (("true", "success", True), ("true", "skipped", False),
+                                          ("true", "failure", False), ("true", "cancelled", False),
+                                          ("false", "skipped", True), ("false", "success", False),
+                                          ("", "skipped", False), ("invalid", "failure", False)):
+            with self.subTest(include=include, ios=status):
+                self.assertEqual(self.release_job_runs(workflow, "aggregate", {**passed, "ios": status},
+                                                       "true", include_ios=include), expected)
+        for job in passed:
+            with self.subTest(failed=job):
+                self.assertFalse(self.release_job_runs(workflow, "aggregate", {**passed, job: "failure"},
+                                                       "true", include_ios="true"))
+        self.assertFalse(self.release_job_runs(workflow, "aggregate", passed, "true", include_ios="true",
+                                               windows_only=True))
+
+    def test_ios_manifest_keeps_history_and_rejects_invalid_device_package(self) -> None:
+        for historical in ("2.2.2", "2.6.8", "2.6.81"):
+            self.assertFalse(any(name.endswith(".ipa") for name in expected_asset_names(historical)))
+        for version in ("2.6.82", "2.7.0", "3.0.0"):
+            ipa = f"Pebrel-v{version}-ios-arm64-preview.ipa"
+            names = expected_asset_names(version)
+            self.assertEqual([name for name in names if name.endswith(".ipa")], [ipa])
+            self.assertIn(f"Pebrel-v{version}-android-universal-preview.apk", names)
+            self.assertIn(f"Pebrel-v{version}-macos-x64-preview.dmg", names)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in names:
+                if name != ipa:
+                    write_fake_asset(root / name)
+            with self.assertRaisesRegex(StableReleaseError, "missing: .*ipa"):
+                validate_assets(root, version)
+            with zipfile.ZipFile(root / ipa, "w") as archive:
+                archive.writestr("Payload/Pebrel.app/Pebrel", b"not an iOS build" + bytes(MIN_ASSET_SIZE))
+            with self.assertRaisesRegex(StableReleaseError, "iOS"):
+                validate_assets(root, version)
 
     def test_native_packagers_expose_stable_channel_without_preview_id(self) -> None:
         root = Path(__file__).resolve().parents[2]
