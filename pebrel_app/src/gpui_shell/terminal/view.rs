@@ -1735,6 +1735,10 @@ impl gpui::EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
+            // 焦点切换后才到达的提交仍结束本次组合，但不能写入旧 PTY。
+            if self.marked_text.is_some() {
+                self.unmark_text(window, cx);
+            }
             return;
         }
         let had_marked_text = self.marked_text.take().is_some();
@@ -1758,12 +1762,16 @@ impl gpui::EntityInputHandler for TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 空预编辑与 unmark 一样是取消信号，不能被焦点检查丢弃。
+        if new_text.is_empty() {
+            self.unmark_text(window, cx);
+            return;
+        }
         if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
             return;
         }
-        let marked_text = if new_text.is_empty() { None } else { Some(new_text.to_string()) };
-        if self.marked_text != marked_text {
-            self.marked_text = marked_text;
+        if self.marked_text.as_deref() != Some(new_text) {
+            self.marked_text = Some(new_text.to_owned());
             self.restart_cursor_blink(cx);
         } else {
             cx.notify();

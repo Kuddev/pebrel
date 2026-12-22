@@ -6,6 +6,55 @@ use super::{
     selection_scroll_lines, typography,
 };
 
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
+fn ime_end_after_focus_moves_releases_subsequent_terminal_escapes(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    use pebrel_terminal::event_loop::Msg;
+
+    let (view, window, receiver) = super::startup_tests::open(cx);
+    let escape = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let writes = || {
+        receiver
+            .try_iter()
+            .filter_map(|message| match message {
+                Msg::Input(bytes) => Some(bytes.into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            for commit in [None, Some(""), Some("中")] {
+                view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                view.on_key_down(&escape, window, cx);
+                view.on_key_down(&escape, window, cx);
+                assert!(writes().is_empty(), "active composition owns both Escapes");
+
+                window.blur();
+                view.replace_and_mark_text_in_range(None, "other", None, window, cx);
+                assert_eq!(view.marked_text.as_deref(), Some("zh"));
+                if let Some(text) = commit {
+                    view.replace_text_in_range(None, text, window, cx);
+                } else {
+                    view.replace_and_mark_text_in_range(None, "", None, window, cx);
+                }
+                view.on_key_down(&escape, window, cx);
+                assert!(writes().is_empty(), "no text or keys for the unfocused PTY");
+
+                window.focus(&view.focus_handle, cx);
+                view.on_key_down(&escape, window, cx);
+                view.on_key_down(&escape, window, cx);
+                assert_eq!(writes(), [vec![0x1b], vec![0x1b]], "late IME end: {commit:?}");
+            }
+        });
+    });
+}
+
 #[test]
 fn ime_preedit_stops_blinking_and_restores_visible_cursor() {
     assert!(!cursor_blink_allowed(true, false, true, true, true, true));
