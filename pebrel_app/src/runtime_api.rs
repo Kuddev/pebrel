@@ -1003,15 +1003,18 @@ impl RuntimeHub {
     }
 
     fn record_pane_lifecycle(&self, window_id: u64, pane_id: u64, event: RuntimePaneLifecycleKind) {
-        let republish = {
-            let mut state = self.lock();
-            record_pane_lifecycle_locked(&mut state, window_id, pane_id, event)
-                .then(|| state.current.clone())
-                .flatten()
-        };
-        if let Some(snapshot) = republish {
-            self.publish(snapshot);
+        let mut state = self.lock();
+        if !record_pane_lifecycle_locked(&mut state, window_id, pane_id, event) {
+            return;
         }
+        // A terminal event changes only the lifecycle history. Replaying the last
+        // topology would consume pending moves before the next aggregate snapshot.
+        let Some(mut snapshot) = state.current.take() else { return };
+        snapshot.pane_lifecycles = state.pane_lifecycles.iter().cloned().collect();
+        snapshot.revision = snapshot.revision.saturating_add(1);
+        delegation_identity::reconcile(&mut state, &snapshot);
+        notify_snapshot_subscribers(&mut state, &snapshot);
+        state.current = Some(snapshot);
     }
 
     fn pane_lifecycle_error(&self, window_id: Option<u64>, pane_id: u64) -> Option<ApiError> {
