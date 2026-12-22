@@ -957,25 +957,28 @@ pub(crate) async fn list_dir(destination: &str, path: &str) -> Result<Vec<SftpEn
 ///
 /// 符号链接一律当目录：远端的 `l` 十有八九指向目录（`/bin`、`/lib` 这些），
 /// 而补齐把它当文件的代价是不给尾随 `/`，用户得自己补一刀。
-pub async fn list_dir_for_completion(destination: &str, dir: &str) -> Option<Vec<(bool, String)>> {
-    let sftp = match crate::ssh_session::open_sftp(destination).await {
-        Ok(sftp) => sftp,
-        Err(err) => {
-            log::debug!("补齐列远端目录失败（{destination}:{dir}）: {err}");
-            return None;
-        },
-    };
-    match read_remote_dir(&sftp, dir).await {
-        Ok(entries) => Some(
+pub(crate) async fn list_dir_for_completion(
+    pane: &crate::ssh_session::PaneConnection,
+    dir: &str,
+) -> Option<Vec<(bool, String)>> {
+    if pane.scope_closed() || !pane.allows_auxiliary_channels() {
+        return None;
+    }
+    let query = async {
+        let sftp = pane.open_sftp().await.ok()?;
+        let entries = read_remote_dir(&sftp, dir).await.ok()?;
+        Some(
             entries
                 .into_iter()
                 .map(|entry| (entry.kind != SftpEntryKind::File, entry.name))
                 .collect(),
-        ),
-        Err(err) => {
-            log::debug!("补齐读远端目录失败（{destination}:{dir}）: {err}");
-            None
-        },
+        )
+    };
+    // Revocation and the deadline cover the directory read, not just channel open.
+    tokio::select! {
+        biased;
+        _ = pane.closed() => None,
+        result = tokio::time::timeout(Duration::from_secs(30), query) => result.ok().flatten(),
     }
 }
 
