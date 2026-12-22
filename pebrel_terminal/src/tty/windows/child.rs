@@ -243,6 +243,29 @@ mod tests {
     }
 
     #[test]
+    fn exit_while_deregistered_wakes_only_the_next_poller() {
+        let mut child = waiting_child();
+        let watcher = watch(&child);
+        let previous = Arc::new(Poller::new().unwrap());
+        watcher.register(&previous, Event::readable(PTY_CHILD_EVENT_TOKEN));
+        watcher.deregister();
+
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        // Observe publication by the real wait callback, not just process termination.
+        let exit = watcher.event_rx().recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(exit, ChildEvent::Exited(Some(status)));
+        let current = Arc::new(Poller::new().unwrap());
+        watcher.register(&current, Event::readable(PTY_CHILD_EVENT_TOKEN));
+        let mut events = polling::Events::new();
+        current.wait(&mut events, Some(Duration::from_secs(5))).unwrap();
+        assert!(events.iter().map(|event| event.key).eq([PTY_CHILD_EVENT_TOKEN]));
+        events.clear();
+        previous.wait(&mut events, Some(Duration::ZERO)).unwrap();
+        assert!(events.is_empty());
+    }
+
+    #[test]
     fn cancellation_releases_context_and_poller_before_child_exit() {
         let mut child = waiting_child();
         let watcher = watch(&child);
