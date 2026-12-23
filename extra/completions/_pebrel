@@ -101,6 +101,38 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(screenshot)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Required if more than one window is open]:WINDOW:_default' \
+'-o+[]:OUTPUT:_files' \
+'--output=[]:OUTPUT:_files' \
+'--before=[Compare with this earlier local screenshot, left to right]:BEFORE:_files' \
+'--highlight=[Print a numbered release entry on the image (one-based, implies --promo)]:HIGHLIGHT:_default' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'--promo[Add a branded background and version label around the real pixels]' \
+'--changes[Include this build'\''s release entries in the JSON receipt]' \
+'--english[Use the English release notes instead of Simplified Chinese]' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(shot)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Required if more than one window is open]:WINDOW:_default' \
+'-o+[]:OUTPUT:_files' \
+'--output=[]:OUTPUT:_files' \
+'--before=[Compare with this earlier local screenshot, left to right]:BEFORE:_files' \
+'--highlight=[Print a numbered release entry on the image (one-based, implies --promo)]:HIGHLIGHT:_default' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'--promo[Add a branded background and version label around the real pixels]' \
+'--changes[Include this build'\''s release entries in the JSON receipt]' \
+'--english[Use the English release notes instead of Simplified Chinese]' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (orchestrate)
 _arguments "${_arguments_options[@]}" : \
 '(--file)--spec=[Inline UTF-8 JSON object containing steps and on_error]:SPEC:_default' \
@@ -484,6 +516,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (snapshot)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(screenshot)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1473,6 +1509,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(screenshot)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (orchestrate)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -2038,6 +2078,8 @@ _pebrel__ctl_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
+'shot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2147,6 +2189,7 @@ _pebrel__ctl__help_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2316,6 +2359,11 @@ _pebrel__ctl__help__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl help run commands' commands "$@"
 }
+(( $+functions[_pebrel__ctl__help__screenshot_commands] )) ||
+_pebrel__ctl__help__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl help screenshot commands' commands "$@"
+}
 (( $+functions[_pebrel__ctl__help__send-key_commands] )) ||
 _pebrel__ctl__help__send-key_commands() {
     local commands; commands=()
@@ -2405,6 +2453,11 @@ _pebrel__ctl__resize-pane_commands() {
 _pebrel__ctl__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl run commands' commands "$@"
+}
+(( $+functions[_pebrel__ctl__screenshot_commands] )) ||
+_pebrel__ctl__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl screenshot commands' commands "$@"
 }
 (( $+functions[_pebrel__ctl__send-key_commands] )) ||
 _pebrel__ctl__send-key_commands() {
@@ -2527,6 +2580,7 @@ _pebrel__help__ctl_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2689,6 +2743,11 @@ _pebrel__help__ctl__resize-pane_commands() {
 _pebrel__help__ctl__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help ctl run commands' commands "$@"
+}
+(( $+functions[_pebrel__help__ctl__screenshot_commands] )) ||
+_pebrel__help__ctl__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help ctl screenshot commands' commands "$@"
 }
 (( $+functions[_pebrel__help__ctl__send-key_commands] )) ||
 _pebrel__help__ctl__send-key_commands() {

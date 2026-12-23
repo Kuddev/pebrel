@@ -139,6 +139,14 @@ fn read_response(
     timeout: Duration,
 ) -> Result<ApiResponse, Box<dyn Error>> {
     let stream = client_stream(&endpoint, &request, Some(timeout))?;
+    if request.method == "window.capture" {
+        let mut bytes = Vec::new();
+        stream.take(capture::MAX_REPLY + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > capture::MAX_REPLY || !bytes.ends_with(b"\n") {
+            return Err(CliError::new("invalid_response", "incomplete or oversized capture").into());
+        }
+        return decode_plugin_response(request, &bytes);
+    }
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     if line.is_empty() {
@@ -248,6 +256,11 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
         CliCommand::Snapshot => {
             let response = request_once("runtime.snapshot", json!({}), timeout)?;
             print_response(&response, options.pretty)
+        },
+        CliCommand::Screenshot { window, output, before, promo, changes, highlight, english } => {
+            let request =
+                capture::Request { window_id: window, promo, changes, highlight, english };
+            capture::save(request, output, before, timeout, options.pretty)
         },
         CliCommand::Orchestrate { spec, file } => {
             let source = match (spec, file) {

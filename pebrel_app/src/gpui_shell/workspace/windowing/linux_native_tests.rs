@@ -2,6 +2,8 @@
 use super::*;
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, WindowOptions, point};
 
+mod capture;
+
 struct ActivationFixture;
 impl Render for ActivationFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -203,6 +205,9 @@ fn native_linux_silent_start_close_and_restore_keep_the_same_session() {
                         assert_eq!(result.unwrap_err().code, "capture_unsupported");
                         break;
                     }
+                }
+                if backend == "x11" && std::env::var_os("GITHUB_ACTIONS").is_some() {
+                    capture::compare_swap(&workspace, handle, &output, cx).await;
                 }
                 if backend == "wayland" {
                     let cancelled = cx.update(|cx| {
