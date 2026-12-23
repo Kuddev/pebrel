@@ -63,6 +63,10 @@ fn write_seen(path: &Path, version: &str) -> io::Result<()> {
     crate::atomic_file::write(path, &data)
 }
 
+pub(crate) fn current_version_section() -> Option<String> {
+    version_section(CHANGELOG, env!("CARGO_PKG_VERSION"))
+}
+
 fn version_section(changelog: &str, version: &str) -> Option<String> {
     let mut output = String::new();
     let mut selected = false;

@@ -70,6 +70,7 @@
             "agent.wait",
             "window.create",
             "window.close",
+            "window.capture",
             "window.focus",
             "tab.new",
             "tab.close",
@@ -324,6 +325,10 @@
               }
             }
           }
+        },
+        {
+          "if": {"properties": {"method": {"const": "window.capture"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/window_capture_params"}}}
         },
         {
           "if": {
@@ -828,6 +833,17 @@
         "null"
       ],
       "minimum": 0
+    },
+    "window_capture_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_id": {"type": ["integer", "null"], "minimum": 1},
+        "promo": {"type": "boolean"},
+        "changes": {"type": "boolean"},
+        "highlight": {"type": ["integer", "null"], "minimum": 1},
+        "english": {"type": "boolean"}
+      }
     },
     "window_params": {
       "type": "object",

@@ -155,6 +155,39 @@ fn native_linux_silent_start_close_and_restore_keep_the_same_session() {
                     assert!(!workspace.read(cx).window_hidden);
                     assert_eq!(pane_entities(workspace.read(cx)), panes);
                 });
+                // Exercise the actual resident dispatcher on an isolated GUI, not a test renderer.
+                let capture = cx.update(|cx| {
+                    let window_id = workspace.read(cx).runtime_window_id;
+                    let command = RuntimeCommand::test_request(
+                        "window.capture",
+                        json!({"window_id":window_id,"changes":true}),
+                    )
+                    .unwrap();
+                    let (dispatch, receiver) = RuntimeDispatch::test(command);
+                    dispatch_runtime(dispatch, cx);
+                    receiver
+                });
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { capture.recv_timeout(Duration::from_secs(20)).unwrap() })
+                    .await;
+                if backend == "x11" {
+                    use base64::Engine as _;
+                    let result = result.unwrap();
+                    let png = base64::engine::general_purpose::STANDARD
+                        .decode(result["png_base64"].as_str().unwrap())
+                        .unwrap();
+                    let pixels = image::load_from_memory(&png).unwrap().to_rgba8();
+                    assert_eq!(result["width"], pixels.width());
+                    assert_eq!(result["height"], pixels.height());
+                    assert!(pixels.pixels().any(|p| p != pixels.get_pixel(0, 0)));
+                    assert!(!result["changes"].as_array().unwrap().is_empty());
+                    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+                        std::fs::write(output.join("pebrel-window.png"), png).unwrap();
+                    }
+                } else {
+                    assert_eq!(result.unwrap_err().code, "capture_unsupported");
+                }
                 if backend == "wayland" {
                     let cancelled = cx.update(|cx| {
                         let handle = cx
