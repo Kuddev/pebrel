@@ -8,17 +8,17 @@ Every release entry is provided in English and Simplified Chinese.
 ## 2.7.0 - 2026-12-23
 
 ```text
-PENDING FINAL BUILD  Pebrel-v2.7.0-android-universal-preview.apk
-PENDING FINAL BUILD  Pebrel-v2.7.0-linux-x64-preview.AppImage
-PENDING FINAL BUILD  Pebrel-v2.7.0-linux-x64-preview.deb
-PENDING FINAL BUILD  Pebrel-v2.7.0-linux-x64-preview.tar.gz
-PENDING FINAL BUILD  Pebrel-v2.7.0-macos-arm64-preview.dmg
-PENDING FINAL BUILD  Pebrel-v2.7.0-macos-x64-preview.dmg
-PENDING FINAL BUILD  Pebrel-v2.7.0-relay-manual.tar.gz
-PENDING FINAL BUILD  Pebrel-v2.7.0-windows-arm64-setup.exe
-PENDING FINAL BUILD  Pebrel-v2.7.0-windows-arm64.zip
-PENDING FINAL BUILD  Pebrel-v2.7.0-windows-x64-setup.exe
-PENDING FINAL BUILD  Pebrel-v2.7.0-windows-x64.zip
+ce64757f6276f3841fd84101030a4cbed3f3a7e3b9dbb765bd3014b2b87fc5a0  Pebrel-v2.7.0-android-universal-preview.apk
+b2bdfadd056cdb83bcba72513c955204a67a5e7c622c44c4f85d1e5d340a82fe  Pebrel-v2.7.0-linux-x64-preview.AppImage
+c76b5ca2c655b2050fabde1cdaefbe2aee94e4a60a1eef71ffb1c62c31e30dfc  Pebrel-v2.7.0-linux-x64-preview.deb
+dc4280fdce71bd844e16e5ea65ae6d1baaea0622717b4b8bc1f2d6f953aeea41  Pebrel-v2.7.0-linux-x64-preview.tar.gz
+75190ab1dc579d51c291d3a94c86f60b271c907220843a7845cc4a0f0ccdfcfa  Pebrel-v2.7.0-macos-arm64-preview.dmg
+d71b1379450ce3e6efccb0193590fc166fdeadd3850020462c5ef41ec21eee43  Pebrel-v2.7.0-macos-x64-preview.dmg
+e4c8c18e9b5cdd81859ee4ae5fe7901cceff7aa7d1ca5c0605d1030e13440bda  Pebrel-v2.7.0-relay-manual.tar.gz
+b98c7d9595fce5e127f4a45c369a6a5b83d3e076755b4bc95b6d9520f8a022bf  Pebrel-v2.7.0-windows-arm64-setup.exe
+8e8a2150dbe1978f096e50fd5c95a5cebd95f979c7bd8cc5015ee9b7d90ec405  Pebrel-v2.7.0-windows-arm64.zip
+bc0adc0d41a7f1e31284ead09ac08c15506b0cf687a95c820c031b535abc1f6f  Pebrel-v2.7.0-windows-x64-setup.exe
+ec3637430c39138c5a737d207b757611881d8eabfa1e194e101131297048caad  Pebrel-v2.7.0-windows-x64.zip
 ```
 
 ### English
