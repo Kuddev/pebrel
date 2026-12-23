@@ -937,30 +937,6 @@ pub enum ControlCommand {
     Describe,
     /// Read the authoritative window, tab, pane, and task-state projection.
     Snapshot,
-    /// Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites.
-    #[clap(visible_alias = "shot")]
-    Screenshot {
-        /// Required if more than one window is open.
-        #[clap(long)]
-        window: Option<u64>,
-        #[clap(short, long, value_hint = ValueHint::FilePath)]
-        output: Option<PathBuf>,
-        /// Compare with this earlier local screenshot, left to right.
-        #[clap(long, value_hint = ValueHint::FilePath)]
-        before: Option<PathBuf>,
-        /// Add a branded background and version label around the real pixels.
-        #[clap(long)]
-        promo: bool,
-        /// Include this build's release entries in the JSON receipt.
-        #[clap(long)]
-        changes: bool,
-        /// Print a numbered release entry on the image (one-based, implies --promo).
-        #[clap(long)]
-        highlight: Option<usize>,
-        /// Use the English release notes instead of Simplified Chinese.
-        #[clap(long)]
-        english: bool,
-    },
     /// Execute one typed multi-step terminal workflow in a single Runtime request.
     Orchestrate {
         /// Inline UTF-8 JSON object containing steps and on_error.

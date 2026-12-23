@@ -41,13 +41,13 @@ and retain potentially private content. Neither is needed for explicit before/af
 ## Consequences
 
 Only explicit requests pay the capture cost. Native frames are limited to 32 MiB; composed images
-are capped at 12 megapixels. The transport admits one capture at a time and the CLI bounds its
-reply. No new daemon, persistent store or automatic upload is introduced. Visible terminal text
+are capped at 12 megapixels. The transport admits one capture at a time. No new daemon, persistent store or automatic upload
+is introduced. Visible terminal text
 is not redacted. A side-by-side comparison requires a user-provided baseline.
 
 ## Validation
 
-Protocol and CLI tests cover malformed targets, output collisions, pixel order and caption source.
+Protocol and rendering tests cover malformed targets, image placement, pixel order and caption source.
 The Linux desktop fixture exercises the resident dispatcher on a visible X11 client and expects
 explicit rejection on Wayland. The separate Xvfb fixture covers occlusion and destroyed targets.
 Native capture on an interactive Windows or macOS desktop is a separate acceptance check.

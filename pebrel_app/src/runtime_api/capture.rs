@@ -1,18 +1,14 @@
 //! Explicit window captures. Never put image bytes into snapshots, subscriptions or logs.
 mod composition;
 
-use super::{ApiError, Value, cli, json, parse_params};
+use super::{ApiError, Value, json, parse_params};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use serde::{Deserialize, Serialize};
-use std::error::Error;
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_PNG: usize = 52 * 1024 * 1024;
-pub(super) const MAX_REPLY: u64 = 72 * 1024 * 1024;
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Hold until the socket write completes, not just until the pixels are ready.
@@ -129,135 +125,6 @@ pub(crate) fn render(
     }
     result["png_base64"] = Value::String(STANDARD.encode(png));
     Ok(result)
-}
-
-fn decode(bytes: &[u8]) -> io::Result<RgbaImage> {
-    let mut reader =
-        image::ImageReader::with_format(io::Cursor::new(bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().map_err(io::Error::other)?;
-    if image.width() * image.height() > 12_000_000 {
-        return Err(io::Error::other("capture exceeds 12 megapixels"));
-    }
-    Ok(image.into_rgba8())
-}
-
-fn baseline(path: &Path) -> io::Result<RgbaImage> {
-    let info = path.metadata()?;
-    if !info.is_file() || info.len() > MAX_PNG as u64 {
-        return Err(io::Error::other("expected a local PNG file of at most 52 MiB"));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(MAX_PNG as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_PNG {
-        return Err(io::Error::other("baseline exceeds 52 MiB"));
-    }
-    decode(&bytes)
-}
-
-fn save_new(path: &Path, png: &[u8]) -> io::Result<()> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(png)?;
-    temp.flush()?;
-    temp.persist_noclobber(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-pub(super) fn save(
-    request: Request,
-    output: Option<PathBuf>,
-    before: Option<PathBuf>,
-    timeout: Duration,
-    pretty: bool,
-) -> Result<(), Box<dyn Error>> {
-    if request.highlight == Some(0) || request.window_id == Some(0) {
-        return Err(
-            cli::CliError::new("invalid_params", "window and highlight must be positive").into()
-        );
-    }
-    let old = before.as_deref().map(baseline).transpose()?;
-    // The server must not be given file paths or bytes from the CLI host. In comparison
-    // mode request the original image and compose once, after receipt, on the CLI host.
-    let mut remote = request.clone();
-    if old.is_some() {
-        remote.promo = false;
-        remote.changes |= remote.highlight.take().is_some();
-    }
-    let mut response = cli::request_once("window.capture", serde_json::to_value(remote)?, timeout)?;
-    if !response.ok {
-        return cli::print_response(&response, pretty);
-    }
-    let invalid = || cli::CliError::new("invalid_response", "invalid window capture response");
-    let result = response.result.as_mut().and_then(Value::as_object_mut).ok_or_else(invalid)?;
-    let id = result.get("window_id").and_then(Value::as_u64).ok_or_else(invalid)?;
-    if id == 0
-        || request.window_id.is_some_and(|wanted| wanted != id)
-        || result.get("format").and_then(Value::as_str) != Some("png")
-    {
-        return Err(invalid().into());
-    }
-    let Some(Value::String(encoded)) = result.remove("png_base64") else {
-        return Err(invalid().into());
-    };
-    let mut png = STANDARD.decode(encoded).map_err(|_| invalid())?;
-    if png.len() > MAX_PNG {
-        return Err(invalid().into());
-    }
-    let pixels = decode(&png)?;
-    if result.get("width") != Some(&json!(pixels.width()))
-        || result.get("height") != Some(&json!(pixels.height()))
-    {
-        return Err(invalid().into());
-    }
-    if let Some(old) = old {
-        let version = result.get("version").and_then(Value::as_str).ok_or_else(invalid)?;
-        let text = request
-            .highlight
-            .map(|i| {
-                result
-                    .get("changes")
-                    .and_then(|items| items.get(i.saturating_sub(1)))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        cli::CliError::new(
-                            "invalid_params",
-                            "highlight is outside this release's change list",
-                        )
-                    })
-            })
-            .transpose()?;
-        let out = composition::compose(
-            &pixels,
-            Some(&old),
-            request.promo || text.is_some(),
-            version,
-            text,
-        )?;
-        png = encode(&out)?;
-        if let Some(text) = text {
-            let text = text.to_owned();
-            result.insert("highlight".into(), Value::String(text));
-        }
-        if !request.changes {
-            result.remove("changes");
-        }
-        result.insert("width".into(), out.width().into());
-        result.insert("height".into(), out.height().into());
-        result.insert("comparison".into(), true.into());
-    }
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let path = output.unwrap_or_else(|| PathBuf::from(format!("Pebrel-{id}-{stamp}.png")));
-    save_new(&path, &png).map_err(|e| {
-        cli::CliError::new("capture_write_failed", format!("{}: {e}", path.display()))
-    })?;
-    result.insert("path".into(), path.display().to_string().into());
-    result.insert("bytes".into(), png.len().into());
-    cli::print_response(&response, pretty)
 }
 
 #[cfg(test)]

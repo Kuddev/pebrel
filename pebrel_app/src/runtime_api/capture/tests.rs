@@ -1,5 +1,4 @@
 use super::*;
-use image::Rgba;
 
 #[test]
 fn capture_request_rejects_invalid_ids_and_server_paths() {
@@ -27,18 +26,6 @@ fn release_entries_are_scoped_and_do_not_include_contributor_lists() {
     assert_eq!(entries(section, false), ["修复输入。"]);
 }
 
-#[test]
-fn output_never_overwrites_a_baseline_or_decodes_non_png_input() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("original.png");
-    let image = RgbaImage::from_pixel(8, 7, Rgba([6, 7, 8, 255]));
-    save_new(&file, &encode(&image).unwrap()).unwrap();
-    assert!(save_new(&file, b"not a png").is_err());
-    assert_eq!(baseline(&file).unwrap(), image);
-    assert!(baseline(dir.path()).is_err());
-    assert!(decode(b"not a png").is_err());
-}
-
 #[cfg(feature = "gpui-shell")]
 #[test]
 fn raw_pixels_and_annotated_release_frames_have_distinct_contracts() {
@@ -52,7 +39,7 @@ fn raw_pixels_and_annotated_release_frames_have_distinct_contracts() {
     assert_eq!(raw["window_id"], 7);
     assert!(raw.get("changes").is_none());
     let bytes = STANDARD.decode(raw["png_base64"].as_str().unwrap()).unwrap();
-    let pixels = decode(&bytes).unwrap();
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
     assert_eq!(pixels.dimensions(), (19, 7));
     assert!(pixels.pixels().all(|p| p.0 == [240, 12, 6, 255]));
     for english in [true, false] {
