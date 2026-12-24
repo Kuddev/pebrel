@@ -9,6 +9,7 @@ pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_wi
 
 mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
+mod screenshot;
 mod startup;
 pub(crate) use startup::open_initial_window;
 use startup::{initial_startup, runtime_window_startup};
@@ -183,6 +184,7 @@ fn runtime_window_policy(command: &RuntimeCommand) -> RuntimeWindowPolicy {
         RuntimeCommand::Focus { .. } => RuntimeWindowPolicy::Focus,
         RuntimeCommand::NewWindow { .. } => RuntimeWindowPolicy::CreateWithoutActivation,
         RuntimeCommand::Snapshot
+        | RuntimeCommand::CaptureWindow(_)
         | RuntimeCommand::Conversation { .. }
         | RuntimeCommand::Tab { .. }
         | RuntimeCommand::CloseWindow { .. }
@@ -735,6 +737,9 @@ fn route_entry(command: &RuntimeCommand, cx: &mut App) -> Result<WindowEntry, Ap
         RuntimeCommand::Conversation { window_id, pane_id, .. } => {
             (Some(*window_id), Some(*pane_id))
         },
+        RuntimeCommand::CaptureWindow(request) => {
+            return screenshot::resolve(request.window_id, cx);
+        },
         RuntimeCommand::Tab { window_id, .. } => (Some(*window_id), None),
         RuntimeCommand::Focus { window_id, pane_id }
         | RuntimeCommand::Split { window_id, pane_id, .. }
@@ -1037,6 +1042,10 @@ fn dispatch_runtime(dispatch: Arc<RuntimeDispatch>, cx: &mut App) {
             return;
         },
     };
+    if let RuntimeCommand::CaptureWindow(request) = &dispatch.command {
+        screenshot::start(entry, request.clone(), dispatch.clone(), cx);
+        return;
+    }
     if super::runtime_tabs::dispatch_read(&dispatch, &entry.workspace, cx) {
         return;
     }

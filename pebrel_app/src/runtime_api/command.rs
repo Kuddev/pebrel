@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Snapshot,
+    CaptureWindow(capture::Request),
     Conversation {
         window_id: u64,
         pane_id: u64,
@@ -468,6 +469,7 @@ impl RuntimeCommand {
     pub(super) fn from_request(request: &ApiRequest) -> Result<Self, ApiError> {
         match request.method.as_str() {
             "runtime.snapshot" => Ok(Self::Snapshot),
+            "window.capture" => capture::Request::parse(&request.params).map(Self::CaptureWindow),
             "conversation.read"
             | "conversation.send"
             | "conversation.choose"

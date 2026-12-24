@@ -158,6 +158,10 @@ impl NebulaWorkspace {
             return;
         }
         match &dispatch.command {
+            RuntimeCommand::CaptureWindow(_) => dispatch.respond(Err(ApiError::new(
+                "capture_unavailable",
+                "window.capture needs the native window registry",
+            ))),
             RuntimeCommand::NewWindow { .. } => {
                 dispatch.respond(Err(ApiError::new(
                     "runtime_unavailable",
@@ -236,6 +240,10 @@ impl NebulaWorkspace {
                 serde_json::to_value(self.publish_runtime_snapshot(window, cx))
                     .map_err(|error| ApiError::new("serialization_failed", error.to_string()))
             },
+            RuntimeCommand::CaptureWindow(_) => Err(ApiError::new(
+                "capture_unavailable",
+                "window.capture needs the native window registry",
+            )),
             RuntimeCommand::NewWindow { .. } => Err(ApiError::new(
                 "runtime_unavailable",
                 "window.create is handled by the process-level window dispatcher",
