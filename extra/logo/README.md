@@ -309,21 +309,3 @@ does not make the logo an open-source asset or imply endorsement. The icon is
 used to identify running `antigravity`, `antigravity-cli` and `agy` processes.
 Both UI shells keep its original colors on light and dark themes and resize it
 only for rendering. No LobeHub asset is embedded for Antigravity.
-
-## Sponsor Logos
-
-### AIAPI
-
-`sponsor_aiapi.png` is the unmodified 2400 x 893 PNG supplied and selected by the
-maintainer for AIAPI sponsorship. Its off-white background, dark brown wordmark,
-letterforms and aspect ratio are preserved. The asset appears first in both
-README sponsor sections and in the application's Sponsors page, linking to
-https://cn.aiapi.bot/invite?code=MCYLZ5H6FR. It is resized only when displayed.
-
-### Sidrune AI
-
-`sponsor_sidrune.png` is based on the 2219 x 558 transparent PNG supplied by the
-maintainer for the Sidrune AI sponsor rename. The black artwork is composited onto
-a white background so it remains visible in both light and dark README themes;
-its dimensions and artwork are otherwise unchanged. The asset is used in the
-English and Simplified Chinese README sponsor sections.
