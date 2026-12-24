@@ -1074,6 +1074,15 @@ pub enum ControlCommand {
         #[clap(long)]
         name: String,
     },
+    /// Set a tab's custom color (#rrggbb), or "none" to clear back to the theme default.
+    ColorTab {
+        #[clap(long)]
+        window: Option<u64>,
+        #[clap(long = "tab")]
+        tab_index: usize,
+        #[clap(long)]
+        color: String,
+    },
     /// Move a tab to another index in the same window.
     MoveTab {
         #[clap(long)]

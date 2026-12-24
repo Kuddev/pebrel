@@ -196,6 +196,7 @@ impl NebulaWorkspace {
             | RuntimeCommand::CloseWindow { .. }
             | RuntimeCommand::CloseTab { .. }
             | RuntimeCommand::RenameTab { .. }
+            | RuntimeCommand::SetTabColor { .. }
             | RuntimeCommand::MoveTab { .. }
             | RuntimeCommand::ClosePane { .. }
             | RuntimeCommand::ZoomPane { .. }
@@ -342,6 +343,36 @@ impl NebulaWorkspace {
                         "window_id": self.runtime_window_id,
                         "tab_index": tab_index,
                         "name": applied_name
+                    }),
+                    window,
+                    cx,
+                )
+            },
+            RuntimeCommand::SetTabColor { window_id, tab_index, color } => {
+                self.runtime_window_requested(*window_id)?;
+                if *tab_index >= self.tabs.len() {
+                    return Err(ApiError::new(
+                        "target_not_found",
+                        format!(
+                            "tab {tab_index} does not exist in window {}",
+                            self.runtime_window_id
+                        ),
+                    ));
+                }
+                if self.tab_meta.get(*tab_index).is_none() {
+                    return Err(ApiError::new("invalid_state", "tab metadata is unavailable"));
+                }
+                self.set_tab_color(*tab_index, *color, cx);
+                let applied_color = self
+                    .tab_meta
+                    .get(*tab_index)
+                    .and_then(|meta| meta.color)
+                    .map(crate::runtime_api::format_tab_color);
+                self.runtime_result(
+                    json!({
+                        "window_id": self.runtime_window_id,
+                        "tab_index": tab_index,
+                        "color": applied_color
                     }),
                     window,
                     cx,
@@ -998,6 +1029,11 @@ impl NebulaWorkspace {
                     index,
                     active: index == self.active,
                     label: self.tab_title(index, cx).to_string(),
+                    color: self
+                        .tab_meta
+                        .get(index)
+                        .and_then(|meta| meta.color)
+                        .map(crate::runtime_api::format_tab_color),
                     kind: kind.to_owned(),
                     bell: self.tab_meta.get(index).is_some_and(|meta| meta.has_bell),
                     focused_pane_id,
@@ -1284,6 +1320,105 @@ mod tests {
                 assert!(reply.get("snapshot").is_none());
                 assert_eq!(reply["action"]["pane_id"], target);
                 assert_eq!(workspace.active, active);
+            });
+            Root::new(workspace, window, cx)
+        });
+        window.run_until_parked();
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn runtime_tab_color_updates_live_session_and_clears_without_switching_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use crate::gpui_shell::workspace::windowing;
+        use gpui::AppContext as _;
+        use gpui_component::Root;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::gpui_shell::scientific_render::init(cx);
+            crate::gpui_shell::workspace::init(cx);
+            windowing::initialize(cx, crate::runtime_api::RuntimeHub::new());
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| {
+                NebulaWorkspace::new(
+                    window,
+                    None,
+                    None,
+                    1,
+                    crate::runtime_api::RuntimeHub::new(),
+                    windowing::WorkspaceStartup::Empty,
+                    windowing::WindowRole::Regular,
+                    cx,
+                )
+            });
+            workspace.update(cx, |workspace, cx| {
+                for _ in 0..2 {
+                    workspace.add_terminal_with(
+                        crate::session::LaunchSession::Shell {
+                            name: "color fixture".into(),
+                            program: "pebrel-test-missing-shell-executable".into(),
+                            args: vec![],
+                        },
+                        None,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+                let active = workspace.active;
+                let rgb = crate::display::color::Rgb::new(0xff, 0x55, 0x00);
+                let reply = workspace
+                    .execute_runtime_command(
+                        &RuntimeCommand::SetTabColor {
+                            window_id: Some(1),
+                            tab_index: 0,
+                            color: Some(rgb),
+                        },
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                assert_eq!(reply["action"]["window_id"], 1);
+                assert_eq!(reply["action"]["tab_index"], 0);
+                assert_eq!(reply["action"]["color"], "#ff5500");
+                assert_eq!(reply["snapshot"]["windows"][0]["tabs"][0]["color"], "#ff5500");
+                assert_eq!(workspace.tab_meta[0].color, Some(rgb));
+                assert_eq!(workspace.snapshot_session(cx).tabs[0].color, Some(rgb));
+                assert_eq!(workspace.active, active);
+
+                let cleared = workspace
+                    .execute_runtime_command(
+                        &RuntimeCommand::SetTabColor {
+                            window_id: Some(1),
+                            tab_index: 0,
+                            color: None,
+                        },
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                assert!(cleared["action"]["color"].is_null());
+                assert!(cleared["snapshot"]["windows"][0]["tabs"][0].get("color").is_none());
+                assert_eq!(workspace.tab_meta[0].color, None);
+                assert_eq!(workspace.snapshot_session(cx).tabs[0].color, None);
+                assert_eq!(workspace.active, active);
+
+                let missing = workspace
+                    .execute_runtime_command(
+                        &RuntimeCommand::SetTabColor {
+                            window_id: Some(1),
+                            tab_index: 99,
+                            color: None,
+                        },
+                        window,
+                        cx,
+                    )
+                    .unwrap_err();
+                assert_eq!(missing.code, "target_not_found");
             });
             Root::new(workspace, window, cx)
         });

@@ -189,6 +189,7 @@ fn runtime_window_policy(command: &RuntimeCommand) -> RuntimeWindowPolicy {
         | RuntimeCommand::NewTab { .. }
         | RuntimeCommand::CloseTab { .. }
         | RuntimeCommand::RenameTab { .. }
+        | RuntimeCommand::SetTabColor { .. }
         | RuntimeCommand::MoveTab { .. }
         | RuntimeCommand::Split { .. }
         | RuntimeCommand::ClosePane { .. }
@@ -743,6 +744,7 @@ fn route_entry(command: &RuntimeCommand, cx: &mut App) -> Result<WindowEntry, Ap
         | RuntimeCommand::CloseWindow { window_id }
         | RuntimeCommand::CloseTab { window_id, .. }
         | RuntimeCommand::RenameTab { window_id, .. }
+        | RuntimeCommand::SetTabColor { window_id, .. }
         | RuntimeCommand::MoveTab { window_id, .. } => (*window_id, None),
         RuntimeCommand::Prompt { window_id, pane_id, .. }
         | RuntimeCommand::Paste { window_id, pane_id, .. }
@@ -1847,6 +1849,11 @@ mod tests {
                 window_id: Some(1),
                 tab_index: 0,
                 name: "renamed".to_owned(),
+            },
+            RuntimeCommand::SetTabColor {
+                window_id: Some(1),
+                tab_index: 0,
+                color: Some(crate::display::color::Rgb::new(0xff, 0x55, 0x00)),
             },
             RuntimeCommand::MoveTab { window_id: Some(1), tab_index: 0, to_index: 1 },
             RuntimeCommand::Split {

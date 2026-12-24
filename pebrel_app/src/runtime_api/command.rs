@@ -47,6 +47,11 @@ pub enum RuntimeCommand {
         tab_index: usize,
         name: String,
     },
+    SetTabColor {
+        window_id: Option<u64>,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
+    },
     MoveTab {
         window_id: Option<u64>,
         tab_index: usize,
@@ -244,6 +249,23 @@ struct RenameTabParams {
     window_id: Option<u64>,
     tab_index: usize,
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTabColorParams {
+    #[serde(default)]
+    window_id: Option<u64>,
+    tab_index: usize,
+    #[serde(deserialize_with = "deserialize_required_tab_color")]
+    color: Option<String>,
+}
+
+fn deserialize_required_tab_color<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 #[derive(Debug, Deserialize)]
@@ -548,6 +570,15 @@ impl RuntimeCommand {
                     name: params.name,
                 })
             },
+            "tab.color" => {
+                let params: SetTabColorParams = parse_params(&request.params)?;
+                let color = parse_tab_color(params.color.as_deref())?;
+                Ok(Self::SetTabColor {
+                    window_id: params.window_id,
+                    tab_index: params.tab_index,
+                    color,
+                })
+            },
             "tab.move" => {
                 let params: MoveTabParams = parse_params(&request.params)?;
                 Ok(Self::MoveTab {
@@ -797,6 +828,27 @@ fn validate_tab_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Parse a Runtime API / CLI tab color value (`#rrggbb` / `#rgb`, `"none"`, or JSON `null`).
+fn parse_tab_color(color: Option<&str>) -> Result<Option<crate::display::color::Rgb>, ApiError> {
+    let Some(raw) = color else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let Some([r, g, b]) = pebrel_settings::parse_hex_rgb(trimmed) else {
+        return Err(ApiError::invalid_params(
+            "tab color must be a hex RGB value like #rrggbb or \"none\"",
+        ));
+    };
+    Ok(Some(crate::display::color::Rgb::new(r, g, b)))
+}
+
+pub(crate) fn format_tab_color(color: crate::display::color::Rgb) -> String {
+    pebrel_settings::format_hex_rgb([color.r, color.g, color.b])
+}
+
 pub(crate) fn validate_prompt(text: &str) -> Result<(), ApiError> {
     if text.is_empty() {
         return Err(ApiError::invalid_params("prompt text must not be empty"));
@@ -934,5 +986,67 @@ pub(super) fn wait_state_matches(actual: RuntimeTaskState, expected: RuntimeWait
         RuntimeWaitState::Finished => actual == RuntimeTaskState::Finished,
         RuntimeWaitState::Failed => actual == RuntimeTaskState::Failed,
         RuntimeWaitState::Settled => actual != RuntimeTaskState::Running,
+    }
+}
+
+#[cfg(test)]
+mod tab_color_tests {
+    use super::*;
+
+    fn parse(params: Value) -> Result<RuntimeCommand, ApiError> {
+        let request = ApiRequest::new("token".into(), "tab.color", params);
+        RuntimeCommand::from_request(&request)
+    }
+
+    #[test]
+    fn tab_color_parses_hex_and_none_and_rejects_invalid_values() {
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "#ff5500" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0xff, 0x55, 0x00)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "ff5500" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0xff, 0x55, 0x00)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "#0af" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0x00, 0xaa, 0xff)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "none" })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "NONE" })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": null })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+
+        for invalid in [
+            json!({ "tab_index": 0 }),
+            json!({ "tab_index": 0, "color": "" }),
+            json!({ "tab_index": 0, "color": "red" }),
+            json!({ "tab_index": 0, "color": "#12345" }),
+            json!({ "tab_index": 0, "color": "#gggggg" }),
+            json!({ "tab_index": 0, "color": "0xffffff" }),
+            json!({ "tab_index": 0, "color": "+ffffff" }),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
     }
 }
