@@ -250,8 +250,8 @@ impl LayoutSession {
         }
     }
 
-    /// Depth-first leaves — the SAME order `rebuild_layout` spawns panes in,
-    /// so index i here pairs with the i-th live leaf after a restore.
+    /// Saved depth-first order, including leaves that might fail to spawn.
+    /// A partially restored live tree can have different leaf indices.
     pub fn leaves(&self) -> Vec<&LayoutSession> {
         fn walk<'tree>(node: &'tree LayoutSession, out: &mut Vec<&'tree LayoutSession>) {
             match node {

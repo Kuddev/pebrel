@@ -1500,17 +1500,19 @@ impl WindowContext {
     /// the seed is dismantled unless the CLI pinned its working directory.
     fn restore_session_tabs(&mut self, session: &session::Session, keep_seed: bool) {
         let first_new = self.tabs.len();
-        for tab in &session.tabs {
-            self.append_session_tab(tab);
+        let mut focused = None;
+        for (saved_index, tab) in session.tabs.iter().enumerate() {
+            if self.append_session_tab(tab) && saved_index == session.active_tab {
+                // Record the actual tab before any later successful append takes focus.
+                focused = Some(self.active_tab);
+            }
         }
-        let restored = self.tabs.len() - first_new;
-        if restored == 0 {
+        if self.tabs.len() == first_new {
             // Every spawn failed: keep the seed rather than an empty window.
             return;
         }
-        // Guarded: a failed spawn above leaves fewer tabs than were saved.
-        if session.active_tab < restored {
-            self.active_tab = first_new + session.active_tab;
+        if let Some(index) = focused {
+            self.active_tab = index;
         }
         if !keep_seed {
             // The seed is a plain single-pane tab at index 0 that never saw
@@ -1532,37 +1534,20 @@ impl WindowContext {
         self.dirty = true;
     }
 
-    /// 冷恢复接续 AI 对话（T1-2）：把保存的叶子与重建后的活动布局按同一
-    /// DFS 序配对，给记录了前台对话的 pane 敲入 resume 命令。
+    /// 冷恢复接续 AI 对话（T1-2）：只给成功重建的叶子发送自己的恢复命令。
     ///
-    /// 注入走 ConPTY 输入队列（fastfetch intro 同款机制）：字节安静排队，
-    /// shell 就绪后读到第一行输入才执行，不需要等提示符出现。首叶继承 tab
-    /// 的 launch 身份，只有确定它是裸 shell（Default / Shell）才注入——
-    /// Profile 可能直接启动任意程序（甚至就是 claude，命令会变成发给新
-    /// 对话的假消息），SSH 连接期还有密码/口令交互，字节会落进错误的
-    /// 输入框；其余叶子由 `rebuild_layout` 统一以默认 shell 重建，安全。
-    fn resume_agent_sessions(&mut self, tab: &session::TabSession) {
+    /// 恢复命令经 PTY 输入队列发往已经确认是普通 shell 的窗格。Profile
+    /// 命令可以接管所有分屏的输入，SSH 首窗格则可能仍在等待认证。
+    fn resume_agent_sessions(
+        &mut self,
+        launch: &session::LaunchSession,
+        seed: PaneId,
+        targets: session_snapshot::RestoredPanes<'_>,
+    ) {
         if !self.display.nebula_resume_ai {
             return;
         }
-        let Some(saved) = tab.layout.as_ref() else { return };
-        let mut live = Vec::new();
-        self.tabs[self.active_tab].layout.leaves(&mut live);
-        let launch = tab.launch.as_ref().unwrap_or(&session::LaunchSession::Default);
-        let seed_is_plain_shell = matches!(
-            launch,
-            session::LaunchSession::Default | session::LaunchSession::Shell { .. }
-        );
-        // 某个叶子 spawn 失败时 rebuild_layout 会折叠父节点，后续配对右移
-        // 错位——zip 在较短一侧截止。错位注入最多把 resume 敲进错的兄弟
-        // pane，claude/codex 自己会报「找不到会话」，不会破坏任何数据。
-        for (index, (leaf, pane_id)) in saved.leaves().iter().zip(live).enumerate() {
-            let session::LayoutSession::Pane { agent: Some(agent), .. } = leaf else {
-                continue;
-            };
-            if index == 0 && !seed_is_plain_shell {
-                continue;
-            }
+        for (pane_id, agent) in targets.into_agents(launch, seed) {
             let Some(command) = agent.resume_command() else { continue };
             let Some(i) = self.pane_index(pane_id) else { continue };
             let pane = &mut self.panes[i];
@@ -1602,28 +1587,23 @@ impl WindowContext {
         true
     }
 
-    /// Materialize a saved split tree. `seed` is the already-spawned first
-    /// pane, adopted by the depth-first first leaf; every other leaf spawns a
-    /// default shell in its saved cwd — matching live behaviour, where only a
-    /// tab's first pane carries the launch identity. A leaf whose spawn fails
-    /// collapses its parent to the surviving side, so a partially failed
-    /// restore still yields a working tab.
-    fn rebuild_layout(
-        &mut self,
-        node: &session::LayoutSession,
-        seed: &mut Option<PaneId>,
+    /// Materialize a saved split tree. The caller adopts the already-spawned
+    /// first pane and starts each remaining pane in its saved cwd.
+    /// A failed spawn collapses the split, but not its saved focus slot.
+    fn rebuild_layout<'a>(
+        node: &'a session::LayoutSession,
+        targets: &mut session_snapshot::RestoredPanes<'a>,
+        spawn: &mut impl FnMut(&str) -> Option<PaneId>,
     ) -> Option<Layout> {
         match node {
-            session::LayoutSession::Pane { cwd, .. } => {
-                if let Some(id) = seed.take() {
-                    return Some(Layout::Leaf(id));
-                }
-                let cwd = session::valid_dir(cwd).or_else(|| self.display.startup_directory());
-                self.spawn_pane_for_profile(cwd, self.display.size_info).map(Layout::Leaf)
+            session::LayoutSession::Pane { cwd, agent, .. } => {
+                let id = spawn(cwd);
+                targets.record(id, agent.as_ref());
+                id.map(Layout::Leaf)
             },
             session::LayoutSession::Split { axis, ratio_permille, first, second } => {
-                let first = self.rebuild_layout(first, seed);
-                let second = self.rebuild_layout(second, seed);
+                let first = Self::rebuild_layout(first, targets, spawn);
+                let second = Self::rebuild_layout(second, targets, spawn);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Layout::Split {
                         direction: match axis {
