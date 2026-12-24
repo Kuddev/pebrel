@@ -414,10 +414,19 @@ impl WindowContext {
         let recognized_agent = submit && agent.is_some();
         let codex_submit = submit && agent.as_ref().is_some_and(|agent| agent.kind == "codex");
         let mode = *pane.terminal.lock().mode();
+        let prompt_agent = pane
+            .nebula_state
+            .running_program
+            .as_deref()
+            .and_then(crate::ai_agents::AgentKind::parse);
         let mut bytes = if codex_submit {
             crate::input::terminal_input::build_runtime_codex_submission(&text, mode)
         } else {
-            crate::input::terminal_input::build_runtime_text_sequence(&text, mode)
+            crate::input::terminal_input::build_runtime_prompt_sequence(
+                prompt_agent.map(crate::ai_agents::AgentKind::slug),
+                &text,
+                mode,
+            )
         };
         if submit && !codex_submit {
             let submit_bytes =
