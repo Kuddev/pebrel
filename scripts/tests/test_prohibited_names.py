@@ -208,6 +208,14 @@ class ProhibitedNamesTests(unittest.TestCase):
             ("mobile/tools/generate_assets.py", 'notices / "Ghostty"'),
             ("mobile/tools/test_apk_audit.py", '"assets/licenses/Ghostty/Ghostty-MIT.txt": b"fixture"'),
             ("mobile/android/ghostty/src/main/cpp/bridge.h", '#include <ghostty/vt.h>'),
+            ("mobile/terminal-bridge/src/state.h", '#include <ghostty/vt.h>'),
+            ("mobile/ios/tools/build_vt.py", '    verify_apple_slices(prefix / "lib/ghostty-vt.xcframework")'),
+            ("mobile/ios/project.yml", '      - framework: ../../tmp/ios-vt/apple/lib/ghostty-vt.xcframework'),
+            (".github/workflows/ios.yml", '            tmp/ios-vt/apple/lib/ghostty-vt.xcframework'),
+            (".github/workflows/ios.yml", "key: vt-${{ hashFiles('mobile/android/ghostty/UPSTREAM.json', 'x') }}"),
+            ("mobile/ios/tools/assets.py", '    shutil.copytree(ROOT/"tmp/ios-vt/licenses", licenses/"Ghostty", dirs_exist_ok=True)'),
+            ("mobile/ios/tools/audit_ipa.py", '        for component in ("Ghostty", "SSH", "Fonts"):'),
+            ("mobile/ios/tools/test_audit_ipa.py", '    "Licenses/Ghostty/LICENSE", "Licenses/SSH/LICENSE"):'),
             ("mobile/android/ghostty/UPSTREAM.json", '"project": "https://github.com/ghostty-org/ghostty",'),
             ("mobile/ssh/licenses/SOURCE.json", '"url": "https://raw.githubusercontent.com/warp-tech/russh/revision/LICENSE.txt",'),
             ("mobile/android/app/src/main/java/connection/SshSessionMode.kt", 'TMUX("tmux"), HERDR("herdr")'),
@@ -220,6 +228,23 @@ class ProhibitedNamesTests(unittest.TestCase):
                 # 合法引用仅保护自身，不能让同行追加的比较文案一起逃逸。
                 self.assertTrue(check_prohibited_names.prohibited_source_line(path, text + '; compare with Ghostty'))
                 self.assertTrue(check_prohibited_names.prohibited_source_line("README.md", text))
+
+    def test_ios_build_references_do_not_exempt_ui_text_or_arbitrary_paths(self) -> None:
+        for path, line in (
+            ("mobile/terminal-bridge/src/state.h", "#include <ghostty/unrelated.h>"),
+            ("mobile/ios/App/Native.h", "#include <ghostty/vt.h>"),
+            ("mobile/ios/tools/build_vt.py", 'out / "download/ghostty.tar.gz"'),
+            ("mobile/ios/tools/build_vt.py", 'print("lib/ghostty-vt.xcframework")'),
+            ("mobile/ios/project.yml", "  name: ../../tmp/ios-vt/apple/lib/ghostty-vt.xcframework"),
+            (".github/workflows/ios.yml", "  name: tmp/ios-vt/apple/lib/ghostty-vt.xcframework"),
+            (".github/workflows/ios.yml", "run: echo 'mobile/android/ghostty/UPSTREAM.json'"),
+            ("mobile/ios/tools/assets.py", 'print("Ghostty")'),
+            ("mobile/ios/tools/audit_ipa.py", 'description = "Ghostty"'),
+            ("mobile/ios/App/SettingsView.swift", 'Text("Ghostty")'),
+            ("architecture/notes/mobile/ios/design.md", "The pinned Ghostty API"),
+        ):
+            with self.subTest(path=path, line=line):
+                self.assertTrue(check_prohibited_names.prohibited_source_line(path, line))
 
     def test_remote_discovery_commands_and_wire_tags_are_not_promotion(self) -> None:
         path = "mobile/android/app/src/main/java/io/github/kuddev/pebrel/mobile/connection/RemoteSessions.kt"
