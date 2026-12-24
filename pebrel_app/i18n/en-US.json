@@ -1739,6 +1739,8 @@
     "recovery_unclean": "The previous exit was interrupted. Restored tabs: {count}",
     "recovery_restored": "Restored tabs: {count}",
     "resume_hint": "Resume · {source} · {location}",
+    "resume_action": "Resume",
+    "fork_action": "Fork",
     "fork_label": "Fork · {title}",
     "fork_title": "{title} (fork)"
   },

@@ -816,12 +816,14 @@ fn palette_now_exposes_export_workspace_and_git_panel() {
 
 #[test]
 fn ai_session_palette_exposes_verified_resume_and_fork_commands() {
+    let mut claude = crate::ai_sessions::AiSession::test_session(
+        crate::ai_agents::AgentKind::Claude,
+        "claude-42",
+        "Fix resize",
+    );
+    claude.project = "D--temp-build".to_owned();
     let sessions = vec![
-        crate::ai_sessions::AiSession::test_session(
-            crate::ai_agents::AgentKind::Claude,
-            "claude-42",
-            "Fix resize",
-        ),
+        claude,
         crate::ai_sessions::AiSession::test_session(
             crate::ai_agents::AgentKind::Aider,
             "aider-42",
@@ -829,17 +831,34 @@ fn ai_session_palette_exposes_verified_resume_and_fork_commands() {
         ),
     ];
     let rows = ai_session_palette_rows(sessions, crate::i18n::UiLanguage::EnUs);
-    assert_eq!(rows.len(), 2, "Claude supports resume and fork; Aider supports neither");
+    assert_eq!(rows.len(), 1, "Claude merges resume+fork into one row; Aider supports neither");
     assert_eq!(rows[0].label, "Fix resize");
-    assert!(rows[0].hint.starts_with("Resume · "));
-    assert_eq!(rows[1].label, "Fork · Fix resize");
+    assert_eq!(rows[0].subtitle.as_deref(), Some("Claude Code · build"));
+    assert!(
+        !rows[0].hint.contains("Resume") && !rows[0].hint.contains("Claude"),
+        "right-side resting hint should show only relative time, got: {}",
+        rows[0].hint
+    );
+    assert!(matches!(rows[0].icon, Some(PaletteIcon::Agent(crate::ai_agents::AgentKind::Claude))));
+    assert!(rows[0].search.contains("claude-42"), "search should include session id");
+    assert_eq!(rows[0].row_height(42.0, 52.0), 52.0);
     assert!(matches!(
         &rows[0].action,
         WorkspacePaletteAction::RunAiSession { command, .. }
             if command == "claude --resume claude-42"
     ));
+    assert_eq!(rows[0].hover_actions.len(), 2);
+    assert_eq!(rows[0].hover_actions[0].label, "Resume");
+    assert!(rows[0].hover_actions[0].primary);
     assert!(matches!(
-        &rows[1].action,
+        &rows[0].hover_actions[0].action,
+        WorkspacePaletteAction::RunAiSession { command, .. }
+            if command == "claude --resume claude-42"
+    ));
+    assert_eq!(rows[0].hover_actions[1].label, "Fork");
+    assert!(!rows[0].hover_actions[1].primary);
+    assert!(matches!(
+        &rows[0].hover_actions[1].action,
         WorkspacePaletteAction::RunAiSession { command, .. }
             if command == "claude --resume claude-42 --fork-session"
     ));

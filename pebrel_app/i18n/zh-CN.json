@@ -1739,6 +1739,8 @@
     "recovery_unclean": "上次未正常退出，已恢复 {count} 个标签",
     "recovery_restored": "已恢复 {count} 个标签",
     "resume_hint": "恢复 · {source} · {location}",
+    "resume_action": "恢复",
+    "fork_action": "分叉",
     "fork_label": "分叉 · {title}",
     "fork_title": "{title} 分叉"
   },

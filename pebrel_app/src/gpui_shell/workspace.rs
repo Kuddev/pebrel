@@ -350,20 +350,16 @@ const PALETTE_METADATA_MAX_WIDTH: f32 = 260.0;
 /// 与 Shell 选择器的 launcher row 共用同一命中高度；不能只放大文字或底色，
 /// 否则 hover、点击和键盘选中会再次出现三套几何。
 const PALETTE_ROW_HEIGHT: f32 = 42.0;
+const PALETTE_TWO_LINE_ROW_HEIGHT: f32 = 52.0;
 const PALETTE_GROUP_HEADER_HEIGHT: f32 = 40.0;
 const PALETTE_FILTER_BAR_HEIGHT: f32 = 44.0;
 const PALETTE_ROW_GAP: f32 = 4.0;
 const PALETTE_SCROLLBAR_CONTENT_GUTTER: f32 = 16.0;
 
-pub(super) use palette_action::WorkspacePaletteAction;
-
-#[derive(Clone, Copy)]
-enum WorkspacePaletteHintStyle {
-    /// 路径、会话来源、连接种类等补充身份信息。
-    Metadata,
-    /// 可直接触发该动作的键位；渲染为独立 keycap，不与普通说明混淆。
-    Shortcut,
-}
+pub(super) use palette_action::{
+    PaletteHoverAction, PaletteIcon, WorkspacePaletteAction, WorkspacePaletteHintStyle,
+    WorkspacePaletteRow,
+};
 
 /// Quick Jump 把不同数据源当成一等 scope，而不是把 `AI`、`SSH`
 /// 当搜索关键字。这里只有已经接通真实端到端动作的数据源；Recipe/Files 在
@@ -446,25 +442,6 @@ impl WorkspacePaletteFilter {
             Self::QuickJump(filter) => filter.placeholder(language),
         }
     }
-}
-
-#[derive(Clone)]
-struct WorkspacePaletteRow {
-    group_order: usize,
-    group: String,
-    label: String,
-    hint: String,
-    hint_style: WorkspacePaletteHintStyle,
-    search: String,
-    action: WorkspacePaletteAction,
-    icon: Option<PaletteIcon>,
-}
-
-#[derive(Clone)]
-enum PaletteIcon {
-    Shell(crate::gpui_shell::widgets::ShellIcon),
-    Host(&'static crate::display::ui::os_icons::OsIcon),
-    Symbol(SharedString),
 }
 
 pub(super) fn open_in_file_manager(path: &Path) {
