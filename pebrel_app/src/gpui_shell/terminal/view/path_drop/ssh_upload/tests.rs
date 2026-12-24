@@ -27,6 +27,7 @@ fn upload_completion_is_paste_only_and_rejects_stale_owners(cx: &mut TestAppCont
                     "typing" => view.write_input(b"describe ".to_vec(), cx),
                     "submit" => view.write_input(b"\r".to_vec(), cx),
                     "focus" => {
+                        window.focus(&view.focus_handle, cx);
                         window.blur();
                     },
                     "session" => {
@@ -64,14 +65,50 @@ fn upload_completion_is_paste_only_and_rejects_stale_owners(cx: &mut TestAppCont
             })
             .flatten()
             .collect();
-        if matches!(change, "none" | "typing") {
+        if matches!(change, "none" | "typing" | "focus") {
             assert_eq!(bytes, expected.as_bytes(), "{change}");
             assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
+            if change == "focus" {
+                assert!(
+                    !view.read_with(window, |view, window| view.focus_handle.is_focused(window)),
+                    "completing an upload while blurred must not steal window focus"
+                );
+            }
         } else {
             assert!(bytes.is_empty(), "{change}");
         }
         assert!(!view.read_with(window, |view, _| view.path_drop.pending));
     }
+}
+
+#[gpui::test]
+fn queued_uploads_do_not_block_and_cancel_clears_queue(cx: &mut TestAppContext) {
+    let (view, window, _) = super::super::super::startup_tests::open(cx);
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let (_wake, signal) = tokio::sync::mpsc::channel(1);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let _ = view.install_remote_files_test_session("fixture", cx);
+            view.await_uploaded_paths(FileIntake::test_pending(), receive, signal, window, cx);
+            view.path_drop.queued.push_back(QueuedUpload {
+                destination: "fixture".into(),
+                directory: None,
+                paths: vec![PathBuf::from("second.png")],
+                generation: view.path_drop.generation,
+            });
+            assert_eq!(view.path_drop.queued.len(), 1);
+            view.path_drop.observe_key(&gpui::Keystroke {
+                modifiers: gpui::Modifiers::default(),
+                key: "enter".to_owned(),
+                key_char: None,
+            });
+            assert!(view.path_drop.queued.is_empty());
+            assert!(view.path_drop.upload.as_ref().unwrap().cancelled());
+        })
+    });
+    send.send(Ok(UploadedPaths::test_paths(vec!["/home/test/first.png".into()]))).ok().unwrap();
+    window.run_until_parked();
+    assert!(!view.read_with(window, |view, _| view.path_drop.pending));
 }
 
 #[gpui::test]
