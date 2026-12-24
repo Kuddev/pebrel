@@ -70,7 +70,7 @@ fn upload_completion_is_paste_only_and_rejects_stale_owners(cx: &mut TestAppCont
             assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
             if change == "focus" {
                 assert!(
-                    !view.read_with(window, |view, window| view.focus_handle.is_focused(window)),
+                    !window.update(|window, cx| view.read(cx).focus_handle.is_focused(window)),
                     "completing an upload while blurred must not steal window focus"
                 );
             }
