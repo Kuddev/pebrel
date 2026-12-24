@@ -34,8 +34,8 @@ use command::{
     validate_agent_name, validate_agent_selector, wait_matches,
 };
 pub(crate) use command::{
-    capture_process_tree, validate_chat_message, validate_command_line, validate_paste_text,
-    validate_prompt,
+    capture_process_tree, format_tab_color, validate_chat_message, validate_command_line,
+    validate_paste_text, validate_prompt,
 };
 #[cfg(feature = "legacy-shell")]
 pub use server::dispatch_prompt;
@@ -460,6 +460,8 @@ pub struct RuntimeTab {
     pub index: usize,
     pub active: bool,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub kind: String,
     pub bell: bool,
     pub focused_pane_id: Option<u64>,

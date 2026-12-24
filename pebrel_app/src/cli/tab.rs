@@ -48,6 +48,8 @@ pub enum TabCommand {
     Close(TabCloseOptions),
     /// Set a tab's custom name. Pass an empty name to restore the generated title.
     Rename(TabRenameOptions),
+    /// Set a tab's custom color (#rrggbb), or "none" to clear back to the theme default.
+    Color(TabColorOptions),
     /// Move a tab to another index in the same window.
     Move(TabMoveOptions),
 }
@@ -75,6 +77,25 @@ pub struct TabRenameOptions {
 
     /// New custom name. An empty string restores the generated title.
     pub name: String,
+
+    /// Window containing the tab.
+    #[clap(long)]
+    pub window: u64,
+
+    #[clap(flatten)]
+    pub output: ShortOutput,
+
+    #[clap(long, default_value_t = SHORT_TIMEOUT_MS)]
+    pub timeout_ms: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct TabColorOptions {
+    /// Zero-based tab index from the runtime snapshot.
+    pub tab: usize,
+
+    /// Hex RGB color (#rrggbb) or "none" to clear back to the theme default.
+    pub color: String,
 
     /// Window containing the tab.
     #[clap(long)]
@@ -172,5 +193,56 @@ mod tests {
             panic!("expected ctl new-tab");
         };
         assert_eq!(launch.command, ["sh", "-c", "printf ok"]);
+    }
+
+    #[test]
+    fn tab_color_accepts_window_before_or_after_positionals_and_ctl_alias() {
+        for args in [
+            ["pebrel", "tab", "color", "--window", "3", "2", "#ff5500"],
+            ["pebrel", "tab", "color", "2", "#ff5500", "--window", "3"],
+        ] {
+            let options = Options::try_parse_from(args).unwrap();
+            let Some(Subcommands::Tab(TabResourceOptions { command: TabCommand::Color(color) })) =
+                options.subcommands
+            else {
+                panic!("expected tab color");
+            };
+            assert_eq!(color.window, 3);
+            assert_eq!(color.tab, 2);
+            assert_eq!(color.color, "#ff5500");
+        }
+
+        let options =
+            Options::try_parse_from(["pebrel", "tab", "color", "--window", "3", "0", "none"])
+                .unwrap();
+        let Some(Subcommands::Tab(TabResourceOptions { command: TabCommand::Color(color) })) =
+            options.subcommands
+        else {
+            panic!("expected tab color none");
+        };
+        assert_eq!(color.color, "none");
+
+        let options = Options::try_parse_from([
+            "pebrel",
+            "ctl",
+            "color-tab",
+            "--window",
+            "3",
+            "--tab",
+            "2",
+            "--color",
+            "#112233",
+        ])
+        .unwrap();
+        let Some(Subcommands::Ctl(ControlOptions {
+            command: ControlCommand::ColorTab { window, tab_index, color },
+            ..
+        })) = options.subcommands
+        else {
+            panic!("expected ctl color-tab");
+        };
+        assert_eq!(window, Some(3));
+        assert_eq!(tab_index, 2);
+        assert_eq!(color, "#112233");
     }
 }
