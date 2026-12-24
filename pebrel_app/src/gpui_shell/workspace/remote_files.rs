@@ -1108,6 +1108,7 @@ impl NebulaWorkspace {
             .child(
                 h_flex()
                     .id(group.clone())
+                    .debug_selector(|| group.to_string())
                     .group(group.clone())
                     .relative()
                     .h(px(28.0))
