@@ -12,7 +12,7 @@ pub(crate) fn probe_local(
     shell_pid: u32,
 ) -> Option<ResumeTarget> {
     let wsl = context.wsl_distribution().is_some();
-    if cfg!(windows) && !wsl {
+    if !crate::platform::CAPABILITIES.local_posix_probe && !wsl {
         return None;
     }
     let script = if wsl {

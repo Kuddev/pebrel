@@ -105,7 +105,7 @@ impl PaneExecContext {
     pub(crate) fn probe_posix(&self, script: &str, timeout: Duration) -> Option<String> {
         let mut command = match &self.location {
             ExecLocation::Host => {
-                if !cfg!(unix) {
+                if !crate::platform::CAPABILITIES.local_posix_probe {
                     return None;
                 }
                 let mut cmd = Command::new("sh");

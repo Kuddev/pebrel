@@ -33,7 +33,9 @@ impl TerminalView {
             return;
         }
         let Some(exec_context) = self.exec_context.clone() else { return };
-        if cfg!(windows) && exec_context.wsl_distribution().is_none() {
+        if !crate::platform::CAPABILITIES.local_posix_probe
+            && exec_context.wsl_distribution().is_none()
+        {
             return;
         }
         if self
