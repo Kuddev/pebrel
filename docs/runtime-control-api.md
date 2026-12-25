@@ -98,6 +98,7 @@ pebrel window close 3                            # 关闭空闲窗口
 pebrel tab new --cwd ./project --command claude   # 在新标签中直接启动命令
 pebrel tab new --window 3 --cwd ./project --command claude --resume
 pebrel tab rename 2 tests --window 3             # 按窗口内零基索引重命名 tab
+pebrel tab color 2 #ff5500 --window 3            # 实时设置 tab 颜色（传 none 恢复主题默认）
 pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 ```
 
@@ -208,6 +209,7 @@ Pane ID 当前在 Window 内稳定，而不是进程内全局唯一。存在多�
 | `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `cwd?`, `host_cwd?`, `shell?`, `argv?` |
 | `tab.close` | 按窗口内零基索引关闭空闲 Tab | `window_id?`, `tab_index` |
 | `tab.rename` | 设置或清除 Tab 自定义名称 | `window_id?`, `tab_index`, `name` |
+| `tab.color` | 实时设置 Tab 自定义颜色（`#rrggbb`），传 `none` 或 `null` 恢复主题默认 | `window_id?`, `tab_index`, `color` |
 | `tab.move` | 在同一窗口内移动 Tab | `window_id?`, `tab_index`, `to_index` |
 | `pane.split` | 从当前或指定 Pane 向右/向下分屏 | `window_id?`, `pane_id?`, `direction` |
 | `pane.close` | 关闭空闲 Pane；忙碌 Pane 返回显式确认错误 | `window_id?`, `pane_id` |

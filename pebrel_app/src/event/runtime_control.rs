@@ -212,6 +212,18 @@ impl Processor {
                     "name": name.trim()
                 }))
             },
+            RuntimeCommand::SetTabColor { window_id, tab_index, color } => {
+                let id = self.runtime_target_window(*window_id, None)?;
+                self.windows
+                    .get_mut(&id)
+                    .expect("resolved runtime window exists")
+                    .runtime_set_tab_color(*tab_index, *color)?;
+                self.runtime_result(serde_json::json!({
+                    "window_id": u64::from(id),
+                    "tab_index": tab_index,
+                    "color": color.map(crate::runtime_api::format_tab_color)
+                }))
+            },
             RuntimeCommand::MoveTab { window_id, tab_index, to_index } => {
                 let id = self.runtime_target_window(*window_id, None)?;
                 self.windows

@@ -1,8 +1,53 @@
-//! Palette/launcher row actions.
+//! Palette/launcher row models and actions.
 //!
 //! Lives beside the palette projection instead of the workspace root: the rows
 //! and their commands change together, and `workspace.rs` sits at its line
 //! budget. Execution stays in `palette::run_workspace_palette_action`.
+
+use gpui::SharedString;
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspacePaletteHintStyle {
+    /// 路径、会话来源、连接种类等补充身份信息。
+    Metadata,
+    /// 可直接触发该动作的键位；渲染为独立 keycap，不与普通说明混淆。
+    Shortcut,
+}
+
+#[derive(Clone)]
+pub(crate) struct PaletteHoverAction {
+    pub(crate) label: String,
+    pub(crate) action: WorkspacePaletteAction,
+    pub(crate) primary: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct WorkspacePaletteRow {
+    pub(crate) group_order: usize,
+    pub(crate) group: String,
+    pub(crate) label: String,
+    pub(crate) subtitle: Option<String>,
+    pub(crate) hint: String,
+    pub(crate) hint_style: WorkspacePaletteHintStyle,
+    pub(crate) search: String,
+    pub(crate) action: WorkspacePaletteAction,
+    pub(crate) hover_actions: Vec<PaletteHoverAction>,
+    pub(crate) icon: Option<PaletteIcon>,
+}
+
+impl WorkspacePaletteRow {
+    pub(crate) fn row_height(&self, single_line: f32, two_line: f32) -> f32 {
+        if self.subtitle.is_some() { two_line } else { single_line }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum PaletteIcon {
+    Shell(crate::gpui_shell::widgets::ShellIcon),
+    Host(&'static crate::display::ui::os_icons::OsIcon),
+    Agent(crate::ai_agents::AgentKind),
+    Symbol(SharedString),
+}
 
 #[derive(Clone)]
 pub(crate) enum WorkspacePaletteAction {

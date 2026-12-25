@@ -1435,6 +1435,7 @@ impl TerminalView {
     }
 
     fn track_encoded_key(&mut self, ks: &gpui::Keystroke, mode: &TermMode, cx: &mut Context<Self>) {
+        self.path_drop.observe_key(ks);
         self.image_paste.observe_key(ks);
         if self.marked_text.is_some() || mode.contains(TermMode::ALT_SCREEN) {
             return;

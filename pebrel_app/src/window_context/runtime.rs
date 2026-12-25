@@ -106,6 +106,7 @@ impl WindowContext {
                     index,
                     active: index == self.active_tab,
                     label,
+                    color: tab.custom_color.map(crate::runtime_api::format_tab_color),
                     kind: tab_kind(&tab.launch).to_owned(),
                     bell: tab.has_bell,
                     focused_pane_id: (!special).then_some(tab.active_pane),
@@ -273,6 +274,25 @@ impl WindowContext {
         let name = name.trim();
         tab.custom_name = (!name.is_empty()).then(|| name.to_owned());
         self.sync_chrome_tabs();
+        self.dirty = true;
+        self.display.window.request_redraw();
+        Ok(())
+    }
+
+    pub(crate) fn runtime_set_tab_color(
+        &mut self,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
+    ) -> Result<(), ApiError> {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return Err(ApiError::new(
+                "target_not_found",
+                format!("tab {tab_index} does not exist in window {}", u64::from(self.id())),
+            ));
+        };
+        tab.custom_color = color;
+        self.sync_chrome_tabs();
+        self.mark_session_dirty();
         self.dirty = true;
         self.display.window.request_redraw();
         Ok(())

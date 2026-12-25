@@ -89,6 +89,34 @@ fn repeated_image_pastes_deliver_readable_png_paths_to_one_pane(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn consecutive_image_pastes_queue_while_in_flight_and_separate_paths(cx: &mut TestAppContext) {
+    let (view, window, receiver) = open(cx);
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([21, 47, 89, 255]));
+    image::DynamicImage::ImageRgba8(pixels)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let clip = gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded.into_inner());
+    window.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&clip)));
+    view.update(window, |view, _| feed(view, b"\x1b[?2004l"));
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.paste(window, cx);
+            view.paste(window, cx);
+        });
+        window.blur();
+    });
+    window.run_until_parked();
+    let pasted = String::from_utf8(input(&receiver)).unwrap();
+    let parts: Vec<&str> = pasted.split(' ').collect();
+    assert_eq!(parts.len(), 2, "both queued pastes must land separated by a space: {pasted:?}");
+    assert_ne!(parts[0], parts[1]);
+    for path in parts {
+        assert!(std::fs::metadata(path).is_ok(), "staged file missing: {path}");
+    }
+}
+
+#[gpui::test]
 fn native_clipboard_broadcast_keeps_multiline_input_unsubmitted(cx: &mut TestAppContext) {
     let supported = crate::platform::CAPABILITIES.native_shell_clipboard;
     for native_input in [true, false] {

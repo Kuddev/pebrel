@@ -1,6 +1,7 @@
 //! Clipboard intake, image staging and paste confirmation share one user action.
 //! Image files belong to this pane; asynchronous results never broadcast paths.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,31 +18,65 @@ mod lifetime;
 use lifetime::{Attachment, Attachments, ImageOwner, Retire};
 
 const MAX_STAGED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_QUEUED_IMAGES: usize = 32;
+
+struct QueuedImagePaste {
+    bytes: Vec<u8>,
+    target: ImageTarget,
+    connection: Option<crate::ssh_session::PaneConnection>,
+    generation: u64,
+}
 
 #[derive(Default)]
 pub(super) struct ImagePasteState {
     pending: bool,
+    pending_ssh: bool,
+    cancelling: bool,
     generation: u64,
+    queued: VecDeque<QueuedImagePaste>,
+    needs_separator: bool,
     attachments: Attachments,
     cleanup: Option<gpui::Task<()>>,
 }
 
 impl ImagePasteState {
+    pub(super) fn ssh_in_flight(&self) -> bool {
+        self.pending && self.pending_ssh
+    }
+
+    pub(super) fn ssh_cancelling(&self) -> bool {
+        self.cancelling
+    }
+
+    pub(super) fn queued_count(&self) -> usize {
+        self.queued.len()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.queued.clear();
+        self.needs_separator = false;
+        if self.pending {
+            self.cancelling = true;
+        }
+    }
+
     pub(super) fn observe_input(&mut self, bytes: &[u8]) {
-        if self.pending
+        self.needs_separator = false;
+        if (self.pending || !self.queued.is_empty())
             && !bytes.starts_with(b"\x1b[200~")
             && bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 3 | 26))
         {
-            self.generation = self.generation.wrapping_add(1);
+            self.cancel();
         }
     }
 
     pub(super) fn observe_key(&mut self, key: &gpui::Keystroke) {
-        if self.pending
+        if (self.pending || !self.queued.is_empty())
             && (key.key == "enter"
                 || key.modifiers.control && matches!(key.key.as_str(), "c" | "z"))
         {
-            self.generation = self.generation.wrapping_add(1);
+            self.cancel();
         }
     }
 }
@@ -130,13 +165,13 @@ impl TerminalView {
         self.image_paste.attachments.forget_disconnected_files();
         let issue = if self.session.is_none() || self.exited.is_some() {
             Some(Message::CommonImagePasteExpired)
-        } else if self.image_paste.pending {
-            Some(Message::CommonImagePasteBusy)
         } else if self.image_paste.attachments.remaining() == 0 {
             log::warn!("Pasted images reached the 128 MiB limit for pane {}", self.pane_id);
             Some(Message::CommonImagePasteLimit)
         } else if self.ssh_destination.is_some() && self.ready_ssh_destination().is_none() {
             Some(Message::CommonImagePasteDisconnected)
+        } else if self.image_paste.pending && self.image_paste.queued.len() >= MAX_QUEUED_IMAGES {
+            Some(Message::CommonImagePasteBusy)
         } else {
             None
         };
@@ -159,6 +194,46 @@ impl TerminalView {
             );
             return;
         }
+        if self.image_paste.pending {
+            self.image_paste.queued.push_back(QueuedImagePaste {
+                bytes,
+                target,
+                connection,
+                generation: self.image_paste.generation,
+            });
+            cx.notify();
+            return;
+        }
+        self.begin_image_paste(bytes, target, connection, false, window, cx);
+    }
+
+    fn start_next_queued_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.image_paste.pending {
+            return;
+        }
+        while let Some(next) = self.image_paste.queued.pop_front() {
+            if next.generation != self.image_paste.generation
+                || self.session.is_none()
+                || self.exited.is_some()
+                || next.target != self.image_target()
+            {
+                self.image_paste.queued.clear();
+                return;
+            }
+            self.begin_image_paste(next.bytes, next.target, next.connection, true, window, cx);
+            return;
+        }
+    }
+
+    fn begin_image_paste(
+        &mut self,
+        bytes: Vec<u8>,
+        target: ImageTarget,
+        connection: Option<crate::ssh_session::PaneConnection>,
+        from_queue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let staged_target = target.clone();
         let term = Arc::downgrade(&self.session.as_ref().unwrap().term);
         let owner = (
@@ -170,6 +245,11 @@ impl TerminalView {
         let generation = self.image_paste.generation;
         let remaining = self.image_paste.attachments.remaining();
         self.image_paste.pending = true;
+        self.image_paste.pending_ssh = matches!(target, ImageTarget::Ssh(_));
+        self.image_paste.cancelling = false;
+        if self.image_paste.pending_ssh {
+            cx.notify();
+        }
         let work = cx.background_executor().spawn(async move {
             let png =
                 super::super::inline_image::clipboard_png(&bytes).map_err(StageError::Failed)?;
@@ -181,7 +261,13 @@ impl TerminalView {
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |view, window, cx| {
+                let was_ssh = view.image_paste.pending_ssh;
                 view.image_paste.pending = false;
+                view.image_paste.pending_ssh = false;
+                view.image_paste.cancelling = false;
+                if was_ssh {
+                    cx.notify();
+                }
                 let same_term = view.session.as_ref().is_some_and(|session| {
                     term.upgrade().is_some_and(|term| Arc::ptr_eq(&term, &session.term))
                 });
@@ -197,6 +283,7 @@ impl TerminalView {
                     || owner != current_owner
                     || target != view.image_target()
                 {
+                    view.image_paste.queued.clear();
                     toast::toast(
                         window,
                         cx,
@@ -212,6 +299,7 @@ impl TerminalView {
                             .as_ref()
                             .and_then(|session| session.remote_connection.lock().ok()?.clone());
                         if !staged.attachment.belongs_to(current_connection.as_ref()) {
+                            view.image_paste.queued.clear();
                             toast::toast(
                                 window,
                                 cx,
@@ -234,7 +322,13 @@ impl TerminalView {
                         };
                         view.image_paste.attachments.push(staged.attachment, owner);
                         // A staged path is valid for this endpoint only.
-                        view.paste_now_impl(&staged.path, false, cx);
+                        let text = if from_queue && view.image_paste.needs_separator {
+                            format!(" {}", staged.path)
+                        } else {
+                            staged.path
+                        };
+                        view.paste_now_impl(&text, false, cx);
+                        view.image_paste.needs_separator = true;
                     },
                     Err(StageError::Budget) => {
                         log::warn!(
@@ -259,6 +353,7 @@ impl TerminalView {
                         );
                     },
                 }
+                view.start_next_queued_image(window, cx);
             });
         })
         .detach();

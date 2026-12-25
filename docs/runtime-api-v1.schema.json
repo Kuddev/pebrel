@@ -74,6 +74,7 @@
             "tab.new",
             "tab.close",
             "tab.rename",
+            "tab.color",
             "tab.move",
             "pane.split",
             "pane.close",
@@ -392,6 +393,22 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/tab_rename_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "tab.color"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/tab_color_params"
               }
             }
           }
@@ -1635,6 +1652,35 @@
       },
       "additionalProperties": false
     },
+    "tab_color_params": {
+      "type": "object",
+      "required": [
+        "tab_index",
+        "color"
+      ],
+      "properties": {
+        "window_id": {
+          "$ref": "#/$defs/nullable_window_id"
+        },
+        "tab_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "color": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})|[Nn][Oo][Nn][Ee])$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hex RGB color (#rrggbb or #rgb). Pass \"none\" or null to clear the color back to the theme default."
+        }
+      },
+      "additionalProperties": false
+    },
     "tab_move_params": {
       "type": "object",
       "required": [
@@ -2387,6 +2433,11 @@
         },
         "label": {
           "type": "string"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$",
+          "description": "Optional custom tab color in #rrggbb format. Omitted when using the theme default."
         },
         "kind": {
           "enum": [
