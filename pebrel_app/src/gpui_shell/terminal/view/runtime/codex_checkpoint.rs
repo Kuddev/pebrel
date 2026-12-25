@@ -23,12 +23,55 @@ impl TerminalView {
         // A refresh may fail or time out. Keep the last confirmed native ID.
         self.last_ai_session_probe = None;
         self.probe_missing_ai_session(cx);
+        self.last_local_tmux_probe = None;
+        self.probe_local_tmux(cx);
+    }
+
+    pub(crate) fn probe_local_tmux(&mut self, cx: &mut Context<Self>) {
+        if self.exited.is_some() || self.ssh_destination.is_some() || self.local_tmux_probe_pending
+        {
+            return;
+        }
+        let Some(exec_context) = self.exec_context.clone() else { return };
+        if !crate::platform::CAPABILITIES.local_posix_probe
+            && exec_context.wsl_distribution().is_none()
+        {
+            return;
+        }
+        if self
+            .last_local_tmux_probe
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        let shell_pid = self.session.as_ref().map(|session| session.shell_pid).unwrap_or(0);
+        if exec_context.wsl_distribution().is_none() && shell_pid == 0 {
+            return;
+        }
+        let pane_id = self.pane_id;
+        let epoch = self.ai_session_probe_epoch;
+        self.local_tmux_probe_pending = true;
+        self.last_local_tmux_probe = Some(std::time::Instant::now());
+        let work = cx.background_executor().spawn(async move {
+            crate::ssh_session::probe_local_tmux(&exec_context, pane_id, shell_pid)
+        });
+        cx.spawn(async move |this, cx| {
+            let target = work.await;
+            let _ = this.update(cx, |view, _| {
+                view.local_tmux_probe_pending = false;
+                if view.exited.is_none() && view.ai_session_probe_epoch == epoch {
+                    view.local_tmux_target = target;
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn ai_session_save_pending(&self) -> bool {
         // A failed refresh cannot erase an already durable identity. Pi, Codex,
         // and Antigravity without any native target must finish identifying before safe exit.
         self.ai_session_probe_pending
+            || self.local_tmux_probe_pending
             || self.session_agent().is_some_and(|agent| {
                 matches!(agent.source.as_str(), "pi" | "codex" | "antigravity")
                     && agent.session_id.as_deref().is_none_or(str::is_empty)

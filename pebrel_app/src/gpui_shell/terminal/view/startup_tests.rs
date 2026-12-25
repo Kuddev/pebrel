@@ -4,6 +4,8 @@ use gpui_component::Root;
 use pebrel_terminal::event::Event;
 use std::sync::mpsc::Receiver;
 
+mod tmux_recovery;
+
 // Keep the terminal entity off the layout tree so tests control each viewport
 // and PTY event explicitly, while using real GPUI tasks and terminal parsing.
 struct Surface {

@@ -107,6 +107,8 @@ fn duplicate_rebuilds_nested_mixed_layout_with_fresh_sessions(cx: &mut TestAppCo
         agent: None,
         launch: Some(launches[index].clone()),
         custom_name: Some(format!("Pane {index}")),
+        tmux: None,
+        restored_label: None,
     };
     let original = TabSession {
         cwd: cwd.clone(),
@@ -125,6 +127,7 @@ fn duplicate_rebuilds_nested_mixed_layout_with_fresh_sessions(cx: &mut TestAppCo
             }),
         }),
         active_pane: 1,
+        sidebar_divider: false,
     };
     let (_, window) = cx.add_window_view(|window, cx| {
         let workspace = cx.new(|cx| {

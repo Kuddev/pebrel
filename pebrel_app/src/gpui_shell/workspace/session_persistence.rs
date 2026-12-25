@@ -283,6 +283,8 @@ mod tests {
         tab.layout = Some(LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
+            restored_label: None,
             cwd: tab.cwd.clone(),
             agent: Some(AgentSession {
                 launch_options: None,

@@ -160,6 +160,7 @@ impl WindowContext {
             launch: Some(Self::launch_session(&tab.launch)),
             layout: Some(Self::layout_session(&tab.layout, &pane_cwd, &pane_agent)),
             active_pane: leaves.iter().position(|id| *id == tab.active_pane).unwrap_or(0),
+            sidebar_divider: false,
         }
     }
 
@@ -193,6 +194,8 @@ impl WindowContext {
             Layout::Leaf(id) => session::LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
+                restored_label: None,
                 cwd: pane_cwd(*id),
                 agent: pane_agent(*id),
             },

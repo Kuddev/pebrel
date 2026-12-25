@@ -54,6 +54,7 @@ pub use pane_connection::PaneConnection;
 #[cfg(test)]
 use pool::PooledSession;
 use pool::{connection_pool, evict_pooled_session};
+pub(crate) use resume::probe_local as probe_local_tmux;
 pub use resume::{ResumeTarget, TmuxActivity};
 use route::{ResolvedRoute, RouteTransport};
 

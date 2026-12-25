@@ -435,6 +435,10 @@ pub struct TerminalView {
     active_launch_options: Option<crate::session::launch_options::LaunchOptions>,
     pub(super) ai_session_probe_epoch: u64,
     pub(super) last_ai_session_probe: Option<std::time::Instant>,
+    pub(super) local_tmux_target: Option<crate::ssh_session::ResumeTarget>,
+    pub(super) local_tmux_probe_pending: bool,
+    pub(super) last_local_tmux_probe: Option<std::time::Instant>,
+    pub(super) restored_tab_label: Option<String>,
     error: Option<String>,
     exited: Option<String>,
     retain_failed_session: bool,
@@ -753,6 +757,7 @@ impl TerminalView {
                     }
                     // 协议串不是窗口标题，更不是 tab 名。
                 } else {
+                    self.restored_tab_label = None;
                     self.title = title;
                     self.observe_agent_title(std::time::Instant::now(), cx);
                 }
@@ -844,6 +849,7 @@ impl TerminalView {
                 // 同合同）。少了这一条，只有自带 PowerShell prompt 的 tab 能被
                 // 目录树/git 跟随，bash/zsh/nu 一律跟不动。
                 if cwd_changed {
+                    self.restored_tab_label = None;
                     // GPUI 没有旧壳每次 chrome 刷新都 `sync_chrome_tabs()` 的
                     // 循环；侧栏标题画在 workspace 里，cwd 变了必须发
                     // TitleChanged，`on_terminal_event` 才会 `cx.notify()` 重绘。
