@@ -55,6 +55,7 @@ impl SleepingTab {
             color: meta.color,
             launch: Some(self.launch.clone()),
             active_pane: 0,
+            sidebar_divider: meta.sidebar_divider,
         }
     }
 }

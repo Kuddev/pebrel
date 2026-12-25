@@ -255,6 +255,7 @@ impl NebulaWorkspace {
             launch: meta.launch,
             active_pane: tree.leaves().iter().position(|id| id == focused).unwrap_or(0),
             layout: Some(layout),
+            sidebar_divider: false,
         };
         if self.settings_open {
             self.leave_settings(window, cx);
