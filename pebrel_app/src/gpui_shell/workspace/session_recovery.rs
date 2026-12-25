@@ -157,6 +157,8 @@ impl NebulaWorkspace {
         let layout = tab.layout.clone().unwrap_or(LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
+            restored_label: None,
             cwd: tab.cwd.clone(),
             agent: None,
         });
@@ -166,7 +168,11 @@ impl NebulaWorkspace {
         let grid = self.initial_grid;
         let mut panes: Vec<TerminalPane> = Vec::new();
         for (index, leaf) in layout.leaves().into_iter().enumerate() {
-            let LayoutSession::Pane { cwd, agent, launch, custom_name } = leaf else { continue };
+            let LayoutSession::Pane { cwd, agent, launch, custom_name, tmux, restored_label } =
+                leaf
+            else {
+                continue;
+            };
             let mut launch_session = launch.clone().unwrap_or_else(|| {
                 if index == 0 {
                     saved_launch.clone()
@@ -186,12 +192,14 @@ impl NebulaWorkspace {
                 } else {
                     crate::session::valid_dir(cwd)
                 };
+            let valid_tmux = tmux.as_ref().filter(|target| target.is_valid()).cloned();
+            let is_ssh = matches!(launch_session, LaunchSession::Ssh { .. });
             let launch = match &launch_session {
                 LaunchSession::Ssh { host } => {
                     crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
                         destination: host.clone(),
                         cwd: (!cwd.is_empty()).then(|| cwd.clone()),
-                        resume_target: None,
+                        resume_target: valid_tmux.clone(),
                     }
                 },
                 _ => Self::terminal_launch_from_session(&launch_session, local_cwd),
@@ -213,7 +221,16 @@ impl NebulaWorkspace {
                     view.seed_restored_cwd(cwd.clone(), cx);
                 });
             }
-            if resume_ai
+            if let Some(label) = restored_label {
+                pane.view.update(cx, |view, cx| {
+                    view.seed_restored_label(label.clone(), cx);
+                });
+            }
+            if let Some(tmux_target) = valid_tmux {
+                if !is_ssh && !command_owns_input {
+                    pane.view.update(cx, |view, cx| view.restore_local_tmux(tmux_target, cx));
+                }
+            } else if resume_ai
                 && !command_owns_input
                 && let Some(agent) = agent
             {
@@ -282,23 +299,31 @@ impl NebulaWorkspace {
             if ix == self.active {
                 active_out = tabs.len();
             }
-            let leaf_data = |id: u64| -> (
-                String,
-                Option<AgentSession>,
-                Option<LaunchSession>,
-                Option<String>,
-            ) {
+            let meta = self.meta(ix);
+            let leaf_data = |id: u64| -> crate::gpui_shell::session_restore::PaneSnapshot {
                 let Some(pane) = panes.iter().find(|pane| pane.id == id) else {
-                    return (String::new(), None, None, None);
+                    return crate::gpui_shell::session_restore::PaneSnapshot {
+                        cwd: String::new(),
+                        agent: None,
+                        launch: None,
+                        custom_name: None,
+                        tmux: None,
+                        restored_label: None,
+                    };
                 };
                 let view = pane.view.read(cx);
                 let agent = view.session_agent();
-                (
-                    view.cwd.clone(),
+                let tmux = view.session_tmux();
+                let restored_label =
+                    meta.custom_name.is_none().then(|| view.tab_label(cx));
+                crate::gpui_shell::session_restore::PaneSnapshot {
+                    cwd: view.cwd.clone(),
                     agent,
-                    Some(view.session_launch.clone()),
-                    pane.custom_name.clone(),
-                )
+                    launch: Some(view.session_launch.clone()),
+                    custom_name: pane.custom_name.clone(),
+                    tmux,
+                    restored_label,
+                }
             };
             let layout = crate::gpui_shell::session_restore::layout_from_tree(tree, &leaf_data);
             let cwd = panes
@@ -306,7 +331,6 @@ impl NebulaWorkspace {
                 .find(|pane| pane.id == *focused)
                 .map(|pane| pane.view.read(cx).cwd.clone())
                 .unwrap_or_default();
-            let meta = self.meta(ix);
             let first_leaf = tree.first_leaf();
             let launch = meta.launch.clone().unwrap_or_else(|| {
                 // 兼容本次修复前已经在内存中的 Tab：SSH 仍可从首 Pane 取回；
@@ -424,6 +448,8 @@ mod cold_start_tests {
                     cwd: String::new(),
                     agent: Some(agent),
                     launch: Some(launch),
+                    tmux: None,
+                    restored_label: None,
                 }),
                 active_pane: 0,
             }

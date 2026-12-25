@@ -223,6 +223,12 @@ pub enum LayoutSession {
         /// Frozen per-pane shell/WSL/SSH launch. Older snapshots use tab defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<LaunchSession>,
+        /// Last confirmed tmux attachment for cold-restart recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tmux: Option<crate::ssh_session::ResumeTarget>,
+        /// Last displayed non-custom tab label when this pane was focused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_label: Option<String>,
     },
     Split {
         axis: SplitAxis,
@@ -563,6 +569,8 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: Some("前端".into()),
                 launch: None,
+                tmux: None,
+                restored_label: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -579,12 +587,16 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: Some("后端".into()),
                     launch: None,
+                    tmux: None,
+                    restored_label: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
+                    restored_label: None,
                     cwd: String::new(),
                     agent: None,
                 }),
@@ -610,6 +622,8 @@ mod tests {
             Some(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
+                restored_label: None,
                 cwd: "D:/w".into(),
                 agent: None
             })
@@ -618,6 +632,8 @@ mod tests {
         let with_agent = LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
+            restored_label: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
                 launch_options: None,
@@ -685,6 +701,8 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
+                restored_label: None,
                 cwd: "a".into(),
                 agent: None,
             }),
@@ -694,12 +712,16 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
+                    restored_label: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
+                    restored_label: None,
                     cwd: "c".into(),
                     agent: None,
                 }),
@@ -729,6 +751,8 @@ mod tests {
                 tab.layout = Some(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
+                    restored_label: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
                         launch_options: None,
@@ -770,5 +794,23 @@ mod tests {
         let restored = load_from(&path).expect("load_from must parse");
         assert_eq!(restored, session);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pane_tmux_and_restored_label_round_trip_on_v4() {
+        let mut tab = TabSession::single("/home/user".into(), None, None);
+        tab.launch = Some(LaunchSession::Ssh { host: "dev@example.com".into() });
+        tab.layout = Some(LayoutSession::Pane {
+            cwd: "/home/user".into(),
+            custom_name: None,
+            agent: None,
+            launch: None,
+            tmux: Some(crate::ssh_session::ResumeTarget::sample()),
+            restored_label: Some("claude · fix bug".into()),
+        });
+        let session = Session::new(0, vec![tab]);
+        let json = serde_json::to_string(&session).unwrap();
+        let restored = parse(&json).expect("v4 with tmux and restored_label must parse");
+        assert_eq!(restored, session);
     }
 }

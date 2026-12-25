@@ -239,7 +239,14 @@ impl NebulaWorkspace {
                 }
                 view.cwd.clone()
             };
-            (cwd, None, Some(launch), pane.custom_name.clone())
+            crate::gpui_shell::session_restore::PaneSnapshot {
+                cwd,
+                agent: None,
+                launch: Some(launch),
+                custom_name: pane.custom_name.clone(),
+                tmux: None,
+                restored_label: None,
+            }
         });
         let duplicate = TabSession {
             cwd: String::new(),

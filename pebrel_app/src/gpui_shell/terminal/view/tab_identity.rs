@@ -137,6 +137,12 @@ impl TerminalView {
     /// precedence over either mode.
     pub fn tab_label(&self, cx: &gpui::App) -> String {
         let static_titles = crate::gpui_shell::config::static_tab_titles(cx);
+        if !static_titles && let Some(task) = self.reported_ai_task() {
+            return task.to_owned();
+        }
+        if let Some(restored) = self.restored_tab_label.as_deref() {
+            return restored.to_owned();
+        }
         let manual_ssh = self
             .exited
             .is_none()

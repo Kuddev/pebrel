@@ -116,6 +116,8 @@ fn explicit_startup_argv_survives_saved_workspace_and_native_restore(cx: &mut Te
     tab.layout = Some(crate::session::LayoutSession::Pane {
         custom_name: None,
         launch: None,
+        tmux: None,
+        restored_label: None,
         cwd: fixture.directory.to_str().unwrap().into(),
         agent: Some(crate::session::AgentSession {
             launch_options: None,

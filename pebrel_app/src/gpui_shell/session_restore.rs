@@ -20,17 +20,27 @@ fn direction_of(axis: SplitAxis) -> SplitDirection {
     }
 }
 
+pub struct PaneSnapshot {
+    pub cwd: String,
+    pub agent: Option<AgentSession>,
+    pub launch: Option<LaunchSession>,
+    pub custom_name: Option<String>,
+    pub tmux: Option<crate::ssh_session::ResumeTarget>,
+    pub restored_label: Option<String>,
+}
+
 /// 运行时分屏树 → 持久化树。`leaf_data` 按 pane id 供叶数据（cwd + 快照
 /// 瞬间的 AI 会话）；比例转 permille 整数（自动保存的变化检测与文件 diff
 /// 不被 f32 序列化噪声绊倒，旧壳同因）。
 pub fn layout_from_tree(
     tree: &SplitTree<u64>,
-    leaf_data: &impl Fn(u64) -> (String, Option<AgentSession>, Option<LaunchSession>, Option<String>),
+    leaf_data: &impl Fn(u64) -> PaneSnapshot,
 ) -> LayoutSession {
     match tree {
         SplitTree::Leaf(id) => {
-            let (cwd, agent, launch, custom_name) = leaf_data(*id);
-            LayoutSession::Pane { cwd, agent, launch, custom_name }
+            let PaneSnapshot { cwd, agent, launch, custom_name, tmux, restored_label } =
+                leaf_data(*id);
+            LayoutSession::Pane { cwd, agent, launch, custom_name, tmux, restored_label }
         },
         SplitTree::Split { direction, ratio, first, second, .. } => LayoutSession::Split {
             axis: axis_of(*direction),
@@ -92,7 +102,14 @@ mod tests {
     #[test]
     fn layout_round_trips_structure_ratio_and_leaf_order() {
         let tree = sample_tree();
-        let layout = layout_from_tree(&tree, &|id| (format!("D:/pane-{id}"), None, None, None));
+        let layout = layout_from_tree(&tree, &|id| PaneSnapshot {
+            cwd: format!("D:/pane-{id}"),
+            agent: None,
+            launch: None,
+            custom_name: None,
+            tmux: None,
+            restored_label: None,
+        });
         assert_eq!(layout.pane_count(), 3);
 
         let mut next = 10u64;
@@ -125,20 +142,20 @@ mod tests {
     #[test]
     fn agent_snapshot_rides_on_the_owning_leaf() {
         let tree = SplitTree::leaf(7u64);
-        let layout = layout_from_tree(&tree, &|_| {
-            (
-                "D:/work".to_owned(),
-                Some(AgentSession {
-                    launch_options: None,
-                    codex_profile: None,
-                    permission_mode: None,
-                    session_file: None,
-                    source: "claude".into(),
-                    session_id: Some("abc-1".into()),
-                }),
-                None,
-                None,
-            )
+        let layout = layout_from_tree(&tree, &|_| PaneSnapshot {
+            cwd: "D:/work".to_owned(),
+            agent: Some(AgentSession {
+                launch_options: None,
+                codex_profile: None,
+                permission_mode: None,
+                session_file: None,
+                source: "claude".into(),
+                session_id: Some("abc-1".into()),
+            }),
+            launch: None,
+            custom_name: None,
+            tmux: None,
+            restored_label: None,
         });
         assert!(matches!(
             layout,

@@ -55,6 +55,7 @@ pub use pane_connection::PaneConnection;
 use pool::PooledSession;
 use pool::{connection_pool, evict_pooled_session};
 pub use resume::{ResumeTarget, TmuxActivity};
+pub(crate) use resume::probe_local as probe_local_tmux;
 use route::{ResolvedRoute, RouteTransport};
 
 /// Direct SSH carries enhanced keyboard input without ConPTY's translation, handshake

@@ -30,6 +30,8 @@ fn leaf(kind: AgentKind, id: &str) -> LayoutSession {
         cwd: "/same-project".into(),
         custom_name: None,
         launch: None,
+        tmux: None,
+        restored_label: None,
         agent: Some(AgentSession {
             launch_options: None,
             codex_profile: None,

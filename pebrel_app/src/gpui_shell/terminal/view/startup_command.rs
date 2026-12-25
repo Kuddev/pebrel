@@ -178,9 +178,34 @@ impl TerminalView {
         self.process_event(TermEvent::CwdReport(cwd), cx);
     }
 
+    pub(crate) fn seed_restored_label(&mut self, label: String, cx: &mut Context<Self>) {
+        let trimmed = label.trim();
+        if !trimmed.is_empty() {
+            self.restored_tab_label = Some(trimmed.to_owned());
+            cx.emit(TerminalViewEvent::TitleChanged);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn restore_local_tmux(
+        &mut self,
+        target: crate::ssh_session::ResumeTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(command) = target.attach_command() {
+            self.local_tmux_target = Some(target);
+            self.run_command(command, cx);
+        }
+    }
+
     /// Keep a queued cold resume in the next snapshot without presenting it as
     /// a live foreground agent before the shell accepts the command.
     pub(crate) fn session_agent(&self) -> Option<crate::session::AgentSession> {
+        // When a terminal multiplexer owns this pane, its inner sessions stay
+        // inside the multiplexer instead of being resumed in the outer shell.
+        if self.has_active_tmux() {
+            return None;
+        }
         let mut agent = self.session_agent_identity()?;
         if agent.launch_options.is_none() {
             agent.launch_options =

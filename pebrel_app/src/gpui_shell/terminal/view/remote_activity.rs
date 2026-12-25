@@ -83,6 +83,30 @@ impl TerminalView {
         observation
     }
 
+    pub(super) fn has_active_tmux(&self) -> bool {
+        if self.ssh_destination.is_some() {
+            return self.session.as_ref().is_some_and(|session| {
+                session.multiplexer_client.load(Ordering::Relaxed)
+                    || session
+                        .resume_target
+                        .lock()
+                        .ok()
+                        .is_some_and(|target| target.is_some())
+            });
+        }
+        self.local_tmux_target.is_some()
+    }
+
+    pub(crate) fn session_tmux(&self) -> Option<crate::ssh_session::ResumeTarget> {
+        if self.ssh_destination.is_some() {
+            return self
+                .session
+                .as_ref()
+                .and_then(|session| session.resume_target.lock().ok()?.clone());
+        }
+        self.local_tmux_target.clone()
+    }
+
     /// Pane-scoped observations replace the composite outer screen and title
     /// only while one is current; without them the outer evidence remains.
     pub(super) fn observing_tmux(&self) -> bool {
