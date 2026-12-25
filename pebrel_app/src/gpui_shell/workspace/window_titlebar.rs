@@ -102,33 +102,6 @@ impl RenderOnce for WorkspaceTitleBar {
                 .h(px(48.0))
                 .bg(cx.theme().title_bar)
                 .refine_style(&self.style)
-                .when(is_linux, |this| {
-                    this.on_double_click(|_, window, _| window.zoom_window())
-                })
-                .when(is_macos, |this| {
-                    this.on_double_click(|_, window, _| window.titlebar_double_click())
-                })
-                .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
-                    state.should_move = false;
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    window.listener_for(&state, |state, _, _, _| {
-                        state.should_move = true;
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    window.listener_for(&state, |state, _, _, _| {
-                        state.should_move = false;
-                    }),
-                )
-                .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
-                    if state.should_move {
-                        state.should_move = false;
-                        window.start_window_move();
-                    }
-                }))
                 .child(
                     h_flex()
                         .id("bar")
@@ -138,6 +111,33 @@ impl RenderOnce for WorkspaceTitleBar {
                         .flex_1()
                         .min_w_0()
                         .when(has_window_controls, |this| this.pr(px(TITLE_BAR_GROUP_GAP)))
+                        .when(is_linux, |this| {
+                            this.on_double_click(|_, window, _| window.zoom_window())
+                        })
+                        .when(is_macos, |this| {
+                            this.on_double_click(|_, window, _| window.titlebar_double_click())
+                        })
+                        .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
+                            state.should_move = false;
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            window.listener_for(&state, |state, _, _, _| {
+                                state.should_move = true;
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            window.listener_for(&state, |state, _, _, _| {
+                                state.should_move = false;
+                            }),
+                        )
+                        .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
+                            if state.should_move {
+                                state.should_move = false;
+                                window.start_window_move();
+                            }
+                        }))
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(window.is_fullscreen(), |this| this.pl_3())
@@ -294,6 +294,9 @@ impl RenderOnce for WindowControls {
             return div().id("window-controls");
         }
 
+        // Windows 非客户区窗口控制依赖 `WM_NCLBUTTONDOWN`/`WM_NCLBUTTONUP` 保持 `propagate == true`，
+        // 否则 `gpui_windows` 会把事件视作已被 UI 消费而跳过 `nc_button_pressed`（导致三键全部失效）。
+        // 拖拽状态已收敛在同级的 `#bar` 上，这里不能拦截鼠标事件。
         let supported = window.window_controls();
         h_flex()
             .id("window-controls")
@@ -301,7 +304,6 @@ impl RenderOnce for WindowControls {
             .items_stretch()
             .flex_shrink_0()
             .h_full()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(supported.minimize, |this| {
                 this.child(WindowControlButton { kind: WindowControlKind::Minimize })
             })
@@ -744,6 +746,59 @@ mod tests {
         cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         assert!(!cx.update(|window, cx| window.selected_text(cx).is_empty()));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn windows_window_controls_propagate_nonclient_clicks(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let text = cx.new(|cx| TextViewState::markdown("Window control propagation", cx));
+            let view = cx.new(|_| DocumentWindow(text));
+            Root::new(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
+        cx.refresh().unwrap();
+
+        for selector in [
+            "window-control-minimize",
+            "window-control-maximize",
+            "window-control-close",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            let pos = bounds.center();
+            let down = cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                )
+            });
+            let up = cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: pos,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                )
+            });
+            assert!(
+                down.propagate,
+                "{selector}: MouseDown must keep propagate=true so Windows records nc_button_pressed"
+            );
+            assert!(
+                up.propagate,
+                "{selector}: MouseUp must keep propagate=true so Windows completes HTMIN/HTMAX/HTCLOSE"
+            );
+        }
     }
 }
 
