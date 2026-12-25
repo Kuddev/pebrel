@@ -16,9 +16,9 @@ pub(crate) fn probe_local(
         return None;
     }
     let script = if wsl {
-        let process_id = context
-            .process_instance()
-            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b)))?;
+        let process_id = context.process_instance().filter(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
+        })?;
         wsl_probe_script(pane_id, process_id)
     } else {
         if shell_pid == 0 {

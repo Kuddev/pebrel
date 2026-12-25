@@ -319,8 +319,7 @@ impl NebulaWorkspace {
                 let view = pane.view.read(cx);
                 let agent = view.session_agent();
                 let tmux = view.session_tmux();
-                let restored_label =
-                    meta.custom_name.is_none().then(|| view.tab_label(cx));
+                let restored_label = meta.custom_name.is_none().then(|| view.tab_label(cx));
                 crate::gpui_shell::session_restore::PaneSnapshot {
                     cwd: view.cwd.clone(),
                     agent,

@@ -909,8 +909,7 @@ mod tests {
         let restored = parse(&json).expect("v4 with sidebar_tab_layout must parse");
         assert_eq!(restored, session);
 
-        let combined =
-            combine_sessions([(true, session.clone())]).expect("combined session");
+        let combined = combine_sessions([(true, session.clone())]).expect("combined session");
         assert_eq!(combined.sidebar_tab_layout, session.sidebar_tab_layout);
         let windows = combined.into_update_windows().expect("split windows");
         assert_eq!(windows[0].sidebar_tab_layout, session.sidebar_tab_layout);

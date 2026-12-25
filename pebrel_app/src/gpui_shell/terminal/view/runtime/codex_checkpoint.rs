@@ -28,9 +28,7 @@ impl TerminalView {
     }
 
     pub(crate) fn probe_local_tmux(&mut self, cx: &mut Context<Self>) {
-        if self.exited.is_some()
-            || self.ssh_destination.is_some()
-            || self.local_tmux_probe_pending
+        if self.exited.is_some() || self.ssh_destination.is_some() || self.local_tmux_probe_pending
         {
             return;
         }

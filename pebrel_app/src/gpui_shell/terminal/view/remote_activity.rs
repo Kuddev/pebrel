@@ -87,11 +87,7 @@ impl TerminalView {
         if self.ssh_destination.is_some() {
             return self.session.as_ref().is_some_and(|session| {
                 session.multiplexer_client.load(Ordering::Relaxed)
-                    || session
-                        .resume_target
-                        .lock()
-                        .ok()
-                        .is_some_and(|target| target.is_some())
+                    || session.resume_target.lock().ok().is_some_and(|target| target.is_some())
             });
         }
         self.local_tmux_target.is_some()

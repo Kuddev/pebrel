@@ -37,8 +37,8 @@ When Pebrel closed while a terminal pane was attached to `tmux` (either over SSH
 
 - `session::tests::pane_tmux_and_restored_label_round_trip_on_v4`
 - `ssh_session::resume::local::tests::parses_default_or_unique_discovered_endpoint_and_rejects_ambiguity`
-- `gpui_shell::terminal::view::startup_tests::active_tmux_suppresses_outer_agent_snapshot_for_ssh_and_local`
-- `gpui_shell::terminal::view::startup_tests::restored_tab_label_survives_until_shell_reports_new_title_or_cwd`
+- `gpui_shell::terminal::view::startup_tests::tmux_recovery::active_tmux_suppresses_outer_agent_snapshot_for_ssh_and_local`
+- `gpui_shell::terminal::view::startup_tests::tmux_recovery::restored_tab_label_survives_until_shell_reports_new_title_or_cwd`
 
 ## Supersedes
 
