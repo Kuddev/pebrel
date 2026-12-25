@@ -16,10 +16,12 @@ use gpui_component::menu::PopupMenuItem;
 
 use crate::gpui_shell::prelude::*;
 use crate::gpui_shell::terminal::view::SidebarActivity;
-use crate::gpui_shell::widgets::toolbar_button;
+use crate::gpui_shell::widgets::{TOOLBAR_BUTTON_SIZE, toolbar_button, toolbar_button_active};
 use crate::i18n::{Message, UiLanguage};
 
-use super::window_titlebar::title_bar_right_controls;
+use super::window_titlebar::{
+    TITLE_BAR_BUTTON_GAP, WINDOW_CONTROLS_RESERVE_W, title_bar_right_controls,
+};
 use super::{
     NebulaWorkspace, NewWindow, OpenSettings, TabDrag, TabDragAxis, TabPresentation,
     ToggleShellPicker, pane_header, title_bar_panel_controls,
@@ -35,11 +37,12 @@ const TOP_TAB_MIN_W: f32 = 160.0;
 const TOP_TAB_MAX_W: f32 = 220.0;
 const TOP_TAB_GAP: f32 = 4.0;
 const TOP_TAB_STATUS_W: f32 = 28.0;
-/// 标题栏中不属于 tab 视口的固定预算：左内边距、五枚 32px 操作按钮、
-/// 三枚 34px 窗口按钮和平台右边距。可拖拽空白按窗口宽度单独预留。
+/// 标题栏中不属于 tab 视口的固定预算：左内边距、五枚 32px 操作按钮及工具组间距、
+/// 窗口控制区保留宽度和平台右边距。可拖拽空白按窗口宽度单独预留。
 const TOP_TAB_CHROME_W: f32 = TOP_TAB_LEFT_INSET
-    + 32.0 * 5.0
-    + 34.0 * 3.0
+    + TOOLBAR_BUTTON_SIZE * 5.0
+    + TITLE_BAR_BUTTON_GAP * 2.0
+    + WINDOW_CONTROLS_RESERVE_W
     + crate::platform::window_chrome::RIGHT_CONTROLS_INSET;
 const TOP_TAB_DRAG_RESERVE_WIDE: f32 = 72.0;
 const TOP_TAB_DRAG_RESERVE_NARROW: f32 = 16.0;
@@ -626,21 +629,22 @@ impl NebulaWorkspace {
                 title_bar_right_controls()
                     .child(self.render_terminal_find_button(settings_active, cx))
                     .child(
-                        toolbar_button(
-                            "top-toggle-command-manager",
-                            Icon::new(Icon::empty())
-                                .path(crate::gpui_shell::assets::nav::COMMAND_MANAGER),
+                        toolbar_button_active(
+                            toolbar_button(
+                                "top-toggle-command-manager",
+                                Icon::new(Icon::empty())
+                                    .path(crate::gpui_shell::assets::nav::COMMAND_MANAGER),
+                                false,
+                            ),
+                            self.command_manager_open,
                             false,
+                            cx,
                         )
-                            .debug_selector(|| "command-manager-toggle".into())
-                            .selected(self.command_manager_open)
-                            .when(self.command_manager_open, |button| {
-                                crate::gpui_shell::theme::selected_glass(button, cx)
-                            })
-                            .tooltip(language.text(Message::ChromeCommandList))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_command_manager(window, cx);
-                            })),
+                        .debug_selector(|| "command-manager-toggle".into())
+                        .tooltip(language.text(Message::ChromeCommandList))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_command_manager(window, cx);
+                        })),
                     )
                     .when_some(port_forward_button, |controls, button| controls.child(button))
                     .child(self.render_right_sidebar_button(settings_active, cx)),
@@ -760,8 +764,8 @@ mod tests {
         let single = top_tab_strip_metrics(440.0, false, 1);
         assert!(!single.overflow);
         assert!(single.viewport_w >= TOP_TAB_NARROW_MIN_W);
-        let right_inset = crate::platform::window_chrome::RIGHT_CONTROLS_INSET;
-        assert_eq!(single.viewport_w + right_inset, 154.0);
+        let expected_single = 440.0 - TOP_TAB_CHROME_W - TOP_TAB_DRAG_RESERVE_NARROW;
+        assert_eq!(single.viewport_w, expected_single);
 
         let ssh = top_tab_strip_metrics(440.0, true, 4);
         assert!(ssh.overflow);

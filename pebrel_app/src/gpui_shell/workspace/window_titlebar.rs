@@ -1,14 +1,320 @@
 use super::*;
 use crate::gpui_shell::wallpaper::workspace_strip::WorkspaceStrip;
 use crate::{
-    gpui_shell::{settings_pane::SETTINGS_NAV_WIDTH, widgets::toolbar_button},
+    gpui_shell::{
+        assets::nav as nav_icons,
+        settings_pane::SETTINGS_NAV_WIDTH,
+        widgets::{TOOLBAR_BUTTON_SIZE, TOOLBAR_ICON_SIZE, toolbar_button},
+    },
     i18n::Message,
     platform::window_chrome::TitleBarLayout,
 };
+use gpui::{
+    AnyElement, ClickEvent, Decorations, ParentElement, RenderOnce, StyleRefinement, Styled,
+    WindowControlArea,
+};
+
+/// 标题栏右侧按钮的唯一布局基准：
+/// - 工具按钮 32×32、rounded(6)、组内间距 4px（中心距 36px）
+/// - 工具组与窗口控制组间距 16px（保持可拖拽，且视觉清晰分组）
+/// - 窗口控制三键遵循桌面热角（Fitts's Law）：44px 宽 × 标题栏全高贴顶、彼此紧挨无死区、
+///   关闭键紧贴最右上角（top = 0, right = 0），图标保持与工具组一致的 16px 描边并水平中线对齐。
+///   （总宽 16 + 44×3 = 148px，确保 440px 最小窗宽下单标签不溢出。）
+pub(super) const TITLE_BAR_BUTTON_GAP: f32 = 4.0;
+pub(super) const TITLE_BAR_GROUP_GAP: f32 = 16.0;
+pub(super) const WINDOW_CONTROL_WIDTH: f32 = 44.0;
+
+/// 非 macOS 平台下「组间空隙 + 三枚贴边窗口控制按钮」占用的固定横向宽度。
+pub(super) const WINDOW_CONTROLS_RESERVE_W: f32 =
+    if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+        0.0
+    } else {
+        TITLE_BAR_GROUP_GAP + WINDOW_CONTROL_WIDTH * 3.0
+    };
 
 fn title_bar_height(_density: pebrel_settings::DensityName) -> f32 {
     // Content density must not compress the application chrome.
     48.0
+}
+
+type CloseWindowHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+struct TitleBarDragState {
+    should_move: bool,
+}
+
+impl Render for TitleBarDragState {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(IntoElement)]
+struct WorkspaceTitleBar {
+    style: StyleRefinement,
+    children: Vec<AnyElement>,
+    on_close_window: Option<CloseWindowHandler>,
+}
+
+impl WorkspaceTitleBar {
+    fn new() -> Self {
+        Self { style: StyleRefinement::default(), children: Vec::new(), on_close_window: None }
+    }
+
+    fn on_close_window(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_close_window = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for WorkspaceTitleBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for WorkspaceTitleBar {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for WorkspaceTitleBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+        let is_web = cfg!(target_family = "wasm");
+        let is_linux = cfg!(target_os = "linux");
+        let is_macos = cfg!(target_os = "macos");
+        let has_window_controls = !is_macos && !is_web;
+
+        let state = window.use_state(cx, |_, _| TitleBarDragState { should_move: false });
+
+        div().flex_shrink_0().child(
+            div()
+                .id("title-bar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .h(px(48.0))
+                .bg(cx.theme().title_bar)
+                .refine_style(&self.style)
+                .when(is_linux, |this| {
+                    this.on_double_click(|_, window, _| window.zoom_window())
+                })
+                .when(is_macos, |this| {
+                    this.on_double_click(|_, window, _| window.titlebar_double_click())
+                })
+                .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
+                    state.should_move = false;
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    window.listener_for(&state, |state, _, _, _| {
+                        state.should_move = true;
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    window.listener_for(&state, |state, _, _, _| {
+                        state.should_move = false;
+                    }),
+                )
+                .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
+                    if state.should_move {
+                        state.should_move = false;
+                        window.start_window_move();
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .id("bar")
+                        .h_full()
+                        .justify_between()
+                        .flex_shrink_0()
+                        .flex_1()
+                        .min_w_0()
+                        .when(has_window_controls, |this| this.pr(px(TITLE_BAR_GROUP_GAP)))
+                        .when(!is_web, |this| {
+                            this.window_control_area(WindowControlArea::Drag)
+                                .when(window.is_fullscreen(), |this| this.pl_3())
+                                .when(is_linux && is_client_decorated, |this| {
+                                    this.child(
+                                        div()
+                                            .top_0()
+                                            .left_0()
+                                            .absolute()
+                                            .size_full()
+                                            .h_full()
+                                            .on_mouse_down(
+                                                MouseButton::Right,
+                                                move |ev, window, _| {
+                                                    window.show_window_menu(ev.position)
+                                                },
+                                            ),
+                                    )
+                                })
+                        })
+                        .children(self.children),
+                )
+                .child(WindowControls { on_close_window: self.on_close_window }),
+        )
+    }
+}
+
+#[derive(Clone)]
+enum WindowControlKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close(Option<CloseWindowHandler>),
+}
+
+impl WindowControlKind {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Minimize => "window-control-minimize",
+            Self::Maximize => "window-control-maximize",
+            Self::Restore => "window-control-restore",
+            Self::Close(_) => "window-control-close",
+        }
+    }
+
+    fn debug_name(&self) -> &'static str {
+        match self {
+            Self::Minimize => "window-control-minimize",
+            Self::Maximize | Self::Restore => "window-control-maximize",
+            Self::Close(_) => "window-control-close",
+        }
+    }
+
+    fn icon_path(&self) -> &'static str {
+        match self {
+            Self::Minimize => nav_icons::WINDOW_MINIMIZE,
+            Self::Maximize => nav_icons::WINDOW_MAXIMIZE,
+            Self::Restore => nav_icons::WINDOW_RESTORE,
+            Self::Close(_) => nav_icons::WINDOW_CLOSE,
+        }
+    }
+
+    fn area(&self) -> WindowControlArea {
+        match self {
+            Self::Minimize => WindowControlArea::Min,
+            Self::Maximize | Self::Restore => WindowControlArea::Max,
+            Self::Close(_) => WindowControlArea::Close,
+        }
+    }
+
+    fn is_close(&self) -> bool {
+        matches!(self, Self::Close(_))
+    }
+}
+
+#[derive(IntoElement)]
+struct WindowControlButton {
+    kind: WindowControlKind,
+}
+
+impl RenderOnce for WindowControlButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_linux = cfg!(target_os = "linux");
+        let is_windows = cfg!(target_os = "windows");
+        let is_dark = cx.theme().mode.is_dark();
+        let is_close = self.kind.is_close();
+        let fg = cx.theme().secondary_foreground;
+        let hover_fg = if is_close { cx.theme().danger_foreground } else { fg };
+        let hover_bg = if is_close {
+            cx.theme().danger
+        } else if is_dark {
+            cx.theme().secondary.lighten(0.1).opacity(0.8)
+        } else {
+            cx.theme().secondary.darken(0.1).opacity(0.8)
+        };
+        let active_bg = if is_close {
+            cx.theme().danger_active
+        } else if is_dark {
+            cx.theme().secondary.lighten(0.2).opacity(0.8)
+        } else {
+            cx.theme().secondary.darken(0.2).opacity(0.8)
+        };
+        let kind = self.kind.clone();
+        let debug_name = self.kind.debug_name();
+
+        div()
+            .id(self.kind.id())
+            .debug_selector(move || debug_name.to_owned())
+            .flex()
+            .w(px(WINDOW_CONTROL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(fg)
+            .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+            .active(move |style| style.bg(active_bg).text_color(hover_fg))
+            .when(is_windows, |this| this.window_control_area(self.kind.area()))
+            .when(is_linux, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    match &kind {
+                        WindowControlKind::Minimize => window.minimize_window(),
+                        WindowControlKind::Maximize | WindowControlKind::Restore => {
+                            window.zoom_window()
+                        },
+                        WindowControlKind::Close(handler) => {
+                            if let Some(f) = handler.clone() {
+                                f(&ClickEvent::default(), window, cx);
+                            } else {
+                                window.remove_window();
+                            }
+                        },
+                    }
+                })
+            })
+            .child(Icon::new(Icon::empty()).path(self.kind.icon_path()).size(px(TOOLBAR_ICON_SIZE)))
+    }
+}
+
+#[derive(IntoElement)]
+struct WindowControls {
+    on_close_window: Option<CloseWindowHandler>,
+}
+
+impl RenderOnce for WindowControls {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+            return div().id("window-controls");
+        }
+
+        let supported = window.window_controls();
+        h_flex()
+            .id("window-controls")
+            .debug_selector(|| "window-controls".to_owned())
+            .items_stretch()
+            .flex_shrink_0()
+            .h_full()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(supported.minimize, |this| {
+                this.child(WindowControlButton { kind: WindowControlKind::Minimize })
+            })
+            .when(supported.maximize, |this| {
+                let kind = if window.is_maximized() {
+                    WindowControlKind::Restore
+                } else {
+                    WindowControlKind::Maximize
+                };
+                this.child(WindowControlButton { kind })
+            })
+            .child(WindowControlButton { kind: WindowControlKind::Close(self.on_close_window) })
+    }
 }
 
 pub(super) fn effective_title_bar_height(
@@ -125,7 +431,7 @@ pub(super) fn title_bar_right_controls() -> gpui::Div {
     title_bar_panel_controls()
         .flex_shrink_0()
         .debug_selector(|| "titlebar-right-controls".into())
-        .gap(px(8.0))
+        .gap(px(TITLE_BAR_BUTTON_GAP))
         .pr(px(crate::platform::window_chrome::RIGHT_CONTROLS_INSET))
 }
 
@@ -166,7 +472,7 @@ impl NebulaWorkspace {
         // The component adds .pl_3() to the inner drag area in full screen.
         let fullscreen_inset =
             if window.is_fullscreen() { f32::from(window.rem_size()) * 0.75 } else { 0.0 };
-        let bar = TitleBar::new()
+        let bar = WorkspaceTitleBar::new()
             .on_close_window(cx.listener(|workspace, _, window, cx| {
                 // Linux 的客户端标题栏默认直接销毁窗口；必须复用系统关窗的会话与文档守卫。
                 if workspace.should_close_window(window, cx) {
@@ -336,6 +642,67 @@ mod tests {
                         px(crate::platform::window_chrome::RIGHT_CONTROLS_INSET),
                         "{position:?}: toolbar actions keep their gap before the native controls"
                     );
+                    let intra_step = px(TOOLBAR_BUTTON_SIZE + TITLE_BAR_BUTTON_GAP);
+                    assert_eq!(find.size, gpui::size(px(TOOLBAR_BUTTON_SIZE), px(TOOLBAR_BUTTON_SIZE)));
+                    assert_eq!(
+                        commands.size,
+                        gpui::size(px(TOOLBAR_BUTTON_SIZE), px(TOOLBAR_BUTTON_SIZE))
+                    );
+                    assert_eq!(
+                        last_button.size,
+                        gpui::size(px(TOOLBAR_BUTTON_SIZE), px(TOOLBAR_BUTTON_SIZE))
+                    );
+                    assert_eq!(commands.center().x - find.center().x, intra_step);
+                    assert_eq!(last_button.center().x - commands.center().x, intra_step);
+                    assert_eq!(find.center().y, last_button.center().y);
+
+                    if crate::platform::Platform::current() != crate::platform::Platform::MacOS {
+                        let min_btn = window.debug_bounds("window-control-minimize").unwrap();
+                        let max_btn = window.debug_bounds("window-control-maximize").unwrap();
+                        let close_btn = window.debug_bounds("window-control-close").unwrap();
+                        for btn in [min_btn, max_btn, close_btn] {
+                            assert_eq!(
+                                btn.size,
+                                gpui::size(px(WINDOW_CONTROL_WIDTH), title.size.height),
+                                "{position:?}: window controls span full titlebar height"
+                            );
+                            assert_eq!(
+                                btn.top(),
+                                title.top(),
+                                "{position:?}: window controls stay flush to the top edge"
+                            );
+                            assert_eq!(
+                                btn.center().y,
+                                last_button.center().y,
+                                "{position:?}: window control icons align on the same vertical midline"
+                            );
+                        }
+                        assert_eq!(
+                            min_btn.left() - last_button.right(),
+                            px(TITLE_BAR_GROUP_GAP),
+                            "{position:?}: clear draggable gap separates tools from window controls"
+                        );
+                        assert_eq!(
+                            max_btn.left(),
+                            min_btn.right(),
+                            "{position:?}: no dead-zone gap between minimize and maximize"
+                        );
+                        assert_eq!(
+                            close_btn.left(),
+                            max_btn.right(),
+                            "{position:?}: no dead-zone gap between maximize and close"
+                        );
+                        assert_eq!(
+                            close_btn.right(),
+                            title.right(),
+                            "{position:?}: close button reaches the top-right corner for Fitts's Law"
+                        );
+                        assert!(
+                            min_btn.center().x - last_button.center().x
+                                > max_btn.center().x - min_btn.center().x,
+                            "{position:?}: inter-group center distance exceeds intra-group step"
+                        );
+                    }
                 }
             }
         }
@@ -345,7 +712,10 @@ mod tests {
 
     impl Render for DocumentWindow {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            v_flex().size_full().child(title_bar_frame().child(TitleBar::new().h(px(48.0)))).child(
+            v_flex()
+                .size_full()
+                .child(title_bar_frame().child(WorkspaceTitleBar::new().h(px(48.0))))
+                .child(
                 div()
                     .debug_selector(|| "titlebar-selection-document".to_owned())
                     .child(TextView::new(&self.0).selectable(true)),

@@ -4,7 +4,7 @@
 use super::*;
 use crate::display::side_panel::PanelView;
 use crate::gpui_shell::file_editor::{DocumentDetails, DocumentSection, TextFileView};
-use crate::gpui_shell::widgets::toolbar_button;
+use crate::gpui_shell::widgets::{toolbar_button, toolbar_button_active};
 use crate::i18n::Message;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -156,8 +156,13 @@ impl NebulaWorkspace {
             Icon::new(IconName::PanelRight)
         };
         let label = crate::gpui_shell::config::ui_language(cx).text(Message::EditorRightSidebar);
-        toolbar_button("toggle-right-sidebar", icon, disabled)
-            .debug_selector(|| "toggle-right-sidebar".to_owned())
+        toolbar_button_active(
+            toolbar_button("toggle-right-sidebar", icon, disabled),
+            visible,
+            disabled,
+            cx,
+        )
+        .debug_selector(|| "toggle-right-sidebar".to_owned())
             .aria_label(label)
             .tooltip(label)
             .on_click(cx.listener(|this, _, _, cx| {

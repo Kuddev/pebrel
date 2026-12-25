@@ -1,6 +1,6 @@
 use super::sidebar_groups::SidebarTabRow;
 use super::*;
-use crate::gpui_shell::widgets::toolbar_button;
+use crate::gpui_shell::widgets::{toolbar_button, toolbar_button_active};
 use crate::i18n::Message;
 
 /// 状态图形与 hover 关闭按钮共用的方形槽，中心不随图形宽度改变。
@@ -848,14 +848,18 @@ impl NebulaWorkspace {
                     .when_some(broadcast_button, |controls, button| controls.child(button))
                     .child(self.render_terminal_find_button(settings_active, cx))
                     .child(
-                        toolbar_button(
-                            "toggle-command-manager",
-                            Icon::new(Icon::empty())
-                                .path(crate::gpui_shell::assets::nav::COMMAND_MANAGER),
+                        toolbar_button_active(
+                            toolbar_button(
+                                "toggle-command-manager",
+                                Icon::new(Icon::empty())
+                                    .path(crate::gpui_shell::assets::nav::COMMAND_MANAGER),
+                                false,
+                            ),
+                            self.command_manager_open,
                             false,
+                            cx,
                         )
                         .debug_selector(|| "command-manager-toggle".into())
-                        .selected(self.command_manager_open)
                         .tooltip(language.text(Message::ChromeCommandList))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_command_manager(window, cx);

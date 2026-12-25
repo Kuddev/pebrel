@@ -123,12 +123,13 @@ impl NebulaWorkspace {
             Button::new("toolbar-broadcast")
                 .debug_selector(|| "toolbar-broadcast".into())
                 .ghost()
-                .size(px(32.0))
+                .size(px(crate::gpui_shell::widgets::TOOLBAR_BUTTON_SIZE))
+                .rounded(px(crate::gpui_shell::widgets::TOOLBAR_BUTTON_RADIUS))
                 .cursor_pointer()
                 .selected(*broadcast)
                 .aria_label(label)
                 .tooltip(label)
-                .child(broadcast_mark(18.0, ink))
+                .child(broadcast_mark(crate::gpui_shell::widgets::TOOLBAR_ICON_SIZE, ink))
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_tab_broadcast(this.active, window, cx);

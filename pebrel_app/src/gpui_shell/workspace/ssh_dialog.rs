@@ -390,10 +390,7 @@ impl NebulaWorkspace {
         let pending = view.read(cx).port_forward_task.is_some();
         let language = workspace_ui_language();
         Some(
-            Button::new("ssh-ports")
-                .icon(IconName::Network)
-                .ghost()
-                .disabled(pending)
+            crate::gpui_shell::widgets::toolbar_button("ssh-ports", IconName::Network, pending)
                 .tooltip(language.text(if pending {
                     Message::SshPortsPending
                 } else {

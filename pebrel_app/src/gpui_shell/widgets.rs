@@ -294,6 +294,10 @@ pub(crate) fn settings_select_frame(
         .child(control)
 }
 
+pub(crate) const TOOLBAR_BUTTON_SIZE: f32 = 32.0;
+pub(crate) const TOOLBAR_ICON_SIZE: f32 = 16.0;
+pub(crate) const TOOLBAR_BUTTON_RADIUS: f32 = 6.0;
+
 /// Toolbar glyphs and their hover/hit surfaces have independent logical sizes.
 /// Ghost buttons default to an arrow cursor, so only enabled ones get the pointer.
 pub(crate) fn toolbar_button(
@@ -302,11 +306,35 @@ pub(crate) fn toolbar_button(
     disabled: bool,
 ) -> Button {
     Button::new(id)
-        .icon(Icon::new(icon).size(px(18.0)))
+        .icon(Icon::new(icon).size(px(TOOLBAR_ICON_SIZE)))
         .ghost()
-        .size(px(32.0))
+        .size(px(TOOLBAR_BUTTON_SIZE))
+        .rounded(px(TOOLBAR_BUTTON_RADIUS))
         .disabled(disabled)
         .when(!disabled, |button| button.cursor_pointer())
+}
+
+/// 标题栏开关按钮的激活态：在保留图标本身状态切换之外，叠加一层轻中性圆角底块。
+pub(crate) fn toolbar_button_active(
+    button: Button,
+    active: bool,
+    disabled: bool,
+    cx: &App,
+) -> Button {
+    let fg = cx.theme().foreground;
+    let dark = cx.theme().is_dark();
+    let rest_bg = fg.opacity(if dark { 0.11 } else { 0.08 });
+    let hover_bg = fg.opacity(if dark { 0.16 } else { 0.12 });
+    let press_bg = fg.opacity(if dark { 0.20 } else { 0.16 });
+    button.toggled(active).when(active && !disabled, |button| {
+        button.custom(
+            ButtonCustomVariant::new(cx)
+                .color(rest_bg)
+                .foreground(fg)
+                .hover(hover_bg)
+                .active(press_bg),
+        )
+    })
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]

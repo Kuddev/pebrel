@@ -51,6 +51,10 @@ const NEBULA_ICONS: &[(&str, &[u8])] = icons![
     "tab-grouping",
     "sidebar-expanded",
     "sidebar-right-expanded",
+    "window-minimize",
+    "window-maximize",
+    "window-restore",
+    "window-close",
     "broadcast",
     "phone",
     "puzzle",
@@ -136,6 +140,10 @@ pub mod nav {
     pub const TAB_GROUPING: &str = "icons/nebula-tab-grouping.svg";
     pub const SIDEBAR_EXPANDED: &str = "icons/nebula-sidebar-expanded.svg";
     pub const SIDEBAR_RIGHT_EXPANDED: &str = "icons/nebula-sidebar-right-expanded.svg";
+    pub const WINDOW_MINIMIZE: &str = "icons/nebula-window-minimize.svg";
+    pub const WINDOW_MAXIMIZE: &str = "icons/nebula-window-maximize.svg";
+    pub const WINDOW_RESTORE: &str = "icons/nebula-window-restore.svg";
+    pub const WINDOW_CLOSE: &str = "icons/nebula-window-close.svg";
     pub const BROADCAST: &str = "icons/nebula-broadcast.svg";
     pub const AGENT_CLAUDE: &str = "icons/agent-claude.svg";
     pub const AGENT_KIMI: &str = "icons/agent-kimi.svg";
