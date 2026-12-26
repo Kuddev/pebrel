@@ -45,6 +45,8 @@ def run_backend(backend: str, output: Path) -> None:
         else:
             environment.pop('WAYLAND_DISPLAY', None)
             environment.pop('WAYLAND_DEBUG', None)
+            if environment.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and environment.get('RUNNER_ENVIRONMENT') == 'github-hosted':
+                environment['CODEX_HOME'] = str(output / 'sample-codex')
         command = native_commands()[2] + [
             'native_linux_silent_start_close_and_restore_keep_the_same_session',
             '--', '--ignored', '--nocapture', '--test-threads=1',

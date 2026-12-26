@@ -253,4 +253,135 @@ pub(super) async fn compare_swap(
         }
         shot(command, &events, cx).await;
     }
+
+    if std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+    {
+        history(workspace, handle, output, args, &events, cx).await;
+    }
+}
+
+/// Exercise the production scanner, picker and screenshot command on synthetic
+/// history, not a user's live sessions. Never execute any of the resume commands.
+async fn history(
+    workspace: &Entity<NebulaWorkspace>,
+    handle: AnyWindowHandle,
+    output: &Path,
+    args: impl Fn(&Path) -> Vec<String>,
+    events: &Receiver<RuntimeCallback>,
+    cx: &mut AsyncApp,
+) {
+    use crate::gpui_shell::workspace::{
+        QuickJumpFilter, WorkspacePaletteAction, WorkspacePaletteFilter,
+    };
+    let home = output.join("sample-codex");
+    assert_eq!(crate::platform::dirs::codex_home(), Some(home.clone()));
+    let sessions = home.join("sessions/2026/12/01");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let samples = [
+        ("Review the release checklist", "desktop", 3),
+        ("Trace a flaky test", "engine", 18),
+        ("Write release notes", "docs", 56),
+        ("Improve keyboard navigation", "editor", 135),
+        ("Compare startup traces", "desktop", 212),
+        ("Explain the sync worker", "cloud", 420),
+        ("Excluded guardian", "other", 1),
+        ("Excluded foreign identity", "other", 2),
+    ];
+    let thread = |n: usize| format!("0199a213-c2a4-7cf5-8f6b-{n:012}");
+    for (n, (title, project, minutes)) in samples.into_iter().enumerate() {
+        let cwd = home.join("work").join(project);
+        std::fs::create_dir_all(&cwd).unwrap();
+        let meta = json!({"type":"session_meta","payload":{
+            "source":"vscode", "originator":"codex-tui",
+            "session_id":thread(if n == 7 { 200 } else { n }),
+            "thread_source":if n == 6 { "guardian" } else { "user" }, "cwd":cwd,
+        }});
+        let item = json!({"type":"response_item","payload":{"role":"user", "content":[{"type":"input_text", "text":title}]}});
+        let path = sessions.join(format!("rollout-demo-{}.jsonl", thread(n)));
+        std::fs::write(&path, format!("{meta}\n{item}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60))
+            .unwrap();
+    }
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                state.open_quick_jump_palette(window, cx);
+                state.set_workspace_palette_filter(
+                    WorkspacePaletteFilter::QuickJump(QuickJumpFilter::Agents),
+                    window,
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .unwrap();
+    let before = output.join("history-all.png");
+    for (index, filename) in
+        ["history-all.png", "history-search.png", "history-hover.png"].into_iter().enumerate()
+    {
+        if index == 1 {
+            handle
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |state, cx| {
+                        state
+                            .command_palette_input
+                            .update(cx, |input, cx| input.set_value("release", window, cx));
+                        cx.notify();
+                    });
+                })
+                .unwrap();
+        }
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+        handle
+            .update(cx, |_, window, cx| {
+                let rows = workspace.read(cx).filtered_palette_rows(cx);
+                let expected: &[usize] = if index == 0 { &[0, 1, 2, 3, 4, 5] } else { &[0, 2] };
+                assert_eq!(rows.len(), expected.len());
+                for (row, &n) in rows.iter().zip(expected) {
+                    let (title, project, _) = samples[n];
+                    assert_eq!(row.label, title);
+                    assert_eq!(row.hover_actions.len(), 2);
+                    for (item, action) in row.hover_actions.iter().zip(["resume", "fork"]) {
+                        let WorkspacePaletteAction::RunAiSession { command, cwd } = &item.action
+                        else {
+                            panic!("wrong action")
+                        };
+                        assert_eq!(command, &format!("codex {action} {}", thread(n)));
+                        assert_eq!(*cwd, Some(home.join("work").join(project)));
+                    }
+                }
+                window.refresh();
+                window.draw(cx).clear(cx);
+                if index == 2 {
+                    let row = window.debug_bounds_for_selector("command-palette-row-0").unwrap();
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: row.center(),
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        }),
+                        cx,
+                    );
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                }
+            })
+            .unwrap();
+        cx.background_executor().timer(Duration::from_millis(125)).await;
+        shot(args(&output.join(filename)), events, cx).await;
+    }
+    let mut compare = args(&output.join("history-change.png"));
+    compare.extend(["--before".into(), before.to_str().unwrap().to_owned()]);
+    shot(compare, events, cx).await;
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| state.close_command_palette(window, cx));
+        })
+        .unwrap();
+    wait_for_panes(workspace, handle, ["forwardagent no", "forwardagent yes"], cx).await;
 }
