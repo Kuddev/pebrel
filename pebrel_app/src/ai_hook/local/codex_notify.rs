@@ -1,17 +1,9 @@
 //! Codex legacy notify installation, chaining and reversible removal.
 use super::{announce, helper_path, write_atomic};
 use crate::ai_hook::installation::{desired_codex_notify, stripped_codex_notify};
-use std::path::PathBuf;
+pub(super) use crate::platform::dirs::codex_home as codex_config_dir;
 
 // ─── codex notify (config.toml) ─────────────────────────────────────────
-
-/// Codex home: `$CODEX_HOME`, else `~/.codex`.
-pub(super) fn codex_config_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return Some(PathBuf::from(home));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".codex"))
-}
 
 /// Wire codex's `notify` to nebula-hook. Codex has a SINGLE notify slot
 /// which may already be taken (e.g. OpenAI's own computer-use notifier),

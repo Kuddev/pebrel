@@ -78,14 +78,15 @@ impl AiSession {
         }
     }
 
-    fn fill_details(&mut self) {
+    /// False means the native header explicitly contradicts the resume target.
+    fn fill_details(&mut self) -> bool {
         let Some(path) = self.path.as_deref() else {
             self.ensure_title();
-            return;
+            return true;
         };
         let Ok(head) = read_head(path, HEAD_BYTES) else {
             self.ensure_title();
-            return;
+            return true;
         };
         match self.source {
             crate::ai_agents::AgentKind::Claude => {
@@ -94,7 +95,10 @@ impl AiSession {
                 }
             },
             crate::ai_agents::AgentKind::Codex => {
-                let (title, cwd) = codex_details(&head);
+                let Some((title, cwd)) = path.to_str().and_then(|file| codex_details(&head, file))
+                else {
+                    return false;
+                };
                 if let Some(title) = title {
                     self.title = title;
                 }
@@ -105,6 +109,7 @@ impl AiSession {
             _ => {},
         }
         self.ensure_title();
+        true
     }
 
     fn ensure_title(&mut self) {
@@ -252,7 +257,7 @@ fn registry_sessions() -> Vec<AiSession> {
                 id: session.id,
                 title: session.title,
                 project: session.cwd,
-                modified: UNIX_EPOCH + Duration::from_secs(session.last_seen),
+                modified: UNIX_EPOCH.checked_add(Duration::from_secs(session.last_seen))?,
                 path: None,
             })
         })
@@ -261,18 +266,34 @@ fn registry_sessions() -> Vec<AiSession> {
 
 /// 扫描 CLI 原生档案并与 hook 索引合并；同一 source/id 只保留一条。
 pub fn scan(limit: usize) -> Vec<AiSession> {
-    let mut all = Vec::new();
-    all.extend(scan_claude());
-    all.extend(scan_codex());
-    let mut by_key: HashMap<(crate::ai_agents::AgentKind, String), usize> = all
-        .iter()
-        .enumerate()
-        .map(|(index, session)| ((session.source, session.id.clone()), index))
-        .collect();
-    for indexed in registry_sessions() {
+    merge_sessions(scan_claude().into_iter().chain(scan_codex()), registry_sessions(), limit)
+}
+
+fn merge_sessions(
+    native: impl IntoIterator<Item = AiSession>,
+    indexed: Vec<AiSession>,
+    limit: usize,
+) -> Vec<AiSession> {
+    use std::collections::hash_map::Entry;
+    let mut by_key = HashMap::new();
+    for session in native {
+        match by_key.entry((session.source, session.id.clone())) {
+            Entry::Vacant(slot) => {
+                slot.insert(session);
+            },
+            Entry::Occupied(mut slot) => {
+                // After a restore two native files can have the same thread ID.
+                // Pick a stable winner before applying the registry timestamp.
+                let old = slot.get();
+                if (session.modified, &session.path) > (old.modified, &old.path) {
+                    slot.insert(session);
+                }
+            },
+        }
+    }
+    for indexed in indexed {
         let key = (indexed.source, indexed.id.clone());
-        if let Some(&position) = by_key.get(&key) {
-            let existing = &mut all[position];
+        if let Some(existing) = by_key.get_mut(&key) {
             existing.modified = existing.modified.max(indexed.modified);
             if existing.project.is_empty() {
                 existing.project = indexed.project;
@@ -281,15 +302,19 @@ pub fn scan(limit: usize) -> Vec<AiSession> {
                 existing.title = indexed.title;
             }
         } else {
-            by_key.insert(key, all.len());
-            all.push(indexed);
+            by_key.insert(key, indexed);
         }
     }
-    all.sort_by(|a, b| b.modified.cmp(&a.modified));
+    let mut all: Vec<_> = by_key.into_values().collect();
+    all.sort_unstable_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.source.slug().cmp(b.source.slug()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    // Do not turn a page of conflicting headers into an unbounded disk scan.
     all.truncate(limit);
-    for session in &mut all {
-        session.fill_details();
-    }
+    all.retain_mut(AiSession::fill_details);
     all
 }
 
@@ -311,24 +336,14 @@ pub fn relative_label(modified: SystemTime, language: crate::i18n::UiLanguage) -
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
-}
-
 fn modified_of(path: &Path) -> SystemTime {
     path.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// `~/.claude/projects/<编码目录>/<uuid>.jsonl`，一个文件一个会话。
 fn scan_claude() -> Vec<AiSession> {
-    let Some(root) = home_dir().map(|h| h.join(".claude").join("projects")) else {
+    let Some(root) = crate::platform::dirs::home_dir().map(|h| h.join(".claude").join("projects"))
+    else {
         return Vec::new();
     };
     let Ok(projects) = std::fs::read_dir(root) else { return Vec::new() };
@@ -357,11 +372,14 @@ fn scan_claude() -> Vec<AiSession> {
     out
 }
 
-/// `~/.codex/sessions/YYYY/MM/DD/rollout-<时间戳>-<uuid>.jsonl`。
+/// `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<时间戳>-<uuid>.jsonl`。
 fn scan_codex() -> Vec<AiSession> {
-    let Some(root) = home_dir().map(|h| h.join(".codex").join("sessions")) else {
-        return Vec::new();
-    };
+    let Some(home) = crate::platform::dirs::codex_home() else { return Vec::new() };
+    let Ok(root) = std::path::absolute(home.join("sessions")) else { return Vec::new() };
+    scan_codex_root(root)
+}
+
+fn scan_codex_root(root: PathBuf) -> Vec<AiSession> {
     let mut out = Vec::new();
     // 目录按年/月/日三层嵌套；有限深度的手写递归比引一个 walkdir 轻。
     let mut stack = vec![(root, 0u8)];
@@ -480,20 +498,45 @@ fn claude_title(head: &str) -> Option<String> {
 }
 
 /// codex rollout 的 (标题, cwd)：session_meta 行给 cwd，首条 user 输入给标题。
-fn codex_details(head: &str) -> (Option<String>, Option<String>) {
+fn codex_details(head: &str, file: &str) -> Option<(Option<String>, Option<String>)> {
     let mut title = None;
     let mut cwd = None;
+    let mut saw_header = false;
     for line in head.lines() {
-        if title.is_some() && cwd.is_some() {
+        if title.is_some() && saw_header {
             break;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let Some(payload) = value.get("payload") else { continue };
-        if cwd.is_none() {
-            if let Some(dir) = payload.get("cwd").and_then(|c| c.as_str()) {
-                cwd = Some(dir.to_owned());
+        if !saw_header && value["type"] == "session_meta" {
+            saw_header = true;
+            let payload = value.get("payload").unwrap_or(&value);
+            // Older files may have no ID in their header. Missing evidence is
+            // not a contradiction, but never pair another thread's cwd with
+            // a filename-derived resume/fork command or revive its stale hook.
+            if (payload.get("id").is_some() || payload.get("session_id").is_some())
+                && crate::session::codex_metadata_id(payload, file)?
+                    != crate::session::codex_rollout_id(file)?
+            {
+                return None;
             }
+            if payload
+                .get("thread_source")
+                .or_else(|| value.get("thread_source"))
+                .is_some_and(|thread| thread != "user")
+                || payload
+                    .get("source")
+                    .is_some_and(|source| source == "subagent" || source.get("subagent").is_some())
+            {
+                return None;
+            }
+            cwd = payload
+                .get("cwd")
+                .and_then(|c| c.as_str())
+                .filter(|dir| crate::session::valid_absolute_native_path(dir))
+                .map(str::to_owned);
+            continue;
         }
+        let Some(payload) = value.get("payload") else { continue };
         if title.is_none()
             && payload.get("role").and_then(|r| r.as_str()) == Some("user")
             && let Some(parts) = payload.get("content").and_then(|c| c.as_array())
@@ -511,12 +554,61 @@ fn codex_details(head: &str) -> (Option<String>, Option<String>) {
             }
         }
     }
-    (title, cwd)
+    Some((title, cwd))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const THREAD: &str = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    const ROLLOUT: &str = "/sessions/rollout-date-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl";
+
+    #[test]
+    fn old_registry_and_duplicate_rollouts_resolve_to_one_confirmed_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("2026/12/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = serde_json::json!({"type":"session_meta", "payload":{
+            "source":"vscode", "originator":"codex-tui", "thread_source":"user",
+            "session_id":THREAD, "cwd":"/project-b"
+        }});
+        let head = format!(
+            "{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"/unrelated\"}}}}\n{meta}\n"
+        );
+        for stamp in ["old", "new"] {
+            std::fs::write(dir.join(format!("rollout-{stamp}-{THREAD}.jsonl")), &head).unwrap();
+        }
+        let mut stale = AiSession::test_session(AiSessionSource::Codex, THREAD, "keep title");
+        stale.project = "/project-a".into();
+        let rows = merge_sessions(scan_codex_root(root.path().to_owned()), vec![stale], 30);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].project, "/project-b");
+        assert_eq!(rows[0].title, "keep title");
+        assert_eq!(rows[0].resume_command(), Some(format!("codex resume {THREAD}")));
+        assert_eq!(rows[0].fork_command(), Some(format!("codex fork {THREAD}")));
+    }
+
+    #[test]
+    fn contradictory_codex_headers_do_not_revive_stale_hook_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(format!("rollout-date-{THREAD}.jsonl"));
+        for payload in [
+            serde_json::json!({"id":"1199a213-c2a4-7cf5-8f6b-d746fbb6e86c"}),
+            serde_json::json!({"id":THREAD, "thread_source":"guardian"}),
+            serde_json::json!({"id":THREAD, "source":{"subagent":"review"}}),
+        ] {
+            let meta = serde_json::json!({"type":"session_meta", "payload":payload});
+            std::fs::write(&path, meta.to_string()).unwrap();
+            let stale = AiSession::test_session(AiSessionSource::Codex, THREAD, "old");
+            let rows = merge_sessions(scan_codex_root(root.path().to_owned()), vec![stale], 30);
+            assert!(rows.is_empty());
+        }
+        let legacy = r#"{"type":"session_meta","payload":{"cwd":"/legacy"}}"#;
+        assert_eq!(codex_details(legacy, ROLLOUT).unwrap().1.as_deref(), Some("/legacy"));
+        let turn = r#"{"type":"turn_context","payload":{"cwd":"/unrelated"}}"#;
+        assert_eq!(codex_details(turn, ROLLOUT).unwrap().1, None);
+    }
 
     #[test]
     fn a_compacted_claude_session_titles_from_its_summary_line() {
@@ -554,10 +646,10 @@ mod tests {
 
     #[test]
     fn codex_agents_md_injection_is_skipped() {
-        let head = r##"{"timestamp":"t","type":"session_meta","payload":{"id":"abc","cwd":"D:\\proj"}}
+        let head = r##"{"timestamp":"t","type":"session_meta","payload":{"id":"0199a213-c2a4-7cf5-8f6b-d746fbb6e86c","cwd":"D:\\proj"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n【基础环境与规范】"}]}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"帮我看个 bug"}]}}"##;
-        let (title, cwd) = codex_details(head);
+        let (title, cwd) = codex_details(head, ROLLOUT).unwrap();
         assert_eq!(title, Some("帮我看个 bug".to_owned()));
         assert_eq!(cwd, Some(r"D:\proj".to_owned()));
     }
@@ -589,9 +681,9 @@ mod tests {
 
     #[test]
     fn codex_rollout_yields_cwd_and_first_user_text() {
-        let head = r#"{"timestamp":"t","type":"session_meta","payload":{"id":"abc","cwd":"D:\\proj"}}
+        let head = r#"{"timestamp":"t","type":"session_meta","payload":{"id":"0199a213-c2a4-7cf5-8f6b-d746fbb6e86c","cwd":"D:\\proj"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"打包发布"}]}}"#;
-        let (title, cwd) = codex_details(head);
+        let (title, cwd) = codex_details(head, ROLLOUT).unwrap();
         assert_eq!(title, Some("打包发布".to_owned()));
         assert_eq!(cwd, Some(r"D:\proj".to_owned()));
     }
