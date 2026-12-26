@@ -136,9 +136,13 @@ pub(crate) fn merge_groups(
         let owned = owned.as_array().ok_or("owned hook groups must be arrays")?;
         let Some(current) = hooks.get_mut(event) else { continue };
         let current = current.as_array_mut().ok_or("hook groups must be arrays")?;
+        let wanted = desired.get(event).and_then(Value::as_array);
         for group in owned {
             if current.iter().any(|item| item == group) {
-                current.retain(|item| item != group);
+                // A missing group in a different event must not move this
+                // handler past user hooks. Keep its first slot when deduping.
+                let mut keep = wanted.is_some_and(|groups| groups.contains(group));
+                current.retain(|item| item != group || std::mem::take(&mut keep));
             } else if !current.is_empty() {
                 return Err(format!("edited {event} hook preserved"));
             }
@@ -247,6 +251,37 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&removed).unwrap(),
             serde_json::from_str::<Value>(&original).unwrap()
+        );
+    }
+
+    #[test]
+    fn repairing_one_event_does_not_move_or_reinstall_other_handlers() {
+        let desired = codex_groups("helper", None, CodexHookMode::Full);
+        let (first, marker) = merge_groups(None, None, &desired).unwrap();
+        let mut edited: Value = serde_json::from_str(&first).unwrap();
+        let user = json!({"hooks":[{"type":"command", "command":"user-tool"}]});
+        edited["hooks"]["Stop"].as_array_mut().unwrap().push(user.clone());
+        edited["hooks"].as_object_mut().unwrap().remove("SessionStart");
+        let (updated, receipt) =
+            merge_groups(Some(&edited.to_string()), Some(&marker), &desired).unwrap();
+        let repaired: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(repaired["hooks"]["SessionStart"], desired["SessionStart"]);
+        assert_eq!(repaired["hooks"]["Stop"], edited["hooks"]["Stop"]);
+        assert_eq!(receipt, marker);
+        assert_eq!(merge_groups(Some(&updated), Some(&receipt), &desired).unwrap().0, updated);
+
+        let mut duplicates = repaired;
+        duplicates["hooks"]["Stop"].as_array_mut().unwrap().push(desired["Stop"][0].clone());
+        let (deduped, _) =
+            merge_groups(Some(&duplicates.to_string()), Some(&marker), &desired).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&deduped).unwrap()["hooks"]["Stop"],
+            edited["hooks"]["Stop"]
+        );
+        let (removed, _) = merge_groups(Some(&deduped), Some(&marker), &json!({})).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&removed).unwrap()["hooks"]["Stop"],
+            json!([user])
         );
     }
 
