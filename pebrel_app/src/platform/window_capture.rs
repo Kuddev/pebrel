@@ -4,6 +4,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 use gpui::Window;
 use std::io;
@@ -92,19 +94,37 @@ pub(crate) fn capture(window: &Window) -> io::Result<ClientFrame> {
 }
 
 #[cfg(windows)]
+fn drawable_size(hwnd: windows_sys::Win32::Foundation::HWND) -> io::Result<(u32, u32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    };
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut pid = 0;
+    // SAFETY: Win32 validates the handle; both output pointers are writable.
+    if unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid) == 0
+            || pid != std::process::id()
+            || IsIconic(hwnd) != 0
+            || IsWindowVisible(hwnd) == 0
+            || GetClientRect(hwnd, &mut rect) == 0
+    } {
+        return Err(io::Error::other("The client window is not drawable"));
+    }
+    let extent = |value| u32::try_from(value).map_err(|_| io::ErrorKind::InvalidData);
+    Ok((extent(rect.right - rect.left)?, extent(rect.bottom - rect.top)?))
+}
+
+#[cfg(windows)]
 fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
     use std::ptr;
-    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
         DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, RGBQUAD, ReleaseDC,
         SelectObject,
     };
     use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
-    };
-
     struct Capture {
         window: HWND,
         source: HDC,
@@ -134,22 +154,7 @@ fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
     }
 
     let hwnd = raw as HWND;
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    let mut pid = 0;
-    // SAFETY: Win32 validates the handle; both output pointers are writable.
-    if unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid) == 0
-            || pid != std::process::id()
-            || IsIconic(hwnd) != 0
-            || IsWindowVisible(hwnd) == 0
-            || GetClientRect(hwnd, &mut rect) == 0
-    } {
-        return Err(io::Error::other("The client window is not drawable"));
-    }
-    let width = u32::try_from(rect.right - rect.left)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let height = u32::try_from(rect.bottom - rect.top)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let (width, height) = drawable_size(hwnd)?;
     let bytes = checked_len(width, height)?;
     let mut capture = Capture {
         window: hwnd,
@@ -204,13 +209,24 @@ fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
         }
         // GPU 合成内容不在窗口 DC 中；请求自有窗口的完整客户端画面，
         // 不改用桌面截图，避免把遮挡窗口或其他应用的像素带入主题过渡。
+        // A successful print need not touch every pixel (for example while
+        // resizing). Do not expose uninitialized DIB storage as a frame.
+        ptr::write_bytes(pixels.cast::<u8>(), 0, bytes);
+        use windows_sys::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
         if PrintWindow(hwnd, capture.memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0 {
             return Err(io::Error::other("Could not capture the client pixels"));
         }
         if GdiFlush() == 0 {
             return Err(io::Error::other("Could not finish the client snapshot"));
         }
-        let mut bgra = std::slice::from_raw_parts(pixels.cast::<u8>(), bytes).to_vec();
+        // PrintWindow can dispatch messages. The same tab and HWND may
+        // survive a hide, minimize or resize that invalidates this bitmap.
+        if drawable_size(hwnd)? != (width, height) {
+            return Err(io::Error::other("The client size changed during capture"));
+        }
+        let mut bgra = Vec::new();
+        bgra.try_reserve_exact(bytes).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        bgra.extend_from_slice(std::slice::from_raw_parts(pixels.cast::<u8>(), bytes));
         if bgra.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]) {
             return Err(io::Error::other("Client capture returned an empty frame"));
         }
