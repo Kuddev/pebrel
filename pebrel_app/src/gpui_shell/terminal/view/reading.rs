@@ -22,7 +22,9 @@ impl TerminalView {
     ) {
         self.open_reading(false, window, cx);
         let input = self.reading.panel.as_ref().unwrap().input.clone();
-        input.update(cx, |input, cx| input.set_value(query.to_owned(), window, cx));
+        input.update(cx, |input, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(input, None, query, window, cx);
+        });
     }
     pub(in crate::gpui_shell) fn native_qa_selected_hit(&self) -> Option<(usize, usize)> {
         let panel = self.reading.panel.as_ref()?;
