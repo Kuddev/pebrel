@@ -36,6 +36,80 @@ fn input(receiver: &std::sync::mpsc::Receiver<Msg>) -> Vec<u8> {
 }
 
 #[gpui::test]
+fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let (view, window, receiver) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let text = "语音输入 / voice ".repeat(128);
+    for case in [
+        "available",
+        "busy",
+        "replaced",
+        "changed-during-read",
+        "typed",
+        "superseded",
+        "new-command",
+    ] {
+        let reads = Rc::new(Cell::new(0));
+        let sequence = Rc::new(Cell::new(1));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let version = sequence.clone();
+                let changed = sequence.clone();
+                let count = reads.clone();
+                let text = text.clone();
+                view.paste_with(
+                    window,
+                    cx,
+                    move || Some(version.get()),
+                    move |_| {
+                        count.set(count.get() + 1);
+                        if count.get() == 1 || case == "busy" {
+                            return None;
+                        }
+                        if case == "changed-during-read" {
+                            changed.set(2);
+                        }
+                        Some(ClipboardItem::new_string(text.clone()))
+                    },
+                );
+                match case {
+                    "replaced" => sequence.set(2),
+                    "new-command" => view.command_started = Some(std::time::Instant::now()),
+                    "typed" => view.write_input(b"x".to_vec(), cx),
+                    "superseded" => view.paste_with(
+                        window,
+                        cx,
+                        || None,
+                        |_| Some(ClipboardItem::new_string("second".into())),
+                    ),
+                    _ => {},
+                }
+            });
+        });
+        window.run_until_parked();
+        for delay in [10, 25, 55, 100] {
+            window.executor().advance_clock(Duration::from_millis(delay));
+            window.run_until_parked();
+        }
+        let (expected, count) = match case {
+            "available" => (text.as_str(), 2),
+            "changed-during-read" => ("", 2),
+            "busy" => ("", 4),
+            "typed" => ("x", 1),
+            "superseded" => ("second", 1),
+            _ => ("", 1),
+        };
+        assert_eq!(reads.get(), count, "{case}");
+        assert_eq!(input(&receiver), expected.as_bytes(), "{case}");
+    }
+}
+
+#[gpui::test]
 fn confirmed_text_is_not_written_or_broadcast_after_held_session_exit(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     let events = std::rc::Rc::new(std::cell::Cell::new(0));
