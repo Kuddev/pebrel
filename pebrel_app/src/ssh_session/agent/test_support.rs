@@ -38,6 +38,7 @@ pub(super) struct ServerOptions {
     pub key: Option<PublicKey>,
     pub password: Option<String>,
     pub pam: Option<(&'static str, bool)>,
+    pub password_then_code: bool,
     pub second_factor: bool,
     pub rsa_hash: Option<HashAlg>,
     pub forward: Option<(String, u16)>,
@@ -117,6 +118,12 @@ impl server::Handler for Server {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.stats.passwords.fetch_add(1, Ordering::SeqCst);
         self.stats.password_users.lock().unwrap().push(user.to_owned());
+        if self.options.password_then_code && self.options.password.as_deref() == Some(password) {
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some([MethodKind::KeyboardInteractive].as_slice().into()),
+                partial_success: true,
+            });
+        }
         Ok(
             if self.options.password.as_deref() == Some(password)
                 && self.options.username.as_deref().is_none_or(|expected| expected == user)
@@ -143,7 +150,8 @@ impl server::Handler for Server {
                 prompts: vec![(prompt.into(), echo)].into(),
             });
         };
-        Ok(if response.next().as_deref() == Some(b"fixture-login".as_slice()) {
+        let answer = if self.options.password_then_code { "fixture-code" } else { "fixture-login" };
+        Ok(if response.next().as_deref() == Some(answer.as_bytes()) {
             Auth::Accept
         } else {
             Auth::reject()
