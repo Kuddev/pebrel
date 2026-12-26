@@ -657,6 +657,7 @@ where
 
         loop {
             // Read from the PTY.
+            let before = unprocessed;
             match self.pty.reader().read(&mut buf[unprocessed..]) {
                 // This is received on Windows/macOS when no more data is readable from the PTY.
                 Ok(0) if unprocessed == 0 => break,
@@ -694,12 +695,14 @@ where
                 },
             }
 
-            // Attempt to lock the terminal.
+            // A grid lease already reserves our turn. If no more bytes are
+            // available, park on the grid rather than spinning on an empty PTY
+            // until the renderer releases it. A caller may pass a small buffer.
+            let drained = before == unprocessed;
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
                 None => terminal.insert(match self.terminal.try_lock_unfair() {
-                    // Force block if we are at the buffer size limit.
-                    None if unprocessed >= READ_BUFFER_SIZE => self.terminal.lock_unfair(),
+                    None if drained || unprocessed == buf.len() => self.terminal.lock_unfair(),
                     None => continue,
                     Some(terminal) => terminal,
                 }),
