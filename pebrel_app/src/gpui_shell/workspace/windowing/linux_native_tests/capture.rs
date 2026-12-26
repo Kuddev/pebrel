@@ -123,6 +123,14 @@ pub(super) async fn compare_swap(
         ]
     };
     shot(args(&before), &events, cx).await;
+    for lang in ["en", "zh"] {
+        let mut command = args(&output.join(format!("caption-{lang}.png")));
+        command.extend(["--highlight".into(), "1".into()]);
+        if lang == "en" {
+            command.push("--english".into());
+        }
+        shot(command, &events, cx).await;
+    }
     handle
         .update(cx, |_, window, cx| {
             workspace.update(cx, |state, cx| {

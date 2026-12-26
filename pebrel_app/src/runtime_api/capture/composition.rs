@@ -155,6 +155,11 @@ impl OutlineBuilder for Pen {
     }
 }
 
+#[cfg(test)]
+pub(super) fn check_caption(out: &mut RgbaImage, text: &str) -> io::Result<()> {
+    caption(out, text, 56)
+}
+
 fn caption(out: &mut RgbaImage, text: &str, pad: u32) -> io::Result<()> {
     let face =
         Face::parse(crate::font_install::REQUIRED_FONT_BYTES, 0).map_err(io::Error::other)?;

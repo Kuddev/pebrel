@@ -5,6 +5,75 @@ use pebrel_terminal::event::Event;
 use pebrel_terminal::event_loop::StreamProcessor;
 use startup_tests::{feed, open};
 
+/// Hosted, disposable machine only. Use a real Win32 owner on a second
+/// thread and the pinned GPUI platform's real clipboard reader, not its mock.
+#[gpui::test]
+fn held_win32_clipboard_releases_one_original_long_paste(cx: &mut TestAppContext) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+
+    assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+    assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("workflow_dispatch"));
+    let (view, window, rx) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let platform = gpui_platform::current_platform(true);
+    let text = "语音输入 / test 🧪 e\u{301} ".repeat(512);
+    for replace in [false, true] {
+        platform.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let original = crate::platform::clipboard_text_sequence().expect("real text clipboard");
+        assert!(platform.read_from_clipboard().and_then(|i| i.text()).as_ref() == Some(&text));
+        let (ready, held) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            // Only holds the clipboard; does not change or inspect its content.
+            assert_ne!(unsafe { OpenClipboard(std::ptr::null_mut()) }, 0);
+            ready.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            assert_ne!(unsafe { CloseClipboard() }, 0);
+        });
+        held.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(crate::platform::clipboard_text_sequence(), Some(original));
+        assert!(platform.read_from_clipboard().is_none());
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let reader = platform.clone();
+                view.paste_with(window, cx, crate::platform::clipboard_text_sequence, move |_| {
+                    reader.read_from_clipboard()
+                });
+            });
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_millis(10));
+        window.run_until_parked();
+        assert!(!rx.try_iter().any(|m| matches!(m, Msg::Input(_))));
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        if replace {
+            platform.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
+        }
+        for step in [25, 55, 100] {
+            window.executor().advance_clock(Duration::from_millis(step));
+            window.run_until_parked();
+        }
+        let input: Vec<u8> = rx
+            .try_iter()
+            .filter_map(|m| match m {
+                Msg::Input(bytes) => Some(bytes.into_owned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if replace {
+            assert!(input.is_empty());
+        } else {
+            assert_eq!(input.len(), text.len());
+            assert!(input == text.as_bytes());
+        }
+    }
+}
+
 fn prompt_bytes(prompt: &str, input: &str) -> Vec<u8> {
     format!(
         "\x1b]133;A\x07{prompt}\x1b]133;B\x07\x1b]1337;SetUserVar=pebrel_cmd_prompt=MQ==\x07{input}"

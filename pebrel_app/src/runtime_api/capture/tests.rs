@@ -42,7 +42,21 @@ fn raw_pixels_and_annotated_release_frames_have_distinct_contracts() {
     let pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
     assert_eq!(pixels.dimensions(), (19, 7));
     assert!(pixels.pixels().all(|p| p.0 == [240, 12, 6, 255]));
+    let stats = |value: &str| value.chars().count();
     for english in [true, false] {
+        let rows = entries(
+            &crate::update_check::release_notes::current_version_section().unwrap(),
+            english,
+        );
+        assert_eq!(rows.len(), 29);
+        let max = rows.iter().map(|line| stats(line)).max().unwrap();
+        assert!(max > 60);
+        for entry in &rows {
+            let mut image = RgbaImage::new(1428, 260);
+            composition::check_caption(&mut image, entry).expect("full-width release caption");
+            let mut narrow = RgbaImage::new(624, 260);
+            composition::check_caption(&mut narrow, entry).expect("narrow release caption");
+        }
         let request = Request { changes: true, highlight: Some(1), english, ..Default::default() };
         let result = render(7, frame(), &request).unwrap();
         assert_eq!(result["highlight"], result["changes"][0]);
