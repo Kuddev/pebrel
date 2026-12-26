@@ -379,7 +379,6 @@
       "report_an_issue": "問題を報告",
       "github_repository": "GitHub リポジトリ",
       "release_notes": "リリースノート",
-      "sponsors": "スポンサー",
       "gpu_accelerated_terminal": "GPU アクセラレーション対応ターミナル · {platform}"
     },
     "option": {

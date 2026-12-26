@@ -39,8 +39,8 @@ use crate::cli::{
     AgentSendOptions, AgentWaitOptions, EnvOptions, ListOptions, PaneCloseOptions, PaneCommand,
     PaneExecOptions, PaneOptions, PanePasteOptions, PaneReadOptions, PaneResizeOptions,
     PaneSendOptions, PaneWaitOptions, PaneZoomOptions, PasteSourceOptions, TabCloseOptions,
-    TabCommand, TabMoveOptions, TabRenameOptions, TabResourceOptions, WindowCloseOptions,
-    WindowCommand, WindowResourceOptions,
+    TabColorOptions, TabCommand, TabMoveOptions, TabRenameOptions, TabResourceOptions,
+    WindowCloseOptions, WindowCommand, WindowResourceOptions,
 };
 use std::fs::File;
 use std::io::Read as _;
@@ -85,6 +85,10 @@ pub fn tab(options: TabResourceOptions) -> Result<(), Box<dyn Error>> {
         TabCommand::Rename(options) => {
             let pretty = options.output.pretty;
             finish(pretty, tab_rename(options))
+        },
+        TabCommand::Color(options) => {
+            let pretty = options.output.pretty;
+            finish(pretty, tab_color(options))
         },
         TabCommand::Move(options) => {
             let pretty = options.output.pretty;
@@ -193,6 +197,20 @@ fn tab_rename(options: TabRenameOptions) -> Result<(), Box<dyn Error>> {
             "window_id": options.window,
             "tab_index": options.tab,
             "name": options.name
+        }),
+        timeout,
+    )?;
+    print_response(&response, options.output.pretty)
+}
+
+fn tab_color(options: TabColorOptions) -> Result<(), Box<dyn Error>> {
+    let timeout = validated_timeout(options.timeout_ms)?;
+    let response = request_once(
+        "tab.color",
+        json!({
+            "window_id": options.window,
+            "tab_index": options.tab,
+            "color": options.color
         }),
         timeout,
     )?;
@@ -397,6 +415,11 @@ fn command_catalog() -> Value {
             "command": "pebrel tab rename <tab> <name> --window <window>",
             "purpose": "Set a tab's custom name; an empty name restores its generated title.",
             "example": "pebrel tab rename 2 tests --window 3",
+        },
+        {
+            "command": "pebrel tab color <tab> <hex|none> --window <window>",
+            "purpose": "Set a tab's custom color (#rrggbb), or pass none to restore the theme default.",
+            "example": "pebrel tab color 2 #ff5500 --window 3",
         },
         {
             "command": "pebrel tab move <tab> <to> --window <window>",
@@ -934,6 +957,7 @@ mod tests {
                     index: 0,
                     active: true,
                     label: "test".into(),
+                    color: None,
                     kind: "shell".into(),
                     bell: false,
                     focused_pane_id: Some(pane_id),
@@ -1157,6 +1181,7 @@ mod tests {
             "pebrel window close <window>",
             "pebrel tab close <tab> --window <window>",
             "pebrel tab rename <tab> <name> --window <window>",
+            "pebrel tab color <tab> <hex|none> --window <window>",
             "pebrel tab move <tab> <to> --window <window>",
             "pebrel pane close <pane>",
             "pebrel pane zoom <pane> --zoomed <true|false>",

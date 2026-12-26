@@ -724,7 +724,6 @@ impl SettingsPane {
             about_update: AboutUpdateState::Idle,
             about_update_seq: 0,
             about_last_checked: None,
-            about_sponsor_open: false,
             settings_search_input,
             settings_search_focus: search_header::SearchFocus::default(),
             search_origin_section: None,
