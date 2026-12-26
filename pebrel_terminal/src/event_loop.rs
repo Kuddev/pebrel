@@ -24,7 +24,7 @@ use crate::term::Term;
 use crate::{thread, tty};
 use vte::ansi;
 
-/// Max bytes to read from the PTY before forced terminal synchronization.
+/// ConPTY pipe capacity and the final output drain target on child exit.
 pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
 
 /// Max bytes to read from the PTY while the terminal is locked.
@@ -656,9 +656,11 @@ where
         let mut terminal = None;
 
         loop {
-            // Read from the PTY.
+            // Apply the remaining grid budget before reading. A single drain of
+            // the Windows pipe can otherwise hand us its entire 1 MiB backlog.
+            let limit = buf.len().min(MAX_LOCKED_READ - processed);
             let before = unprocessed;
-            match self.pty.reader().read(&mut buf[unprocessed..]) {
+            match self.pty.reader().read(&mut buf[unprocessed..limit]) {
                 // This is received on Windows/macOS when no more data is readable from the PTY.
                 Ok(0) if unprocessed == 0 => break,
                 Ok(got) => {
@@ -702,7 +704,7 @@ where
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
                 None => terminal.insert(match self.terminal.try_lock_unfair() {
-                    None if drained || unprocessed == buf.len() => self.terminal.lock_unfair(),
+                    None if drained || unprocessed == limit => self.terminal.lock_unfair(),
                     None => continue,
                     Some(terminal) => terminal,
                 }),
@@ -819,7 +821,7 @@ where
             if let Some(token) = self.remote_hook_token.take() {
                 state.stream.set_remote_hook_token(token);
             }
-            let mut buf = [0u8; READ_BUFFER_SIZE];
+            let mut buf = [0u8; MAX_LOCKED_READ];
 
             let poll_opts = PollMode::Level;
             let mut interest = PollingEvent::readable(0);
@@ -1358,6 +1360,7 @@ mod tests {
             reads: usize,
             writes: Vec<(usize, Vec<u8>)>,
             resized: Option<Sender<(usize, u16)>>,
+            backlog: Option<io::Cursor<Vec<u8>>>,
         }
         impl tty::EventedReadWrite for Burst {
             type Reader = Self;
@@ -1402,6 +1405,11 @@ mod tests {
         impl Read for Burst {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 self.reads += 1;
+                if let Some(backlog) = self.backlog.as_mut() {
+                    // First a small chunk, then all remaining bytes at once.
+                    let len = if self.reads == 1 { 17 } else { buf.len() };
+                    return backlog.read(&mut buf[..len]);
+                }
                 let tx = self.sender.as_ref().unwrap();
                 if self.reads == 1 {
                     tx.send(Msg::Input(Cow::Borrowed(b"a"))).unwrap();
@@ -1452,6 +1460,27 @@ mod tests {
         assert!(rx.try_recv().is_err());
         // CUP 25 is clamped to column 20 before reflow, not after it.
         assert_eq!(controller.terminal.lock().grid()[Line(0)][Column(19)].c, 'X');
+
+        // Reuse the same transport without the poller. A large caller buffer
+        // must not enlarge the lock budget, including when the boundary splits
+        // a UTF-8 code point. Verify both the parser and the recording.
+        let mut controller = controller;
+        let mut bytes = vec![0; MAX_LOCKED_READ - 1];
+        bytes[..3].copy_from_slice(b"\x1b[H");
+        bytes.extend_from_slice("界!".as_bytes());
+        controller.pty.backlog = Some(io::Cursor::new(bytes.clone()));
+        controller.pty.reads = 0;
+        let mut buf = vec![0; READ_BUFFER_SIZE];
+        let mut state = State::default();
+        let mut recorded = Vec::new();
+        for expected in [MAX_LOCKED_READ, 3, 0] {
+            let n = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap();
+            assert_eq!(n, expected);
+        }
+        assert_eq!(recorded, bytes);
+        let terminal = controller.terminal.lock();
+        assert_eq!(terminal.grid()[Line(0)][Column(0)].c, '界');
+        assert_eq!(terminal.grid()[Line(0)][Column(2)].c, '!');
     }
 
     #[test]
