@@ -10,13 +10,19 @@ again (#1285). Some servers use keyboard-interactive for the login password.
 ## Evidence
 The editor omits port 22; CSV preserves it. Credential lookup uses the exact
 saved identity. A recent host may have a credential but no managed profile.
+The 20-entry recent list can evict a still-configured alias. Previously the
+import then stopped considering that alias, even though the host picker still
+showed it. A separate port column also rejected bare IPv6 addresses.
 PAM prompts never offered storage, and cancellation of a second factor could
 remove an existing login password.
 
 ## Decision
 [Import](../../../../pebrel_app/src/ssh_profiles/exchange.rs) matches exact keys first,
 then an unambiguous existing direct identity using the profile address comparison.
-Preview, commit and visibility restoration share the rule. Usernames are case
+Preview, commit and visibility restoration share the rule. Both workers include
+the host picker's bounded literal alias discovery, including hidden aliases, not
+only recent destinations. CSV copies cannot redirect existing identities. A
+separate port brackets the entire bare IPv6 host. Usernames are case
 sensitive. Compare ports numerically and parse IPv6 at the same boundary as
 validation, so a final `:22` in a bare literal remains part of the host. Only
 permit an implicit/explicit port-22 match when the local profile check does

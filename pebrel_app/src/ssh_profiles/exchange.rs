@@ -71,9 +71,14 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
                 .ok()
                 .filter(|p| *p != 0)
                 .ok_or_else(|| format!("Invalid port on row {}", index + 1))?;
-            // An explicit port column must not silently replace a port in the destination.
+            // A bare IPv6 literal has no port, even if its last segment is
+            // numeric. Bracket it intact before adding a separate CSV port.
             let address = target.rsplit('@').next().unwrap_or(&target);
-            if address.contains(':') && !(address.starts_with('[') && address.ends_with(']')) {
+            if address.parse::<std::net::Ipv6Addr>().is_ok() {
+                target.insert(target.len() - address.len(), '[');
+                target.push(']');
+            } else if address.contains(':') && !(address.starts_with('[') && address.ends_with(']'))
+            {
                 return Err(format!("Ambiguous destination and port on row {}", index + 1));
             }
             target.push_str(&format!(":{value}"));
@@ -150,15 +155,15 @@ pub(crate) struct ImportPlan {
 }
 
 impl SshProfiles {
-    /// Match against the library before import, never against a credential store. A recently
-    /// connected host can own a password even before it has a managed profile.
-    pub(crate) fn plan_import(&self, records: &[HostRecord], saved: &[String]) -> ImportPlan {
+    /// Match against the library before import, never against a credential store. Recent
+    /// destinations and configured aliases can have passwords without a managed profile.
+    pub(crate) fn plan_import(&self, records: &[HostRecord], sources: &[String]) -> ImportPlan {
         use super::connection::normalized_destination;
         use std::collections::{HashMap, HashSet};
 
         let mut managed: HashSet<_> = self.destinations().collect();
         let mut known = managed.clone();
-        known.extend(saved.iter().map(String::as_str));
+        known.extend(sources.iter().map(String::as_str));
         let mut equivalents = HashMap::new();
         for &identity in &known {
             if !self.targets.contains_key(identity)
@@ -194,9 +199,10 @@ impl SshProfiles {
     pub(crate) fn import_missing(
         &mut self,
         records: &[HostRecord],
-        saved: &[String],
+        sources: &[String],
     ) -> Result<ImportPlan, String> {
-        let plan = self.plan_import(records, saved);
+        let plan = self.plan_import(records, sources);
+        let reserved: std::collections::HashSet<_> = sources.iter().collect();
         let mut updated = self.clone();
         for (record, identity) in records.iter().zip(&plan.destinations) {
             validate_ssh_destination(&record.destination)?;
@@ -204,7 +210,7 @@ impl SshProfiles {
             if updated.contains(identity) {
                 continue;
             }
-            if record.connect_to.is_some() && saved.contains(identity) {
+            if record.connect_to.is_some() && reserved.contains(identity) {
                 return Err("A copied host cannot redirect an existing SSH destination".into());
             }
             updated.upsert(SshProfileAuth {
@@ -398,6 +404,42 @@ mod tests {
         assert_eq!(&plan.destinations[..3], &saved);
         assert_eq!(plan.destinations[3], "dev@2001:db8::7:22");
         assert_eq!(profiles.import_missing(&records, &[]).unwrap().added, 0);
+    }
+
+    #[test]
+    fn separate_port_brackets_the_entire_ipv6_literal_before_matching_a_saved_host() {
+        let records = parse_csv(concat!(
+            "host,user,port\n",
+            "2001:db8::5,dev,22\n",
+            "ssh://2001:db8::7:22,dev,2200\n",
+            "root@::1,,2201\n",
+        ))
+        .unwrap();
+        let saved = ["dev@2001:db8::5".to_owned(), "dev@[2001:db8::7:22]:2200".to_owned()];
+        let mut profiles = SshProfiles::default();
+        let plan = profiles.import_missing(&records, &saved).unwrap();
+        assert_eq!(
+            plan.destinations,
+            ["dev@2001:db8::5", "dev@[2001:db8::7:22]:2200", "root@[::1]:2201"]
+        );
+        assert_eq!(profiles.import_missing(&records, &[]).unwrap().added, 0);
+        for host in ["[::1]:22", "[::1]:", "::z", "example.test:2200", "::1%eth0"] {
+            assert!(parse_csv(&format!("host,port\n{host},2222\n")).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn configured_alias_can_outlive_recent_history_but_must_not_redirect_a_login() {
+        let aliases = ["Office".to_owned(), "lab".to_owned()];
+        let config = "Host Office\n HostName office.test\n Port 22\nHost lab\n Port 2200\n";
+        let mut records = parse_csv("host\nssh://office:22\nlab:22\ndev@Office\n").unwrap();
+        check_implicit_ports(&mut records, Some(config));
+        let mut profiles = SshProfiles::default();
+        let redirect = parse_csv("host,connect_to\nOffice,other\n").unwrap();
+        assert!(profiles.import_missing(&redirect, &aliases).is_err());
+        let plan = profiles.import_missing(&records, &aliases).unwrap();
+        assert_eq!(plan.destinations, ["Office", "lab:22", "dev@Office"]);
+        assert_eq!(profiles.import_missing(&records, &aliases).unwrap().added, 0);
     }
 
     #[test]
