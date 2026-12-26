@@ -733,7 +733,6 @@ impl NebulaWorkspace {
                 let active = window.is_window_active();
                 if !active {
                     workspace.cancel_pointer_drag(window, cx);
-                    workspace.cancel_split_drag(cx);
                 }
                 if workspace.spinner_window_active != active {
                     workspace.spinner_window_active = active;
