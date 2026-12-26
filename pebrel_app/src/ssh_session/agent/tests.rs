@@ -471,20 +471,19 @@ fn accepted_login_is_not_reused_as_a_newly_advertised_second_factor() {
     check(async {
         for prompt in ["Verification code:", "Password:"] {
             let mut fixture = Fixture::new(ServerOptions {
-                password: Some("fixture-login".into()),
                 password_then_code: true,
                 pam: Some((prompt, false)),
-                methods: Some([MethodKind::Password].as_slice().into()),
+                methods: Some([MethodKind::KeyboardInteractive].as_slice().into()),
                 ..Default::default()
             })
             .await;
             fixture.route.profile.auth = SshAuthMode::Password;
             let error = fixture.test(Some("fixture-login")).await.unwrap_err();
-            assert!(error.to_string().contains("MFA"));
-            assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 1);
-            // Only the initial request. The unattended test must never send
-            // a second response, even if the next prompt also says Password.
-            assert_eq!(fixture.stats.kbd_interactive.load(Ordering::SeqCst), 1);
+            assert!(error.to_string().contains("MFA"), "{error}");
+            assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 0);
+            // KBI start and one login response. No answer to the second
+            // question, even if the server labels that one Password as well.
+            assert_eq!(fixture.stats.kbd_interactive.load(Ordering::SeqCst), 2);
         }
     });
 }

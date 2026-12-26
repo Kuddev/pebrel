@@ -165,6 +165,32 @@ pub(super) fn attach_disconnect_reason(
     error
 }
 
+/// Only the server's positive first-factor result can unlock a skipped
+/// interactive step. A changed method list alone does not imply acceptance.
+fn resume_interactive_after_password(result: &AuthResult, skipped: bool) -> bool {
+    skipped
+        && matches!(result, AuthResult::Failure {remaining_methods, partial_success: true}
+        if remaining_methods.contains(&MethodKind::KeyboardInteractive))
+}
+
+#[test]
+fn password_partial_success_can_resume_only_a_previously_skipped_interactive_step() {
+    for (accepted, offered, skipped, resume) in [
+        (true, true, true, true),
+        (true, false, true, false),
+        (true, true, false, false),
+        (false, true, true, false),
+    ] {
+        let method = if offered { MethodKind::KeyboardInteractive } else { MethodKind::PublicKey };
+        let result = AuthResult::Failure {
+            remaining_methods: [method].as_slice().into(),
+            partial_success: accepted,
+        };
+        assert_eq!(resume_interactive_after_password(&result, skipped), resume);
+    }
+    assert!(!resume_interactive_after_password(&AuthResult::Success, true));
+}
+
 pub(super) async fn authenticate(
     session: &mut ClientSession,
     destination: &SshDestination,
@@ -325,23 +351,14 @@ pub(super) async fn authenticate(
                     {
                         pending_login = Some(password);
                     }
+                    if resume_interactive_after_password(&result, deferred_interactive) {
+                        plan.push_front(AuthMethod::KeyboardInteractive);
+                    }
                     match result {
                         AuthResult::Success => break true,
                         AuthResult::Failure { remaining_methods: methods, partial_success } => {
                             remaining_methods = Some(methods);
                             password_accepted = partial_success;
-                            // Some servers advertise the second factor only after
-                            // the login password. Only revisit a skipped method,
-                            // never one that was attempted or excluded by policy.
-                            if partial_success
-                                && deferred_interactive
-                                && method_allowed(
-                                    &remaining_methods,
-                                    MethodKind::KeyboardInteractive,
-                                )
-                            {
-                                plan.push_front(AuthMethod::KeyboardInteractive);
-                            }
                         },
                     }
                 }
