@@ -26,8 +26,14 @@ or reading whatever happens to be available later could paste unrelated content.
 Retrying a successful read could duplicate text.
 
 ## Consequences
-Windows only, at most three additional reads with a 150 ms age limit. Other
-hosts and unknown generations keep the one-shot behavior. No persistent state.
+Windows only, at most four additional reads with a 150 ms age limit. The last
+retry at a nominal 135 ms covers a listener that still held the clipboard at
+90 ms. Recheck the deadline after the OS read. Other hosts and unknown
+generations keep the one-shot behavior. A pending read and an open multiline
+confirmation share the terminal identity, input epoch, command start and
+bracketed/alternate-screen checks. The confirmation cannot downgrade an
+approved bracketed block into ordinary input after the program exits or a
+replacement session is installed. No persistent state is added.
 
 ## Validation
 [GPUI regression](../../../../../../pebrel_app/src/gpui_shell/terminal/view/native_clipboard_tests.rs)
