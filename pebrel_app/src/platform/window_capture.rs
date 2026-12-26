@@ -117,6 +117,11 @@ fn drawable_size(hwnd: windows_sys::Win32::Foundation::HWND) -> io::Result<(u32,
 
 #[cfg(windows)]
 fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
+    capture_hwnd_with(raw, || {})
+}
+
+#[cfg(windows)]
+fn capture_hwnd_with(raw: isize, after_print: impl FnOnce()) -> io::Result<ClientFrame> {
     use std::ptr;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -219,6 +224,7 @@ fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
         if GdiFlush() == 0 {
             return Err(io::Error::other("Could not finish the client snapshot"));
         }
+        after_print();
         // PrintWindow can dispatch messages. The same tab and HWND may
         // survive a hide, minimize or resize that invalidates this bitmap.
         if drawable_size(hwnd)? != (width, height) {
