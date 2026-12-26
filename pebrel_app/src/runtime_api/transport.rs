@@ -172,6 +172,7 @@ pub(super) fn runtime_description() -> Value {
             "tab.new",
             "tab.close",
             "tab.rename",
+            "tab.color",
             "tab.move",
             "pane.split",
             "pane.close",
@@ -225,7 +226,7 @@ pub(super) fn runtime_description() -> Value {
         "commands": {
             "env": ["env"],
             "window": ["close"],
-            "tab": ["close", "rename", "move"],
+            "tab": ["close", "rename", "color", "move"],
             "pane": ["list", "read", "send", "paste", "wait", "exec", "close", "zoom", "resize"],
             "agent": ["list", "send", "delegate", "paste", "read", "wait"]
         }
