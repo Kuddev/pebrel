@@ -48,6 +48,10 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
     for case in [
         "available",
         "busy",
+        "late-release",
+        "tracking-change",
+        "bracketed",
+        "alternate",
         "replaced",
         "changed-during-read",
         "typed",
@@ -71,7 +75,10 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
                     move || Some(version.get()),
                     move |_| {
                         count.set(count.get() + 1);
-                        if count.get() == 1 || case == "busy" {
+                        if count.get() == 1
+                            || case == "busy"
+                            || (case == "late-release" && count.get() < 5)
+                        {
                             return None;
                         }
                         if case == "changed-during-read" {
@@ -81,6 +88,9 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
                     },
                 );
                 match case {
+                    "tracking-change" => feed(view, b"\x1b[?1003h"),
+                    "bracketed" => feed(view, b"\x1b[?2004h"),
+                    "alternate" => feed(view, b"\x1b[?1049h"),
                     "replaced" => sequence.set(2),
                     "new-command" => view.command_started = Some(std::time::Instant::now()),
                     "cancelled-preedit" => {
@@ -103,20 +113,22 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
             });
         });
         window.run_until_parked();
-        for delay in [10, 25, 55, 100] {
+        for delay in [10, 25, 55, 45, 100] {
             window.executor().advance_clock(Duration::from_millis(delay));
             window.run_until_parked();
         }
         let (expected, count) = match case {
-            "available" => (text.as_str(), 2),
+            "available" | "tracking-change" => (text.as_str(), 2),
+            "late-release" => (text.as_str(), 5),
             "changed-during-read" => ("", 2),
-            "busy" => ("", 4),
+            "busy" => ("", 5),
             "typed" => ("x", 1),
             "superseded" => ("second", 1),
             _ => ("", 1),
         };
         assert_eq!(reads.get(), count, "{case}");
         assert_eq!(input(&receiver), expected.as_bytes(), "{case}");
+        view.update(window, |view, _| feed(view, b"\x1b[?1049l\x1b[?2004l\x1b[?1003l"));
         if let Some(replacement) = replacement {
             assert!(input(&replacement).is_empty());
         }
