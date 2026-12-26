@@ -15,14 +15,17 @@ With three synthetic layers (`machine`, `%PATH%;%NODE_HOME%\bin`, `%Path%`)
 the old merge emitted four copies of the machine path. After all layers removed
 a key, fallback in the local PATH and WSLENV setup could reintroduce the parent
 process's stale value. Splitting a deliberately empty path produced one empty
-component after the CLI directory.
+component after the CLI directory. A second application of the pane settings
+also changed the process compatibility alias on both Windows CI architectures:
+it had been derived from the previous process ID rather than the new one.
 
 ## Decision
 Recognize only an entire initial self-reference in the [hive merge](../../../../pebrel_terminal/src/tty/windows/environment.rs).
 Keep appending ordinary user entries in order. At the [Windows launch boundary](../../../../pebrel_app/src/platform/environment.rs)
 make a deliberately missing PATH or WSLENV explicit only after complete refresh.
 [Pane setup](../../../../pebrel_app/src/agent_env.rs) prepends the CLI without
-creating an implicit empty search directory.
+creating an implicit empty search directory. Set the current process identity
+before generating its compatibility alias, so it cannot lag by one launch.
 
 ## Rejected alternatives
 Global deduplication would change explicitly repeated entries or reorder tools.
