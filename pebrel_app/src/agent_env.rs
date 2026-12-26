@@ -135,6 +135,13 @@ fn prepended_path(directory: &Path, current: Option<&str>) -> Option<String> {
         Some(value) => OsString::from(value),
         None => std::env::var_os(PATH_ENV).unwrap_or_default(),
     };
+    // Splitting an empty PATH yields one empty component, which would
+    // implicitly add the working directory when we prepend the executable.
+    if current.is_empty() {
+        return std::env::join_paths([directory])
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned());
+    }
     let mut entries: Vec<PathBuf> = std::env::split_paths(&current).collect();
     if entries.first().is_some_and(|first| same_directory(first, directory)) {
         return None;
@@ -284,6 +291,13 @@ mod tests {
             std::env::split_paths(env.get(PATH_ENV).expect("PATH")).collect();
         assert_eq!(entries, vec![bin_dir, fresh]);
         assert_eq!(env.keys().filter(|name| name.eq_ignore_ascii_case(PATH_ENV)).count(), 1);
+    }
+
+    #[test]
+    fn path_prepend_does_not_add_an_empty_search_directory() {
+        let directory = Path::new("/opt/pebrel");
+        let path = prepended_path(directory, Some("")).unwrap();
+        assert_eq!(std::env::split_paths(&path).collect::<Vec<_>>(), [directory]);
     }
 
     #[test]
