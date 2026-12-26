@@ -216,6 +216,21 @@ fn address_family_changes_the_pool_key_only_for_direct_tcp() {
 }
 
 #[test]
+fn bind_address_scopes_only_a_direct_socket_in_the_pool() {
+    let key = |source: &str, mode| {
+        let text = format!("user deploy\nhostname mesh.test\nbindaddress {source}\n");
+        let destination = super::super::parse_resolved_config("office", &text).unwrap();
+        let mut profile = SshProfiles::default().for_destination("office");
+        profile.connection.proxy_mode = mode;
+        resolve(destination, profile, &global_proxy(), &HashMap::new()).unwrap().pool_key()
+    };
+    let direct = SshHostProxyMode::Direct;
+    assert_ne!(key("127.0.0.1", direct), key("127.0.0.2", direct));
+    let proxy = SshHostProxyMode::Inherit;
+    assert_eq!(key("127.0.0.1", proxy), key("127.0.0.2", proxy));
+}
+
+#[test]
 fn pool_identity_changes_when_any_hop_network_path_or_auth_changes() {
     let (destination, mut profile) = host("root@target");
     jump(&mut profile, "bastion@hop");

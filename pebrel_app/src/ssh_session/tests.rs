@@ -102,6 +102,23 @@ fn expanded_alias_preserves_address_family() {
 }
 
 #[test]
+fn bind_address_survives_expansion_and_respects_the_first_matching_host() {
+    for source in ["127.0.0.2", "::1", "localhost"] {
+        let text = format!(
+            "Host office\n User deploy\n HostName mesh.test\n IdentityFile none\n \
+             BindAddress={source}\nHost *\n BindAddress 127.0.0.3\n"
+        );
+        let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
+        let expanded = format!("user deploy\nhostname mesh.test\nbindaddress {source}\n");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.bind_address.as_deref(), Some(source));
+        assert_eq!(fallback, target);
+    }
+    let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
+    assert!(plain.bind_address.is_none());
+}
+
+#[test]
 fn fallback_alias_uses_the_first_matching_address_family() {
     for family in ["inet", "inet6", "any"] {
         let text = format!(
