@@ -242,10 +242,12 @@ fn remove(directory: &Path) -> io::Result<bool> {
         .get("groups")
         .ok_or_else(|| io::Error::other("invalid hook ownership marker"))?
         .to_string();
-    let (hooks, _) =
-        installation::merge_groups(read(&hooks_path)?.as_deref(), Some(&previous), &json!({}))
-            .map_err(io::Error::other)?;
-    write_changed(&hooks_path, &hooks)?;
+    let current = read(&hooks_path)?;
+    let (hooks, _) = installation::merge_groups(current.as_deref(), Some(&previous), &json!({}))
+        .map_err(io::Error::other)?;
+    if current.is_some() {
+        write_changed(&hooks_path, &hooks)?;
+    }
     let remaining: Value = serde_json::from_str(&hooks)?;
     if marker.get("enabled_feature").and_then(Value::as_bool) == Some(true)
         && remaining["hooks"].as_object().is_some_and(serde_json::Map::is_empty)
@@ -421,6 +423,29 @@ mod tests {
         std::fs::write(&path, &edited).unwrap();
         assert!(remove(root.path()).is_err());
         assert_eq!(read(&path).unwrap().unwrap(), edited);
+    }
+
+    #[test]
+    fn missing_receipt_is_repaired_without_replacing_user_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let helper = "C:/Pebrel/runtime/pebrel-hook.exe";
+        let raw = "# user\r\n[features]\r\nhooks = true";
+        std::fs::write(dir.join("config.toml"), raw).unwrap();
+        let hooks = dir.join("hooks.json");
+        let mut value = json!({"hooks":groups(helper, CodexHookMode::Full)});
+        value["hooks"]["Other"] = json!([]);
+        let external = format!("{value}\r\n");
+        std::fs::write(&hooks, &external).unwrap();
+        assert!(install(dir, helper, CodexHookMode::Full).unwrap());
+        assert!(current_for_mode(dir, helper, Some(CodexHookMode::Full)).unwrap());
+        assert!(!install(dir, helper, CodexHookMode::Full).unwrap());
+        assert_eq!(std::fs::read_to_string(&hooks).unwrap(), external);
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), raw);
+        std::fs::remove_file(&hooks).unwrap();
+        assert!(remove(dir).unwrap());
+        assert!(!hooks.exists());
+        assert!(!dir.join(MARKER).exists());
     }
 
     #[test]
