@@ -1,4 +1,9 @@
-//! A bounded, transient client-area snapshot for native theme transitions.
+//! Bounded client-area snapshots for theme transitions and explicit local Runtime requests.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use gpui::Window;
 use std::io;
@@ -7,6 +12,66 @@ pub(crate) struct ClientFrame {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) bgra: Vec<u8>,
+}
+
+/// Never deserialize a native window handle. Resolve and recheck it on the UI thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target(isize);
+
+fn checked_len(width: u32, height: u32) -> io::Result<usize> {
+    if !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+        || width * height > 8 * 1024 * 1024
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid native capture size"));
+    }
+    Ok((width * height * 4) as usize)
+}
+
+pub(crate) fn target(window: &Window) -> io::Result<Target> {
+    #[cfg(windows)]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let handle = HasWindowHandle::window_handle(window).map_err(io::Error::other)?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        Ok(Target(handle.hwnd.get()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::target(window).map(|id| Target(id as isize))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::target(window).map(|id| Target(id as isize))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = window;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Target {
+    pub(crate) fn read(self) -> io::Result<ClientFrame> {
+        #[cfg(windows)]
+        {
+            capture_hwnd(self.0)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::capture(self.0 as u32)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos::capture(self.0 as u32)
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
 }
 
 pub(crate) fn supported() -> bool {
@@ -23,6 +88,11 @@ pub(crate) fn capture(_window: &Window) -> io::Result<ClientFrame> {
 
 #[cfg(windows)]
 pub(crate) fn capture(window: &Window) -> io::Result<ClientFrame> {
+    target(window)?.read()
+}
+
+#[cfg(windows)]
+fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
     use std::ptr;
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -32,9 +102,8 @@ pub(crate) fn capture(window: &Window) -> io::Result<ClientFrame> {
     };
     use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, IsIconic, PW_RENDERFULLCONTENT,
+        GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
     };
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     struct Capture {
         window: HWND,
@@ -64,26 +133,24 @@ pub(crate) fn capture(window: &Window) -> io::Result<ClientFrame> {
         }
     }
 
-    let handle = HasWindowHandle::window_handle(window).map_err(|error| {
-        io::Error::other(format!("Could not access the client window: {error}"))
-    })?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return Err(io::Error::other("Expected a Win32 client window"));
-    };
-    let hwnd = handle.hwnd.get() as HWND;
+    let hwnd = raw as HWND;
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: hwnd is borrowed from the live GPUI window; rect is writable.
-    if unsafe { IsIconic(hwnd) != 0 || GetClientRect(hwnd, &mut rect) == 0 } {
+    let mut pid = 0;
+    // SAFETY: Win32 validates the handle; both output pointers are writable.
+    if unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid) == 0
+            || pid != std::process::id()
+            || IsIconic(hwnd) != 0
+            || IsWindowVisible(hwnd) == 0
+            || GetClientRect(hwnd, &mut rect) == 0
+    } {
         return Err(io::Error::other("The client window is not drawable"));
     }
     let width = u32::try_from(rect.right - rect.left)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let height = u32::try_from(rect.bottom - rect.top)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let bytes = u64::from(width) * u64::from(height) * 4;
-    if width == 0 || height == 0 || width > 4096 || height > 4096 || bytes > 32 * 1024 * 1024 {
-        return Err(io::Error::other("Client snapshot exceeds the 32 MiB transition budget"));
-    }
+    let bytes = checked_len(width, height)?;
     let mut capture = Capture {
         window: hwnd,
         source: ptr::null_mut(),
@@ -143,7 +210,7 @@ pub(crate) fn capture(window: &Window) -> io::Result<ClientFrame> {
         if GdiFlush() == 0 {
             return Err(io::Error::other("Could not finish the client snapshot"));
         }
-        let mut bgra = std::slice::from_raw_parts(pixels.cast::<u8>(), bytes as usize).to_vec();
+        let mut bgra = std::slice::from_raw_parts(pixels.cast::<u8>(), bytes).to_vec();
         if bgra.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]) {
             return Err(io::Error::other("Client capture returned an empty frame"));
         }
