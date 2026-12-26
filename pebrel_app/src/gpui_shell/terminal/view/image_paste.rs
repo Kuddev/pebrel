@@ -29,6 +29,7 @@ struct QueuedImagePaste {
 
 #[derive(Default)]
 pub(super) struct ImagePasteState {
+    pub(super) clipboard_retry: Option<gpui::Task<()>>,
     pending: bool,
     pending_ssh: bool,
     cancelling: bool,
@@ -53,6 +54,7 @@ impl ImagePasteState {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.clipboard_retry = None;
         self.generation = self.generation.wrapping_add(1);
         self.queued.clear();
         self.needs_separator = false;
@@ -131,7 +133,74 @@ enum StageError {
 
 impl TerminalView {
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(payload) = cx.read_from_clipboard().and_then(clipboard_payload) else { return };
+        self.paste_with(window, cx, crate::platform::clipboard_text_sequence, |cx| {
+            cx.read_from_clipboard()
+        });
+    }
+
+    // A clipboard listener can still hold OpenClipboard when a speech tool sends
+    // Ctrl+V. Do not sleep on the UI thread or consume the next clipboard instead.
+    pub(super) fn paste_with(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
+        self.image_paste.clipboard_retry = None;
+        let generation = sequence();
+        if let Some(item) = read(cx) {
+            if let Some(payload) = clipboard_payload(item) {
+                self.apply_paste(payload, window, cx);
+            }
+            return;
+        }
+        let Some(generation) = generation else { return };
+        if !window.is_window_active() || !self.focus_handle.is_focused(window) {
+            return;
+        }
+        let epoch = self.prompt_input_epoch;
+        let started = self.command_started;
+        let executor = cx.background_executor().clone();
+        let deadline = executor.now() + std::time::Duration::from_millis(150);
+        self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
+            for delay in [10, 25, 55] {
+                executor.timer(std::time::Duration::from_millis(delay)).await;
+                let retry = this.update_in(cx, |view, window, cx| {
+                    if executor.now() > deadline
+                        || view.session.is_none()
+                        || view.exited.is_some()
+                        || view.ssh_failed()
+                        || view.prompt_input_epoch != epoch
+                        || view.command_started != started
+                        || !window.is_window_active()
+                        || !view.focus_handle.is_focused(window)
+                        || sequence() != Some(generation)
+                    {
+                        return false;
+                    }
+                    let Some(item) = read(cx) else { return true };
+                    // A delayed read never initiates a file or image transfer.
+                    if sequence() == Some(generation)
+                        && let Some(payload @ ClipboardPayload::Text(_)) = clipboard_payload(item)
+                    {
+                        view.apply_paste(payload, window, cx);
+                    }
+                    false
+                });
+                if !matches!(retry, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn apply_paste(
+        &mut self,
+        payload: ClipboardPayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match payload {
             ClipboardPayload::Text(text) => {
                 if self.try_native_clipboard_paste(&text, true, cx) {
