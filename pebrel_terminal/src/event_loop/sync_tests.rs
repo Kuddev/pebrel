@@ -96,6 +96,60 @@ fn read(
     assert_eq!(consumed, bytes.len());
     consumed
 }
+fn assert_pty_bytes(slave: &mut File, expected: &[u8]) {
+    let mut actual = Vec::new();
+    let mut chunk = [0; 128];
+    while actual.len() < expected.len() {
+        let mut poll = libc::pollfd { fd: slave.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 1000) }, 1);
+        let n = slave.read(&mut chunk).unwrap();
+        assert!(n > 0);
+        actual.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let mouse = Notifier(controller.channel());
+    let report = b"\x1b[<35;12;4M";
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+    let initial = controller.terminal.lock().mouse_input_generation();
+    mouse.notify_mouse_report(report.to_vec(), initial);
+    controller.drain_recv_channel(&mut state).unwrap();
+    // This is the state a zero-byte/WouldBlock write leaves behind.
+    state.ensure_next();
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l\x1b[?1003h");
+    let next = controller.terminal.lock().mouse_input_generation();
+    assert_ne!(initial, next);
+    mouse.0.send(Msg::Input(Cow::Borrowed(b"key"))).unwrap();
+    mouse.notify_mouse_report(report.to_vec(), initial);
+    mouse.notify_mouse_report(report.to_vec(), next);
+    // Literal bytes looking like a report must not be filtered.
+    mouse.0.send(Msg::Input(Cow::Borrowed(report))).unwrap();
+    mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+    controller.drain_recv_channel(&mut state).unwrap();
+    controller.pty_write(&mut state).unwrap();
+    assert!(!state.needs_write());
+    assert_pty_bytes(&mut slave, &[b"key".as_slice(), report, report, b"end"].concat());
+}
+
+#[test]
+fn a_partially_sent_mouse_sequence_is_finished_after_a_reset() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let report = b"\x1b[<35;12;4M";
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+    let initial = controller.terminal.lock().mouse_input_generation();
+    Notifier(controller.channel()).notify_mouse_report(report.to_vec(), initial);
+    controller.drain_recv_channel(&mut state).unwrap();
+    state.ensure_next();
+    state.writing.as_mut().unwrap().advance(3);
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l");
+    controller.pty_write(&mut state).unwrap();
+    assert_pty_bytes(&mut slave, &report[3..]);
+}
+
 fn observe(graphics: &str, prefix: &str, images: usize, closed: bool) -> usize {
     let (mut loop_, mut state, listener, mut slave) = setup();
     let bytes = format!(
