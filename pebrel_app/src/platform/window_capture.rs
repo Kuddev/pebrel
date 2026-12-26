@@ -117,11 +117,22 @@ fn drawable_size(hwnd: windows_sys::Win32::Foundation::HWND) -> io::Result<(u32,
 
 #[cfg(windows)]
 fn capture_hwnd(raw: isize) -> io::Result<ClientFrame> {
-    capture_hwnd_with(raw, || {})
+    use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
+    capture_hwnd_with(raw, |hwnd, memory| {
+        // SAFETY: the validated handle and owned memory DC live for this call.
+        unsafe { PrintWindow(hwnd, memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0 }
+    })
 }
 
 #[cfg(windows)]
-fn capture_hwnd_with(raw: isize, after_print: impl FnOnce()) -> io::Result<ClientFrame> {
+fn capture_hwnd_with(
+    raw: isize,
+    print: impl FnOnce(
+        windows_sys::Win32::Foundation::HWND,
+        windows_sys::Win32::Graphics::Gdi::HDC,
+    ) -> bool,
+) -> io::Result<ClientFrame> {
     use std::ptr;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -129,7 +140,6 @@ fn capture_hwnd_with(raw: isize, after_print: impl FnOnce()) -> io::Result<Clien
         DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, RGBQUAD, ReleaseDC,
         SelectObject,
     };
-    use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
     struct Capture {
         window: HWND,
         source: HDC,
@@ -217,25 +227,47 @@ fn capture_hwnd_with(raw: isize, after_print: impl FnOnce()) -> io::Result<Clien
         // A successful print need not touch every pixel (for example while
         // resizing). Do not expose uninitialized DIB storage as a frame.
         ptr::write_bytes(pixels.cast::<u8>(), 0, bytes);
-        use windows_sys::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
-        if PrintWindow(hwnd, capture.memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0 {
-            return Err(io::Error::other("Could not capture the client pixels"));
-        }
-        if GdiFlush() == 0 {
-            return Err(io::Error::other("Could not finish the client snapshot"));
-        }
-        after_print();
-        // PrintWindow can dispatch messages. The same tab and HWND may
-        // survive a hide, minimize or resize that invalidates this bitmap.
-        if drawable_size(hwnd)? != (width, height) {
-            return Err(io::Error::other("The client size changed during capture"));
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            PRF_CLIENT, SendMessageW, WM_PRINTCLIENT,
+        };
+        let printed = print(hwnd, capture.memory);
+        let require_unchanged = || -> io::Result<()> {
+            // Both operations may dispatch messages. Never start a second
+            // read or publish pixels for a changed or hidden window.
+            if drawable_size(hwnd)? != (width, height) {
+                return Err(io::Error::other("The client size changed during capture"));
+            }
+            Ok(())
+        };
+        let validate = || -> io::Result<()> {
+            if GdiFlush() == 0 {
+                return Err(io::Error::other("Could not finish the client snapshot"));
+            }
+            require_unchanged()
+        };
+        let blank = || {
+            std::slice::from_raw_parts(pixels.cast::<u8>(), bytes)
+                .chunks_exact(4)
+                .all(|pixel| pixel[..3] == [0, 0, 0])
+        };
+        validate()?;
+        if !printed || blank() {
+            // Some Windows hosts return a blank redirected surface even for
+            // a painted GDI client. Ask only this same owned window to paint
+            // its client into the DIB. No desktop DC, child or owned windows.
+            // Synchronous dispatch keeps the selected bitmap alive throughout.
+            ptr::write_bytes(pixels.cast::<u8>(), 0, bytes);
+            // Recheck immediately before dispatch too: blank() may scan 32 MiB.
+            require_unchanged()?;
+            SendMessageW(hwnd, WM_PRINTCLIENT, capture.memory as usize, PRF_CLIENT as isize);
+            validate()?;
+            if blank() {
+                return Err(io::Error::other("Client capture returned an empty frame"));
+            }
         }
         let mut bgra = Vec::new();
         bgra.try_reserve_exact(bytes).map_err(|_| io::ErrorKind::OutOfMemory)?;
         bgra.extend_from_slice(std::slice::from_raw_parts(pixels.cast::<u8>(), bytes));
-        if bgra.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]) {
-            return Err(io::Error::other("Client capture returned an empty frame"));
-        }
         for pixel in bgra.chunks_exact_mut(4) {
             pixel[3] = 255;
         }

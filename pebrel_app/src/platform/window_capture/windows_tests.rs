@@ -23,6 +23,9 @@ unsafe extern "system" fn paint(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         return 0;
     }
+    if msg == WM_PRINTCLIENT && unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+        return 0; // Test the client declining to repaint after an empty print.
+    }
     if matches!(msg, WM_PRINT | WM_PRINTCLIENT) {
         unsafe { bands(hwnd, wp as HDC) };
         return 0;
@@ -112,9 +115,22 @@ fn native_windows_capture_rechecks_geometry_and_never_reveals_hidden_targets() {
     assert_eq!((frame.width, frame.height), (192, 96));
     assert!(frame.bgra[..192 * 48 * 4].chunks_exact(4).all(|p| p == [0x3a, 0x21, 0xe9, 255]));
     assert!(frame.bgra[192 * 48 * 4..].chunks_exact(4).all(|p| p == [0xab, 0xcd, 0x12, 255]));
-    // Deterministically interleave resize and validation, even if DWM
-    // completed PrintWindow without sending an explicit print message.
-    let stale = capture_hwnd_with(client.hwnd as isize, || {
+    // Force both native failure modes independent of the host's compositor.
+    // Only a real WM_PRINTCLIENT into the cleared DIB can recover the bands.
+    for reported_success in [false, true] {
+        let retry = capture_hwnd_with(client.hwnd as isize, |_, _| reported_success).unwrap();
+        assert_eq!(retry.bgra, frame.bgra);
+    }
+    unsafe { SetWindowLongPtrW(client.hwnd, GWLP_USERDATA, 1) };
+    assert!(capture_hwnd_with(client.hwnd as isize, |_, _| true).is_err());
+    unsafe { SetWindowLongPtrW(client.hwnd, GWLP_USERDATA, 0) };
+    // Resize before returning from the native print, regardless of whether
+    // the compositor dispatches WM_PRINT to this client.
+    let stale = capture_hwnd_with(client.hwnd as isize, |hwnd, dc| {
+        let printed = unsafe {
+            use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
+            PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0
+        };
         assert_ne!(
             unsafe {
                 SetWindowPos(
@@ -129,6 +145,7 @@ fn native_windows_capture_rechecks_geometry_and_never_reveals_hidden_targets() {
             },
             0
         );
+        printed
     });
     assert!(stale.is_err(), "a partially resized frame must be discarded");
     repaint(client.hwnd);
