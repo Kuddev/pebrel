@@ -257,7 +257,7 @@ fn parse_probe_context(output: &str) -> Option<CodexRollouts> {
             continue;
         }
         let payload = meta.get("payload").unwrap_or(&meta);
-        let Some(id) = payload.get("id").and_then(serde_json::Value::as_str) else {
+        let Some(id) = crate::session::codex_metadata_id(payload, &record.link) else {
             continue;
         };
         if !valid_uuid(id) {
@@ -623,6 +623,34 @@ mod tests {
                 format!("42\t7\t/home/user/.codex/sessions/rollout-x-{ROOT_ID}.jsonl\t{meta}\n");
             assert_eq!(parse_probe_records(&output).as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn app_server_session_id_alias_requires_a_matching_user_rollout() {
+        let check = |payload: serde_json::Value| {
+            let meta = serde_json::json!({"type":"session_meta", "payload":payload});
+            parse_probe_records(&format!(
+                "42\t7\t/home/demo/rollout-date-{ROOT_ID}.jsonl\t{meta}\n"
+            ))
+        };
+        let mut payload = serde_json::json!({
+            "source":"vscode", "originator":"codex-tui", "thread_source":"user",
+            "session_id":ROOT_ID,
+        });
+        assert_eq!(check(payload.clone()).as_deref(), Some(ROOT_ID));
+        for (field, value) in [
+            ("originator", "vscode"),
+            ("source", "subagent"),
+            ("thread_source", "guardian"),
+            ("session_id", GUARDIAN_ID),
+            ("id", GUARDIAN_ID),
+        ] {
+            let mut invalid = payload.clone();
+            invalid[field] = value.into();
+            assert_eq!(check(invalid), None, "{field}");
+        }
+        payload["id"] = serde_json::Value::Null;
+        assert_eq!(check(payload), None, "a malformed canonical ID cannot fall back");
     }
 
     #[test]

@@ -189,6 +189,13 @@ fn collect_records(kind: ProbeKind, shell_pid: u32, created: u64) -> Option<Stri
                             safe.insert(key.to_owned(), value.clone());
                         }
                     }
+                    // Normalize only a filename-confirmed TUI alias. Do not add
+                    // arbitrary session_id values to the helper protocol.
+                    if !safe.contains_key("id")
+                        && let Some(id) = crate::session::codex_metadata_id(payload, &path)
+                    {
+                        safe.insert("id".into(), id.into());
+                    }
                     let metadata = serde_json::json!({"type": "session_meta", "payload": safe});
                     use std::fmt::Write as _;
                     writeln!(output, "{}\t0\t{path}\t{metadata}", row.pid).ok()?;
