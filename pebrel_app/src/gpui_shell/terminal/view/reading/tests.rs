@@ -1542,6 +1542,45 @@ fn search_tab_traverses_controls_without_sending_terminal_tab(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn search_focus_round_trip_cancels_a_delayed_paste(cx: &mut TestAppContext) {
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let mut first = true;
+            view.paste_with(
+                window,
+                cx,
+                || Some(1),
+                move |_| {
+                    if std::mem::take(&mut first) {
+                        None
+                    } else {
+                        Some(ClipboardItem::new_string("stale".into()))
+                    }
+                },
+            );
+            assert!(view.image_paste.clipboard_retry.is_some());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_reading(false, window, cx));
+    });
+    draw(&mut cx);
+    let search = view.read_with(&cx, |view, cx| {
+        view.reading.panel.as_ref().unwrap().input.read(cx).focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| search.is_focused(window)));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(cx.update(|window, cx| view.read(cx).focus_handle.is_focused(window)));
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+    assert!(input(&receiver).is_empty());
+    assert!(view.read_with(&cx, |view, _| view.image_paste.clipboard_retry.is_none()));
+}
+
+#[gpui::test]
 fn restored_workspace_focus_keeps_search_input_out_of_pty(cx: &mut TestAppContext) {
     let (view, mut cx, receiver, _) = open(cx);
     cx.update(|window, cx| {

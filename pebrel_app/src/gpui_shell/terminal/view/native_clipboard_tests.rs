@@ -53,7 +53,10 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
         "typed",
         "superseded",
         "new-command",
+        "cancelled-preedit",
+        "replacement-session",
     ] {
+        let mut replacement = None;
         let reads = Rc::new(Cell::new(0));
         let sequence = Rc::new(Cell::new(1));
         window.update(|window, cx| {
@@ -80,6 +83,14 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
                 match case {
                     "replaced" => sequence.set(2),
                     "new-command" => view.command_started = Some(std::time::Instant::now()),
+                    "cancelled-preedit" => {
+                        use gpui::EntityInputHandler as _;
+                        view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                        view.unmark_text(window, cx);
+                    },
+                    "replacement-session" => {
+                        replacement = Some(view.install_completion_test_session());
+                    },
                     "typed" => view.write_input(b"x".to_vec(), cx),
                     "superseded" => view.paste_with(
                         window,
@@ -106,6 +117,9 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
         };
         assert_eq!(reads.get(), count, "{case}");
         assert_eq!(input(&receiver), expected.as_bytes(), "{case}");
+        if let Some(replacement) = replacement {
+            assert!(input(&replacement).is_empty());
+        }
     }
 }
 
