@@ -156,19 +156,32 @@ impl TerminalView {
             return;
         }
         let Some(generation) = generation else { return };
-        if !window.is_window_active() || !self.focus_handle.is_focused(window) {
+        let Some(session) = self.session.as_ref() else { return };
+        if !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+            || self.marked_text.is_some()
+        {
             return;
         }
+        let owner = Arc::downgrade(&session.term);
+        // Focus may visit a child input and return between two reads. The
+        // parent's focus-out handler does not fire for that transition.
+        let blur = cx.on_blur(&self.focus_handle, window, |view, _, _| {
+            view.image_paste.clipboard_retry = None;
+        });
         let epoch = self.prompt_input_epoch;
         let started = self.command_started;
         let executor = cx.background_executor().clone();
         let deadline = executor.now() + std::time::Duration::from_millis(150);
         self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
+            let _blur = blur;
             for delay in [10, 25, 55] {
                 executor.timer(std::time::Duration::from_millis(delay)).await;
                 let retry = this.update_in(cx, |view, window, cx| {
                     if executor.now() > deadline
-                        || view.session.is_none()
+                        || view.session.as_ref().is_none_or(|session| {
+                            !std::ptr::eq(owner.as_ptr(), Arc::as_ptr(&session.term))
+                        })
                         || view.exited.is_some()
                         || view.ssh_failed()
                         || view.prompt_input_epoch != epoch
