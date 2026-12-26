@@ -128,12 +128,19 @@ impl NebulaWorkspace {
 
     /// The OS may take capture on lock or deactivation, with no matching up.
     /// Drop the owners rather than committing a reorder, dock or tear-out.
-    pub(super) fn cancel_pointer_drag(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cancel_pointer_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut cancelled = self.cancel_details_panel_resize(cx)
             | self.cancel_left_sidebar_resize(cx)
             | self.cancel_pane_drag(cx)
             | self.end_tabs_scrollbar_drag(cx);
         if let Some(drag) = self.tab_drag.take() {
+            if drag.cross_window.as_ref().is_some_and(CrossWindowTabDrag::owns_live_preview) {
+                cx.stop_active_drag(window);
+            }
             windowing::clear_cross_window_drag_target(drag.cross_window_target, cx);
             cx.notify();
             cancelled = true;

@@ -600,6 +600,10 @@ mod tests {
         let end = window.debug_bounds("sidebar-tab-1").unwrap().center();
         let alt = Modifiers { alt: true, ..Modifiers::default() };
         window.simulate_mouse_down(start, MouseButton::Left, alt);
+        // The first motion starts GPUI's cross-window payload and is consumed
+        // by the row. A subsequent motion arms the local reorder overlay.
+        window.simulate_mouse_move(start + point(px(0.0), px(10.0)), Some(MouseButton::Left), alt);
+        window.update(|_, cx| assert!(cx.has_active_drag()));
         window.simulate_mouse_move(end, Some(MouseButton::Left), alt);
         draw(&mut window);
         workspace.read_with(&window, |workspace, _| {
@@ -609,6 +613,7 @@ mod tests {
         window.deactivate_window();
         draw(&mut window);
         assert!(!workspace.read_with(&window, |workspace, _| workspace.pointer_drag_active()));
+        window.update(|_, cx| assert!(!cx.has_active_drag()));
         window.update(|window, _| window.activate_window());
         draw(&mut window);
         window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
