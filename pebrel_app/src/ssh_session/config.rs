@@ -111,6 +111,7 @@ pub(super) fn resolve_from_ssh_config_text(
     let (mut identities_only, mut pubkey_authentication, mut preferred_authentications) =
         (None, None, None);
     let mut address_family = None;
+    let mut bind_address = None;
     let mut forward_agent = None;
     let mut identities = Vec::new();
     let mut identities_specified = false;
@@ -173,6 +174,9 @@ pub(super) fn resolve_from_ssh_config_text(
                 let parsed = parse_ssh_yes_no(value)
                     .ok_or_else(|| invalid("unsupported ForwardAgent value"))?;
                 forward_agent.get_or_insert(parsed);
+            },
+            "bindaddress" => {
+                bind_address.get_or_insert_with(|| value.clone());
             },
             "addressfamily" => {
                 let parsed =
@@ -243,6 +247,7 @@ pub(super) fn resolve_from_ssh_config_text(
         host,
         port: explicit_port.or(port).unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        bind_address,
         forward_agent: forward_agent.unwrap_or(false),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
@@ -308,6 +313,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut host = None;
     let mut port = None;
     let mut address_family = None;
+    let mut bind_address = None;
     let mut forward_agent = None;
     let mut custom_agent = false;
     let mut identity_files = Vec::new();
@@ -346,6 +352,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
             "identityagent" => {
                 custom_agent |= !crate::platform::ssh_agent::default_agent_selector(&value)
             },
+            "bindaddress" if bind_address.is_none() => bind_address = Some(value),
             "addressfamily" if address_family.is_none() => {
                 address_family = Some(parse_address_family(&value)?);
             },
@@ -383,6 +390,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
         host: host?,
         port: port.unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        bind_address,
         forward_agent: forward_agent.unwrap_or(false) && !custom_agent,
         identity_files,
         proxy_jump,

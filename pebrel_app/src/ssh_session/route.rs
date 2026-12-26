@@ -55,6 +55,10 @@ impl ResolvedRoute {
                         AddressFamily::Ipv4 => "direct:inet",
                         AddressFamily::Ipv6 => "direct:inet6",
                     });
+                    if let Some(bind) = &current.destination.bind_address {
+                        digest.update(b"\0bind\0");
+                        digest.update(bind.as_bytes());
+                    }
                     break;
                 },
                 RouteTransport::Server(server) => {
