@@ -39,11 +39,13 @@ pub(super) fn shell_palette_rows(
                 group_order: if is_default { 0 } else { 1 },
                 group: if is_default { recommended.to_owned() } else { all_shells.to_owned() },
                 label: shell.name.clone(),
+                subtitle: None,
                 hint: shell.program.clone(),
                 hint_style: WorkspacePaletteHintStyle::Metadata,
                 search: format!("{} {} shell profile", shell.name, shell.id).to_lowercase(),
                 icon: Some(icon),
                 action: WorkspacePaletteAction::LaunchShell(shell),
+                hover_actions: Vec::new(),
             }
         })
         .collect();
@@ -60,9 +62,11 @@ pub(super) fn shell_palette_rows(
             search: format!("{} {} {} shell profile", profile.name, id, profile.command)
                 .to_lowercase(),
             label,
+            subtitle: None,
             hint,
             hint_style: WorkspacePaletteHintStyle::Metadata,
             action: WorkspacePaletteAction::LaunchProfile(profile),
+            hover_actions: Vec::new(),
             icon: Some(icon),
         })
     }));
@@ -98,10 +102,12 @@ pub(super) fn ssh_palette_rows(
                 group_order,
                 group: group.to_owned(),
                 label,
+                subtitle: None,
                 hint,
                 hint_style: WorkspacePaletteHintStyle::Metadata,
                 search,
                 action: WorkspacePaletteAction::LaunchSshHost(host),
+                hover_actions: Vec::new(),
                 icon: Some(PaletteIcon::Host(icon)),
             }
         })

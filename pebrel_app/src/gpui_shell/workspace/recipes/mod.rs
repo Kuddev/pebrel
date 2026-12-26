@@ -14,10 +14,12 @@ pub(super) fn palette_row(language: crate::display::UiLanguage) -> WorkspacePale
         group_order: 2,
         group: language.text(Message::RecipeTitle).to_owned(),
         label: language.text(Message::RecipeOpenLibrary).to_owned(),
+        subtitle: None,
         hint: "Ctrl+Alt+Shift+S".into(),
         hint_style: WorkspacePaletteHintStyle::Shortcut,
         search: "recipe layout save restore 布局 配方 保存 恢复".into(),
         action: WorkspacePaletteAction::LayoutRecipes,
+        hover_actions: Vec::new(),
         icon: None,
     }
 }

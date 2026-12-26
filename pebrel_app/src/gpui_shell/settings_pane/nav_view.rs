@@ -150,7 +150,6 @@ impl SettingsPane {
                             this.active_nav_child = children.first().copied();
                         }
                         this.active_section = ix;
-                        this.about_sponsor_open = false;
                         cx.notify();
                     }))
                     .child(

@@ -417,6 +417,14 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
             )?;
             print_response(&response, options.pretty)
         },
+        CliCommand::ColorTab { window, tab_index, color } => {
+            let response = request_once(
+                "tab.color",
+                json!({ "window_id": window, "tab_index": tab_index, "color": color }),
+                timeout,
+            )?;
+            print_response(&response, options.pretty)
+        },
         CliCommand::MoveTab { window, tab_index, to_index } => {
             let response = request_once(
                 "tab.move",
