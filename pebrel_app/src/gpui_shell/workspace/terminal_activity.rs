@@ -662,6 +662,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn stale_divider_release_cannot_close_a_different_pane_or_steal_the_next_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[2], cx);
+        let ids = |window: &VisualTestContext| {
+            workspace.read_with(window, |ws, _| {
+                let WorkspaceTab::Terminal { tree, .. } = &ws.tabs[0] else { panic!("lost tab") };
+                tree.leaves()
+            })
+        };
+        let original = ids(&window);
+        for action in ["escape", "new-press", "swap"] {
+            let divider = window.debug_bounds("split-divider-0-[]").unwrap().center();
+            let edge = point(px(1278.0), divider.y);
+            window.simulate_mouse_down(divider, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_move(edge, Some(MouseButton::Left), Modifiers::default());
+            draw(&mut window);
+            assert!(workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            match action {
+                "escape" => window.simulate_keystrokes("escape"),
+                "new-press" => {
+                    let first = painted(&terminals[0], &mut window);
+                    let inside = first.origin + point(px(16.0), px(8.0));
+                    window.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+                },
+                _ => window.update(|window, cx| {
+                    workspace.update(cx, |ws, cx| {
+                        ws.swap_pane(pebrel_split::SplitNav::Right, window, cx)
+                    });
+                }),
+            }
+            window.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+            draw(&mut window);
+            assert!(!workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            let mut expected = original.clone();
+            if action == "swap" {
+                expected.reverse();
+            }
+            assert_eq!(ids(&window), expected, "{action}");
+            assert!(window.debug_bounds("split-drag-preview-line").is_none());
+            assert!(window.debug_bounds("confirm-dialog-ok").is_none());
+            for receiver in &receivers {
+                assert!(!receiver.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+            }
+        }
+    }
+
+    #[gpui::test]
     fn tab_scroll_capture_ends_on_blur_escape_and_outside_release(cx: &mut TestAppContext) {
         let (workspace, _, _, mut window) = open_painted_workspace(&[1; 12], cx);
         window.simulate_resize(size(px(900.0), px(360.0)));

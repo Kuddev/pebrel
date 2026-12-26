@@ -136,6 +136,7 @@ impl NebulaWorkspace {
         let mut cancelled = self.cancel_details_panel_resize(cx)
             | self.cancel_left_sidebar_resize(cx)
             | self.cancel_pane_drag(cx)
+            | self.cancel_split_drag(cx)
             | self.end_tabs_scrollbar_drag(cx);
         if let Some(drag) = self.tab_drag.take() {
             if drag.cross_window.as_ref().is_some_and(CrossWindowTabDrag::owns_live_preview) {
