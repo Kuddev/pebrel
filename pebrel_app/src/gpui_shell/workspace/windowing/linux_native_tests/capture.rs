@@ -260,9 +260,11 @@ pub(super) async fn compare_swap(
     if std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch")
         && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
     {
+        // Capture the log before moving the pointer across picker/manager
+        // actions: a delayed hover hint must not appear in an unrelated frame.
+        search::compare_hits(workspace, handle, output, &args, &events, cx).await;
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;
-        search::compare_hits(workspace, handle, output, &args, &events, cx).await;
     }
 }
 

@@ -81,7 +81,16 @@ pub(super) async fn compare_hits(
     shot(comparison, events, cx).await;
     handle
         .update(cx, |_, window, cx| {
-            workspace.update(cx, |state, cx| state.activate_tab(original, window, cx))
+            workspace.update(cx, |state, cx| {
+                let fixture = state.active;
+                assert_eq!(
+                    state.tabs[fixture].focused_view().unwrap().entity_id(),
+                    view.entity_id()
+                );
+                state.close_tab(fixture, window, cx);
+                state.activate_tab(original, window, cx);
+                assert_eq!(state.tabs.len(), 3);
+            })
         })
         .unwrap();
     wait_for_panes(workspace, handle, ["forwardagent no", "forwardagent yes"], cx).await;
