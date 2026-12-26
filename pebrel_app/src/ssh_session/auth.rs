@@ -27,6 +27,7 @@ pub(super) enum AuthMethod {
 #[derive(Debug, Default)]
 pub(super) struct KeyboardInteractiveAttempt {
     pub(super) success: bool,
+    pub(super) partial_success: bool,
     pub(super) prompted: bool,
     pub(super) prompt_required: bool,
     pub(super) used_password: bool,
@@ -192,23 +193,22 @@ pub(super) async fn authenticate(
 
     let mut reusable_password = None;
     let mut loaded_stored_password = false;
-    let mut stored_password_was_present = false;
+    let mut stored_password_attempted = false;
+    let mut password_accepted = false;
     let mut interactive_prompt_was_shown = false;
     let mut local_key_errors = Vec::new();
     let mut offered_keys = HashSet::new();
     let mut agent_attempt = None;
-    let load_stored_password =
-        |reusable: &mut Option<Vec<u8>>, loaded: &mut bool, was_present: &mut bool| {
-            if !*loaded {
-                *reusable = crate::ssh_credentials::load_stored_password(&destination.original)
-                    .unwrap_or_else(|error| {
-                        warn!("Could not read saved SSH password; prompting instead: {error}");
-                        None
-                    });
-                *loaded = true;
-                *was_present = reusable.is_some();
-            }
-        };
+    let load_stored_password = |reusable: &mut Option<Vec<u8>>, loaded: &mut bool| {
+        if !*loaded {
+            *reusable = crate::ssh_credentials::load_stored_password(&destination.original)
+                .unwrap_or_else(|error| {
+                    warn!("Could not read saved SSH password; prompting instead: {error}");
+                    None
+                });
+            *loaded = true;
+        }
+    };
     for method in plan {
         match method {
             AuthMethod::PrivateKey(path) => {
@@ -250,25 +250,23 @@ pub(super) async fn authenticate(
                 agent_attempt = Some(attempt);
             },
             AuthMethod::StoredPassword => {
-                load_stored_password(
-                    &mut reusable_password,
-                    &mut loaded_stored_password,
-                    &mut stored_password_was_present,
-                );
                 if !method_allowed(&remaining_methods, MethodKind::Password) {
                     continue;
                 }
+                load_stored_password(&mut reusable_password, &mut loaded_stored_password);
                 if let Some(password) = reusable_password.as_deref() {
-                    if authenticate_password(
-                        session,
-                        &destination.user,
-                        password,
-                        &mut remaining_methods,
-                    )
-                    .await?
-                    {
-                        clear_secret(&mut reusable_password);
-                        return Ok(());
+                    stored_password_attempted = true;
+                    let result =
+                        authenticate_password(session, &destination.user, password).await?;
+                    match result {
+                        AuthResult::Success => {
+                            clear_secret(&mut reusable_password);
+                            return Ok(());
+                        },
+                        AuthResult::Failure { remaining_methods: methods, partial_success } => {
+                            remaining_methods = Some(methods);
+                            password_accepted = partial_success;
+                        },
                     }
                 }
             },
@@ -276,21 +274,20 @@ pub(super) async fn authenticate(
                 if !method_allowed(&remaining_methods, MethodKind::KeyboardInteractive) {
                     continue;
                 }
-                load_stored_password(
-                    &mut reusable_password,
-                    &mut loaded_stored_password,
-                    &mut stored_password_was_present,
-                );
+                load_stored_password(&mut reusable_password, &mut loaded_stored_password);
                 let attempt = try_keyboard_interactive(
                     session,
                     destination,
                     reusable_password.as_deref(),
-                    true,
+                    Some(profile.auth),
+                    !password_accepted,
                 )
                 .await?;
                 if let Some(methods) = attempt.remaining_methods {
                     remaining_methods = Some(methods);
                 }
+                stored_password_attempted |= attempt.used_password;
+                password_accepted |= attempt.partial_success;
                 interactive_prompt_was_shown |= attempt.prompted;
                 if attempt.success {
                     clear_secret(&mut reusable_password);
@@ -302,7 +299,7 @@ pub(super) async fn authenticate(
                 // 问过一次，就直接报告失败。再次弹相同密码框只会制造重复认证
                 // 尝试，严重时还会触发服务端 MaxAuthTries/限流。
                 if !method_allowed(&remaining_methods, MethodKind::Password)
-                    || stored_password_was_present
+                    || stored_password_attempted
                     || interactive_prompt_was_shown
                 {
                     continue;
@@ -310,14 +307,14 @@ pub(super) async fn authenticate(
                 if let Some((mut password, save)) =
                     prompt_secret(destination.original.clone(), None, true).await?
                 {
-                    let accepted = authenticate_password(
-                        session,
-                        &destination.user,
-                        &password,
-                        &mut remaining_methods,
-                    )
-                    .await?;
-                    if accepted {
+                    let result =
+                        authenticate_password(session, &destination.user, &password).await?;
+                    if let AuthResult::Failure { remaining_methods: methods, partial_success } =
+                        result
+                    {
+                        remaining_methods = Some(methods);
+                        password_accepted = partial_success;
+                    } else {
                         if save {
                             crate::ssh_credentials::store_password(
                                 &destination.original,
@@ -334,7 +331,8 @@ pub(super) async fn authenticate(
         }
     }
 
-    if stored_password_was_present {
+    // Merely loading a secret, or cancelling another factor, is not a password rejection.
+    if stored_password_attempted && !password_accepted && !interactive_prompt_was_shown {
         if let Err(error) = crate::ssh_credentials::forget_password(&destination.original) {
             warn!("Could not remove rejected SSH password: {error}");
         }
@@ -378,8 +376,8 @@ async fn test_authentication_plan(
         AuthResult::Success => return Ok(()),
         AuthResult::Failure { remaining_methods, .. } => Some(remaining_methods),
     };
-    let has_draft_password =
-        request.password.as_deref().is_some_and(|password| !password.is_empty());
+    let draft_password = request.password.as_deref().filter(|s| !s.is_empty()).map(str::as_bytes);
+    let mut password_accepted = false;
     let plan = authentication_plan_for_config(
         request.auth,
         &request.private_keys,
@@ -437,44 +435,26 @@ async fn test_authentication_plan(
                 agent_attempt = Some(attempt);
             },
             AuthMethod::StoredPassword => {
-                if !has_draft_password && !loaded_stored_password {
+                if !method_allowed(&remaining_methods, MethodKind::Password) {
+                    continue;
+                }
+                if draft_password.is_none() && !loaded_stored_password {
                     stored_password =
                         crate::ssh_credentials::load_stored_password(&destination.original)?;
                     loaded_stored_password = true;
                 }
-                if !method_allowed(&remaining_methods, MethodKind::Password) {
-                    continue;
-                }
-                // A non-empty draft is the user's explicit answer for this
-                // test. Do not let an older credential-manager value turn a
-                // wrong draft into a misleading success.
-                if has_draft_password {
+                // Never fall back to a different saved credential after a bad draft.
+                if let Some(password) = draft_password.or(stored_password.as_deref()) {
                     credential_was_attempted = true;
-                    let password = request.password.as_deref().unwrap_or_default();
-                    if authenticate_password(
-                        session,
-                        &destination.user,
-                        password.as_bytes(),
-                        &mut remaining_methods,
-                    )
-                    .await?
-                    {
-                        return Ok(());
-                    }
-                    continue;
-                }
-                if let Some(password) = stored_password.as_deref() {
-                    credential_was_attempted = true;
-                    if authenticate_password(
-                        session,
-                        &destination.user,
-                        password,
-                        &mut remaining_methods,
-                    )
-                    .await?
-                    {
-                        clear_secret(&mut stored_password);
-                        return Ok(());
+                    match authenticate_password(session, &destination.user, password).await? {
+                        AuthResult::Success => {
+                            clear_secret(&mut stored_password);
+                            return Ok(());
+                        },
+                        AuthResult::Failure { remaining_methods: methods, partial_success } => {
+                            remaining_methods = Some(methods);
+                            password_accepted = partial_success;
+                        },
                     }
                 }
             },
@@ -482,19 +462,20 @@ async fn test_authentication_plan(
                 if !method_allowed(&remaining_methods, MethodKind::KeyboardInteractive) {
                     continue;
                 }
-                if !has_draft_password && !loaded_stored_password {
+                if draft_password.is_none() && !loaded_stored_password {
                     stored_password =
                         crate::ssh_credentials::load_stored_password(&destination.original)?;
                     loaded_stored_password = true;
                 }
-                let password = request
-                    .password
-                    .as_deref()
-                    .filter(|password| !password.is_empty())
-                    .map(str::as_bytes)
-                    .or_else(|| stored_password.as_deref());
-                let attempt =
-                    try_keyboard_interactive(session, destination, password, false).await?;
+                let password = draft_password.or(stored_password.as_deref());
+                let attempt = try_keyboard_interactive(
+                    session,
+                    destination,
+                    password,
+                    None,
+                    !password_accepted,
+                )
+                .await?;
                 if let Some(methods) = attempt.remaining_methods {
                     remaining_methods = Some(methods);
                 }
@@ -716,30 +697,24 @@ async fn authenticate_password(
     session: &mut ClientSession,
     user: &str,
     password: &[u8],
-    remaining_methods: &mut Option<MethodSet>,
-) -> Result<bool, SessionError> {
+) -> Result<AuthResult, SessionError> {
     let password = String::from_utf8(password.to_vec())?;
-    match lifecycle::authentication(
+    lifecycle::authentication(
         "password authentication",
         session.authenticate_password(user, password),
     )
-    .await?
-    {
-        AuthResult::Success => Ok(true),
-        AuthResult::Failure { remaining_methods: methods, .. } => {
-            *remaining_methods = Some(methods);
-            Ok(false)
-        },
-    }
+    .await
 }
 
 async fn try_keyboard_interactive(
     session: &mut ClientSession,
     destination: &SshDestination,
     password: Option<&[u8]>,
-    allow_prompt: bool,
+    prompt_mode: Option<crate::ssh_profiles::SshAuthMode>,
+    login_pending: bool,
 ) -> Result<KeyboardInteractiveAttempt, SessionError> {
     let mut attempt = KeyboardInteractiveAttempt::default();
+    let mut pending_password: Option<zeroize::Zeroizing<Vec<u8>>> = None;
     let mut state = lifecycle::authentication(
         "keyboard-interactive authentication",
         session.authenticate_keyboard_interactive_start(&destination.user, None::<String>),
@@ -748,35 +723,49 @@ async fn try_keyboard_interactive(
     for _ in 0..8 {
         match state {
             KeyboardInteractiveAuthResponse::Success => {
+                if let Some(value) = pending_password {
+                    crate::ssh_credentials::store_password(&destination.original, &value)?;
+                }
                 attempt.success = true;
                 return Ok(attempt);
             },
-            KeyboardInteractiveAuthResponse::Failure { remaining_methods, .. } => {
+            KeyboardInteractiveAuthResponse::Failure { remaining_methods, partial_success } => {
+                attempt.partial_success = partial_success;
                 attempt.remaining_methods = Some(remaining_methods);
                 return Ok(attempt);
             },
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
                 let mut responses = Vec::with_capacity(prompts.len());
                 for prompt in prompts {
-                    if !prompt.echo && is_password_prompt(&prompt.prompt) && password.is_some() {
+                    let login = login_pending
+                        && !attempt.used_password
+                        && !attempt.prompted
+                        && !prompt.echo
+                        && is_password_prompt(&prompt.prompt);
+                    if login && let Some(password) = password {
                         attempt.used_password = true;
-                        responses.push(String::from_utf8_lossy(password.unwrap()).into_owned());
+                        responses.push(std::str::from_utf8(password)?.to_owned());
                         continue;
                     }
-                    if !allow_prompt {
+                    let Some(mode) = prompt_mode else {
                         attempt.prompt_required = true;
                         return Ok(attempt);
-                    }
+                    };
                     let label = format!(
                         "{} - {} {} {}",
                         destination.original, name, instructions, prompt.prompt
                     );
                     attempt.prompted = true;
-                    let Some((mut response, _)) = prompt_secret(label, None, false).await? else {
+                    let allow_save =
+                        login && mode != crate::ssh_profiles::SshAuthMode::KeyboardInteractive;
+                    let Some((response, save)) = prompt_secret(label, None, allow_save).await?
+                    else {
                         return Ok(attempt);
                     };
-                    responses.push(String::from_utf8_lossy(&response).into_owned());
-                    response.fill(0);
+                    responses.push(std::str::from_utf8(&response)?.to_owned());
+                    if allow_save && save {
+                        pending_password = Some(response);
+                    }
                 }
                 state = lifecycle::authentication(
                     "keyboard-interactive response",
@@ -790,8 +779,12 @@ async fn try_keyboard_interactive(
 }
 
 pub(super) fn is_password_prompt(prompt: &str) -> bool {
-    let lower = prompt.to_lowercase();
-    ["password", "passphrase", "密码", "口令"].iter().any(|marker| lower.contains(marker))
+    crate::ssh_credentials::classify_prompt(prompt)
+        == crate::ssh_credentials::AskpassPromptKind::Password
+        || matches!(
+            prompt.trim().trim_end_matches(':').to_ascii_lowercase().as_str(),
+            "passphrase" | "enter passphrase"
+        )
 }
 
 async fn prompt_secret(

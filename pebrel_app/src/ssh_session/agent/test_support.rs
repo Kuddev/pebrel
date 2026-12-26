@@ -37,6 +37,7 @@ pub(super) struct ServerOptions {
     pub username: Option<String>,
     pub key: Option<PublicKey>,
     pub password: Option<String>,
+    pub pam: Option<(&'static str, bool)>,
     pub second_factor: bool,
     pub rsa_hash: Option<HashAlg>,
     pub forward: Option<(String, u16)>,
@@ -131,10 +132,22 @@ impl server::Handler for Server {
         &'a mut self,
         _user: &str,
         _submethods: &str,
-        _response: Option<server::Response<'a>>,
+        response: Option<server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
         self.stats.kbd_interactive.fetch_add(1, Ordering::SeqCst);
-        Ok(Auth::reject())
+        let Some((prompt, echo)) = self.options.pam else { return Ok(Auth::reject()) };
+        let Some(mut response) = response else {
+            return Ok(Auth::Partial {
+                name: "PAM".into(),
+                instructions: "".into(),
+                prompts: vec![(prompt.into(), echo)].into(),
+            });
+        };
+        Ok(if response.next().as_deref() == Some(b"fixture-login".as_slice()) {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
     }
 
     async fn channel_open_direct_tcpip(
