@@ -201,6 +201,67 @@ fn strict_modes_never_query_agents_or_send_an_unrelated_draft_password() {
 }
 
 #[test]
+fn windows_saved_login_survives_real_csv_reload_and_two_fresh_connections() {
+    use crate::ssh_credentials::{forget_password, load_stored_password, store_password};
+    use crate::ssh_profiles::{SshProfiles, exchange::parse_csv};
+    if crate::platform::Platform::current() != crate::platform::Platform::Windows {
+        return;
+    }
+    assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+    assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("workflow_dispatch"));
+    struct TemporaryLogin(String);
+    impl Drop for TemporaryLogin {
+        fn drop(&mut self) {
+            let _ = forget_password(&self.0);
+        }
+    }
+    check(async {
+        for pam in [false, true] {
+            let method = if pam { MethodKind::KeyboardInteractive } else { MethodKind::Password };
+            let mut fixture = Fixture::new(ServerOptions {
+                password: (!pam).then(|| "fixture-login".into()),
+                pam: pam.then_some(("Password: ", false)),
+                methods: Some([method].as_slice().into()),
+                ..Default::default()
+            })
+            .await;
+            let port = fixture.route.destination.port;
+            let name = format!("qa-{}-{port}", std::process::id());
+            let original = format!("{name}@127.0.0.1:{port}");
+            assert!(load_stored_password(&original).unwrap().is_none());
+            store_password(&original, b"fixture-login").unwrap();
+            let login = TemporaryLogin(original.clone());
+            let path = fixture.directory.path().join("profiles.json");
+            let records =
+                parse_csv(&format!("host,user,port\nssh://127.0.0.1,{name},{port}\n")).unwrap();
+            for iteration in 0..2 {
+                let mut profiles = SshProfiles::load(&path).unwrap();
+                let plan =
+                    profiles.import_missing(&records, std::slice::from_ref(&original)).unwrap();
+                assert_eq!(plan.added, usize::from(iteration == 0));
+                assert_eq!(plan.destinations, [original.clone()]);
+                profiles.save(&path).unwrap();
+                let reloaded = SshProfiles::load(&path).unwrap();
+                assert!(!reloaded.export_csv().contains("fixture-login"));
+                fixture.route.profile = reloaded.for_destination(&plan.destinations[0]);
+                fixture.route.destination =
+                    crate::ssh_session::SshDestination::parse(&fixture.route.profile.destination)
+                        .unwrap();
+                assert_eq!(fixture.route.destination.original, original);
+                fixture.formal().await.unwrap();
+            }
+            assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), if pam { 0 } else { 2 });
+            assert_eq!(
+                fixture.stats.kbd_interactive.load(Ordering::SeqCst),
+                if pam { 4 } else { 0 }
+            );
+            drop(login);
+            assert!(load_stored_password(&original).unwrap().is_none());
+        }
+    });
+}
+
+#[test]
 fn pam_only_server_receives_a_login_password_but_not_an_otp_or_echo_response() {
     check(async {
         for (mode, prompt, echo, accepted) in [

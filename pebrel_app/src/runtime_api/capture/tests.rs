@@ -52,10 +52,10 @@ fn raw_pixels_and_annotated_release_frames_have_distinct_contracts() {
         let max = rows.iter().map(|line| stats(line)).max().unwrap();
         assert!(max > 60);
         for entry in &rows {
-            let mut image = RgbaImage::new(1428, 260);
-            composition::check_caption(&mut image, entry).expect("full-width release caption");
-            let mut narrow = RgbaImage::new(624, 260);
-            composition::check_caption(&mut narrow, entry).expect("narrow release caption");
+            for width in [512, 850, 1096, 1316, 1800] {
+                let mut image = RgbaImage::new(width + 112, 620);
+                composition::check_caption(&mut image, entry).expect("complete release caption");
+            }
         }
         let request = Request { changes: true, highlight: Some(1), english, ..Default::default() };
         let result = render(7, frame(), &request).unwrap();
