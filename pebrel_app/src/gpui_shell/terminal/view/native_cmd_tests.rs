@@ -27,11 +27,35 @@ fn held_win32_clipboard_releases_one_original_long_paste(cx: &mut TestAppContext
         let (ready, held) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let holder = std::thread::spawn(move || {
-            // Only holds the clipboard; does not change or inspect its content.
-            assert_ne!(unsafe { OpenClipboard(std::ptr::null_mut()) }, 0);
+            use std::ptr::null_mut;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+            };
+            // The GPUI reader calls OpenClipboard(NULL). Win32 can allow a
+            // second NULL owner, so give the producer its own message window.
+            let class: Vec<_> = "STATIC\0".encode_utf16().collect();
+            let owner = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            assert!(!owner.is_null());
+            assert_ne!(unsafe { OpenClipboard(owner) }, 0);
             ready.send(()).unwrap();
             let _ = wait.recv_timeout(Duration::from_secs(5));
             assert_ne!(unsafe { CloseClipboard() }, 0);
+            assert_ne!(unsafe { DestroyWindow(owner) }, 0);
         });
         held.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(crate::platform::clipboard_text_sequence(), Some(original));
