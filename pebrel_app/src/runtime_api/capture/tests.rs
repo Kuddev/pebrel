@@ -26,6 +26,27 @@ fn release_entries_are_scoped_and_do_not_include_contributor_lists() {
     assert_eq!(entries(section, false), ["修复输入。"]);
 }
 
+#[test]
+fn fenced_examples_do_not_steal_language_or_highlight_numbers() {
+    let section = "## 9.1.0\n### English\n#### Added\n- Added `--before`.\n\n\
+        ```text\n- ignored\n### 中文\n- 代码示例\n```\n\n\
+        - Fixed a command with **two** flags\n  on separate lines. Addresses [#1](url).\n\n\
+        ### 简体中文\n- 新增 `--before`。\n\n~~~\n### English\n- not a change\n~~~\n\n\
+        - 修复换行。对应 [#1](url)。\n### Contributors\n- person\n";
+    assert_eq!(
+        entries(section, true),
+        ["Added --before.", "Fixed a command with two flags on separate lines."]
+    );
+    assert_eq!(entries(section, false), ["新增 --before。", "修复换行。"]);
+}
+
+#[test]
+fn only_top_level_changes_count_and_inline_code_is_literal() {
+    let section = "### English\n- Added `Addresses [#` search.\n  - nested example\n- Improved [history](url) lookup.\n\n> - quote\n\n### 中文\n- 新增 `对应 [#` 搜索。\n";
+    assert_eq!(entries(section, true), ["Added Addresses [# search.", "Improved history lookup."]);
+    assert_eq!(entries(section, false), ["新增 对应 [# 搜索。"]);
+}
+
 #[cfg(feature = "gpui-shell")]
 #[test]
 fn raw_pixels_and_annotated_release_frames_have_distinct_contracts() {

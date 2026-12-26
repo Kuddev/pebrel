@@ -49,21 +49,84 @@ impl Request {
 }
 
 fn entries(section: &str, english: bool) -> Vec<String> {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+
+    // Only top-level bullets under the requested language are addressable.
+    // Example fences, quotes, nested lists and contributor links must not
+    // shift --highlight or switch languages. Keep the rendered inline text.
     let mut selected = false;
     let mut result = Vec::new();
-    for line in section.lines() {
-        if let Some(heading) = line.strip_prefix("### ") {
-            selected = if english {
-                heading == "English"
-            } else {
-                matches!(heading, "中文" | "简体中文")
-            };
-        } else if selected && let Some(item) = line.strip_prefix("- ") {
-            let item = item.split("Addresses [#").next().unwrap_or(item);
-            let item = item.split("对应 [#").next().unwrap_or(item).trim().replace('`', "");
-            if !item.is_empty() {
-                result.push(item);
-            }
+    let mut depth = 0usize;
+    let mut list = false;
+    let mut item = None::<String>;
+    let mut finished = false;
+    for (event, range) in Parser::new(section).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                let markdown = &section[range];
+                match tag {
+                    Tag::Heading { level: HeadingLevel::H3, .. } if depth == 0 => {
+                        let heading = markdown.trim().trim_matches('#').trim();
+                        selected = if english {
+                            heading == "English"
+                        } else {
+                            matches!(heading, "中文" | "简体中文")
+                        };
+                    },
+                    Tag::Heading { level: HeadingLevel::H1 | HeadingLevel::H2, .. }
+                        if depth == 0 =>
+                    {
+                        selected = false
+                    },
+                    Tag::List(None) if selected && depth == 0 => list = true,
+                    Tag::Item if list && depth == 1 && markdown.starts_with("- ") => {
+                        item = Some(String::new());
+                        finished = false;
+                    },
+                    Tag::List(_) | Tag::BlockQuote(_) | Tag::CodeBlock(_) if item.is_some() => {
+                        finished = true
+                    },
+                    Tag::Link { .. } if markdown.starts_with("[#") => {
+                        if let Some(text) = item.as_mut() {
+                            for prefix in ["Addresses ", "对应 "] {
+                                if let Some(body) = text.strip_suffix(prefix) {
+                                    text.truncate(body.len());
+                                    finished = true;
+                                    break;
+                                }
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+                depth += 1;
+            },
+            Event::End(tag) => {
+                depth -= 1;
+                if depth == 1
+                    && tag == TagEnd::Item
+                    && let Some(text) = item.take()
+                {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        result.push(text.to_owned());
+                    }
+                }
+                if depth == 0 {
+                    list = false;
+                }
+            },
+            Event::Text(text) | Event::Code(text) if !finished => {
+                if let Some(item) = item.as_mut() {
+                    item.push_str(&text);
+                }
+            },
+            Event::SoftBreak | Event::HardBreak if !finished => {
+                if let Some(item) = item.as_mut() {
+                    item.push(' ');
+                }
+            },
+            _ => {},
         }
     }
     result
