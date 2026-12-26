@@ -9,6 +9,29 @@ use crate::ai_hook::{AiHookEvent, AiHookKind};
 
 use super::{TerminalView, TerminalViewEvent, notifications};
 
+#[test]
+fn codex_lifecycle_group_is_not_a_resume_index_key_after_a_native_probe() {
+    let mut hook = crate::ai_hook::parse_remote_envelope(
+        b"nebula-hook/1 source=codex codex_hooks=full\n{\"hook_event_name\":\"SessionStart\",\"session_id\":\"runtime-group\"}",
+        Some(42),
+    ).unwrap();
+    assert_eq!(resumable_hook_id(&hook, false), Some("runtime-group"));
+    assert_eq!(resumable_hook_id(&hook, true), None);
+    let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    hook.session_file = Some(format!("/sessions/rollout-date-{id}.jsonl"));
+    hook.session_id = Some(id.into());
+    assert_eq!(resumable_hook_id(&hook, true), Some(id));
+}
+
+// A lifecycle-only Codex ID cannot replace an independently verified rollout
+// or create a second, contradictory entry in the cross-project resume index.
+fn resumable_hook_id(event: &AiHookEvent, from_probe: bool) -> Option<&str> {
+    if from_probe && event.source == "codex" && event.session_file.is_none() {
+        return None;
+    }
+    event.session_id.as_deref()
+}
+
 impl TerminalView {
     pub(super) fn observe_agent_title(
         &mut self,
@@ -50,30 +73,24 @@ impl TerminalView {
         if !self.recovery.accepts_choice_event(event) {
             return false;
         }
-        // A lifecycle-only Hook ID cannot downgrade the independently verified
-        // open rollout. Keep consuming lifecycle events; the next process probe
-        // can discover a new conversation selected inside the same CLI process.
-        let keep_native_identity =
-            event.source == "codex" && event.session_file.is_none() && self.ai_session_from_probe;
-        let target = event.session_id.as_ref().filter(|_| !keep_native_identity).map(|id| {
-            crate::session::AgentSession {
-                launch_options: self
-                    .active_launch_options
-                    .as_ref()
-                    .and_then(|o| o.for_cli(&event.source)),
-                codex_profile: if event.source == "codex" {
-                    self.active_codex_profile.clone()
-                } else {
-                    None
-                },
-                permission_mode: (event.source == "claude")
-                    .then_some(event.permission_mode)
-                    .flatten()
-                    .map(|mode| mode.as_str().to_owned()),
-                source: event.source.clone(),
-                session_id: Some(id.clone()),
-                session_file: event.session_file.clone(),
-            }
+        let resume_id = resumable_hook_id(event, self.ai_session_from_probe);
+        let target = resume_id.map(|id| crate::session::AgentSession {
+            launch_options: self
+                .active_launch_options
+                .as_ref()
+                .and_then(|o| o.for_cli(&event.source)),
+            codex_profile: if event.source == "codex" {
+                self.active_codex_profile.clone()
+            } else {
+                None
+            },
+            permission_mode: (event.source == "claude")
+                .then_some(event.permission_mode)
+                .flatten()
+                .map(|mode| mode.as_str().to_owned()),
+            source: event.source.clone(),
+            session_id: Some(id.to_owned()),
+            session_file: event.session_file.clone(),
         });
         if target.as_ref().is_some_and(|target| !self.recovery.accepts(target)) {
             return false;
@@ -142,7 +159,7 @@ impl TerminalView {
         {
             reader.update(cx, |reader, cx| reader.needs_attention(cx));
         }
-        if let Some(id) = event.session_id.as_deref()
+        if let Some(id) = resume_id
             && let Err(error) =
                 crate::ai_sessions::record_hook_session(&event.source, id, &self.cwd, None)
         {
@@ -153,7 +170,7 @@ impl TerminalView {
         } else {
             self.command_child_observed = true;
             self.running_program = Some(event.source.clone());
-            if let Some(id) = event.session_id.as_deref().filter(|_| !keep_native_identity) {
+            if let Some(id) = resume_id {
                 self.ai_session_from_probe = false;
                 self.ai_session = Some(crate::display::AiSessionIdentity {
                     source: event.source.clone(),
