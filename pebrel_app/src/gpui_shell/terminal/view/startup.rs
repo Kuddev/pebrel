@@ -376,6 +376,9 @@ impl TerminalView {
                     view.image_paste.clipboard_retry = None;
                     view.shell_pointer.invalidate();
                     view.cancel_pointer_gesture();
+                    // Blur is dispatched at paint time. A suspended window may
+                    // reactivate without ever drawing its inactive frame.
+                    view.marked_text = None;
                 }
                 if view.cursor_window_active != active {
                     view.cursor_window_active = active;

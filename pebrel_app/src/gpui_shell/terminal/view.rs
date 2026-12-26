@@ -1776,7 +1776,12 @@ impl gpui::EntityInputHandler for TerminalView {
             self.unmark_text(window, cx);
             return;
         }
-        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
+        // The focus handle can remain selected while the native window is
+        // inactive. A delayed preedit cannot acquire ownership in that gap.
+        if self.answer_reader.is_some()
+            || !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+        {
             return;
         }
         // Starting preedit changes the insertion owner even if it is later
