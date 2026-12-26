@@ -114,6 +114,15 @@ mod tests {
     }
 
     #[test]
+    fn denied_lan_port_is_distinct_from_credential_and_address_failures() {
+        use io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+        assert_eq!(classify_lan_start(PermissionDenied.into()), Failure::Port);
+        assert_eq!(classify_lan_start(AddrInUse.into()), Failure::Port);
+        assert_eq!(classify_lan_start(AddrNotAvailable.into()), Failure::Address);
+        assert_eq!(classify(PermissionDenied.into()), Failure::Credentials);
+    }
+
+    #[test]
     fn preserves_the_selected_interface_while_it_exists() {
         let available = [address("192.168.1.7"), address("100.64.0.8")];
         assert_eq!(

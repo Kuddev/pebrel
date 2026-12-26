@@ -32,6 +32,13 @@ pub(crate) enum Failure {
     Cancelled,
 }
 
+fn classify_lan_start(error: io::Error) -> Failure {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Failure::Port,
+        _ => classify(error),
+    }
+}
+
 fn classify(error: io::Error) -> Failure {
     match error.kind() {
         io::ErrorKind::AddrInUse => Failure::Port,
@@ -310,7 +317,7 @@ fn start_route(
                     preferences.default_input,
                     factory(scope.clone()),
                 ))
-                .map_err(classify)?;
+                .map_err(classify_lan_start)?;
             configuration.lan = Some(
                 String::from_utf8(credentials.encode().map_err(|_| Failure::Credentials)?.to_vec())
                     .map_err(|_| Failure::Credentials)?,

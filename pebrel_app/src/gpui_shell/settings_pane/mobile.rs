@@ -122,6 +122,12 @@ impl MobileState {
         self.snapshot.as_ref().map(|s| s.preferences.clone()).unwrap_or_default()
     }
 
+    fn port_value(&self, cx: &App) -> Result<u16, Failure> {
+        let value = self.port_input.read(cx).value();
+        let port = value.trim();
+        if port.is_empty() { Ok(0) } else { port.parse().map_err(|_| Failure::Invalid) }
+    }
+
     fn display_snapshot(&mut self, snapshot: Snapshot) {
         if self.pairing_open
             && snapshot
@@ -226,17 +232,14 @@ impl SettingsPane {
                 && !this.mobile.syncing
                 && !this.mobile.operation
             {
-                let value = this.mobile.port_input.read(cx).value();
-                let port =
-                    if value.trim().is_empty() { Ok(0) } else { value.trim().parse::<u16>() };
-                match port {
+                match this.mobile.port_value(cx) {
                     Ok(port) if port != this.mobile.preferences().port => {
                         let mut preferences = this.mobile.preferences();
                         preferences.port = port;
                         this.mobile_apply(preferences, None, Some(Mode::Lan), false, window, cx);
                     },
-                    Err(_) => {
-                        this.mobile.failure = Some(Failure::Invalid);
+                    Err(error) => {
+                        this.mobile.failure = Some(error);
                         cx.notify();
                     },
                     _ => {},
@@ -407,6 +410,15 @@ impl SettingsPane {
 
     fn mobile_enable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut preferences = self.mobile.preferences();
+        // The enable button can be clicked while the port input still has focus.
+        match self.mobile.port_value(cx) {
+            Ok(port) => preferences.port = port,
+            Err(error) => {
+                self.mobile.failure = Some(error);
+                cx.notify();
+                return;
+            },
+        }
         preferences.enabled = true;
         preferences.address = self.mobile_selected_address(cx).or(preferences.address);
         if !preferences.lan_enabled && !preferences.relay_enabled {

@@ -1956,7 +1956,7 @@
     "stopped": "Paused",
     "invalid": "Check the address, port and relay configuration, then try again.",
     "address_failed": "This network address is unavailable. Refresh the interfaces and select a connected network.",
-    "port_failed": "This port is in use. Choose another port or leave it blank for automatic selection.",
+    "port_failed": "This port is unavailable. Choose another port or leave it blank for automatic selection.",
     "credentials_failed": "The system credential store did not complete the operation. Unlock it and try again.",
     "connection_failed": "The connection was not established. Check your network or relay settings and try again.",
     "cancelled": "Operation cancelled",
