@@ -786,8 +786,14 @@ where
         Ok(())
     }
 
-    pub fn spawn(mut self) -> JoinHandle<(Self, State)> {
-        thread::spawn_named("PTY reader", move || {
+    pub fn spawn(self) -> JoinHandle<(Self, State)> {
+        self.try_spawn().expect("thread spawn works")
+    }
+
+    /// Preserve the existing spawn API for callers which cannot propagate I/O
+    /// errors, but let the application fail an individual pane under pressure.
+    pub fn try_spawn(mut self) -> io::Result<JoinHandle<(Self, State)>> {
+        thread::try_spawn_named("PTY reader", move || {
             let mut state = State::default();
             if let Some(token) = self.remote_hook_token.take() {
                 state.stream.set_remote_hook_token(token);
@@ -799,7 +805,8 @@ where
 
             // Register TTY through EventedRW interface.
             if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
-                error!("Event loop registration error: {err}");
+                self.report_failure(format!("PTY registration failed: {err}"));
+                let _ = self.pty.deregister(&self.poll);
                 return (self, state);
             }
 
@@ -1037,7 +1044,10 @@ where
                     interest.writable = needs_write;
 
                     // Re-register with new interest.
-                    self.pty.reregister(&self.poll, interest, poll_opts).unwrap();
+                    if let Err(err) = self.pty.reregister(&self.poll, interest, poll_opts) {
+                        failure = Some(format!("PTY interest update failed: {err}"));
+                        break 'event_loop;
+                    }
                 }
             }
 
@@ -1045,9 +1055,7 @@ where
             // app's existing teardown runs (`exit()` triggers `Event::Exit`).
             // The child-exit and shutdown paths leave `failure` unset.
             if let Some(reason) = failure {
-                self.event_proxy.send_event(Event::PtyFailure(reason));
-                self.terminal.lock().exit();
-                self.event_proxy.send_event(Event::Wakeup);
+                self.report_failure(reason);
             }
 
             // The evented instances are not dropped here so deregister them explicitly.
@@ -1055,6 +1063,13 @@ where
 
             (self, state)
         })
+    }
+
+    fn report_failure(&self, reason: String) {
+        error!("{reason}");
+        self.event_proxy.send_event(Event::PtyFailure(reason));
+        self.terminal.lock().exit();
+        self.event_proxy.send_event(Event::Wakeup);
     }
 }
 
@@ -1251,6 +1266,9 @@ impl<T> PeekableReceiver<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod startup_failure_tests;
 
 #[cfg(test)]
 mod tests {
