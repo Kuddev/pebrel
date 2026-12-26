@@ -98,7 +98,7 @@ pebrel window close 3                            # 关闭空闲窗口
 pebrel tab new --cwd ./project --command claude   # 在新标签中直接启动命令
 pebrel tab new --window 3 --cwd ./project --command claude --resume
 pebrel tab rename 2 tests --window 3             # 按窗口内零基索引重命名 tab
-pebrel tab color 2 #ff5500 --window 3            # 实时设置 tab 颜色（传 none 恢复主题默认）
+pebrel tab color 2 "#ff5500" --window 3          # 实时设置 tab 颜色（传 none 恢复主题默认）
 pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 ```
 
