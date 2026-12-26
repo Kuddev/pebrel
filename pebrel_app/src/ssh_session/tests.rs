@@ -111,11 +111,28 @@ fn bind_address_survives_expansion_and_respects_the_first_matching_host() {
         let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
         let expanded = format!("user deploy\nhostname mesh.test\nbindaddress {source}\n");
         let target = parse_resolved_config("office", &expanded).unwrap();
-        assert_eq!(target.bind_address.as_deref(), Some(source));
+        assert_eq!(target.source_binding, Some(super::SourceBinding::Address(source.to_owned())));
         assert_eq!(fallback, target);
     }
     let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
-    assert!(plain.bind_address.is_none());
+    assert!(plain.source_binding.is_none());
+}
+
+#[test]
+fn bind_interface_keeps_alias_spaces_and_defers_to_an_explicit_address() {
+    use super::SourceBinding;
+    let config = "Host office\n User dev\n HostName mesh.test\n IdentityFile none\n BindInterface \"Work VPN\"\nHost *\n BindInterface other\n";
+    let expanded = "user dev\nhostname mesh.test\nbindinterface Work VPN\n";
+    let fallback = resolve_from_ssh_config_text("office", config).unwrap().unwrap();
+    assert_eq!(fallback, parse_resolved_config("office", expanded).unwrap());
+    assert_eq!(fallback.source_binding, Some(SourceBinding::Interface("Work VPN".into())));
+    for settings in
+        ["BindAddress 127.0.0.2\nBindInterface other", "BindInterface other\nBindAddress 127.0.0.2"]
+    {
+        let expanded = format!("user dev\nhostname mesh.test\n{settings}\nBindAddress 127.0.0.3");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(SourceBinding::Address("127.0.0.2".into())));
+    }
 }
 
 #[test]

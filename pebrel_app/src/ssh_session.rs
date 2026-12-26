@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(feature = "legacy-shell")]
 use crate::event::EventProxy;
-use crate::platform::tcp::AddressFamily;
+use crate::platform::tcp::{AddressFamily, SourceBinding};
 use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
 
 mod agent;
@@ -172,7 +172,7 @@ pub struct SshDestination {
     pub host: String,
     pub port: u16,
     address_family: AddressFamily,
-    bind_address: Option<String>,
+    source_binding: Option<SourceBinding>,
     forward_agent: bool,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
@@ -204,7 +204,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
-            bind_address: None,
+            source_binding: None,
             forward_agent: false,
             identity_files: Vec::new(),
             proxy_jump: None,
@@ -276,7 +276,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
-            bind_address: None,
+            source_binding: None,
             forward_agent: false,
             identity_files: default_identity_files(),
             proxy_jump: None,
@@ -923,7 +923,7 @@ async fn open_transport(
                     &destination.host,
                     destination.port,
                     destination.address_family,
-                    destination.bind_address.as_deref(),
+                    destination.source_binding.as_ref(),
                 ),
             )
             .await?;

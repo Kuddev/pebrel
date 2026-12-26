@@ -15,11 +15,17 @@ loopback test using a target at 127.0.0.1 observed 127.0.0.1 by default and
 127.0.0.2 when bound to that configured source.
 
 ## Decision
-Keep the first matching `BindAddress` on the transient SSH destination. The local
-[connector](../../../../pebrel_app/src/platform/tcp.rs) resolves it once inside the
-existing deadline. Filter incompatible endpoint families and bind a fresh socket
-for each attempt. Keep existing address staggering and cancellation. Include the
-source in [pool identity](../../../../pebrel_app/src/ssh_session/route.rs) only
+Represent the local source as an address or a named interface. Keep the first
+matching directive of each kind; an explicit `BindAddress` takes precedence over
+`BindInterface`. The local [connector](../../../../pebrel_app/src/platform/tcp.rs)
+resolves addresses within the existing deadline and binds a fresh socket for
+each attempt. [Interface selection](../../../../pebrel_app/src/platform/tcp/interface.rs)
+uses the socket's own interface option, not DNS or a process-wide route change.
+Linux uses Tokio's device binding, macOS uses the Darwin interface index, and
+Windows resolves the adapter alias or name through IP Helper and sets Winsock's
+family-specific unicast interface. This enables additional namespaces on the
+already pinned windows-sys dependency; no adapter inventory or background monitor
+is needed. Keep existing address staggering and cancellation. Include the source in [pool identity](../../../../pebrel_app/src/ssh_session/route.rs) only
 for the direct hop, including a directly connected jump host.
 
 ## Rejected alternatives
@@ -29,16 +35,19 @@ socket opened by a different machine.
 
 ## Consequences
 No configuration migration. Unconfigured connections retain the prior socket and
-pool path. `BindInterface` is a separate option and is not emulated by looking up
-an interface name as a hostname.
+pool path. Unlike binding one address selected from an interface's address list,
+this constrains each new socket to the selected interface. An unknown device,
+permission error or unsupported platform must not silently select another route.
 
 ## Validation
 Regression cases cover expanded and fallback configuration, first-match precedence,
-pool separation, a real local listener and incompatible families. The reported
+pool separation, a real local listener, named loopback, invalid devices and
+incompatible families. The reported
 Windows overlay network still needs a same-machine comparison.
 
 ## Supersedes
 None. Complements [the address-family decision](2026-12-22-address-family.md).
 
 ## Revisit when
-A portable interface selector or a separate proxy-source preference is required.
+A platform changes the native interface selection contract or a separate
+proxy-source preference is required.

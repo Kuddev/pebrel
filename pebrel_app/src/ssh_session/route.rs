@@ -1,4 +1,4 @@
-use crate::platform::tcp::AddressFamily;
+use crate::platform::tcp::{AddressFamily, SourceBinding};
 use crate::ssh_profiles::{SshHostJumpMode, SshHostProxyMode, SshProfileAuth};
 use crate::ssh_proxy::{ProxyLink, ProxyMode, ProxyScheme, ProxyServer, SshProxyConfig};
 
@@ -55,9 +55,16 @@ impl ResolvedRoute {
                         AddressFamily::Ipv4 => "direct:inet",
                         AddressFamily::Ipv6 => "direct:inet6",
                     });
-                    if let Some(bind) = &current.destination.bind_address {
-                        digest.update(b"\0bind\0");
-                        digest.update(bind.as_bytes());
+                    match &current.destination.source_binding {
+                        Some(SourceBinding::Address(address)) => {
+                            digest.update(b"\0bind\0");
+                            digest.update(address.as_bytes());
+                        },
+                        Some(SourceBinding::Interface(name)) => {
+                            digest.update(b"\0interface\0");
+                            digest.update(name.as_bytes());
+                        },
+                        None => {},
                     }
                     break;
                 },
