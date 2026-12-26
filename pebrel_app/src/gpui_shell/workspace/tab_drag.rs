@@ -120,7 +120,25 @@ impl NebulaWorkspace {
     }
 
     pub(super) fn pointer_drag_active(&self) -> bool {
-        self.tab_drag.is_some() || self.sidebar_resizing.is_some() || self.details_panel_resizing()
+        self.tab_drag.is_some()
+            || self.tabs_scroll_grab.is_some()
+            || self.sidebar_resizing.is_some()
+            || self.details_panel_resizing()
+    }
+
+    /// The OS may take capture on lock or deactivation, with no matching up.
+    /// Drop the owners rather than committing a reorder, dock or tear-out.
+    pub(super) fn cancel_pointer_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut cancelled = self.cancel_details_panel_resize(cx)
+            | self.cancel_left_sidebar_resize(cx)
+            | self.cancel_pane_drag(cx)
+            | self.end_tabs_scrollbar_drag(cx);
+        if let Some(drag) = self.tab_drag.take() {
+            windowing::clear_cross_window_drag_target(drag.cross_window_target, cx);
+            cx.notify();
+            cancelled = true;
+        }
+        cancelled
     }
 
     /// 窗口级裸释放/移动监听（canvas 作为 paint 钩子注册 `Window::on_mouse_event`）：
@@ -171,6 +189,7 @@ impl NebulaWorkspace {
                     workspace.update(cx, |this, cx| {
                         if this.finish_left_sidebar_resize(cx)
                             | this.finish_details_panel_resize(cx)
+                            | this.end_tabs_scrollbar_drag(cx)
                         {
                             cx.stop_propagation();
                             return;
