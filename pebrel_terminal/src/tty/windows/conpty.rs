@@ -228,6 +228,11 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         crate::pty_trace("DA1 response primed");
     }
 
+    // Start both fallible workers before creating a console or child. If either
+    // fails, dropping our local pipe ends is sufficient to release the other.
+    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY)?;
+    let mut conout = UnblockedReader::new(conout, PIPE_CAPACITY)?;
+
     // Create the Pseudo Console, using the pipes. Win32 input mode (0x4) is
     // an OpenConsole-era flag: the bundled host always understands it, while
     // the in-box ConPTY only does on newer Windows builds and fails
@@ -274,7 +279,6 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         return Err(Error::other(format!("CreatePseudoConsole failed: HRESULT {result:#x}")));
     }
 
-    let mut conout = UnblockedReader::new(conout, PIPE_CAPACITY);
     // Declared after conout so every error closes the host while its reader
     // still exists. Spawn failures need the same drain-before-close order as Pty.
     let conpty = Conpty { handle: pty_handle, api };
@@ -285,8 +289,6 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
             return Err(error);
         },
     };
-    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
-
     Ok(Pty::new(conpty, conout, conin, child_watcher))
 }
 
@@ -557,6 +559,24 @@ mod runtime_asset_tests {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("conpty.dll"), b"dll").unwrap();
         std::fs::write(dir.join("OpenConsole.exe"), b"host").unwrap();
+    }
+
+    #[test]
+    fn refused_pipe_threads_fail_before_creating_a_shell() {
+        let size = crate::event::WindowSize {
+            num_cols: 80,
+            num_lines: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut options = crate::tty::Options::default();
+        options.shell = Some(crate::tty::Shell::new("pebrel-missing-shell.exe".into(), vec![]));
+        for name in ["nebula-tty-reader-thread", "nebula-tty-writer-thread"] {
+            crate::thread::REFUSE_NEXT.set(Some(name));
+            let error = super::new(&options, size).err().expect("thread refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+            assert_eq!(crate::thread::REFUSE_NEXT.get(), None);
+        }
     }
 
     #[test]
