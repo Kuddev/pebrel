@@ -560,8 +560,8 @@ impl NebulaWorkspace {
                     }),
                 )
                 .when_some(cross_window_drag, |row, payload| {
-                    row.on_drag(payload, |payload, _, _, cx| {
-                        NebulaWorkspace::cross_window_drag_preview(payload, cx)
+                    row.on_drag(payload, |payload, _, window, cx| {
+                        NebulaWorkspace::cross_window_drag_preview(payload, window, cx)
                     })
                 });
                 if dragged {
