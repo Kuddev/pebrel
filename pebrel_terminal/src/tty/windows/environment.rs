@@ -277,7 +277,17 @@ fn apply_registry_hive(
             if value.is_empty() {
                 return false;
             }
-            if is_path {
+            // An explicit first component of %PATH% already expanded to the
+            // previous hive. Do not concatenate that whole prefix a second time.
+            // Never infer this from matching path text or a partial component.
+            let includes_prefix = is_path
+                && registry_value
+                    .value
+                    .split(';')
+                    .next()
+                    .and_then(|part| part.strip_prefix('%')?.strip_suffix('%'))
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&registry_value.name));
+            if is_path && !includes_prefix {
                 environment.append_path(registry_value.name.clone(), value.clone());
                 expansion_environment.append_path(registry_value.name.clone(), value);
             } else {
@@ -573,6 +583,52 @@ mod tests {
         );
 
         assert_eq!(merged.get("PROFILE"), Some(r"C:\Users\test"));
+    }
+
+    #[test]
+    fn explicit_path_prefix_is_not_appended_a_second_time() {
+        for name in PATH_VARIABLES {
+            let machine = r"C:\Windows;C:\Tools";
+            let prefix = format!("%{}%", name.to_ascii_uppercase());
+            let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+            let merged = state.merge(
+                snapshot(vec![
+                    vec![plain(name, machine)],
+                    vec![
+                        expanded(name, &format!(r"{prefix};%NODE_HOME%\bin")),
+                        plain("NODE_HOME", r"C:\用户\node"),
+                    ],
+                    vec![expanded(name, &prefix)],
+                ]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(merged.get(name), Some(r"C:\Windows;C:\Tools;C:\用户\node\bin"));
+            let absent = state.merge(
+                snapshot(vec![vec![expanded(name, &prefix)]]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(absent.get(name), Some(prefix.as_str()));
+        }
+    }
+
+    #[test]
+    fn path_prefix_normalization_keeps_literal_entries_and_prior_precedence() {
+        for (user, expected) in [
+            (r"%Path%\extra", r"C:\bin;C:\bin\extra"),
+            (r"C:\bin;D:\bin", r"C:\bin;C:\bin;D:\bin"),
+            (r"%OTHER%;D:\bin", r"C:\bin;C:\bin;D:\bin"),
+            (r"D:\bin;%Path%", r"C:\bin;D:\bin;C:\bin"),
+        ] {
+            let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+            let merged = state.merge(
+                snapshot(vec![
+                    vec![plain("PATH", r"C:\bin"), plain("OTHER", r"C:\bin")],
+                    vec![expanded("path", user)],
+                ]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(merged.get("Path"), Some(expected), "{user}");
+        }
     }
 
     #[test]
