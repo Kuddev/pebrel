@@ -343,7 +343,8 @@ mod tests {
             workspace.spinner_phase
         });
         for _ in 0..8 {
-            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
+            cx.run_until_parked();
             cx.update(|window, cx| {
                 assert!(window.simulate_next_frame(cx) > 0);
             });
@@ -362,7 +363,8 @@ mod tests {
     }
 
     fn spinner_tick(cx: &mut VisualTestContext) -> usize {
-        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
+        cx.run_until_parked();
         let callbacks = cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(cx);
         callbacks
@@ -698,6 +700,44 @@ mod tests {
         window.deactivate_window();
         draw(&mut window);
         assert!(!workspace.read_with(&window, |workspace, _| workspace.spinner_window_active));
+        assert_spinner_running(&workspace, &mut window);
+    }
+
+    #[gpui::test]
+    fn busy_tabs_share_one_deadline_and_stop_before_a_hidden_frame(cx: &mut TestAppContext) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
+        for terminal in terminals {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = Some("yarn".into());
+                cx.notify();
+            });
+        }
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        let advance = |window: &mut VisualTestContext, ms| {
+            window.executor().advance_clock(Duration::from_millis(ms));
+            window.run_until_parked();
+            window.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        let phase = workspace.read_with(&window, |w, _| w.spinner_phase);
+        // Several unrelated paints in the first 12ms must not request vsync.
+        for _ in 0..3 {
+            workspace.update(&mut window, |_, cx| cx.notify());
+            draw(&mut window);
+            assert_eq!(advance(&mut window, 4), 0);
+        }
+        assert_eq!(workspace.read_with(&window, |w, _| w.spinner_phase), phase);
+        assert_eq!(advance(&mut window, 5), 1);
+        draw(&mut window);
+        let phase = workspace.read_with(&window, |w, _| w.spinner_phase);
+        workspace.update(&mut window, |workspace, _| workspace.window_hidden = true);
+        assert_eq!(advance(&mut window, 500), 0);
+        assert_eq!(workspace.read_with(&window, |w, _| w.spinner_phase), phase);
+        workspace.update(&mut window, |workspace, cx| {
+            workspace.window_hidden = false;
+            cx.notify();
+        });
+        draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
     }
 
