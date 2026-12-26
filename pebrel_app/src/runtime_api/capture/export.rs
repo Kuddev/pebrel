@@ -33,13 +33,38 @@ fn baseline(path: &Path) -> io::Result<RgbaImage> {
     decode(&bytes)
 }
 
-fn save_new(path: &Path, png: &[u8]) -> io::Result<()> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+fn staged_png(directory: &Path, png: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    let parent = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(png)?;
     temp.flush()?;
+    Ok(temp)
+}
+
+fn save_new(path: &Path, png: &[u8]) -> io::Result<()> {
+    let temp = staged_png(path.parent().unwrap_or(Path::new(".")), png)?;
     temp.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+// Default names are local to a CLI process, so neither an in-process
+// counter nor a prior existence check can prevent simultaneous collisions.
+fn save_generated(directory: &Path, id: u64, stamp: u128, png: &[u8]) -> io::Result<PathBuf> {
+    let mut temp = staged_png(directory, png)?;
+    for index in 0..128 {
+        let name = if index == 0 {
+            format!("Pebrel-{id}-{stamp}.png")
+        } else {
+            format!("Pebrel-{id}-{stamp}-{index}.png")
+        };
+        let path = directory.join(name);
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => temp = err.file,
+            Err(err) => return Err(err.error),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no unused capture name"))
 }
 
 pub(in crate::runtime_api) fn save(
@@ -138,11 +163,16 @@ fn store_response(
         result.insert("height".into(), out.height().into());
         result.insert("comparison".into(), true.into());
     }
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let path = output.unwrap_or_else(|| PathBuf::from(format!("Pebrel-{id}-{stamp}.png")));
-    save_new(&path, &png).map_err(|e| {
-        cli::CliError::new("capture_write_failed", format!("{}: {e}", path.display()))
-    })?;
+    let path = if let Some(path) = output {
+        save_new(&path, &png).map_err(|e| {
+            cli::CliError::new("capture_write_failed", format!("{}: {e}", path.display()))
+        })?;
+        path
+    } else {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        save_generated(Path::new(""), id, stamp, &png)
+            .map_err(|e| cli::CliError::new("capture_write_failed", e.to_string()))?
+    };
     result.insert("path".into(), path.display().to_string().into());
     result.insert("bytes".into(), png.len().into());
     Ok(())
@@ -203,6 +233,35 @@ mod tests {
         assert_eq!(payload["height"], image.height());
         assert_eq!(image.pixels().filter(|p| p.0 == [7, 8, 9, 255]).count(), 7000);
         assert_eq!(image.pixels().filter(|p| p.0 == [120, 130, 140, 255]).count(), 7000);
+    }
+
+    #[test]
+    fn simultaneous_default_names_never_replace_an_existing_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("Pebrel-3-42.png");
+        std::fs::write(&original, b"keep").unwrap();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0u8..8)
+                .map(|value| {
+                    let root = dir.path();
+                    let start = &start;
+                    scope.spawn(move || {
+                        let png =
+                            encode(&RgbaImage::from_pixel(5, 3, Rgba([value, 2, 3, 255]))).unwrap();
+                        start.wait();
+                        let path = save_generated(root, 3, 42, &png).unwrap();
+                        assert_eq!(std::fs::read(&path).unwrap(), png);
+                        path
+                    })
+                })
+                .collect();
+            let paths: std::collections::HashSet<_> =
+                jobs.into_iter().map(|job| job.join().unwrap()).collect();
+            assert_eq!(paths.len(), 8);
+        });
+        assert_eq!(std::fs::read(&original).unwrap(), b"keep");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 9);
     }
 
     #[test]

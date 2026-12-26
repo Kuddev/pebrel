@@ -81,15 +81,22 @@ fn bounded_exchange(
     request: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    const MAX_RESPONSE: usize = 256 * 1024;
+    exchange_line(endpoint, request, timeout, 256 * 1024, "plugin response exceeds 256 KiB")
+}
+
+fn exchange_line(
+    endpoint: &Endpoint,
+    request: &[u8],
+    timeout: Duration,
+    max_response: usize,
+    too_large: &'static str,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let deadline = Instant::now() + timeout;
     let remaining = || {
         deadline
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
-            .ok_or_else(|| {
-                IoError::new(std::io::ErrorKind::TimedOut, "plugin runtime request timed out")
-            })
+            .ok_or_else(|| IoError::new(std::io::ErrorKind::TimedOut, "runtime request timed out"))
     };
     let mut stream =
         TcpStream::connect_timeout(&endpoint_addr(endpoint), remaining()?.min(CONNECT_TIMEOUT))?;
@@ -119,12 +126,8 @@ fn bounded_exchange(
         }
         let newline = buffer[..count].iter().position(|byte| *byte == b'\n');
         let end = newline.unwrap_or(count);
-        if bytes.len() + end > MAX_RESPONSE {
-            return Err(CliError::new(
-                "runtime_response_too_large",
-                "plugin response exceeds 256 KiB",
-            )
-            .into());
+        if bytes.len() + end > max_response {
+            return Err(CliError::new("runtime_response_too_large", too_large).into());
         }
         bytes.extend_from_slice(&buffer[..end]);
         if newline.is_some() {
@@ -138,15 +141,32 @@ fn read_response(
     request: &ApiRequest,
     timeout: Duration,
 ) -> Result<ApiResponse, Box<dyn Error>> {
-    let stream = client_stream(&endpoint, &request, Some(timeout))?;
     if request.method == "window.capture" {
-        let mut bytes = Vec::new();
-        stream.take(capture::MAX_REPLY + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > capture::MAX_REPLY || !bytes.ends_with(b"\n") {
-            return Err(CliError::new("invalid_response", "incomplete or oversized capture").into());
-        }
+        // A complete JSON line is the reply. A resident peer can keep its
+        // socket open; EOF is not part of the capture protocol.
+        let mut command = serde_json::to_vec(request)?;
+        command.push(b'\n');
+        let bytes = exchange_line(
+            endpoint,
+            &command,
+            timeout,
+            capture::MAX_REPLY as usize - 1,
+            "capture response exceeds 72 MiB",
+        )
+        .map_err(|error| {
+            if error.downcast_ref::<CliError>().is_some_and(|err| {
+                matches!(err.code(), "runtime_no_response" | "runtime_response_too_large")
+            }) {
+                return Box::<dyn Error>::from(CliError::new(
+                    "invalid_response",
+                    "incomplete or oversized capture",
+                ));
+            }
+            error
+        })?;
         return decode_plugin_response(request, &bytes);
     }
+    let stream = client_stream(endpoint, request, Some(timeout))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     if line.is_empty() {
@@ -870,6 +890,34 @@ mod output_tests {
                 decode_plugin_response(&request, &serde_json::to_vec(&invalid).unwrap()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn capture_finishes_at_newline_without_waiting_for_disconnect() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint =
+            Endpoint { port: listener.local_addr().unwrap().port(), token: "fixture".into() };
+        let request = ApiRequest::new("fixture".into(), "window.capture", json!({"window_id":1}));
+        let response = ApiResponse::success(&request.id, json!({"data":"x".repeat(300 * 1024)}));
+        let mut bytes = serde_json::to_vec(&response).unwrap();
+        bytes.push(b'\n');
+        let (release, hold) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut command = String::new();
+            BufReader::new(&mut stream).read_line(&mut command).unwrap();
+            assert!(command.ends_with('\n'));
+            for chunk in bytes.chunks(8131) {
+                stream.write_all(chunk).unwrap();
+            }
+            hold.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        let result = read_response(&endpoint, &request, Duration::from_secs(5));
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), response);
     }
 
     #[test]
