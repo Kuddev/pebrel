@@ -107,12 +107,28 @@ pub(super) async fn compare_order(
         index.to_string(),
     ]);
     shot(comparison, events, cx).await;
-    // Reorder a folder independently, then close and reopen to exercise reload.
+    // Folders follow the commands in a virtualized list. Reveal both rows
+    // before resolving their hit targets; an offscreen row has no element.
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                state.command_manager_scroll.scroll_to_item_strict(3, gpui::ScrollStrategy::Top);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    cx.background_executor().timer(Duration::from_millis(160)).await;
     handle
         .update(cx, |_, window, cx| {
             point_at(window, cx, &format!("command-group-{backend}"));
-            click(window, cx, &format!("group-move-up-{backend}"));
         })
+        .unwrap();
+    cx.background_executor().timer(Duration::from_millis(90)).await;
+    shot(args(&output.join("folders-before.png")), events, cx).await;
+    handle
+        .update(cx, |_, window, cx| click(window, cx, &format!("group-move-up-{backend}")))
         .unwrap();
     cx.background_executor().timer(Duration::from_millis(150)).await;
     handle
@@ -130,6 +146,24 @@ pub(super) async fn compare_order(
         .unwrap();
     cx.background_executor().timer(Duration::from_millis(270)).await;
     shot(args(&output.join("commands-reloaded.png")), events, cx).await;
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                state.command_manager_scroll.scroll_to_item_strict(3, gpui::ScrollStrategy::Top);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    cx.background_executor().timer(Duration::from_millis(150)).await;
+    handle
+        .update(cx, |_, window, cx| {
+            point_at(window, cx, &format!("command-group-{backend}"));
+        })
+        .unwrap();
+    cx.background_executor().timer(Duration::from_millis(80)).await;
+    shot(args(&output.join("folders-reloaded.png")), events, cx).await;
     handle
         .update(cx, |_, window, cx| {
             workspace.update(cx, |state, cx| {
