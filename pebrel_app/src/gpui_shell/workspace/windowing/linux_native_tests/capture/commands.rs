@@ -144,7 +144,23 @@ pub(super) async fn compare_order(
             });
         })
         .unwrap();
-    cx.background_executor().timer(Duration::from_millis(270)).await;
+    // A previous hover can still have a pending tooltip when a virtualized
+    // row is reused. Park outside the manager before the reload screenshots.
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: point(px(315.0), px(495.0)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    cx.background_executor().timer(Duration::from_millis(400)).await;
     shot(args(&output.join("commands-reloaded.png")), events, cx).await;
     handle
         .update(cx, |_, window, cx| {
@@ -159,7 +175,11 @@ pub(super) async fn compare_order(
     cx.background_executor().timer(Duration::from_millis(150)).await;
     handle
         .update(cx, |_, window, cx| {
-            point_at(window, cx, &format!("command-group-{backend}"));
+            assert!(
+                window.debug_bounds_for_selector(&format!("command-group-{backend}")).is_some()
+            );
+            window.refresh();
+            window.draw(cx).clear(cx);
         })
         .unwrap();
     cx.background_executor().timer(Duration::from_millis(80)).await;
