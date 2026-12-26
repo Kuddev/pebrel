@@ -232,7 +232,7 @@ mod tests {
         let once = options.clone();
         super::keep_complete_search_environment(&mut options);
         crate::agent_env::apply(&mut options.env, 9);
-        assert_eq!(options, once);
+        assert!(options == once, "repeated setup changed the pane environment");
 
         options.env =
             [("Path".into(), r"C:\tools".into()), ("WslEnv".into(), "KEEP/p".into())].into();

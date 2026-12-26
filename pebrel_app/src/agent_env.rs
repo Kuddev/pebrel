@@ -64,6 +64,9 @@ const PATH_ENV: &str = "PATH";
 /// [`crate::shell_detect::wsl_cwd_report_env`] 也会往里追加条目，本函数以
 /// 环境表里的现值为基准合并，从而与调用顺序无关地保住两边的条目。
 pub fn apply(env: &mut HashMap<String, String>, pane_id: impl Display) {
+    // A nested launch may carry an older process identity. Publish this
+    // instance before deriving the compatibility aliases, even on first use.
+    insert_env(env, PROCESS_ENV, std::process::id().to_string());
     let aliases = crate::platform::environment::environment_aliases(
         env.iter().map(|(name, value)| (name.into(), value.into())).collect(),
     );
@@ -75,7 +78,6 @@ pub fn apply(env: &mut HashMap<String, String>, pane_id: impl Display) {
     let pane_id = pane_id.to_string();
     insert_env(env, PANE_ENV, pane_id.clone());
     insert_env(env, crate::ai_hook::LEGACY_PANE_ENV, pane_id);
-    insert_env(env, PROCESS_ENV, std::process::id().to_string());
     insert_env(env, TERM_PROGRAM_ENV, TERM_PROGRAM.to_owned());
     insert_env(env, TERM_PROGRAM_VERSION_ENV, env!("VERSION").to_owned());
 
@@ -250,6 +252,24 @@ mod tests {
         let cli = PathBuf::from(env.get(CLI_ENV).expect("cli path"));
         let bin_dir = PathBuf::from(env.get(BIN_DIR_ENV).expect("bin dir"));
         assert_eq!(cli.parent(), Some(bin_dir.as_path()));
+    }
+
+    #[test]
+    fn current_process_identity_is_consistent_on_first_and_repeated_setup() {
+        let mut env = HashMap::from([(PROCESS_ENV.to_owned(), "stale-parent".to_owned())]);
+        apply(&mut env, 9);
+        let current = std::process::id().to_string();
+        let aliases = crate::platform::environment::environment_aliases(vec![(
+            PROCESS_ENV.into(),
+            current.clone().into(),
+        )]);
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(env[PROCESS_ENV], current);
+        assert_eq!(env[&aliases[0].0], current);
+        let once = env.clone();
+        apply(&mut env, 9);
+        assert_eq!(env[&aliases[0].0], once[&aliases[0].0]);
+        assert_eq!(env[PROCESS_ENV], once[PROCESS_ENV]);
     }
 
     #[test]
