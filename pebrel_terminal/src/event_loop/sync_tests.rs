@@ -257,6 +257,30 @@ fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
 }
 
 #[test]
+fn queued_motion_obeys_tracking_downgrades_without_losing_the_button_release() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let mouse = Notifier(controller.channel());
+    let hover = b"\x1b[<35;12;4M";
+    let drag = b"\x1b[<32;12;4M";
+    let release = b"\x1b[<0;12;4m";
+    for (mode, allow_drag) in [(b"\x1b[?1002h", true), (b"\x1b[?1000h", false)] {
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let initial = controller.terminal.lock().mouse_input_generation();
+        mouse.notify_mouse_motion(hover.to_vec(), initial, false);
+        mouse.notify_mouse_motion(drag.to_vec(), initial, true);
+        mouse.notify_mouse_report(release.to_vec(), initial, 1);
+        mouse.0.send(Msg::Input(Cow::Borrowed(hover))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        state.ensure_next();
+        read(&mut controller, &mut state, &mut slave, mode);
+        assert_eq!(controller.terminal.lock().mouse_input_generation(), initial);
+        controller.pty_write(&mut state).unwrap();
+        let expected_drag = if allow_drag { drag.as_slice() } else { &[] };
+        assert_pty_bytes(&mut slave, &[expected_drag, release, hover].concat());
+    }
+}
+
+#[test]
 fn a_partially_sent_mouse_sequence_is_finished_after_a_reset() {
     let (mut controller, mut state, _, mut slave) = setup();
     let report = b"\x1b[<64;12;4M";

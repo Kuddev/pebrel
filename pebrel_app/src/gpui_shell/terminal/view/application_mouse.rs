@@ -147,7 +147,11 @@ impl TerminalView {
             None => return,
         };
         if !self.ssh_failed() {
-            session.notifier.notify_mouse_report(bytes, gesture.generation, 1);
+            if drag {
+                session.notifier.notify_mouse_motion(bytes, gesture.generation, true);
+            } else {
+                session.notifier.notify_mouse_report(bytes, gesture.generation, 1);
+            }
         }
         drop(term);
         if let Some(gesture) = self.application_mouse.as_mut() {
