@@ -317,7 +317,9 @@ impl TerminalView {
         if let Some(bytes) =
             mouse_protocol::report(term.mode(), point, mouse_protocol::MOTION_ONLY, true, mods)
         {
-            self.write_bytes(bytes);
+            if !self.ssh_failed() {
+                session.notifier.notify_mouse_report(bytes, generation, 1);
+            }
             self.last_report_point = Some(point);
         }
     }
@@ -1054,7 +1056,11 @@ impl TerminalView {
             };
             if let Some(bytes) = mouse_protocol::report(&mode, point, code, true, mods) {
                 // Preserve every report, but wake the transport once per wheel event.
-                session.notifier.notify(bytes.repeat(lines.unsigned_abs() as usize));
+                session.notifier.notify_mouse_report(
+                    bytes,
+                    term.mouse_input_generation(),
+                    lines.unsigned_abs() as usize,
+                );
             }
             cx.notify();
             return;

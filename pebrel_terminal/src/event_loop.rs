@@ -515,8 +515,8 @@ pub enum Msg {
 pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     poll: Arc<Poller>,
     pty: T,
-    rx: PeekableReceiver<Msg>,
-    tx: Sender<Msg>,
+    rx: PeekableReceiver<LocalMessage>,
+    tx: Sender<LocalMessage>,
     terminal: Arc<FairMutex<Term<U>>>,
     event_proxy: U,
     drain_on_exit: bool,
@@ -556,7 +556,7 @@ where
     }
 
     pub fn channel(&self) -> EventLoopSender {
-        EventLoopSender { sender: self.tx.clone(), poller: self.poll.clone() }
+        EventLoopSender { sender: Destination::Pty(self.tx.clone()), poller: self.poll.clone() }
     }
 
     /// Bind in-band hook delivery to this PTY before its reader starts.
@@ -582,9 +582,9 @@ where
         // reverse is fine — a full resize supersedes a pending grid-only one,
         // because it reflows the grid too.
         let resize = &mut state.pending_resize;
-        while let Some(msg) = self.rx.recv() {
+        while let Some(LocalMessage { msg, mouse }) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back(input),
+                Msg::Input(input) => state.write_list.push_back((input, mouse)),
                 Msg::Resize(window_size) => {
                     *resize = Some(PendingResize { window_size, notify_pty: true })
                 },
@@ -749,7 +749,25 @@ where
     fn pty_write(&mut self, state: &mut State) -> io::Result<()> {
         state.ensure_next();
 
+        // The PTY reader also owns parsing. One snapshot per write batch is
+        // sufficient; never take the grid lock for ordinary input or hold it
+        // across I/O. A wheel batch may contain several complete reports.
+        let mut generation = None;
         'write_many: while let Some(mut current) = state.take_current() {
+            if let Some(mouse) = current.mouse
+                && mouse.generation
+                    != *generation
+                        .get_or_insert_with(|| self.terminal.lock().mouse_input_generation())
+            {
+                let width = mouse.report_len.get();
+                let partial = current.written % width;
+                if partial == 0 {
+                    state.goto_next();
+                    continue;
+                }
+                // Only finish the unit already started, not the rest of a scroll.
+                current.source.to_mut().truncate(current.written + (width - partial));
+            }
             'write_one: loop {
                 match self.pty.writer().write(current.remaining_bytes()) {
                     Ok(0) => {
@@ -1079,7 +1097,14 @@ where
 /// Helper type which tracks how much of a buffer has been written.
 struct Writing {
     source: Cow<'static, [u8]>,
+    mouse: Option<MouseBatch>,
     written: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MouseBatch {
+    generation: u64,
+    report_len: NonZeroUsize,
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -1106,6 +1131,20 @@ impl event::OnResize for Notifier {
 }
 
 impl Notifier {
+    /// Only application mouse reports are bound to a negotiated generation.
+    /// Literal text, key sequences and protocol replies never use this path.
+    /// Repeat a single report `count` times with one transport wakeup.
+    pub fn notify_mouse_report(&self, report: Vec<u8>, generation: u64, count: usize) {
+        let Some(report_len) = NonZeroUsize::new(report.len()) else { return };
+        let bytes = match count {
+            0 => return,
+            1 => report,
+            _ => report.repeat(count),
+        };
+        let mouse = MouseBatch { generation, report_len };
+        let _ = self.0.enqueue(Msg::Input(bytes.into()), Some(mouse));
+    }
+
     /// Preview `window_size` on the primary grid without resizing the child.
     /// See [`Msg::ResizeGrid`] for why the two halves are split.
     pub fn on_resize_grid(&mut self, window_size: WindowSize) {
@@ -1146,9 +1185,20 @@ impl std::error::Error for EventLoopSendError {
     }
 }
 
+struct LocalMessage {
+    msg: Msg,
+    mouse: Option<MouseBatch>,
+}
+
+#[derive(Clone)]
+enum Destination {
+    Pty(Sender<LocalMessage>),
+    Standalone(Sender<Msg>),
+}
+
 #[derive(Clone)]
 pub struct EventLoopSender {
-    sender: Sender<Msg>,
+    sender: Destination,
     poller: Arc<Poller>,
 }
 
@@ -1156,11 +1206,25 @@ impl EventLoopSender {
     /// 为非 PTY 传输创建消息通道，继续复用应用既有的输入、缩放和关闭协议。
     pub fn standalone() -> io::Result<(Self, Receiver<Msg>)> {
         let (sender, receiver) = mpsc::channel();
-        Ok((Self { sender, poller: Arc::new(Poller::new()?) }, receiver))
+        Ok((
+            Self { sender: Destination::Standalone(sender), poller: Arc::new(Poller::new()?) },
+            receiver,
+        ))
     }
 
     pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
-        self.sender.send(msg).map_err(EventLoopSendError::Send)?;
+        self.enqueue(msg, None)
+    }
+
+    fn enqueue(&self, msg: Msg, mouse: Option<MouseBatch>) -> Result<(), EventLoopSendError> {
+        match &self.sender {
+            Destination::Pty(sender) => sender
+                .send(LocalMessage { msg, mouse })
+                .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
+            Destination::Standalone(sender) => {
+                sender.send(msg).map_err(EventLoopSendError::Send)?
+            },
+        }
         self.poller.notify().map_err(EventLoopSendError::Io)
     }
 
@@ -1170,7 +1234,10 @@ impl EventLoopSender {
     /// input must be swallowed instead of reaching some other pane's shell.
     pub fn sink() -> Self {
         let (sender, _) = mpsc::channel();
-        Self { sender, poller: Arc::new(Poller::new().expect("create sink poller")) }
+        Self {
+            sender: Destination::Standalone(sender),
+            poller: Arc::new(Poller::new().expect("create sink poller")),
+        }
     }
 }
 
@@ -1180,7 +1247,7 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<Cow<'static, [u8]>>,
+    write_list: VecDeque<(Cow<'static, [u8]>, Option<MouseBatch>)>,
     writing: Option<Writing>,
     pending_resize: Option<PendingResize>,
     stream: StreamProcessor,
@@ -1220,8 +1287,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new(c: Cow<'static, [u8]>) -> Writing {
-        Writing { source: c, written: 0 }
+    fn new((source, mouse): (Cow<'static, [u8]>, Option<MouseBatch>)) -> Writing {
+        Writing { source, mouse, written: 0 }
     }
 
     #[inline]
