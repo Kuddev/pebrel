@@ -262,6 +262,83 @@ fn windows_saved_login_survives_real_csv_reload_and_two_fresh_connections() {
 }
 
 #[test]
+fn windows_configured_alias_outlives_recent_list_and_reconnects_after_csv() {
+    use crate::ssh_credentials::{forget_password, load_stored_password, store_password};
+    use crate::ssh_profiles::{
+        SshProfiles,
+        exchange::{check_implicit_ports, parse_csv},
+    };
+    use crate::ssh_session::{parse_resolved_config, ssh_config_command};
+    if crate::platform::Platform::current() != crate::platform::Platform::Windows {
+        return;
+    }
+    assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+    assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("workflow_dispatch"));
+    struct TemporaryAlias(String);
+    impl Drop for TemporaryAlias {
+        fn drop(&mut self) {
+            let _ = forget_password(&self.0);
+        }
+    }
+    check(async {
+        let mut fixture = Fixture::new(ServerOptions {
+            username: Some("deployer".into()),
+            password: Some("fixture-login".into()),
+            methods: Some([MethodKind::Password].as_slice().into()),
+            ..Default::default()
+        })
+        .await;
+        let port = fixture.route.destination.port;
+        let home = fixture.directory.path();
+        let alias = format!("Office-{}-{port}", std::process::id());
+        let file = home.join("config");
+        let text = format!(
+            "Host {alias}\n HostName 127.0.0.1\n User deployer\n Port {port}\n BindAddress 127.0.0.1\n PreferredAuthentications password\n"
+        );
+        std::fs::write(&file, &text).unwrap();
+        let path = home.join("profiles.json");
+        let mut sources: Vec<_> = (0..20).map(|i| format!("recent-{i}")).collect();
+        let mut records =
+            parse_csv(&format!("host\nssh://{}\n", alias.to_ascii_lowercase())).unwrap();
+        check_implicit_ports(&mut records, Some(&text));
+        assert_ne!(
+            SshProfiles::default().plan_import(&records, &sources).destinations,
+            [alias.clone()]
+        );
+        let aliases = crate::ssh::hosts::discover(&file, home, home, &|| false);
+        assert_eq!(aliases, [alias.clone()]);
+        sources.extend(aliases);
+        assert!(load_stored_password(&alias).unwrap().is_none());
+        store_password(&alias, b"fixture-login").unwrap();
+        let temporary = TemporaryAlias(alias.clone());
+        for iteration in 0..2 {
+            let mut profiles = SshProfiles::load(&path).unwrap();
+            let plan = profiles.import_missing(&records, &sources).unwrap();
+            assert_eq!(plan.added, usize::from(iteration == 0));
+            assert_eq!(plan.destinations, [alias.clone()]);
+            profiles.save(&path).unwrap();
+            let reloaded = SshProfiles::load(&path).unwrap();
+            let identity = &plan.destinations[0];
+            fixture.route.profile = reloaded.for_destination(identity);
+            let expanded = ssh_config_command(identity, Some(&file)).output().unwrap();
+            assert!(expanded.status.success());
+            let target =
+                parse_resolved_config(identity, &String::from_utf8_lossy(&expanded.stdout))
+                    .unwrap();
+            assert_eq!(target.host, "127.0.0.1");
+            assert_eq!(target.port, port);
+            assert_eq!(target.user, "deployer");
+            assert_eq!(target.original, alias);
+            fixture.route.destination = target;
+            fixture.formal().await.unwrap();
+        }
+        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 2);
+        drop(temporary);
+        assert!(load_stored_password(&alias).unwrap().is_none());
+    });
+}
+
+#[test]
 fn pam_only_server_receives_a_login_password_but_not_an_otp_or_echo_response() {
     check(async {
         for (mode, prompt, echo, accepted) in [
