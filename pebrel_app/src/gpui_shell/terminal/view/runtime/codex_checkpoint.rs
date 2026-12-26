@@ -15,7 +15,7 @@ fn displayed_thread_id(screen: &str) -> Option<&str> {
     let last = rows.next()?;
     let shortcuts = last.strip_prefix("← for agents · ").unwrap_or(last);
     let id = if shortcuts.starts_with("? for shortcuts") { rows.next()? } else { last };
-    (rows.next()? == "› Ask Codex to do anything").then_some(id)
+    (crate::session::valid_uuid(id) && rows.next()? == "› Ask Codex to do anything").then_some(id)
 }
 
 impl TerminalView {
@@ -198,10 +198,12 @@ impl TerminalView {
     }
 
     fn apply_codex_rollouts(&mut self, rollouts: CodexRollouts, cx: &mut Context<Self>) {
-        let footer = if rollouts.needs_selection() { self.runtime_screen_snapshot() } else { None };
+        // Check the live footer at delivery, not before dispatching the worker.
+        // Only an owned rollout may supply an identity; a footer can veto one.
+        let footer = self.runtime_screen_snapshot();
         let Some(session) = rollouts.select(footer.as_deref().and_then(displayed_thread_id)) else {
-            // Multiple live rollouts invalidate a previous inference. An I/O
-            // timeout or an outstanding cold resume never reaches this reset.
+            // Conflicting or ambiguous evidence invalidates only a prior probe.
+            // A failed lookup or a pending cold resume keeps its saved target.
             if self.ai_session_from_probe && !self.recovery.awaiting_confirmation {
                 self.ai_session_from_probe = false;
                 self.ai_session = None;
@@ -258,6 +260,7 @@ mod tests {
         ] {
             assert_eq!(displayed_thread_id(&format!("{prompt}\n\n  {id}{hint}\n")), Some(id));
         }
+        assert_eq!(displayed_thread_id(&format!("{prompt}\nmodel · 80% left")), None);
         for screen in [
             format!("{id}\n{prompt}"),
             format!("shell$\n{id}"),
@@ -292,6 +295,12 @@ mod tests {
                     "› Ask Codex to do anything\r\n\r\n  {new}\r\n← for agents · ? for shortcuts"
                 );
                 feed(view, footer.as_bytes());
+                // A result started before /new can still contain only the old file.
+                view.apply_codex_rollouts(CodexRollouts::from_test_records(&single), cx);
+                let stale = view.session_agent().unwrap();
+                assert!(stale.session_id.is_none() && stale.session_file.is_none());
+                assert!(view.ai_session_save_pending());
+                assert!(view.runtime_agent().unwrap().session_id.is_none());
                 view.apply_codex_rollouts(CodexRollouts::from_test_records(&pair), cx);
                 assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(new));
 
@@ -304,6 +313,11 @@ mod tests {
 
                 view.apply_codex_rollouts(CodexRollouts::from_test_records(&single), cx);
                 view.recovery.awaiting_confirmation = true;
+                feed(view, format!("\x1b[2J\x1b[H{footer}").as_bytes());
+                view.apply_codex_rollouts(CodexRollouts::from_test_records(&single), cx);
+                assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(old));
+                assert!(view.recovery.awaiting_confirmation);
+                feed(view, b"\x1b[2J\x1b[Hno native ID in this screen");
                 view.apply_codex_rollouts(CodexRollouts::from_test_records(&pair), cx);
                 assert_eq!(view.session_agent().unwrap().session_id.as_deref(), Some(old));
             });
