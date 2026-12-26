@@ -387,6 +387,14 @@ impl TerminalView {
                     view.restart_cursor_blink(cx);
                 }
             }),
+            // GPUI routes composition updates to the current text handler. A
+            // new owner (even a child search field) can receive the only end
+            // event, leaving this pane suppressing Esc indefinitely on return.
+            cx.on_blur(&focus_handle, window, |view, _, cx| {
+                if view.marked_text.take().is_some() {
+                    view.restart_cursor_blink(cx);
+                }
+            }),
             cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
                 view.shell_pointer.invalidate();
                 view.cancel_pointer_gesture();

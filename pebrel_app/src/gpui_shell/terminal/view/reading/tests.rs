@@ -1493,6 +1493,31 @@ fn reading_overlay_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn search_taking_text_ownership_does_not_leave_escape_stuck_after_refocus(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("zh"));
+            view.open_reading(false, window, cx);
+        });
+    });
+    draw(&mut cx);
+    // The old handler receives no explicit IME commit or unmark.
+    let input_focus = view.read_with(&cx, |view, cx| {
+        view.reading.panel.as_ref().unwrap().input.read(cx).focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| input_focus.is_focused(window)));
+    assert!(view.read_with(&cx, |view, _| view.marked_text.is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(input(&receiver).is_empty());
+    cx.simulate_keystrokes("left right escape escape");
+    assert_eq!(input(&receiver), b"\x1b[D\x1b[C\x1b\x1b");
+}
+
+#[gpui::test]
 fn search_tab_traverses_controls_without_sending_terminal_tab(cx: &mut TestAppContext) {
     let (view, mut cx, receiver, _) = open(cx);
     cx.update(|window, cx| {
