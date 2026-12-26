@@ -10,21 +10,25 @@ use std::sync::mpsc::{self, Receiver};
 
 async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut AsyncApp) {
     let task = cx.background_executor().spawn(async move {
-        let Some(Subcommands::Ctl(options)) = Options::try_parse_from(args).unwrap().subcommands
-        else {
-            panic!("expected a ctl command")
-        };
-        run_cli(options).map_err(|e| e.to_string())
+        match Options::try_parse_from(args).unwrap().subcommands {
+            Some(Subcommands::Ctl(options)) => run_cli(options),
+            Some(Subcommands::Tab(options)) => crate::runtime_api::shortcuts::tab(options),
+            _ => panic!("expected a capture or tab command"),
+        }
+        .map_err(|e| e.to_string())
     });
     // Do not block GPUI while the CLI waits for the native dispatcher.
     let start = std::time::Instant::now();
     loop {
         if let Ok(RuntimeCallback::Control(message)) = events.try_recv() {
-            assert!(matches!(&message.command, RuntimeCommand::CaptureWindow(_)));
+            assert!(matches!(
+                &message.command,
+                RuntimeCommand::CaptureWindow(_) | RuntimeCommand::SetTabColor { .. }
+            ));
             cx.update(|cx| dispatch_runtime(message, cx));
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(10), "CLI did not send window.capture");
+        assert!(start.elapsed() < Duration::from_secs(10), "no CLI request received");
         cx.background_executor().timer(Duration::from_millis(10)).await;
     }
     task.await.unwrap();
@@ -154,4 +158,48 @@ pub(super) async fn compare_swap(
         }
     }
     assert!(changed > 1000, "only {changed} changed body pixels after swapping");
+
+    // Independent check of a very small update. A visible 2.5px strip must
+    // survive even when the overall fraction of changed pixels is tiny.
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                assert_eq!(state.tabs.len(), 1);
+                state.add_terminal(window, cx);
+                state.add_terminal(window, cx);
+                for (meta, title) in state.tab_meta.iter_mut().zip(["Source", "Tests", "Deploy"]) {
+                    meta.custom_name = Some(title.into());
+                }
+                state.activate_tab(0, window, cx);
+                cx.notify();
+            });
+        })
+        .unwrap();
+    wait_for_panes(workspace, handle, ["TESTS", "SOURCE"], cx).await;
+    let base = output.join("tabs-before.png");
+    shot(args(&base), &events, cx).await;
+    let colors = ["#70d5ff", "#8eebb9", "#ff8966"];
+    for (index, color) in colors.iter().enumerate() {
+        let command = vec![
+            "pebrel".into(),
+            "tab".into(),
+            "color".into(),
+            index.to_string(),
+            color.to_string(),
+            "--window".into(),
+            id.clone(),
+        ];
+        shot(command, &events, cx).await;
+    }
+    cx.update(|cx| {
+        let state = workspace.read(cx);
+        assert_eq!(state.active, 0);
+        for (meta, color) in state.tab_meta.iter().zip(colors) {
+            assert_eq!(crate::runtime_api::format_tab_color(meta.color.unwrap()), color);
+        }
+    });
+    wait_for_panes(workspace, handle, ["TESTS", "SOURCE"], cx).await;
+    let mut comparison = args(&output.join("tabs-change.png"));
+    comparison.extend(["--before".into(), base.to_str().unwrap().to_owned()]);
+    shot(comparison, &events, cx).await;
 }
