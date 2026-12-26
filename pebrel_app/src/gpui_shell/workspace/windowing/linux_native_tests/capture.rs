@@ -123,14 +123,6 @@ pub(super) async fn compare_swap(
         ]
     };
     shot(args(&before), &events, cx).await;
-    for lang in ["en", "zh"] {
-        let mut command = args(&output.join(format!("caption-{lang}.png")));
-        command.extend(["--highlight".into(), "1".into()]);
-        if lang == "en" {
-            command.push("--english".into());
-        }
-        shot(command, &events, cx).await;
-    }
     handle
         .update(cx, |_, window, cx| {
             workspace.update(cx, |state, cx| {
@@ -210,4 +202,55 @@ pub(super) async fn compare_swap(
     let mut comparison = args(&output.join("tabs-change.png"));
     comparison.extend(["--before".into(), base.to_str().unwrap().to_owned()]);
     shot(comparison, &events, cx).await;
+
+    // Capture an actual local config expansion for the SSH changelog entry.
+    // Both panes use the same isolated file. -G exits without connecting to a
+    // server; neither a running agent nor a real identity is required.
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().to_str().unwrap();
+    assert!(!directory.contains(['\'', '\n', '\r']));
+    std::fs::write(
+        fixture.path().join("demo.conf"),
+        "Host preview\n    HostName preview.invalid\n\nHost build\n    HostName build.invalid\n    ForwardAgent yes\n",
+    )
+    .unwrap();
+    handle
+        .update(cx, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                state.activate_tab(2, window, cx);
+                state.tab_meta[2].custom_name = Some("SSH".into());
+                state.split_focused(SplitDirection::LeftRight, window, cx).unwrap();
+                let WorkspaceTab::Terminal { panes, .. } = &mut state.tabs[2] else {
+                    panic!("expected a terminal");
+                };
+                assert_eq!(panes.len(), 2);
+                for (pane, (host, color)) in panes.iter_mut().zip([("preview", 36), ("build", 33)]) {
+                    pane.custom_name = Some(host.into());
+                    let command = format!(
+                        r#"cd '{directory}' && printf '\033[2J\033[H\n  \033[1;{color}m%s\033[0m  /  demo.conf\n\n' '{host}' && awk '/^Host / {{print_host = $2 == "{host}"}} print_host && NF {{print "  " $0}}' demo.conf && printf '\033[9;1H  $ ssh -G -F demo.conf {host}\n\n' && ssh -G -F demo.conf {host} 2>/dev/null | awk '/^hostname / {{print "  " $0}} /^forwardagent / {{printf "  \033[1;{color}m%s\033[0m\n\n",$0}}'; read -r _"#
+                    );
+                    pane.view.update(cx, |view, cx| view.run_command(command, cx));
+                }
+                cx.notify();
+            });
+        })
+        .unwrap();
+    wait_for_panes(workspace, handle, ["forwardagent no", "forwardagent yes"], cx).await;
+    shot(args(&output.join("ssh-config.png")), &events, cx).await;
+    for (lang, heading) in [("en", "### English"), ("zh", "### 中文")] {
+        let line = section
+            .split(heading)
+            .nth(1)
+            .unwrap()
+            .lines()
+            .filter(|s| s.starts_with("- "))
+            .position(|s| s.contains("ForwardAgent yes"))
+            .unwrap();
+        let mut command = args(&output.join(format!("caption-{lang}.png")));
+        command.extend(["--highlight".into(), (line + 1).to_string()]);
+        if lang == "en" {
+            command.push("--english".into());
+        }
+        shot(command, &events, cx).await;
+    }
 }
