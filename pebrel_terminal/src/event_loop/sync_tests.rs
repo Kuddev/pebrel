@@ -237,7 +237,7 @@ fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
     let report = b"\x1b[<35;12;4M";
     read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
     let initial = controller.terminal.lock().mouse_input_generation();
-    mouse.notify_mouse_report(report.to_vec(), initial);
+    mouse.notify_mouse_report(report.to_vec(), initial, 1);
     controller.drain_recv_channel(&mut state).unwrap();
     // This is the state a zero-byte/WouldBlock write leaves behind.
     state.ensure_next();
@@ -245,8 +245,8 @@ fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
     let next = controller.terminal.lock().mouse_input_generation();
     assert_ne!(initial, next);
     mouse.0.send(Msg::Input(Cow::Borrowed(b"key"))).unwrap();
-    mouse.notify_mouse_report(report.to_vec(), initial);
-    mouse.notify_mouse_report(report.to_vec(), next);
+    mouse.notify_mouse_report(report.to_vec(), initial, 1);
+    mouse.notify_mouse_report(report.to_vec(), next, 1);
     // Literal bytes looking like a report must not be filtered.
     mouse.0.send(Msg::Input(Cow::Borrowed(report))).unwrap();
     mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
@@ -259,16 +259,22 @@ fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
 #[test]
 fn a_partially_sent_mouse_sequence_is_finished_after_a_reset() {
     let (mut controller, mut state, _, mut slave) = setup();
-    let report = b"\x1b[<35;12;4M";
-    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
-    let initial = controller.terminal.lock().mouse_input_generation();
-    Notifier(controller.channel()).notify_mouse_report(report.to_vec(), initial);
-    controller.drain_recv_channel(&mut state).unwrap();
-    state.ensure_next();
-    state.writing.as_mut().unwrap().advance(3);
-    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l");
-    controller.pty_write(&mut state).unwrap();
-    assert_pty_bytes(&mut slave, &report[3..]);
+    let report = b"\x1b[<64;12;4M";
+    let mouse = Notifier(controller.channel());
+    for accepted in [3, report.len(), report.len() + 2] {
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let initial = controller.terminal.lock().mouse_input_generation();
+        mouse.notify_mouse_report(report.to_vec(), initial, 3);
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        state.ensure_next();
+        state.writing.as_mut().unwrap().advance(accepted);
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l");
+        controller.pty_write(&mut state).unwrap();
+        let partial = accepted % report.len();
+        let suffix = if partial == 0 { &[][..] } else { &report[partial..] };
+        assert_pty_bytes(&mut slave, &[suffix, b"end"].concat());
+    }
 }
 
 #[test]

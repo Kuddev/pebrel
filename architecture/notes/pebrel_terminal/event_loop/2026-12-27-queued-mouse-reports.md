@@ -16,10 +16,12 @@ transition in its mouse input generation.
 
 ## Decision
 Tag only encoded mouse events from GPUI. The private local PTY queue carries the
-generation alongside its existing message. Before the first write and after a
-zero-progress retry compare it with the existing terminal generation. Use one
+generation alongside its existing message. Before starting or resuming a write,
+compare it with the existing terminal generation. Use one
 snapshot per write batch because that worker also parses changes of mode. No grid
 lock spans a write. If part of a sequence already went out, finish that sequence.
+A wheel event can carry several identical reports. Keep the encoded unit length
+so that completing a partial report does not forward the next stale wheel tick.
 Public messages and standalone transports retain their existing interface.
 
 ## Rejected alternatives
@@ -37,7 +39,8 @@ own transport lifetimes and are not changed here.
 [PTY tests](../../../../pebrel_terminal/src/event_loop/sync_tests.rs) retain an
 unwritten report through a tracking reset and verify the receiving side gets
 normal keys, untagged literal bytes and fresh reports in order. A separate test
-exercises the partial-write offset. Windows application acceptance is distinct.
+exercises writes ending both within and between wheel reports. Windows
+application acceptance is distinct.
 
 ## Supersedes
 None; extends generation checks beyond enqueue.

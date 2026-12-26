@@ -52,7 +52,7 @@ impl TerminalView {
         }
         // As with wheel reports, keep PTY mode changes ordered after enqueue.
         if !self.ssh_failed() {
-            session.notifier.notify_mouse_report(bytes, term.mouse_input_generation());
+            session.notifier.notify_mouse_report(bytes, term.mouse_input_generation(), 1);
         }
         drop(term);
         self.selecting = false;
@@ -147,7 +147,7 @@ impl TerminalView {
             None => return,
         };
         if !self.ssh_failed() {
-            session.notifier.notify_mouse_report(bytes, gesture.generation);
+            session.notifier.notify_mouse_report(bytes, gesture.generation, 1);
         }
         drop(term);
         if let Some(gesture) = self.application_mouse.as_mut() {
