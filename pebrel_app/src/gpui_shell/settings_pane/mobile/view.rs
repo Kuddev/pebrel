@@ -204,6 +204,11 @@ impl SettingsPane {
                     .child(language.text(Message::MobileOffTitle)),
             )
             .child(description(language.text(Message::MobileOffDescription), cx))
+            .when(
+                self.mobile.preferences().port != 0
+                    || matches!(self.mobile.failure, Some(Failure::Port | Failure::Invalid)),
+                |card| card.child(self.mobile_lan_options(true, cx).mt(px(14.0))),
+            )
             .child(
                 h_flex().mt(px(20.0)).child(
                     Button::new("mobile-enable")
