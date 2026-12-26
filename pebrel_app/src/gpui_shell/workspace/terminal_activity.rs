@@ -183,11 +183,15 @@ impl NebulaWorkspace {
         // A hidden native window may never get another frame. On reveal, render
         // chooses the final tab and panes after the caller has restored focus.
         if hidden {
-            self.sync_terminal_activity(cx);
+            self.sync_terminal_activity(false, cx);
         }
     }
 
-    pub(super) fn sync_terminal_activity(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_terminal_activity(
+        &mut self,
+        foreground_frame: bool,
+        cx: &mut Context<Self>,
+    ) {
         let hidden = match self.window_role {
             windowing::WindowRole::Regular => self.window_hidden,
             windowing::WindowRole::QuickTerminal => windowing::quick_terminal_hidden(self, cx),
@@ -198,7 +202,18 @@ impl NebulaWorkspace {
             let primary = tab.primary_terminal_pane().map(|pane| pane.id);
             for pane in panes {
                 let visible = active && (!*zoomed && !tree.is_leaf() || primary == Some(pane.id));
-                pane.view.update(cx, |view, cx| view.set_output_visible(visible, cx));
+                let seen = pane.view.update(cx, |view, cx| {
+                    view.set_output_visible(visible, cx);
+                    foreground_frame && view.mark_completion_seen()
+                });
+                // A Hook notification may also have set the tab's bell while
+                // its window was inactive. Don't recreate the dot from that bell.
+                if seen
+                    && primary == Some(pane.id)
+                    && let Some(meta) = self.tab_meta.get_mut(index)
+                {
+                    meta.has_bell = false;
+                }
             }
         }
     }
@@ -527,6 +542,74 @@ mod tests {
                 assert_eq!(window.debug_bounds(icon_id), Some(slot));
             }
         }
+    }
+
+    #[gpui::test]
+    fn switching_away_does_not_restore_a_viewed_completion(cx: &mut TestAppContext) {
+        use crate::runtime_api::RuntimeTaskState;
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        let finish = |window: &mut VisualTestContext, sequence: u64| {
+            terminals[0].update(window, |view, cx| {
+                for (name, seq) in [("UserPromptSubmit", sequence), ("Stop", sequence + 1)] {
+                    let payload = serde_json::json!({
+                        "hook_event_name": name,
+                        "bridge_sequence": seq,
+                    });
+                    let wire = format!("pebrel-hook/1 source=claude process=badge:1347\n{payload}");
+                    view.remote_files_test_event(Event::AiHookEnvelope(wire.into_bytes()), cx);
+                }
+                assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+            });
+        };
+        let select = |window: &mut VisualTestContext, ix: usize| {
+            let id = if ix == 0 { "sidebar-tab-0" } else { "sidebar-tab-1" };
+            let row = window.debug_bounds(id).unwrap().center();
+            window.simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_up(row, MouseButton::Left, Modifiers::default());
+            draw(window);
+            assert_eq!(workspace.read_with(window, |workspace, _| workspace.active), ix);
+        };
+        let badge = |window: &VisualTestContext| {
+            workspace.read_with(window, |workspace, cx| {
+                workspace.tab_presentation(0, cx, false).activity
+            })
+        };
+
+        finish(&mut window, 1);
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+
+        finish(&mut window, 3);
+        draw(&mut window);
+        assert!(matches!(badge(&window), SidebarActivity::Done | SidebarActivity::Completed));
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_some());
+        select(&mut window, 0);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+        assert_eq!(
+            terminals[0].read_with(&window, |view, _| view.runtime_task_state()),
+            RuntimeTaskState::Finished
+        );
+
+        // The selected tab in a background window is still unattended.
+        select(&mut window, 0);
+        window.deactivate_window();
+        draw(&mut window);
+        finish(&mut window, 5);
+        draw(&mut window);
+        assert!(matches!(
+            terminals[0].read_with(&window, |view, _| view.sidebar_activity()),
+            SidebarActivity::Done | SidebarActivity::Completed
+        ));
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
     }
 
     #[gpui::test]

@@ -152,7 +152,7 @@ fn sync_quick_terminal_activity(cx: &mut App) {
         .find(|entry| entry.runtime_window_id == quick.runtime_window_id)
         .map(|entry| entry.workspace.clone());
     if let Some(workspace) = workspace {
-        let _ = workspace.update(cx, |workspace, cx| workspace.sync_terminal_activity(cx));
+        let _ = workspace.update(cx, |workspace, cx| workspace.sync_terminal_activity(false, cx));
     }
 }
 

@@ -162,6 +162,7 @@ impl TerminalView {
             }
         }
         self.sync_program_progress(cx);
+        self.observe_completion();
         let status = self.agent_activity.status();
         self.confirmation.observe_waiting(status == AgentStatus::Blocked);
         if event.kind == AiHookKind::NeedsAttention {

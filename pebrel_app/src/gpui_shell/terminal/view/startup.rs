@@ -558,7 +558,7 @@ impl TerminalView {
             inline_shell_tab,
             awaiting_input: false,
             last_command_failed: false,
-            completed_at: None,
+            completion_badge: Default::default(),
             last_task_state: None,
             bell_flash: false,
             bell_flash_epoch: 0,

@@ -84,6 +84,7 @@ impl TerminalView {
         }
         self.program_status_seen = seen;
         self.program_status = status;
+        self.observe_completion();
         // A reset must clear the old projection even after releasing ownership.
         self.apply_program_progress(cx);
         // State badges and Runtime API read the same projection. Free text is
