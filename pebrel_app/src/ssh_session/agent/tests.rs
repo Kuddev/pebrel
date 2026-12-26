@@ -371,6 +371,101 @@ fn pam_only_server_receives_a_login_password_but_not_an_otp_or_echo_response() {
 }
 
 #[test]
+fn windows_multifactor_login_saves_only_after_success_and_reuses_only_password() {
+    use crate::ssh_credentials::{forget_password, load_stored_password};
+    use crate::ssh_prompt::{self, PromptKind, PromptResponse};
+    use std::collections::VecDeque;
+    use zeroize::Zeroizing;
+    if crate::platform::Platform::current() != crate::platform::Platform::Windows {
+        return;
+    }
+    assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(), Ok("github-hosted"));
+    assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("workflow_dispatch"));
+    // The prompt dispatcher is process-owned; install this fixture only in
+    // a dedicated test process. No other test can receive its responses.
+    const CASE: &str = "ssh_session::agent::tests::windows_multifactor_login_saves_only_after_success_and_reuses_only_password";
+    if std::env::var_os("PEBREL_QA_MFA_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE, "--nocapture"])
+            .env("PEBREL_QA_MFA_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "isolated test failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    struct Temporary(String);
+    impl Drop for Temporary {
+        fn drop(&mut self) {
+            let _ = forget_password(&self.0);
+        }
+    }
+    let prompts = Arc::new(Mutex::new(VecDeque::<(bool, Option<&'static str>, bool)>::new()));
+    let script = prompts.clone();
+    ssh_prompt::install(move |prompt| {
+        let PromptKind::Secret { label, allow_save } = &prompt.kind else {
+            panic!("unexpected prompt kind")
+        };
+        let (login, answer, opt_in) =
+            script.lock().unwrap().pop_front().expect("unexpected extra prompt");
+        assert_eq!(*allow_save, login);
+        assert_eq!(label.ends_with("Verification code:"), !login);
+        prompt.respond(match answer {
+            None => PromptResponse::Cancel,
+            Some(text) => PromptResponse::Secret {
+                value: Zeroizing::new(text.as_bytes().to_owned()),
+                save: opt_in,
+            },
+        })
+    });
+    check(async {
+        let mut fixture = Fixture::new(ServerOptions {
+            password: Some("fixture-login".into()),
+            password_then_code: true,
+            pam: Some(("Verification code:", false)),
+            methods: Some([MethodKind::Password].as_slice().into()),
+            ..Default::default()
+        })
+        .await;
+        fixture.route.profile.auth = SshAuthMode::Password;
+        let id =
+            format!("qa-mfa-{}@127.0.0.1:{}", std::process::id(), fixture.route.destination.port);
+        fixture.route.destination = crate::ssh_session::SshDestination::parse(&id).unwrap();
+        fixture.route.profile.destination = id.clone();
+        assert!(load_stored_password(&id).unwrap().is_none());
+        let cleanup = Temporary(id.clone());
+        for (opt_in, code, success, saved) in [
+            (true, None, false, false),
+            (true, Some("incorrect"), false, false),
+            (false, Some("fixture-code"), true, false),
+            (true, Some("fixture-code"), true, true),
+            (false, None, false, true),
+            (false, Some("fixture-code"), true, true),
+        ] {
+            if load_stored_password(&id).unwrap().is_none() {
+                prompts.lock().unwrap().push_back((true, Some("fixture-login"), opt_in));
+            }
+            prompts.lock().unwrap().push_back((false, code, false));
+            let result = fixture.formal().await;
+            assert_eq!(result.is_ok(), success, "unexpected exchange outcome: {result:?}");
+            assert!(prompts.lock().unwrap().is_empty(), "an expected prompt was skipped");
+            let value = load_stored_password(&id).unwrap();
+            assert_eq!(value.is_some(), saved);
+            if let Some(value) = value {
+                assert!(value.as_slice() == b"fixture-login");
+            }
+        }
+        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 6);
+        drop(cleanup);
+        assert!(load_stored_password(&id).unwrap().is_none());
+    });
+}
+
+#[test]
 fn accepted_login_is_not_reused_as_a_newly_advertised_second_factor() {
     check(async {
         for prompt in ["Verification code:", "Password:"] {

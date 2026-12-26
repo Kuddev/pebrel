@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 
 mod commands;
+mod search;
 
 async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut AsyncApp) {
     let task = cx.background_executor().spawn(async move {
@@ -261,6 +262,7 @@ pub(super) async fn compare_swap(
     {
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;
+        search::compare_hits(workspace, handle, output, &args, &events, cx).await;
     }
 }
 

@@ -12,6 +12,27 @@ mod output_hover;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
 
+#[cfg(all(test, feature = "gpui-test-support"))]
+impl TerminalView {
+    pub(in crate::gpui_shell) fn native_qa_find(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_reading(false, window, cx);
+        let input = self.reading.panel.as_ref().unwrap().input.clone();
+        input.update(cx, |input, cx| input.set_value(query.to_owned(), window, cx));
+    }
+    pub(in crate::gpui_shell) fn native_qa_selected_hit(&self) -> Option<(usize, usize)> {
+        let panel = self.reading.panel.as_ref()?;
+        if panel.running || panel.highlight.is_none() {
+            return None;
+        }
+        Some((panel.selected?, panel.hits.len()))
+    }
+}
+
 impl TerminalView {
     pub(in crate::gpui_shell) fn open_reading(
         &mut self,

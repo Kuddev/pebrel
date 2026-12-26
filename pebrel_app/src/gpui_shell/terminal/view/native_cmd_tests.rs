@@ -20,7 +20,7 @@ fn held_win32_clipboard_releases_one_original_long_paste(cx: &mut TestAppContext
     window.run_until_parked();
     let platform = gpui_platform::current_platform(true);
     let text = "语音输入 / test 🧪 e\u{301} ".repeat(512);
-    for replace in [false, true] {
+    for (replace, late) in [(false, false), (true, false), (false, true), (true, true)] {
         platform.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let original = crate::platform::clipboard_text_sequence().expect("real text clipboard");
         assert!(platform.read_from_clipboard().and_then(|i| i.text()).as_ref() == Some(&text));
@@ -72,12 +72,20 @@ fn held_win32_clipboard_releases_one_original_long_paste(cx: &mut TestAppContext
         window.executor().advance_clock(Duration::from_millis(10));
         window.run_until_parked();
         assert!(!rx.try_iter().any(|m| matches!(m, Msg::Input(_))));
+        if late {
+            for step in [25, 55] {
+                window.executor().advance_clock(Duration::from_millis(step));
+                window.run_until_parked();
+                assert!(!rx.try_iter().any(|m| matches!(m, Msg::Input(_))));
+            }
+        }
         release.send(()).unwrap();
         holder.join().unwrap();
         if replace {
             platform.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
         }
-        for step in [25, 55, 100] {
+        let delays: &[u64] = if late { &[45, 100] } else { &[25, 55, 45, 100] };
+        for &step in delays {
             window.executor().advance_clock(Duration::from_millis(step));
             window.run_until_parked();
         }
