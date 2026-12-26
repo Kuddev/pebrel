@@ -24,8 +24,11 @@ pub(super) enum AuthMethod {
     PromptPassword,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct KeyboardInteractiveAttempt {
+    // An opted-in answer can outlive this factor, but not this connection.
+    // Do not derive Debug for a type holding a password.
+    pending_login: Option<zeroize::Zeroizing<Vec<u8>>>,
     pub(super) success: bool,
     pub(super) partial_success: bool,
     pub(super) prompted: bool,
@@ -209,7 +212,11 @@ pub(super) async fn authenticate(
             *loaded = true;
         }
     };
-    for method in plan {
+    let mut pending_login = None;
+    let mut deferred_interactive = false;
+    let mut plan = std::collections::VecDeque::from(plan);
+    let authenticated = loop {
+        let Some(method) = plan.pop_front() else { break false };
         match method {
             AuthMethod::PrivateKey(path) => {
                 if matches!(agent_attempt, Some(agent::Attempt::PartialSuccess { .. }))
@@ -228,8 +235,7 @@ pub(super) async fn authenticate(
                 )
                 .await?
                 {
-                    clear_secret(&mut reusable_password);
-                    return Ok(());
+                    break true;
                 }
             },
             AuthMethod::Agent => {
@@ -245,7 +251,7 @@ pub(super) async fn authenticate(
                 )
                 .await?;
                 if attempt == agent::Attempt::Authenticated {
-                    return Ok(());
+                    break true;
                 }
                 agent_attempt = Some(attempt);
             },
@@ -259,10 +265,7 @@ pub(super) async fn authenticate(
                     let result =
                         authenticate_password(session, &destination.user, password).await?;
                     match result {
-                        AuthResult::Success => {
-                            clear_secret(&mut reusable_password);
-                            return Ok(());
-                        },
+                        AuthResult::Success => break true,
                         AuthResult::Failure { remaining_methods: methods, partial_success } => {
                             remaining_methods = Some(methods);
                             password_accepted = partial_success;
@@ -272,9 +275,12 @@ pub(super) async fn authenticate(
             },
             AuthMethod::KeyboardInteractive => {
                 if !method_allowed(&remaining_methods, MethodKind::KeyboardInteractive) {
+                    deferred_interactive = true;
                     continue;
                 }
-                load_stored_password(&mut reusable_password, &mut loaded_stored_password);
+                if !password_accepted {
+                    load_stored_password(&mut reusable_password, &mut loaded_stored_password);
+                }
                 let attempt = try_keyboard_interactive(
                     session,
                     destination,
@@ -289,9 +295,11 @@ pub(super) async fn authenticate(
                 stored_password_attempted |= attempt.used_password;
                 password_accepted |= attempt.partial_success;
                 interactive_prompt_was_shown |= attempt.prompted;
+                if (attempt.success || attempt.partial_success) && attempt.pending_login.is_some() {
+                    pending_login = attempt.pending_login;
+                }
                 if attempt.success {
-                    clear_secret(&mut reusable_password);
-                    return Ok(());
+                    break true;
                 }
             },
             AuthMethod::PromptPassword => {
@@ -304,31 +312,48 @@ pub(super) async fn authenticate(
                 {
                     continue;
                 }
-                if let Some((mut password, save)) =
+                if let Some((password, save)) =
                     prompt_secret(destination.original.clone(), None, true).await?
                 {
                     let result =
                         authenticate_password(session, &destination.user, &password).await?;
-                    if let AuthResult::Failure { remaining_methods: methods, partial_success } =
-                        result
+                    if save
+                        && matches!(
+                            &result,
+                            AuthResult::Success | AuthResult::Failure { partial_success: true, .. }
+                        )
                     {
-                        remaining_methods = Some(methods);
-                        password_accepted = partial_success;
-                    } else {
-                        if save {
-                            crate::ssh_credentials::store_password(
-                                &destination.original,
-                                &password,
-                            )?;
-                        }
-                        password.fill(0);
-                        clear_secret(&mut reusable_password);
-                        return Ok(());
+                        pending_login = Some(password);
                     }
-                    password.fill(0);
+                    match result {
+                        AuthResult::Success => break true,
+                        AuthResult::Failure { remaining_methods: methods, partial_success } => {
+                            remaining_methods = Some(methods);
+                            password_accepted = partial_success;
+                            // Some servers advertise the second factor only after
+                            // the login password. Only revisit a skipped method,
+                            // never one that was attempted or excluded by policy.
+                            if partial_success
+                                && deferred_interactive
+                                && method_allowed(
+                                    &remaining_methods,
+                                    MethodKind::KeyboardInteractive,
+                                )
+                            {
+                                plan.push_front(AuthMethod::KeyboardInteractive);
+                            }
+                        },
+                    }
                 }
             },
         }
+    };
+    clear_secret(&mut reusable_password);
+    if authenticated {
+        if let Some(password) = pending_login {
+            crate::ssh_credentials::store_password(&destination.original, &password)?;
+        }
+        return Ok(());
     }
 
     // Merely loading a secret, or cancelling another factor, is not a password rejection.
@@ -337,7 +362,6 @@ pub(super) async fn authenticate(
             warn!("Could not remove rejected SSH password: {error}");
         }
     }
-    clear_secret(&mut reusable_password);
     Err(agent::with_diagnostic(
         auth_failure(profile.auth, key_count, &local_key_errors),
         agent_attempt.as_ref(),
@@ -714,18 +738,14 @@ async fn try_keyboard_interactive(
     login_pending: bool,
 ) -> Result<KeyboardInteractiveAttempt, SessionError> {
     let mut attempt = KeyboardInteractiveAttempt::default();
-    let mut pending_password: Option<zeroize::Zeroizing<Vec<u8>>> = None;
     let mut state = lifecycle::authentication(
         "keyboard-interactive authentication",
         session.authenticate_keyboard_interactive_start(&destination.user, None::<String>),
     )
     .await?;
-    for _ in 0..8 {
+    for round in 0..=8 {
         match state {
             KeyboardInteractiveAuthResponse::Success => {
-                if let Some(value) = pending_password {
-                    crate::ssh_credentials::store_password(&destination.original, &value)?;
-                }
                 attempt.success = true;
                 return Ok(attempt);
             },
@@ -735,6 +755,10 @@ async fn try_keyboard_interactive(
                 return Ok(attempt);
             },
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
+                // Consume the final result of round eight but never start a ninth.
+                if round == 8 {
+                    return Ok(attempt);
+                }
                 let mut responses = Vec::with_capacity(prompts.len());
                 for prompt in prompts {
                     let login = login_pending
@@ -764,7 +788,7 @@ async fn try_keyboard_interactive(
                     };
                     responses.push(std::str::from_utf8(&response)?.to_owned());
                     if allow_save && save {
-                        pending_password = Some(response);
+                        attempt.pending_login = Some(response);
                     }
                 }
                 state = lifecycle::authentication(

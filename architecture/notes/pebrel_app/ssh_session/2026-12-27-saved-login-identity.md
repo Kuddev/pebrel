@@ -14,7 +14,9 @@ The 20-entry recent list can evict a still-configured alias. Previously the
 import then stopped considering that alias, even though the host picker still
 showed it. A separate port column also rejected bare IPv6 addresses.
 PAM prompts never offered storage, and cancellation of a second factor could
-remove an existing login password.
+remove an existing login password. If the server advertised the interactive
+factor only after a manually entered password, the earlier plan had already
+skipped that method. A partial success also discarded the user's save choice.
 
 ## Decision
 [Import](../../../../pebrel_app/src/ssh_profiles/exchange.rs) matches exact keys first,
@@ -33,8 +35,12 @@ No secrets pass through CSV. A copied host remains independent.
 [Authentication](../../../../pebrel_app/src/ssh_session/auth.rs) keeps the existing
 server method negotiation. Only a recognized, hidden initial login question may
 use a saved password or offer opt-in storage. Store an answer only on successful
-authentication. Do not forget a password just because it was loaded, a second
-factor failed or a prompt was cancelled. Interactive-only mode does not offer storage.
+authentication, carrying an opted-in first factor in a zeroizing buffer until
+all remaining challenges succeed. Revisit an interactive step only if policy
+allowed it and the server did not offer it on the first pass. An accepted login
+is never reused for a second challenge. Do not forget a password just because
+it was loaded, a second factor failed or a prompt was cancelled. Interactive-only
+mode does not offer storage.
 
 ## Rejected alternatives
 Global credential rewriting or matching by resolved hostname could mix accounts,
