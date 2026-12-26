@@ -424,10 +424,9 @@ fn windows_multifactor_login_saves_only_after_success_and_reuses_only_password()
     });
     check(async {
         let mut fixture = Fixture::new(ServerOptions {
-            password: Some("fixture-login".into()),
             password_then_code: true,
             pam: Some(("Verification code:", false)),
-            methods: Some([MethodKind::Password].as_slice().into()),
+            methods: Some([MethodKind::KeyboardInteractive].as_slice().into()),
             ..Default::default()
         })
         .await;
@@ -459,7 +458,9 @@ fn windows_multifactor_login_saves_only_after_success_and_reuses_only_password()
                 assert!(value.as_slice() == b"fixture-login");
             }
         }
-        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 6);
+        assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 0);
+        // Six two-round starts and login responses, four non-cancelled code answers.
+        assert_eq!(fixture.stats.kbd_interactive.load(Ordering::SeqCst), 16);
         drop(cleanup);
         assert!(load_stored_password(&id).unwrap().is_none());
     });
