@@ -11,6 +11,8 @@ pub(crate) struct HostRecord {
     pub connect_to: Option<String>,
     pub label: String,
     pub organization: HostOrganization,
+    // False if the implicit port may differ from the literal :22 in the CSV.
+    implicit_port_is_default: bool,
 }
 
 pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
@@ -93,7 +95,13 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
         if let Some(address) = &connect_to {
             validate_ssh_destination(address).map_err(|e| format!("Row {}: {e}", index + 1))?;
         }
-        records.push(HostRecord { destination: target, connect_to, label, organization });
+        records.push(HostRecord {
+            destination: target,
+            connect_to,
+            label,
+            organization,
+            implicit_port_is_default: true,
+        });
         if records.len() > MAX_IMPORT_HOSTS {
             return Err("Host import exceeds 10000 entries".into());
         }
@@ -102,6 +110,38 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
         return Err("The CSV has no host records".into());
     }
     Ok(records)
+}
+
+/// Called off the UI thread, both before preview and after confirmation. An
+/// unresolved alias must not silently turn an explicit port into a different
+/// configured one. Never spawn an SSH client or run Match exec during import.
+pub(crate) fn check_implicit_ports(records: &mut [HostRecord], config: Option<&str>) {
+    use super::connection::destination_parts;
+    let mut budget = MAX_IMPORT_BYTES;
+    let mut checked = std::collections::HashMap::new();
+    for record in records {
+        let Ok((_, host, port)) = destination_parts(&record.destination) else { continue };
+        if record.connect_to.is_some() || !matches!(port, Some(22) | None) {
+            continue;
+        }
+        record.implicit_port_is_default = *checked.entry(host).or_insert_with(|| {
+            let Some(text) = config else { return false };
+            if text.is_empty() {
+                return true;
+            }
+            if text.len() > budget {
+                return false;
+            }
+            budget -= text.len();
+            crate::ssh_session::implicit_port_is_default(host, text)
+        });
+    }
+}
+
+fn same_written_port(a: &str, b: &str) -> bool {
+    use super::connection::destination_parts;
+    matches!((destination_parts(a), destination_parts(b)),
+        (Ok((_, _, left)), Ok((_, _, right))) if left == right)
 }
 
 pub(crate) struct ImportPlan {
@@ -121,9 +161,11 @@ impl SshProfiles {
         known.extend(saved.iter().map(String::as_str));
         let mut equivalents = HashMap::new();
         for &identity in &known {
-            if !self.targets.contains_key(identity) {
+            if !self.targets.contains_key(identity)
+                && let Some(key) = normalized_destination(identity)
+            {
                 equivalents
-                    .entry(normalized_destination(identity))
+                    .entry(key)
                     .and_modify(|unique| *unique = None)
                     .or_insert(Some(identity));
             }
@@ -135,7 +177,9 @@ impl SshProfiles {
             // Exact identities win. Copies are independent even when the endpoint is identical.
             if record.connect_to.is_none()
                 && !known.contains(identity)
-                && let Some(Some(existing)) = equivalents.get(&normalized_destination(identity))
+                && let Some(key) = normalized_destination(identity)
+                && let Some(Some(existing)) = equivalents.get(&key)
+                && (record.implicit_port_is_default || same_written_port(identity, existing))
             {
                 identity = existing;
             }
@@ -339,6 +383,43 @@ mod tests {
         let again = profiles.import_missing(&records, &[]).unwrap();
         assert_eq!(again.added, 0);
         assert_eq!(again.destinations, saved);
+    }
+
+    #[test]
+    fn bracketed_ipv6_and_numeric_ports_keep_the_saved_login_without_splitting_a_literal() {
+        let saved =
+            ["dev@2001:db8::7".to_owned(), "dev@[::1]:2222".to_owned(), "dev@box:0022".to_owned()];
+        let mut profiles = SshProfiles::default();
+        let records = parse_csv(
+            "host\nssh://dev@[2001:db8::7]:22\ndev@[::1]:02222\ndev@BOX\ndev@2001:db8::7:22\n",
+        )
+        .unwrap();
+        let plan = profiles.import_missing(&records, &saved).unwrap();
+        assert_eq!(&plan.destinations[..3], &saved);
+        assert_eq!(plan.destinations[3], "dev@2001:db8::7:22");
+        assert_eq!(profiles.import_missing(&records, &[]).unwrap().added, 0);
+    }
+
+    #[test]
+    fn explicit_22_does_not_adopt_a_nondefault_or_unknown_config_port() {
+        let saved = ["dev@office".to_string(), "dev@lab:22".to_string(), "dev@ok".to_string()];
+        let mut records = parse_csv("host\ndev@office:22\nssh://dev@lab\ndev@ok:22\n").unwrap();
+        let profiles = SshProfiles::default();
+        check_implicit_ports(
+            &mut records,
+            Some("Host office lab\n  Port 2222\nHost *\n  Port 22\n"),
+        );
+        assert_eq!(
+            profiles.plan_import(&records, &saved).destinations,
+            ["dev@office:22", "ssh://dev@lab", "dev@ok"]
+        );
+        for config in [None, Some("Include other\n"), Some("Match exec unknown\n")] {
+            check_implicit_ports(&mut records, config);
+            assert_eq!(
+                profiles.plan_import(&records, &saved).destinations,
+                ["dev@office:22", "ssh://dev@lab", "dev@ok:22"]
+            );
+        }
     }
 
     #[test]

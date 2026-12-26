@@ -4,6 +4,15 @@ use super::*;
 use crate::ssh_profiles::SshProfiles;
 use std::io::Read;
 
+fn check_import_ports(records: &mut [crate::ssh_profiles::exchange::HostRecord]) {
+    let config = crate::ssh::ssh_config_path().map_or(Some(String::new()), |path| {
+        let mut text = String::new();
+        std::fs::File::open(path).ok()?.take(1024 * 1024 + 1).read_to_string(&mut text).ok()?;
+        (text.len() <= 1024 * 1024).then_some(text)
+    });
+    crate::ssh_profiles::exchange::check_implicit_ports(records, config.as_deref());
+}
+
 enum Completion {
     Cancelled,
     Reloaded(crate::gpui_shell::ssh_hosts::SshHostLists),
@@ -170,7 +179,9 @@ impl SettingsPane {
                         .read_to_end(&mut bytes)
                         .map_err(|e| e.to_string())?;
                     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                    crate::ssh_profiles::exchange::parse_csv(&text)
+                    let mut records = crate::ssh_profiles::exchange::parse_csv(&text)?;
+                    check_import_ports(&mut records);
+                    Ok::<_, String>(records)
                 })
                 .await;
             let records = match records {
@@ -226,6 +237,8 @@ impl SettingsPane {
                     let saved = crate::ssh_profiles::host_lists::decode(
                         raw.value("saved_hosts").unwrap_or_default(),
                     );
+                    let mut records = records;
+                    check_import_ports(&mut records);
                     let plan = profiles.import_missing(&records, &saved)?;
                     let added = plan.added;
                     let mut restored = plan.destinations;

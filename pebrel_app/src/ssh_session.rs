@@ -47,7 +47,7 @@ mod remote_os;
 mod resume;
 mod route;
 mod sftp;
-pub(crate) use config::parse_resolved_config;
+pub(crate) use config::{implicit_port_is_default, parse_resolved_config};
 pub(crate) use forward::{LocalForward, open_local_forward};
 pub(crate) use integration::setup_cli as setup_ai_cli;
 pub use pane_connection::PaneConnection;

@@ -16,8 +16,13 @@ remove an existing login password.
 ## Decision
 [Import](../../../../pebrel_app/src/ssh_profiles/exchange.rs) matches exact keys first,
 then an unambiguous existing direct identity using the profile address comparison.
-Preview, commit and visibility restoration share the rule. No secrets pass through
-CSV. A copied host remains independent.
+Preview, commit and visibility restoration share the rule. Usernames are case
+sensitive. Compare ports numerically and parse IPv6 at the same boundary as
+validation, so a final `:22` in a bare literal remains part of the host. Only
+permit an implicit/explicit port-22 match when the local profile check does
+not find a different or unresolved configured port. Both the preview and
+commit workers check this policy without running `ssh -G` or `Match exec`.
+No secrets pass through CSV. A copied host remains independent.
 
 [Authentication](../../../../pebrel_app/src/ssh_session/auth.rs) keeps the existing
 server method negotiation. Only a recognized, hidden initial login question may
@@ -31,8 +36,12 @@ aliases or copies. Matching every occurrence of “password” includes one-time
 passwords. Sending text to the terminal bypasses the authentication boundary.
 
 ## Consequences
-No persistence migration. Ambiguous identities are not guessed. Unknown prompts
-still need manual input. Previously deleted passwords must be entered again.
+No persistence migration. Ambiguous identities are not guessed. The bounded
+config check conservatively disables the implicit-port shortcut for advanced
+or unreadable user configs and when its parsing budget is exhausted. Exact
+identities and comparisons with identical written ports remain available.
+Unknown prompts still need manual input. Previously deleted passwords must be
+entered again.
 
 ## Validation
 [Import tests](../../../../pebrel_app/src/ssh_profiles/exchange.rs) cover recent,
