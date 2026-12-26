@@ -1,48 +1,58 @@
 //! Print only our own disposable client, never the test desktop or a foreign HWND.
-use super::Target;
-use std::cell::Cell;
+use super::{Target, capture_hwnd_with};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HDC, RDW_INVALIDATE,
+    RDW_UPDATENOW, RedrawWindow,
+};
 use windows_sys::Win32::System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-thread_local! {
-    static RESIZE: Cell<bool> = const { Cell::new(false) };
+unsafe extern "system" fn paint(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // PW_RENDERFULLCONTENT can use the existing backing store instead of
+    // asking for WM_PRINT. Paint that store as well as explicit print DCs.
+    if msg == WM_PAINT {
+        unsafe {
+            let mut ps = std::mem::zeroed();
+            let dc = BeginPaint(hwnd, &mut ps);
+            if !dc.is_null() {
+                bands(hwnd, dc);
+            }
+            EndPaint(hwnd, &ps);
+        }
+        return 0;
+    }
+    if matches!(msg, WM_PRINT | WM_PRINTCLIENT) {
+        unsafe { bands(hwnd, wp as HDC) };
+        return 0;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-unsafe extern "system" fn paint(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if !matches!(msg, WM_PRINT | WM_PRINTCLIENT) {
-        return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
-    }
-    // SAFETY: Windows supplies the print DC for this synchronous message;
-    // brushes are owned for the duration of each FillRect call.
+unsafe fn bands(hwnd: HWND, dc: HDC) {
+    // SAFETY: a live paint/print DC is borrowed for the current message.
     unsafe {
         let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         if GetClientRect(hwnd, &mut rect) == 0 {
-            return 0;
+            return;
         }
         let middle = rect.bottom / 2;
         for (top, bottom, color) in [(0, middle, 0x003A21E9), (middle, rect.bottom, 0x00ABCD12)] {
             let brush = CreateSolidBrush(color);
             if !brush.is_null() {
-                FillRect(wp as HDC, &RECT { top, bottom, ..rect }, brush);
+                FillRect(dc, &RECT { top, bottom, ..rect }, brush);
                 DeleteObject(brush);
             }
         }
-        if RESIZE.replace(false) {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                0,
-                0,
-                224,
-                112,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
-            );
-        }
     }
-    0
+}
+
+fn repaint(hwnd: HWND) {
+    assert_ne!(
+        unsafe { RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) },
+        0
+    );
 }
 
 struct Client {
@@ -56,7 +66,6 @@ impl Drop for Client {
             DestroyWindow(self.hwnd);
             UnregisterClassW(self.class.as_ptr(), GetModuleHandleW(null()));
         }
-        RESIZE.set(false);
     }
 }
 
@@ -80,8 +89,8 @@ fn native_windows_capture_rechecks_geometry_and_never_reveals_hidden_targets() {
             class.as_ptr(),
             class.as_ptr(),
             WS_POPUP,
-            -1000,
-            -1000,
+            16,
+            16,
             192,
             96,
             null_mut(),
@@ -98,13 +107,31 @@ fn native_windows_capture_rechecks_geometry_and_never_reveals_hidden_targets() {
     unsafe {
         ShowWindow(client.hwnd, SW_SHOWNOACTIVATE);
     }
+    repaint(client.hwnd);
     let frame = target.read().unwrap();
     assert_eq!((frame.width, frame.height), (192, 96));
     assert!(frame.bgra[..192 * 48 * 4].chunks_exact(4).all(|p| p == [0x3a, 0x21, 0xe9, 255]));
     assert!(frame.bgra[192 * 48 * 4..].chunks_exact(4).all(|p| p == [0xab, 0xcd, 0x12, 255]));
-    RESIZE.set(true);
-    assert!(target.read().is_err(), "a partially resized frame must be discarded");
-    assert!(!RESIZE.get());
+    // Deterministically interleave resize and validation, even if DWM
+    // completed PrintWindow without sending an explicit print message.
+    let stale = capture_hwnd_with(client.hwnd as isize, || {
+        assert_ne!(
+            unsafe {
+                SetWindowPos(
+                    client.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    224,
+                    112,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                )
+            },
+            0
+        );
+    });
+    assert!(stale.is_err(), "a partially resized frame must be discarded");
+    repaint(client.hwnd);
     let frame = target.read().unwrap();
     assert_eq!((frame.width, frame.height), (224, 112));
     unsafe {
