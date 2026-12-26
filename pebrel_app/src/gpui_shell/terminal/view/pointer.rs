@@ -318,7 +318,7 @@ impl TerminalView {
             mouse_protocol::report(term.mode(), point, mouse_protocol::MOTION_ONLY, true, mods)
         {
             if !self.ssh_failed() {
-                session.notifier.notify_mouse_report(bytes, generation, 1);
+                session.notifier.notify_mouse_motion(bytes, generation, false);
             }
             self.last_report_point = Some(point);
         }

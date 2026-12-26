@@ -17,7 +17,11 @@ transition in its mouse input generation.
 ## Decision
 Tag only encoded mouse events from GPUI. The private local PTY queue carries the
 generation alongside its existing message. Before starting or resuming a write,
-compare it with the existing terminal generation. Use one
+compare it with the existing terminal generation and tracking level. A switch
+from all-motion (1003) to drag-only (1002) or clicks (1000) deliberately keeps
+a press alive. It must still stop queued hover or drag that is no longer
+requested. Record the required mode alongside a checked 32-bit report width,
+not by examining arbitrary input. Use one
 snapshot per write batch because that worker also parses changes of mode. No grid
 lock spans a write. If part of a sequence already went out, finish that sequence.
 A wheel event can carry several identical reports. Keep the encoded unit length
@@ -38,7 +42,8 @@ own transport lifetimes and are not changed here.
 ## Validation
 [PTY tests](../../../../pebrel_terminal/src/event_loop/sync_tests.rs) retain an
 unwritten report through a tracking reset and verify the receiving side gets
-normal keys, untagged literal bytes and fresh reports in order. A separate test
+normal keys, untagged literal bytes and fresh reports in order. A downgrade test
+preserves releases and allows only the still-requested motion. A separate test
 exercises writes ending both within and between wheel reports. Windows
 application acceptance is distinct.
 

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -20,7 +20,7 @@ use crate::grid::Dimensions as _;
 use crate::index::{Column, Line};
 use crate::osc_cwd::OscEvent;
 use crate::sync::FairMutex;
-use crate::term::Term;
+use crate::term::{Term, TermMode};
 use crate::{thread, tty};
 use vte::ansi;
 
@@ -754,14 +754,15 @@ where
         // The PTY reader also owns parsing. One snapshot per write batch is
         // sufficient; never take the grid lock for ordinary input or hold it
         // across I/O. A wheel batch may contain several complete reports.
-        let mut generation = None;
+        let mut tracking = None;
         'write_many: while let Some(mut current) = state.take_current() {
             if let Some(mouse) = current.mouse
-                && mouse.generation
-                    != *generation
-                        .get_or_insert_with(|| self.terminal.lock().mouse_input_generation())
+                && !mouse.allowed(*tracking.get_or_insert_with(|| {
+                    let term = self.terminal.lock();
+                    (term.mouse_input_generation(), *term.mode())
+                }))
             {
-                let width = mouse.report_len.get();
+                let width = mouse.report_len.get() as usize;
                 let partial = current.written % width;
                 if partial == 0 {
                     state.goto_next();
@@ -1106,7 +1107,14 @@ struct Writing {
 #[derive(Clone, Copy)]
 struct MouseBatch {
     generation: u64,
-    report_len: NonZeroUsize,
+    report_len: NonZeroU32,
+    required: TermMode,
+}
+
+impl MouseBatch {
+    fn allowed(&self, (generation, mode): (u64, TermMode)) -> bool {
+        generation == self.generation && mode.intersects(self.required)
+    }
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -1137,13 +1145,29 @@ impl Notifier {
     /// Literal text, key sequences and protocol replies never use this path.
     /// Repeat a single report `count` times with one transport wakeup.
     pub fn notify_mouse_report(&self, report: Vec<u8>, generation: u64, count: usize) {
-        let Some(report_len) = NonZeroUsize::new(report.len()) else { return };
+        self.send_mouse(report, generation, count, TermMode::MOUSE_MODE);
+    }
+
+    /// Switching motion levels preserves held buttons but can revoke hover
+    /// or drag. Recheck the specific capability when the PTY becomes writable.
+    pub fn notify_mouse_motion(&self, report: Vec<u8>, generation: u64, drag: bool) {
+        let mut required = TermMode::MOUSE_MOTION;
+        if drag {
+            required |= TermMode::MOUSE_DRAG;
+        }
+        self.send_mouse(report, generation, 1, required);
+    }
+
+    fn send_mouse(&self, report: Vec<u8>, generation: u64, count: usize, required: TermMode) {
+        let Some(report_len) = u32::try_from(report.len()).ok().and_then(NonZeroU32::new) else {
+            return;
+        };
         let bytes = match count {
             0 => return,
             1 => report,
             _ => report.repeat(count),
         };
-        let mouse = MouseBatch { generation, report_len };
+        let mouse = MouseBatch { generation, report_len, required };
         let _ = self.0.enqueue(Msg::Input(bytes.into()), Some(mouse));
     }
 
