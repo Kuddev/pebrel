@@ -70,6 +70,76 @@ fn connection_reports_survive_native_conpty_in_execution_order() {
     assert_eq!(argv, "cmd.exe\0/d\0/c\0exit 7");
 }
 
+/// #156: compare the bytes from a console program, the actual ConPTY wire and
+/// the grid. No network, login, global locale change or device logs are needed.
+#[test]
+fn console_code_page_conversion_precedes_the_utf8_terminal_parser() {
+    use pebrel_terminal::Term;
+    use pebrel_terminal::event::VoidListener;
+    use pebrel_terminal::event_loop::StreamProcessor;
+    use pebrel_terminal::index::{Column, Line, Point};
+
+    let utf8 = "屏幕闲置".as_bytes();
+    let gbk = [0xc6, 0xc1, 0xc4, 0xbb, 0xcf, 0xd0, 0xd6, 0xc3];
+    for (code_page, input, expected) in
+        [(65001, utf8, "屏幕闲置"), (936, gbk.as_slice(), "屏幕闲置"), (936, utf8, "灞忓箷闂茬疆")]
+    {
+        // Pass ASCII-only arguments. Write the bytes directly, not through
+        // PowerShell's text writer, into an isolated fresh pseudoconsole.
+        let script = format!(
+            "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::GetEncoding({code_page}); \
+             $b=[byte[]]@({}); $s=[Console]::OpenStandardOutput(); \
+             $s.Write($b,0,$b.Length); $s.Flush(); [Console]::Write('!END!')",
+            input.iter().map(u8::to_string).collect::<Vec<_>>().join(",")
+        );
+        let options = Options {
+            shell: Some(Shell::new(
+                "powershell.exe".into(),
+                vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script],
+            )),
+            escape_args: true,
+            ..Options::default()
+        };
+        let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+        let mut pty = tty::new(&options, size, 0).unwrap();
+        let mut wire = Vec::new();
+        let mut chunk = [0; 2048];
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut replied = false;
+        while Instant::now() < deadline && wire.len() < 64 * 1024 {
+            match pty.reader().read(&mut chunk) {
+                Ok(n) if n > 0 => {
+                    wire.extend_from_slice(&chunk[..n]);
+                    if !replied && wire.windows(4).any(|s| s == b"\x1b[6n") {
+                        pty.writer().write_all(b"\x1b[1;1R").unwrap();
+                        replied = true;
+                    }
+                    if wire.windows(5).any(|s| s == b"!END!") {
+                        break;
+                    }
+                },
+                Ok(_) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                },
+                Err(e) => panic!("read code page {code_page}: {e}"),
+            }
+        }
+        drop(pty);
+        let raw = String::from_utf8_lossy(&wire);
+        assert!(raw.contains(expected) && raw.contains("!END!"), "CP{code_page}: {raw:?}");
+        let mut term = Term::new(Default::default(), &size, VoidListener);
+        let mut parser = StreamProcessor::default();
+        for byte in wire.chunks(1) {
+            parser.feed(&mut term, &VoidListener, byte);
+        }
+        let text =
+            term.bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(23), Column(79)));
+        assert_eq!(text.matches(expected).count(), 1, "CP{code_page}: {text:?}");
+        assert!(text.contains("!END!"));
+    }
+}
+
 #[test]
 fn nested_wsl_prepares_before_the_first_guest_command() {
     let fixture =
