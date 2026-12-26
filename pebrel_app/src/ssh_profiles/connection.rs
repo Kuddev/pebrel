@@ -203,10 +203,15 @@ fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn normalized_destination(destination: &str) -> String {
+pub(super) fn normalized_destination(destination: &str) -> String {
     let destination = destination.trim().strip_prefix("ssh://").unwrap_or(destination.trim());
     let (username, host) = destination.rsplit_once('@').unwrap_or(("", destination));
-    let host = host.strip_suffix(":22").unwrap_or(host).to_ascii_lowercase();
+    // In an unbracketed IPv6 literal the final `:22` is part of the address.
+    let host = host
+        .strip_suffix(":22")
+        .filter(|base| !base.contains(':') || base.ends_with(']'))
+        .unwrap_or(host)
+        .to_ascii_lowercase();
     format!("{username}@{host}")
 }
 

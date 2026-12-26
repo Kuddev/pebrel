@@ -104,33 +104,81 @@ pub(crate) fn parse_csv(text: &str) -> Result<Vec<HostRecord>, String> {
     Ok(records)
 }
 
+pub(crate) struct ImportPlan {
+    pub added: usize,
+    pub destinations: Vec<String>,
+}
+
 impl SshProfiles {
-    pub(crate) fn import_missing(&mut self, records: &[HostRecord]) -> Result<usize, String> {
-        let mut updated = self.clone();
+    /// Match against the library before import, never against a credential store. A recently
+    /// connected host can own a password even before it has a managed profile.
+    pub(crate) fn plan_import(&self, records: &[HostRecord], saved: &[String]) -> ImportPlan {
+        use super::connection::normalized_destination;
+        use std::collections::{HashMap, HashSet};
+
+        let mut managed: HashSet<_> = self.destinations().collect();
+        let mut known = managed.clone();
+        known.extend(saved.iter().map(String::as_str));
+        let mut equivalents = HashMap::new();
+        for &identity in &known {
+            if !self.targets.contains_key(identity) {
+                equivalents
+                    .entry(normalized_destination(identity))
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(Some(identity));
+            }
+        }
         let mut added = 0;
+        let mut destinations = Vec::with_capacity(records.len());
         for record in records {
+            let mut identity = record.destination.as_str();
+            // Exact identities win. Copies are independent even when the endpoint is identical.
+            if record.connect_to.is_none()
+                && !known.contains(identity)
+                && let Some(Some(existing)) = equivalents.get(&normalized_destination(identity))
+            {
+                identity = existing;
+            }
+            if managed.insert(identity) {
+                added += 1;
+            }
+            destinations.push(identity.to_owned());
+        }
+        ImportPlan { added, destinations }
+    }
+
+    pub(crate) fn import_missing(
+        &mut self,
+        records: &[HostRecord],
+        saved: &[String],
+    ) -> Result<ImportPlan, String> {
+        let plan = self.plan_import(records, saved);
+        let mut updated = self.clone();
+        for (record, identity) in records.iter().zip(&plan.destinations) {
             validate_ssh_destination(&record.destination)?;
             record.organization.validate()?;
-            if updated.contains(&record.destination) {
+            if updated.contains(identity) {
                 continue;
             }
+            if record.connect_to.is_some() && saved.contains(identity) {
+                return Err("A copied host cannot redirect an existing SSH destination".into());
+            }
             updated.upsert(SshProfileAuth {
-                destination: record.destination.clone(),
+                destination: identity.clone(),
                 auth: SshAuthMode::Auto,
                 private_keys: vec![],
                 label: (!record.label.is_empty()).then(|| record.label.clone()),
                 icon: None,
                 connection: Default::default(),
             });
-            updated.set_organization(&record.destination, record.organization.clone())?;
+            updated.set_organization(identity, record.organization.clone())?;
             if let Some(target) = &record.connect_to {
-                updated.set_connection_destination(&record.destination, target)?;
+                updated.set_connection_destination(identity, target)?;
             }
-            added += 1;
         }
         updated.validate_targets()?;
         *self = updated;
-        Ok(added)
+        Ok(plan)
     }
 
     pub(crate) fn export_csv(&self) -> String {
@@ -218,7 +266,7 @@ mod tests {
     fn csv_round_trip_preserves_unicode_quotes_and_multiline_notes_without_secrets() {
         let records = parse_csv("destination,label,group,tags,notes\nroot@a,\"主机,一\",生产,\"db;linux\",\"line 1\nline \"\"2\"\"\"\n").unwrap();
         let mut profiles = SshProfiles::default();
-        profiles.import_missing(&records).unwrap();
+        profiles.import_missing(&records, &[]).unwrap();
         let exported = profiles.export_csv();
         let restored = parse_csv(&exported).unwrap();
         assert_eq!(restored[0].label, "主机,一");
@@ -232,7 +280,9 @@ mod tests {
         let mut records = parse_csv("host\na\nb\n").unwrap();
         records[1].destination = "bad;command".into();
         let mut profiles = SshProfiles::default();
-        assert!(profiles.import_missing(&records).is_err());
+        assert!(profiles.import_missing(&records, &[]).is_err());
+        let redirect = parse_csv("host,connect_to\nnew,\nbox,other\n").unwrap();
+        assert!(profiles.import_missing(&redirect, &["box".into()]).is_err());
         assert_eq!(profiles.destinations().count(), 0);
     }
 
@@ -240,13 +290,68 @@ mod tests {
     fn importing_again_preserves_existing_credentials_and_labels() {
         let records = parse_csv("host,label\na,Original\n").unwrap();
         let mut profiles = SshProfiles::default();
-        assert_eq!(profiles.import_missing(&records).unwrap(), 1);
+        assert_eq!(profiles.import_missing(&records, &[]).unwrap().added, 1);
         profiles.profiles[0].private_keys.push("private-key".into());
         let incoming = parse_csv("host,label\na,Replacement\nb,New\n").unwrap();
-        assert_eq!(profiles.import_missing(&incoming).unwrap(), 1);
+        assert_eq!(profiles.import_missing(&incoming, &[]).unwrap().added, 1);
         assert_eq!(profiles.for_destination("a").label.as_deref(), Some("Original"));
         assert_eq!(profiles.for_destination("a").private_keys, vec![PathBuf::from("private-key")]);
         assert!(!profiles.export_csv().contains("private-key"));
+    }
+
+    #[test]
+    fn reimport_uses_the_original_login_identity_without_merging_copies_or_accounts() {
+        let mut profiles = SshProfiles::default();
+        let mut original = profiles.for_destination("Alice@server");
+        original.auth = SshAuthMode::Password;
+        profiles.upsert(original.clone());
+        profiles.duplicate_host("Alice@server", "copy-a").unwrap();
+        let records = parse_csv(concat!(
+            "host,user,port,connect_to\n",
+            "SERVER,Alice,22,\n",
+            "server,alice,22,\n",
+            "server,Alice,2200,\n",
+            "copy-b,,,Alice@server\n",
+        ))
+        .unwrap();
+        let plan = profiles.plan_import(&records, &[]);
+        assert_eq!(plan.added, 3);
+        assert_eq!(
+            plan.destinations,
+            ["Alice@server", "alice@server:22", "Alice@server:2200", "copy-b"]
+        );
+        profiles.import_missing(&records, &[]).unwrap();
+        assert_eq!(profiles.for_destination("Alice@server"), original);
+        assert!(!profiles.contains("Alice@SERVER:22"));
+        assert_eq!(profiles.connection_destination("copy-b"), "Alice@server");
+        assert!(profiles.contains("copy-a"));
+    }
+
+    #[test]
+    fn recently_connected_hosts_keep_their_exact_credential_key_when_becoming_managed() {
+        let saved = ["ssh://dev@box:2222".to_owned(), "root@[::1]".to_owned()];
+        let mut profiles = SshProfiles::default();
+        let records = parse_csv("host,user,port\nbox,dev,2222\n[::1],root,22\n").unwrap();
+        let plan = profiles.import_missing(&records, &saved).unwrap();
+        assert_eq!(plan.added, 2);
+        assert_eq!(plan.destinations, saved);
+        assert_eq!(profiles.destinations().collect::<Vec<_>>(), saved);
+        let again = profiles.import_missing(&records, &[]).unwrap();
+        assert_eq!(again.added, 0);
+        assert_eq!(again.destinations, saved);
+    }
+
+    #[test]
+    fn import_prefers_exact_matches_and_does_not_guess_between_distinct_identities() {
+        let mut profiles = SshProfiles::default();
+        for host in ["user@host", "user@host:22", "user@2001:db8::1"] {
+            profiles.upsert(profiles.for_destination(host));
+        }
+        let records =
+            parse_csv("destination\nuser@host:22\nssh://user@host\nuser@2001:db8::1:22\n").unwrap();
+        let plan = profiles.import_missing(&records, &[]).unwrap();
+        assert_eq!(plan.added, 2);
+        assert_eq!(plan.destinations, ["user@host:22", "ssh://user@host", "user@2001:db8::1:22"]);
     }
 
     #[test]

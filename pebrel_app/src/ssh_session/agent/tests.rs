@@ -201,6 +201,38 @@ fn strict_modes_never_query_agents_or_send_an_unrelated_draft_password() {
 }
 
 #[test]
+fn pam_only_server_receives_a_login_password_but_not_an_otp_or_echo_response() {
+    check(async {
+        for (mode, prompt, echo, accepted) in [
+            (SshAuthMode::Password, "Password: ", false, true),
+            (SshAuthMode::Auto, "(dev@host) Passwort:", false, true),
+            (SshAuthMode::Password, "Password:", true, false),
+            (SshAuthMode::Password, "One-time password:", false, false),
+            (SshAuthMode::Auto, "动态口令：", false, false),
+        ] {
+            let mut fixture = Fixture::new(ServerOptions {
+                pam: Some((prompt, echo)),
+                methods: Some([MethodKind::KeyboardInteractive].as_slice().into()),
+                ..Default::default()
+            })
+            .await;
+            fixture.route.profile.auth = mode;
+            let result = with_factory(
+                |_, _| panic!("a PAM-only server cannot accept an agent"),
+                fixture.test(Some("fixture-login")),
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{mode:?} {prompt} {result:?}");
+            assert_eq!(fixture.stats.passwords.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                fixture.stats.kbd_interactive.load(Ordering::SeqCst),
+                1 + usize::from(accepted)
+            );
+        }
+    });
+}
+
+#[test]
 fn hanging_identity_enumeration_has_a_short_deadline_and_can_fall_back() {
     check(async {
         let agent = Agent { behavior: AgentBehavior::HangIdentities, ..Default::default() };
