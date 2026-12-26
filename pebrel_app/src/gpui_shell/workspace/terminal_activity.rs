@@ -293,7 +293,32 @@ mod tests {
                     terminals.extend(panes.iter().map(|pane| pane.view.clone()));
                     let focused = panes[0].id;
                     let mut tree = SplitTree::Leaf(focused);
-                    if panes.len() == 2 {
+                    if panes.len() == 5 {
+                        assert!(tree.split_leaf(
+                            focused,
+                            panes[1].id,
+                            SplitDirection::LeftRight,
+                            0.5
+                        ));
+                        assert!(tree.split_leaf(
+                            focused,
+                            panes[2].id,
+                            SplitDirection::TopBottom,
+                            0.5
+                        ));
+                        assert!(tree.split_leaf(
+                            panes[1].id,
+                            panes[3].id,
+                            SplitDirection::TopBottom,
+                            0.5
+                        ));
+                        assert!(tree.split_leaf(
+                            panes[3].id,
+                            panes[4].id,
+                            SplitDirection::LeftRight,
+                            0.5
+                        ));
+                    } else if panes.len() == 2 {
                         tree.split_leaf(focused, panes[1].id, SplitDirection::LeftRight, 0.5);
                     }
                     workspace.tabs.push(WorkspaceTab::Terminal {
@@ -886,6 +911,101 @@ mod tests {
         let first = window.debug_bounds("top-tab-0").unwrap();
         assert_eq!(first.intersect(&viewport), first, "activated first tab must be fully visible");
         assert_spinner_running(&workspace, &mut window);
+    }
+
+    #[gpui::test]
+    fn nested_mouse_capture_preserves_all_seventeen_panes_during_crossings(
+        cx: &mut TestAppContext,
+    ) {
+        let mut counts = [1; 13];
+        counts[0] = 5;
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&counts, cx);
+        assert_eq!(receivers.len(), 17);
+        window.update(|_,cx| {
+            cx.global_mut::<crate::gpui_shell::config::Settings>().copy_on_select = true;
+            for (ix, terminal) in terminals.iter().enumerate() {
+                terminal.update(cx, |view, cx| {
+                    view.apply_settings(cx);
+                    if ix < 15 {
+                        feed(view, b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006hselect this text");
+                        view.running_program = Some("pi".into());
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        draw(&mut window);
+        let ids = |window: &VisualTestContext| {
+            workspace.read_with(window, |ws, _| {
+                assert_eq!(ws.tabs.len(), 13);
+                ws.tabs
+                    .iter()
+                    .flat_map(|tab| match tab {
+                        WorkspaceTab::Terminal { tree, .. } => tree.leaves(),
+                        _ => panic!("missing terminal"),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let start_ids = ids(&window);
+        assert_eq!(start_ids.len(), 17);
+        for pass in 0..4 {
+            for owner in 0..5 {
+                let positions: Vec<_> = terminals[..5]
+                    .iter()
+                    .map(|view| {
+                        let p = painted(view, &mut window);
+                        p.origin + point(p.cell_size.width * 1.5, p.cell_size.height * 0.5)
+                    })
+                    .collect();
+                for receiver in &receivers {
+                    receiver.try_iter().for_each(drop);
+                }
+                let mods = Modifiers { shift: pass == 3, ..Default::default() };
+                window.simulate_mouse_down(positions[owner], MouseButton::Left, mods);
+                draw(&mut window);
+                for i in 1..=24 {
+                    window.simulate_mouse_move(
+                        positions[(owner + i) % 5],
+                        Some(MouseButton::Left),
+                        mods,
+                    );
+                }
+                window.simulate_mouse_up(positions[(owner + 4) % 5], MouseButton::Left, mods);
+                draw(&mut window);
+                for (ix, receiver) in receivers.iter().enumerate() {
+                    let reports: Vec<_> = receiver
+                        .try_iter()
+                        .filter_map(|msg| match msg {
+                            Msg::Input(bytes) if bytes.starts_with(b"\x1b[<") => Some(bytes),
+                            _ => None,
+                        })
+                        .collect();
+                    if ix != owner || mods.shift {
+                        assert!(
+                            reports.is_empty(),
+                            "pass {pass}, owner {owner}, unexpected recipient {ix}"
+                        );
+                    } else {
+                        assert!(reports.len() >= 2, "missing button pair for {owner}");
+                        assert!(reports.first().unwrap().starts_with(b"\x1b[<0;"));
+                        assert_eq!(
+                            reports.iter().filter(|report| report.ends_with(b"m")).count(),
+                            1
+                        );
+                        assert!(reports.last().unwrap().ends_with(b"m"));
+                    }
+                }
+                assert_eq!(ids(&window), start_ids);
+            }
+            for tab in [1 + pass, 12, 0] {
+                window.update(|window, cx| {
+                    workspace.update(cx, |state, cx| state.activate_tab(tab, window, cx))
+                });
+                draw(&mut window);
+                assert_eq!(ids(&window), start_ids);
+            }
+        }
     }
 
     #[gpui::test]
