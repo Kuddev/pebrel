@@ -31,7 +31,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::start(pane_id, spawn_grid, launch, None, window, cx)
+        Self::start(pane_id, spawn_grid, launch, None, &Default::default(), window, cx)
     }
 
     pub(in crate::gpui_shell) fn start(
@@ -39,6 +39,7 @@ impl TerminalView {
         spawn_grid: (u16, u16),
         launch: TerminalLaunch,
         scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        runtime_env: &crate::profile_environment::ProfileEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -211,13 +212,14 @@ impl TerminalView {
                     },
                 );
                 let global_env = cx.try_global::<Settings>().map(|settings| &settings.env);
-                let options = session::local_options(
+                let (options, exec_context) = session::local_options(
                     spawn_shell,
                     pane_id,
                     cwd,
                     global_env,
                     &profile_env,
                     literal_argv,
+                    runtime_env,
                 );
                 let session_launch = match saved_launch {
                     Some(crate::session::LaunchSession::Command { name, .. }) => {
@@ -239,11 +241,6 @@ impl TerminalView {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let exec_context = if literal_argv {
-                    crate::runtime_exec::PaneExecContext::from_literal_pty_options(&options)
-                } else {
-                    crate::runtime_exec::PaneExecContext::from_pty_options(&options)
-                };
                 let spawned = session::spawn(
                     initial,
                     term_config,

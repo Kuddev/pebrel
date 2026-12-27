@@ -307,6 +307,26 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
             )?;
             print_response(&response, options.pretty)
         },
+        CliCommand::Request(source) => {
+            let bytes = source.read(MAX_REQUEST_BYTES + 1)?;
+            if bytes.len() > MAX_REQUEST_BYTES {
+                return Err(
+                    CliError::new("request_too_large", "request body exceeds 128 KiB").into()
+                );
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct RequestBody {
+                method: String,
+                params: Value,
+            }
+            // Serde diagnostics can include attacker- or caller-supplied values.
+            let body: RequestBody = serde_json::from_slice(&bytes).map_err(|_| {
+                CliError::new("invalid_params", "expected a JSON object with method and params")
+            })?;
+            let response = request_once(&body.method, body.params, timeout)?;
+            print_response(&response, options.pretty)
+        },
         CliCommand::Agents { window } => {
             let response = request_once("agents.list", json!({ "window_id": window }), timeout)?;
             print_response(&response, options.pretty)
