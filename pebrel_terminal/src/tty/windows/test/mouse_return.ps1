@@ -17,13 +17,14 @@ try {
         & $env:ComSpec /d /c "exit $code"
         $null = prompt
         $events = $writer.ToString()
-        if (-not $events.StartsWith($reset) -or $events.LastIndexOf($reset) -ne 0) {
-            throw "Expected one leading reset after command exit $code"
+        $ordinal = [StringComparison]::Ordinal
+        if (-not $events.StartsWith($reset, $ordinal) -or $events.LastIndexOf($reset, $ordinal) -ne 0) {
+            throw "Expected one leading reset after command exit $code; seen=$($events.IndexOf($reset,$ordinal)) last=$($events.LastIndexOf($reset,$ordinal)) length=$($events.Length)"
         }
         if (-not $events.Contains("]133;D;$code$([char]7)") -or $global:LASTEXITCODE -ne $code) {
             throw "Reset changed status $code"
         }
-        if ($events.LastIndexOf($enable) -lt $reset.Length) { throw 'Lost profile mode' }
+        if ($events.LastIndexOf($enable, $ordinal) -lt $reset.Length) { throw 'Lost profile mode' }
         $null = $writer.GetStringBuilder().Clear()
         $null = prompt
         if ($writer.ToString().Contains($reset)) { throw 'Redraw is not a command return' }

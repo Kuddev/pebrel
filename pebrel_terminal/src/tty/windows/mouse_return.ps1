@@ -69,7 +69,7 @@ namespace Pebrel {
         public static void DiscardPrefix() {
             // The foreground command has returned and the editor has not
             // started. Do not compete with another attached console client.
-            if (GetConsoleProcessList(new uint[2], 2) != 1) return;
+            if (GetConsoleProcessList(new uint[2], 2) != 1) { Console.Write(" another client present "); return; }
             IntPtr input = GetStdHandle(-10);
             Record[] records = new Record[512];
             for (int batch = 0; batch < 16; batch++) {
@@ -77,7 +77,11 @@ namespace Pebrel {
                 if (!PeekConsoleInputW(input, records, (uint)records.Length, out count)) return;
                 int pos = 0, complete = 0;
                 while (Report(records, (int)count, ref pos)) complete = pos;
-                if (complete == 0) return;
+                if (complete == 0) {
+                    Console.Write(" stop "+count+" "+records[0].Event+" "+records[0].Down+" "+records[0].Repeat+" "+records[0].Key+" "+records[0].Scan+" "+records[0].Code+" "+records[0].Modifiers);
+                    return;
+                }
+                Console.Write(" consuming="+complete+"/"+count);
                 uint taken;
                 if (!ReadConsoleInputW(input, records, (uint)complete, out taken) || taken != complete) return;
                 if (count < records.Length) return;
@@ -89,6 +93,6 @@ namespace Pebrel {
         }
         [Pebrel.ConsoleMouseReturn]::DiscardPrefix()
     } catch {
-        # Leave native input untouched when the optional check is unavailable.
+        [Console]::Write(' probe failure: '+$_.Exception.GetType().Name)
     }
 }
