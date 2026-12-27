@@ -320,6 +320,52 @@ mod tests {
     }
 
     #[test]
+    fn sleep_snapshot_keeps_scanned_history_compressed() {
+        use crate::event::VoidListener;
+        use crate::grid::Dimensions;
+        use crate::index::{Line, Point};
+        use crate::term::{Term, test::TermSize};
+        use crate::vte::ansi::Processor;
+
+        let size = TermSize::new(120, 2);
+        let mut term = Term::new(Default::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        let lines: Vec<_> = (0..129).map(|n| format!("{n}界e\u{301}")).collect();
+        for line in &lines {
+            parser.advance(&mut term, format!("{line}\r\n").as_bytes());
+        }
+        term.nebula_add_prompt_mark();
+        term.nebula_mark_prompt_input();
+        assert_eq!(term.history_size(), 128);
+        let mut next = Some(0);
+        while let Some(offset) = next {
+            next = term.compact_scrollback_batch(offset);
+        }
+
+        for (budget, truncated) in [(1024, true), (1024 * 1024, false)] {
+            let snapshot = term.capture_scrollback(budget).unwrap();
+            assert_eq!(snapshot.was_truncated(), truncated);
+            for n in -128..0 {
+                let Cells::Cold(row) = &term.grid()[Line(n)].inner else { panic!("not compact") };
+                assert!(row.cells.get().is_none(), "expanded row {n} with budget {budget}");
+            }
+
+            let mut resumed = Term::new(Default::default(), &size, VoidListener);
+            resumed.seed_scrollback(snapshot);
+            resumed.nebula_add_prompt_mark();
+            let saved = resumed.history_size();
+            assert!(saved > 1);
+            assert_eq!(saved < lines.len(), truncated);
+            let start = Point::new(resumed.topmost_line(), Column(0));
+            let end = Point::new(Line(-1), resumed.last_column());
+            assert_eq!(
+                resumed.bounds_to_string(start, end),
+                lines[lines.len() - saved..].join("\n")
+            );
+        }
+    }
+
+    #[test]
     fn leading_marker_scan_keeps_history_cold_and_ignores_later_columns() {
         use crate::inline_content::{Marker, Packet, Registry};
 
