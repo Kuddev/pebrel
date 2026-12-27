@@ -43,14 +43,11 @@ impl TerminalView {
             return None;
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
+        let foreground = self.running_program.as_deref();
         let child = (session.shell_pid != 0)
-            .then(|| crate::process_tree::busy_child(session.shell_pid))
+            .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();
-        crate::process_tree::close_warning_process(
-            remote,
-            self.running_program.as_deref(),
-            child.as_deref(),
-        )
+        crate::process_tree::close_warning_process(remote, foreground, child.as_deref())
     }
 
     pub(super) fn local_omp_foreground(&self) -> bool {
