@@ -124,30 +124,19 @@ impl EnvironmentState {
     ) -> CaseInsensitiveEnv {
         let current_keys = snapshot.keys();
         let mut environment = self.inherited.clone();
-        let mut expansion_environment = self.inherited.clone();
 
         // 进程环境里混有启动时的注册表值。记住历次出现过的键，才能让运行期间
         // 被删除的注册表变量从新 pane 消失，同时保住从父进程继承的私有变量。
         for name in self.registry_keys.iter().chain(&current_keys) {
             environment.remove_normalized(name);
-            expansion_environment.remove_normalized(name);
         }
 
-        // HKCU\Environment 里的 REG_EXPAND_SZ 经常引用稍后才从 Volatile
-        // Environment 读到的 USERPROFILE。先收集各键最终生效的普通字符串，
-        // 让展开不再依赖 hive 的读取顺序；实际输出仍按原顺序叠加，以保留
-        // machine/user/volatile 的覆盖及 PATH 追加语义。
-        let final_plain_values = snapshot.final_plain_values();
-        for entry in final_plain_values.entries.values() {
-            expansion_environment.insert(entry.name.clone(), entry.value.clone());
-        }
+        // Resolve order-independent references before appending the machine and
+        // user paths. Deleted registry keys must not reappear via inheritance.
+        let defaults = snapshot.expansion_defaults(&environment);
+        let mut expansion_environment = defaults.clone();
         for hive in snapshot.hives {
-            apply_registry_hive(
-                &mut environment,
-                &mut expansion_environment,
-                &final_plain_values,
-                &hive,
-            );
+            apply_registry_hive(&mut environment, &mut expansion_environment, &defaults, &hive);
         }
         for entry in overrides.entries.into_values() {
             environment.insert(entry.name, entry.value);
@@ -187,21 +176,47 @@ impl RegistrySnapshot {
         self.hives.iter().flatten().map(|value| normalize_name(&value.name)).collect()
     }
 
-    fn final_plain_values(&self) -> CaseInsensitiveEnv {
+    fn expansion_defaults(&self, inherited: &CaseInsensitiveEnv) -> CaseInsensitiveEnv {
         let mut final_values = BTreeMap::<String, &RegistryValue>::new();
+        let mut overridden = HashSet::new();
         for value in self.hives.iter().flatten() {
             if value.kind != RegistryValueKind::Unsupported
                 && !value.value.is_empty()
                 && !is_path_variable(&value.name)
             {
-                final_values.insert(normalize_name(&value.name), value);
+                let key = normalize_name(&value.name);
+                if final_values.insert(key.clone(), value).is_some() {
+                    overridden.insert(key);
+                }
             }
         }
 
-        let mut environment = CaseInsensitiveEnv::default();
-        for value in final_values.into_values() {
+        let mut environment = inherited.clone();
+        let mut pending = Vec::new();
+        for (key, value) in final_values {
             if value.kind == RegistryValueKind::String {
                 environment.insert(value.name.clone(), value.value.clone());
+            } else if !overridden.contains(&key) {
+                pending.push(value);
+            }
+        }
+        // A machine PATH may reference a user tool directory which in turn
+        // references a volatile USERPROFILE. Only preload unique definitions
+        // whose dependencies are already known. Leave cycles, PATH-dependent
+        // values and overrides to the ordered hive pass below.
+        while !pending.is_empty() {
+            let before = pending.len();
+            pending.retain(|entry| {
+                let Some(value) = try_expand_value(entry, &environment, |_, v| v.is_none()) else {
+                    return true;
+                };
+                if !value.is_empty() {
+                    environment.insert(entry.name.clone(), value);
+                }
+                false
+            });
+            if pending.len() == before {
+                break;
             }
         }
         environment
@@ -225,18 +240,18 @@ struct RegistryValue {
 fn apply_registry_hive(
     environment: &mut CaseInsensitiveEnv,
     expansion_environment: &mut CaseInsensitiveEnv,
-    final_plain_values: &CaseInsensitiveEnv,
+    defaults: &CaseInsensitiveEnv,
     values: &[RegistryValue],
 ) {
     // RegEnumValueW 不保证顺序。即使旧 hive 已提供同名变量，也要等本层的
-    // 覆盖值就绪后再展开引用它的 PATH。最终普通字符串已预装，无需等待。
+    // 覆盖值就绪后再展开引用它的 PATH。已预装的独立值无需等待。
     let mut pending: Vec<_> = values
         .iter()
         .filter(|value| value.kind != RegistryValueKind::Unsupported && !value.value.is_empty())
         .collect();
     let mut unresolved: HashSet<_> = pending
         .iter()
-        .filter(|value| final_plain_values.get(&value.name).is_none())
+        .filter(|value| defaults.get(&value.name).is_none())
         .map(|value| normalize_name(&value.name))
         .collect();
 
@@ -246,7 +261,11 @@ fn apply_registry_hive(
             let is_path = is_path_variable(&registry_value.name);
             let value = if is_path || registry_value.kind == RegistryValueKind::ExpandString {
                 let Some(value) =
-                    try_expand_value(registry_value, expansion_environment, &unresolved)
+                    try_expand_value(registry_value, expansion_environment, |name, _| {
+                        // A self-reference such as %PATH% reads the preceding hive.
+                        let key = normalize_name(name);
+                        unresolved.contains(&key) && key != normalize_name(&registry_value.name)
+                    })
                 else {
                     return true;
                 };
@@ -258,14 +277,24 @@ fn apply_registry_hive(
             if value.is_empty() {
                 return false;
             }
-            if is_path {
+            // An explicit first component of %PATH% already expanded to the
+            // previous hive. Do not concatenate that whole prefix a second time.
+            // Never infer this from matching path text or a partial component.
+            let includes_prefix = is_path
+                && registry_value
+                    .value
+                    .split(';')
+                    .next()
+                    .and_then(|part| part.strip_prefix('%')?.strip_suffix('%'))
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&registry_value.name));
+            if is_path && !includes_prefix {
                 environment.append_path(registry_value.name.clone(), value.clone());
                 expansion_environment.append_path(registry_value.name.clone(), value);
             } else {
                 environment.insert(registry_value.name.clone(), value.clone());
                 // 最终由普通字符串覆盖的键已提前装入展开上下文。早期 hive
                 // 不得把它改回旧值，否则 TEMP 又会看不到后置 USERPROFILE。
-                if final_plain_values.get(&registry_value.name).is_none() {
+                if defaults.get(&registry_value.name).is_none() {
                     expansion_environment.insert(registry_value.name.clone(), value);
                 }
             }
@@ -278,11 +307,12 @@ fn apply_registry_hive(
     }
 }
 
-// None 表示引用了同层尚未就绪的值；未知变量仍保留原文。
+// Both passes use identical tokenization. A deferred reference never publishes
+// a partially expanded string to other entries.
 fn try_expand_value(
     entry: &RegistryValue,
     environment: &CaseInsensitiveEnv,
-    unresolved: &HashSet<String>,
+    defer: impl Fn(&str, Option<&str>) -> bool,
 ) -> Option<String> {
     let input = &entry.value;
     let mut output = String::with_capacity(input.len());
@@ -291,12 +321,11 @@ fn try_expand_value(
     for character in input.chars() {
         if character == '%' {
             if let Some(name) = variable.take() {
-                // 自引用（如 %PATH%）仍读取上一层的值。
-                let key = normalize_name(&name);
-                if unresolved.contains(&key) && key != normalize_name(&entry.name) {
+                let value = environment.get(&name);
+                if defer(&name, value) {
                     return None;
                 }
-                if let Some(value) = environment.get(&name) {
+                if let Some(value) = value {
                     output.push_str(value);
                 } else {
                     output.push('%');
@@ -557,6 +586,52 @@ mod tests {
     }
 
     #[test]
+    fn explicit_path_prefix_is_not_appended_a_second_time() {
+        for name in PATH_VARIABLES {
+            let machine = r"C:\Windows;C:\Tools";
+            let prefix = format!("%{}%", name.to_ascii_uppercase());
+            let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+            let merged = state.merge(
+                snapshot(vec![
+                    vec![plain(name, machine)],
+                    vec![
+                        expanded(name, &format!(r"{prefix};%NODE_HOME%\bin")),
+                        plain("NODE_HOME", r"C:\用户\node"),
+                    ],
+                    vec![expanded(name, &prefix)],
+                ]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(merged.get(name), Some(r"C:\Windows;C:\Tools;C:\用户\node\bin"));
+            let absent = state.merge(
+                snapshot(vec![vec![expanded(name, &prefix)]]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(absent.get(name), Some(prefix.as_str()));
+        }
+    }
+
+    #[test]
+    fn path_prefix_normalization_keeps_literal_entries_and_prior_precedence() {
+        for (user, expected) in [
+            (r"%Path%\extra", r"C:\bin;C:\bin\extra"),
+            (r"C:\bin;D:\bin", r"C:\bin;C:\bin;D:\bin"),
+            (r"%OTHER%;D:\bin", r"C:\bin;C:\bin;D:\bin"),
+            (r"D:\bin;%Path%", r"C:\bin;D:\bin;C:\bin"),
+        ] {
+            let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+            let merged = state.merge(
+                snapshot(vec![
+                    vec![plain("PATH", r"C:\bin"), plain("OTHER", r"C:\bin")],
+                    vec![expanded("path", user)],
+                ]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(merged.get("Path"), Some(expected), "{user}");
+        }
+    }
+
+    #[test]
     fn path_sees_expandable_tool_directory_in_either_registry_order() {
         let path = expanded("Path", r"%node_home%\bin");
         let home = expanded("NODE_HOME", r"%USERPROFILE%\工具\node");
@@ -569,6 +644,74 @@ mod tests {
 
             assert_eq!(merged.get("PATH"), Some(r"C:\Windows;C:\Users\test\工具\node\bin"));
         }
+    }
+
+    #[test]
+    fn machine_path_sees_later_expandable_node_variables_without_reusing_stale_values() {
+        let mut state = EnvironmentState::new(environment(&[("NVM_HOME", r"C:\stale")]));
+        let home = expanded("NVM_HOME", r"%tools%\nvm");
+        let tools = expanded("TOOLS", r"%USERPROFILE%\工具");
+        for user in [vec![home.clone(), tools.clone()], vec![tools, home]] {
+            let merged = state.merge(
+                snapshot(vec![
+                    vec![expanded("Path", r"C:\Windows;%nvm_home%")],
+                    user,
+                    vec![plain("USERPROFILE", r"C:\Users\test")],
+                ]),
+                CaseInsensitiveEnv::default(),
+            );
+            assert_eq!(merged.get("Path"), Some(r"C:\Windows;C:\Users\test\工具\nvm"));
+            assert_eq!(merged.get("NVM_HOME"), Some(r"C:\Users\test\工具\nvm"));
+        }
+        let deleted = state.merge(
+            snapshot(vec![vec![expanded("Path", "%NVM_HOME%")]]),
+            CaseInsensitiveEnv::default(),
+        );
+        assert_eq!(deleted.get("Path"), Some("%NVM_HOME%"));
+    }
+
+    #[test]
+    fn native_child_finds_tools_using_the_expanded_path_alone() {
+        let root = std::env::var("SystemRoot").unwrap();
+        let mut state = EnvironmentState::new(environment(&[("SystemRoot", &root)]));
+        let merged = state.merge(
+            snapshot(vec![
+                vec![expanded("Path", "%TOOL_BIN%")],
+                vec![expanded("TOOL_BIN", r"%SystemRoot%\System32")],
+            ]),
+            CaseInsensitiveEnv::default(),
+        );
+        // Explicit search variable: don't let the child's working directory or
+        // the runner's own PATH make an unresolved literal look successful.
+        let lookup = |path: &str| {
+            std::process::Command::new(std::path::Path::new(&root).join(r"System32\where.exe"))
+                .env("PATH", path)
+                .args(["/Q", "$PATH:cmd.exe"])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!lookup("%TOOL_BIN%"));
+        assert!(lookup(merged.get("PATH").unwrap()));
+    }
+
+    #[test]
+    fn forward_expansion_does_not_reorder_overrides_or_feed_back_a_path() {
+        let mut state = EnvironmentState::new(CaseInsensitiveEnv::default());
+        let merged = state.merge(
+            snapshot(vec![
+                vec![plain("SDK", r"C:\base"), expanded("Path", r"%SDK%;%LATER%;%UNKNOWN%")],
+                vec![
+                    expanded("SDK", r"%SDK%\local"),
+                    expanded("LATER", "%PATH%"),
+                    expanded("LibPath", r"%SDK%\lib"),
+                ],
+            ]),
+            CaseInsensitiveEnv::default(),
+        );
+        assert_eq!(merged.get("Path"), Some(r"C:\base;%LATER%;%UNKNOWN%"));
+        assert_eq!(merged.get("LATER"), merged.get("Path"));
+        assert_eq!(merged.get("LibPath"), Some(r"C:\base\local\lib"));
     }
 
     #[test]

@@ -6,6 +6,9 @@ use gpui::{DispatchPhase, MouseMoveEvent, MouseUpEvent, Point};
 pub(super) struct SplitDrag {
     tab: usize,
     tab_id: crate::runtime_api::tabs::TabId,
+    // A path alone can resolve to a different leaf after a split, collapse
+    // or keyboard swap. Keep layout IDs and ratios, never the pane views.
+    layout: SplitTree<u64>,
     path: Vec<bool>,
     pub(super) direction: SplitDirection,
     cell: f32,
@@ -104,9 +107,12 @@ impl NebulaWorkspace {
         };
         let (width, height) = TerminalView::cell_metrics(window, cx);
         let cell = f32::from(if direction == SplitDirection::LeftRight { width } else { height });
+        *preview_ratio = None;
+        *dragging = true;
         let mut drag = SplitDrag {
             tab,
             tab_id: meta.runtime_id.clone(),
+            layout: tree.clone(),
             path: path.to_vec(),
             direction,
             cell,
@@ -118,8 +124,6 @@ impl NebulaWorkspace {
         // The wider hit target can be grabbed on either side of the visible line.
         drag.pointer_offset = drag.ratio(bounds, press) - ratio;
         self.split_drag = Some(drag);
-        *preview_ratio = None;
-        *dragging = true;
         cx.notify();
         true
     }
@@ -128,22 +132,33 @@ impl NebulaWorkspace {
         self.tab_meta.get(drag.tab).is_some_and(|meta| meta.runtime_id == drag.tab_id)
     }
 
-    pub(super) fn cancel_split_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.split_drag.take() else { return };
+    pub(super) fn cancel_split_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.split_drag.take() else { return false };
         if let Some(ix) = self.tab_meta.iter().position(|meta| meta.runtime_id == drag.tab_id)
             && let Some(WorkspaceTab::Terminal { tree, .. }) = self.tabs.get_mut(ix)
-            && let Some(SplitTree::Split { preview_ratio, dragging, .. }) =
-                tree.node_mut(&drag.path)
         {
-            *preview_ratio = None;
-            *dragging = false;
+            // A collapse can move the held divider to another path. Only one
+            // divider can own the gesture; leave all committed ratios intact.
+            fn clear(node: &mut SplitTree<u64>) {
+                if let SplitTree::Split { preview_ratio, dragging, first, second, .. } = node {
+                    if *dragging {
+                        *preview_ratio = None;
+                        *dragging = false;
+                    }
+                    clear(first);
+                    clear(second);
+                }
+            }
+            clear(tree);
         }
         cx.notify();
+        true
     }
 
     pub(super) fn cancel_hidden_split_drag(&mut self, cx: &mut Context<Self>) {
         if self.split_drag.as_ref().is_some_and(|drag| {
-            self.settings_open || drag.tab != self.active || !self.owns_split_drag(drag)
+            self.settings_open || self.window_hidden || drag.tab != self.active || !self.owns_split_drag(drag)
+                || !matches!(self.tabs.get(drag.tab), Some(WorkspaceTab::Terminal { tree, zoomed: false, .. }) if tree == &drag.layout)
         }) {
             self.cancel_split_drag(cx);
         }
@@ -178,6 +193,18 @@ impl NebulaWorkspace {
         gpui::canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                // A new press proves the preceding release was lost. Cancel
+                // before the new hit target's handler runs, without eating it.
+                let presses = workspace.clone();
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && let Some(workspace) = presses.upgrade()
+                        && workspace.read(cx).split_drag.is_some()
+                    {
+                        workspace.update(cx, |this, cx| this.cancel_split_drag(cx));
+                    }
+                });
                 let moves = workspace.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture
@@ -266,11 +293,9 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A layout change and the release can arrive before the next paint.
+        self.cancel_hidden_split_drag(cx);
         let Some(drag) = self.split_drag.take() else { return };
-        if !self.owns_split_drag(&drag) {
-            cx.notify();
-            return;
-        }
         let viewport = self.split_drag_bounds(&drag);
         let raw =
             viewport.filter(|_| position != drag.press).map(|bounds| drag.ratio(bounds, position));

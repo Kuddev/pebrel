@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import select
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -261,11 +262,18 @@ def write_terminal(osc, source=None, route=None, deadline=None, *, terminal_owne
             return
     offset = 0
     deadline = min(deadline or float("inf"), time.monotonic() + 0.5)
+    previous_alarm = None
     try:
         if route:
             info = os.fstat(fd)
             if not stat.S_ISCHR(info.st_mode) or info.st_rdev != route["device"]:
                 raise ValueError("SSH terminal identity changed")
+            # tmux writes to this PTY too. Linux holds the TTY write lock for a
+            # whole blocking write, so repaints cannot split the frame. The timer
+            # keeps the deadline by turning the descriptor non-blocking again.
+            previous_alarm = signal.signal(signal.SIGALRM, lambda *_: os.set_blocking(fd, False))
+            os.set_blocking(fd, True)
+            signal.setitimer(signal.ITIMER_REAL, max(deadline - time.monotonic(), 0.001), 0.05)
         while offset < len(osc):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
@@ -275,6 +283,10 @@ def write_terminal(osc, source=None, route=None, deadline=None, *, terminal_owne
             except BlockingIOError:
                 continue
     finally:
+        if previous_alarm is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_alarm)
+            os.set_blocking(fd, False)
         if 0 < offset < len(osc):
             # Cancel a partial OSC so a failed hook cannot swallow future output.
             try:

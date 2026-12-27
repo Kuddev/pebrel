@@ -75,9 +75,11 @@ pub fn is_interactive_shell_command(command: &str) -> bool {
 /// 一个可执行文件路径的基名（去掉目录与 `.exe`）是否在交互式 shell 表里。
 pub(crate) fn is_shell_executable(path: &str) -> bool {
     let name = path.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or(path);
-    let name = name.to_ascii_lowercase();
-    let stem = name.strip_suffix(".exe").unwrap_or(name.as_str());
-    INTERACTIVE_SHELLS.contains(&stem)
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(name, |(stem, _)| stem);
+    INTERACTIVE_SHELLS.iter().any(|shell| stem.eq_ignore_ascii_case(shell))
 }
 
 /// Turn a raw exe name into something a confirm dialog can show: drop the
@@ -208,13 +210,14 @@ fn descendants_from_snapshot(
     root_pid: u32,
     processes: &std::collections::HashMap<u32, (u32, String)>,
 ) -> Result<Vec<ProcessEntry>, String> {
-    use std::collections::{HashMap, HashSet, VecDeque};
+    let children = index_children(processes);
+    descendants_with_children(root_pid, processes, &children)
+}
 
-    if !processes.contains_key(&root_pid) {
-        return Err(format!("shell process {root_pid} is no longer present"));
-    }
+type Children = std::collections::HashMap<u32, Vec<u32>>;
 
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+fn index_children(processes: &ProcessSnapshotMap) -> Children {
+    let mut children = Children::new();
     for (&pid, &(parent, _)) in processes {
         if parent != pid {
             children.entry(parent).or_default().push(pid);
@@ -223,7 +226,18 @@ fn descendants_from_snapshot(
     for child_ids in children.values_mut() {
         child_ids.sort_unstable();
     }
+    children
+}
 
+fn descendants_with_children(
+    root_pid: u32,
+    processes: &ProcessSnapshotMap,
+    children: &Children,
+) -> Result<Vec<ProcessEntry>, String> {
+    use std::collections::{HashSet, VecDeque};
+    if !processes.contains_key(&root_pid) {
+        return Err(format!("shell process {root_pid} is no longer present"));
+    }
     let mut result = Vec::new();
     let mut queue = VecDeque::from([(root_pid, 0_u32)]);
     let mut seen = HashSet::new();
@@ -246,10 +260,29 @@ fn descendants_from_snapshot(
     Ok(result)
 }
 
-/// First non-stateless process under `root_pid` (the pane's shell), or `None`
-/// when the whole tree is safe to kill. The name is used in the confirm modal.
+/// The legacy caller has no separate foreground fallback here.
+#[cfg(feature = "legacy-shell")]
 pub fn busy_child(root_pid: u32) -> Option<String> {
-    busy_descendant(descendants(root_pid).ok()?)
+    busy_child_for_close(root_pid, None)
+}
+
+/// A failed enumeration is not a successful observation of an idle shell.
+/// Never use the fallback to establish process ancestry or agent identity.
+pub(crate) fn busy_child_for_close(root_pid: u32, foreground: Option<&str>) -> Option<String> {
+    busy_child_from_rows(root_pid, foreground, process_snapshot::snapshot())
+}
+
+fn busy_child_from_rows(
+    root_pid: u32,
+    foreground: Option<&str>,
+    rows: Result<Vec<ProcessRow>, String>,
+) -> Option<String> {
+    match rows {
+        Ok(rows) => busy_descendant(descendants_from_rows(root_pid, rows).ok()?),
+        Err(_) => foreground
+            .filter(|name| !name.trim().is_empty() && !is_interactive_shell_command(name))
+            .map(str::to_owned),
+    }
 }
 
 /// Liveness evidence for status reconciliation, separate from the close-warning
@@ -271,11 +304,9 @@ pub(crate) fn cached_activity_evidence(
     root_pid: u32,
     primary_pid: Option<u32>,
 ) -> Result<ActivityEvidence, String> {
-    with_cached_snapshot(|processes| {
-        descendants_from_snapshot(root_pid, processes)
-            .map(|rows| activity_from_snapshot(&rows, primary_pid))
-    })
-    .unwrap_or_else(|| Err("process snapshot unavailable".to_owned()))
+    let snapshot =
+        cached_snapshot(None).ok_or_else(|| "process snapshot unavailable".to_owned())?;
+    snapshot.activity(root_pid, primary_pid)
 }
 
 fn activity_from_snapshot(rows: &[ProcessEntry], primary_pid: Option<u32>) -> ActivityEvidence {
@@ -371,9 +402,23 @@ fn resolve_within_tree(
 
 /// 带 TTL 的全机进程快照，供路由校验和祖先链查询共用。
 ///
-/// 用闭包而不是把表交出去：调用方只需要读，克隆整张进程表纯属浪费。
+/// Watchdog readers share an immutable snapshot. Ancestor-only lookups do
+/// not need the reverse index; build it once on the first activity request.
 type ProcessSnapshotMap = std::collections::HashMap<u32, (u32, String)>;
-type SnapshotCacheCell = Option<(std::time::Instant, ProcessSnapshotMap)>;
+struct CachedSnapshot {
+    processes: ProcessSnapshotMap,
+    children: std::sync::OnceLock<Children>,
+}
+
+impl CachedSnapshot {
+    fn activity(&self, root: u32, primary: Option<u32>) -> Result<ActivityEvidence, String> {
+        let children = self.children.get_or_init(|| index_children(&self.processes));
+        let rows = descendants_with_children(root, &self.processes, children)?;
+        Ok(activity_from_snapshot(&rows, primary))
+    }
+}
+
+type SnapshotCacheCell = Option<(std::time::Instant, std::sync::Arc<CachedSnapshot>)>;
 static SNAPSHOT_CACHE: std::sync::LazyLock<std::sync::Mutex<SnapshotCacheCell>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
@@ -391,34 +436,42 @@ fn read_cached_snapshot<T>(
     require_pid: Option<u32>,
     read: impl FnOnce(&ProcessSnapshotMap) -> T,
 ) -> Option<T> {
-    // 快路径：锁只覆盖新鲜度判定与纯读闭包（微秒级）。全机枚举绝不在这把
-    // 锁内发生——hook 路由校验（`is_within_tree`）与看门狗共用这把锁，
-    // 枚举挪进锁内会把 UI 线程挂在一次可达秒级的 `ps` 上。
+    let snapshot = cached_snapshot(require_pid)?;
+    Some(read(&snapshot.processes))
+}
+
+fn cached_snapshot(require_pid: Option<u32>) -> Option<std::sync::Arc<CachedSnapshot>> {
+    use std::sync::Arc;
+    // Neither enumeration nor a caller's tree traversal may hold the cache
+    // lock. A new generation can replace the slot while earlier readers finish.
     {
         let cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((taken, processes)) = cache.as_ref()
+        if let Some((taken, snapshot)) = cache.as_ref()
             && taken.elapsed() < SNAPSHOT_TTL
-            && require_pid.is_none_or(|pid| processes.contains_key(&pid))
+            && require_pid.is_none_or(|pid| snapshot.processes.contains_key(&pid))
         {
-            return Some(read(processes));
+            return Some(Arc::clone(snapshot));
         }
     }
     // 慢路径：锁外枚举。时间戳在枚举**完成后**取——发布出去的表不再先天
     // 陈旧（旧实现先取戳再枚举，慢枚举把 TTL 预支给了枚举本身）。
-    let fresh = enumerate().ok()?;
+    let fresh =
+        Arc::new(CachedSnapshot { processes: enumerate().ok()?, children: Default::default() });
     let completed_at = std::time::Instant::now();
     let mut cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // 并发补位只认仍然陈旧的槽，或尚未包含目标短命 `pid` 的较旧槽。
-    let publish = cache.as_ref().is_none_or(|(taken, processes)| {
+    let publish = cache.as_ref().is_none_or(|(taken, snapshot)| {
         taken.elapsed() >= SNAPSHOT_TTL
             || require_pid
-                .is_some_and(|pid| !processes.contains_key(&pid) && completed_at >= *taken)
+                .is_some_and(|pid| !snapshot.processes.contains_key(&pid) && completed_at >= *taken)
     });
     if publish {
-        *cache = Some((completed_at, fresh));
-        return cache.as_ref().map(|(_, processes)| read(processes));
+        let old = cache.replace((completed_at, Arc::clone(&fresh)));
+        drop(cache);
+        drop(old);
+        return Some(fresh);
     }
-    Some(read(if require_pid.is_some() { &fresh } else { &cache.as_ref()?.1 }))
+    if require_pid.is_some() { Some(fresh) } else { Some(Arc::clone(&cache.as_ref()?.1)) }
 }
 
 /// 事件路由的第二因子：`pid` 是否真的运行在 `root_pid` 这个 pane 里。
@@ -530,6 +583,21 @@ mod tests {
     };
 
     #[test]
+    fn failed_close_inspection_keeps_known_work_but_successful_idle_does_not() {
+        let failed = |name| super::busy_child_from_rows(10, name, Err("unavailable".into()));
+        for program in ["pi", "claude", "cargo"] {
+            assert_eq!(failed(Some(program)).as_deref(), Some(program));
+            let idle = vec![row(10, 1, 10, "pwsh.exe"), row(11, 10, 11, "conhost.exe")];
+            assert_eq!(super::busy_child_from_rows(10, Some(program), Ok(idle)), None);
+        }
+        for empty in [None, Some(""), Some("pwsh.exe"), Some("bash")] {
+            assert_eq!(failed(empty), None);
+        }
+        let busy = vec![row(10, 1, 10, "pwsh.exe"), row(11, 10, 11, "node.exe")];
+        assert_eq!(super::busy_child_from_rows(10, None, Ok(busy)).as_deref(), Some("node.exe"));
+    }
+
+    #[test]
     fn login_shell_process_names_are_stateless_without_exempting_other_programs() {
         for name in ["-bash", "-zsh", "-sh", "-fish", "/bin/-bash"] {
             assert!(is_stateless_process(name), "{name}");
@@ -607,6 +675,39 @@ mod tests {
         static STATE: std::sync::LazyLock<std::sync::Mutex<()>> =
             std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
         &STATE
+    }
+
+    #[test]
+    fn activity_index_is_lazy_shared_and_does_not_cross_refreshes() {
+        let _guard = cache_test_state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        super::set_test_snapshot_hook(Some(|| {
+            Ok(named_table(&[
+                (10, 0, "pwsh.exe"),
+                (11, 10, "node.exe"),
+                (12, 11, "codex.exe"),
+                (20, 0, "bash"),
+                (21, 20, "yarn"),
+            ]))
+        }));
+        super::reset_snapshot_cache_for_test();
+        let unlocked = super::with_cached_snapshot(|_| super::SNAPSHOT_CACHE.try_lock().is_ok());
+        let original = super::cached_snapshot(None).unwrap();
+        assert!(original.children.get().is_none());
+        assert_eq!(unlocked, Some(true));
+        assert_eq!(original.activity(10, Some(12)).unwrap().agent.as_deref(), Some("codex"));
+        let index = original.children.get().unwrap();
+        let other = original.activity(20, Some(12)).unwrap();
+        assert_eq!(other.primary_present, Some(false));
+        assert!(other.busy && other.agent.is_none());
+        assert!(std::ptr::eq(index, original.children.get().unwrap()));
+        super::set_test_snapshot_hook(Some(|| Ok(named_table(&[(10, 0, "pwsh.exe")]))));
+        super::reset_snapshot_cache_for_test();
+        let replacement = super::cached_snapshot(None).unwrap();
+        super::set_test_snapshot_hook(None);
+        super::reset_snapshot_cache_for_test();
+        assert!(!replacement.activity(10, Some(12)).unwrap().child_present);
+        assert!(replacement.activity(20, None).is_err());
+        assert!(original.activity(10, None).unwrap().child_present);
     }
 
     fn fake_snapshot_map() -> std::collections::HashMap<u32, (u32, String)> {
@@ -852,6 +953,10 @@ mod tests {
         }
         // 带路径也认。
         assert!(is_interactive_shell_command(r"C:\Windows\System32\cmd.exe"));
+        assert!(is_interactive_shell_command(r"D:\工作目录\PwSh.ExE"));
+        assert!(!is_interactive_shell_command("yarn.exe"));
+        assert!(!is_interactive_shell_command("cmd.exe.exe"));
+        assert!(!is_interactive_shell_command("工具程序"));
         assert!(is_interactive_shell_command("\"C:/Program Files/pwsh.exe\""));
 
         for command in ["cmd /c dir", "bash script.sh", "wsl ls", "git log", "npm run dev", ""] {

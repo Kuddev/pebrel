@@ -2,6 +2,33 @@ use super::*;
 use pebrel_terminal::inline_content::Packet;
 
 #[gpui::test]
+fn shift_drag_copies_exact_tui_id_across_a_same_row_status_refresh(cx: &mut TestAppContext) {
+    let (view, mut cx, receiver, proxy) = open(cx);
+    let sample = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    let line = format!("\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[2J\x1b[2;1H    {sample}   idle");
+    feed(&view, &mut cx, &proxy, line.as_bytes());
+    draw(&mut cx);
+    let (start, end) = view.read_with(&cx, |v, _| {
+        let at = |col| point(v.origin.x + v.cell_width * col, v.origin.y + v.line_height * 1.5);
+        (at(4.2_f32), at(39.8_f32))
+    });
+    let shift = Modifiers { shift: true, ..Default::default() };
+    cx.simulate_mouse_down(start, MouseButton::Left, shift);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), shift);
+    cx.simulate_mouse_up(end, MouseButton::Left, shift);
+    draw(&mut cx);
+    feed(&view, &mut cx, &proxy, b"\x1b[2;41H\x1b[K   ready");
+    draw(&mut cx);
+    cx.simulate_keystrokes("ctrl-shift-c");
+    assert_eq!(clipboard(&mut cx).as_deref(), Some(sample));
+    assert!(input(&receiver).is_empty());
+    // The next unmodified click still belongs to the application.
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    assert!(input(&receiver).starts_with(b"\x1b[<"));
+}
+
+#[gpui::test]
 fn raw_json_copies_only_the_dragged_source_with_its_original_line_endings(cx: &mut TestAppContext) {
     let (view, mut cx, receiver, proxy) = open(cx);
     let source = "{\r\n\"data\": \"广东  <&>\",\r\n\r\n  \"ok\": true\r\n}";

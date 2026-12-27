@@ -11,7 +11,7 @@ impl EventListener for Listener {
         self.0.lock().unwrap().push(event);
     }
 }
-struct Pty(File, bool);
+struct Pty(File, bool, Option<mpsc::Sender<()>>);
 impl tty::EventedReadWrite for Pty {
     type Reader = File;
     type Writer = File;
@@ -25,6 +25,9 @@ impl tty::EventedReadWrite for Pty {
         p.delete(&self.0)
     }
     fn reader(&mut self) -> &mut File {
+        if let Some(attempt) = &self.2 {
+            let _ = attempt.send(());
+        }
         &mut self.0
     }
     fn writer(&mut self) -> &mut File {
@@ -74,7 +77,7 @@ fn setup_with_primed_da1(primed: bool) -> (EventLoop<Pty, Listener>, State, List
     let event_loop = EventLoop::new(
         terminal,
         listener.clone(),
-        Pty(File::from(pair.controller), primed),
+        Pty(File::from(pair.controller), primed, None),
         false,
         false,
     )
@@ -96,6 +99,75 @@ fn read(
     assert_eq!(consumed, bytes.len());
     consumed
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn pty_hangup_delivers_the_last_read_and_wakes_even_while_the_grid_is_busy() {
+    for contended in [false, true] {
+        let (mut controller, mut state, listener, mut slave) = setup();
+        let term = controller.terminal.clone();
+        let guard = contended.then(|| term.lock());
+        let final_row = "end 结果".as_bytes();
+        slave.write_all(final_row).unwrap();
+        let mut ready =
+            libc::pollfd { fd: controller.pty.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        drop(slave); // The master yields its remaining bytes, then EIO on Linux.
+        let (attempt, reads) = mpsc::channel();
+        controller.pty.2 = Some(attempt);
+        let reader = std::thread::spawn(move || {
+            let mut recorded = Vec::new();
+            let mut buf = [0; 128];
+            let error = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+            assert_eq!(recorded, final_row);
+            // A repeated hangup must neither replay the prefix nor issue a second wake.
+            let error = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+            assert_eq!(recorded, final_row);
+        });
+        for _ in 0..2 {
+            reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        drop(guard);
+        reader.join().unwrap();
+        let grid = term.lock();
+        assert_eq!(grid.grid()[Line(0)][Column(4)].c, '结');
+        assert_eq!(grid.grid()[Line(0)][Column(6)].c, '果');
+        let events = listener.0.lock().unwrap();
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Wakeup)).count(), 1);
+    }
+}
+
+#[test]
+fn quiet_pty_waits_for_the_grid_instead_of_repeatedly_reading_an_empty_source() {
+    for size in [1, 4096] {
+        let (mut controller, mut state, listener, mut slave) = setup();
+        let term = controller.terminal.clone();
+        let guard = term.lock();
+        slave.write_all(b"x").unwrap();
+        let mut ready =
+            libc::pollfd { fd: controller.pty.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        let (attempt, reads) = mpsc::channel();
+        controller.pty.2 = Some(attempt);
+        let reader = std::thread::spawn(move || {
+            controller.pty_read::<io::Sink>(&mut state, &mut vec![0; size], None).unwrap()
+        });
+        // A one-byte buffer fills on the first read. The larger buffer gets one
+        // additional WouldBlock before parking on the held grid.
+        reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        if size > 1 {
+            reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let extra = reads.recv_timeout(Duration::from_millis(30));
+        drop(guard);
+        assert_eq!(reader.join().unwrap(), 1);
+        assert_eq!(extra, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(term.lock().grid()[Line(0)][Column(0)].c, 'x');
+        assert!(listener.0.lock().unwrap().iter().any(|event| matches!(event, Event::Wakeup)));
+    }
+}
+
 fn observe(graphics: &str, prefix: &str, images: usize, closed: bool) -> usize {
     let (mut loop_, mut state, listener, mut slave) = setup();
     let bytes = format!(
@@ -215,6 +287,156 @@ fn alternate_screen_entered_mid_preview_returns_to_last_pty_size() {
     assert_eq!(primary_preview, (20, 8));
     assert_eq!(restored, (16, 6));
     assert_eq!(geometry(), (20, 8));
+}
+
+fn assert_pty_bytes(slave: &mut File, expected: &[u8]) {
+    let mut actual = Vec::new();
+    let mut chunk = [0; 128];
+    while actual.len() < expected.len() {
+        let mut poll = libc::pollfd { fd: slave.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut poll, 1, 1000) }, 1);
+        let n = slave.read(&mut chunk).unwrap();
+        assert!(n > 0);
+        actual.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn ready_output_can_revoke_a_queued_mouse_report_without_delaying_leading_keys() {
+    let report = b"\x1b[<35;12;4M";
+    for (wire, keep) in [
+        (b"normal redraw".as_slice(), true),
+        (b"\x1b[?1003l\x1b[?1003h", false),
+        (b"\x1b[?1002h", false),
+        (b"\x1b[?1006l", false),
+    ] {
+        let (mut controller, mut state, _, mut slave) = setup();
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let mouse = Notifier(controller.channel());
+        let generation = controller.terminal.lock().mouse_input_generation();
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"key"))).unwrap();
+        mouse.notify_mouse_motion(report.to_vec(), generation, false);
+        mouse.0.send(Msg::Input(Cow::Borrowed(report))).unwrap();
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        // Use a fresh poller: the earlier channel notifications must not
+        // substitute for a real readable event from the controller.
+        let poll = Poller::new().unwrap();
+        let mut events = Events::new();
+        let token = PollingEvent::readable(tty::PTY_READ_WRITE_TOKEN);
+        // SAFETY: delete the registration before dropping the controller.
+        unsafe { poll.add_with_mode(&controller.pty.0, token, PollMode::Level).unwrap() };
+        slave.write_all(wire).unwrap();
+        assert!(poll.wait(&mut events, Some(Duration::from_secs(2))).unwrap() > 0);
+        poll.delete(&controller.pty.0).unwrap();
+        assert!(controller.write_ready_prefix(&mut state, &events, false).unwrap());
+        assert_pty_bytes(&mut slave, b"key");
+        assert_eq!(
+            controller.pty_read::<io::Sink>(&mut state, &mut [0; 1024], None).unwrap(),
+            wire.len()
+        );
+        controller.pty_write(&mut state).unwrap();
+        let mouse = if keep { report.as_slice() } else { &[] };
+        assert_pty_bytes(&mut slave, &[mouse, report, b"end"].concat());
+        assert!(!state.needs_write());
+    }
+}
+
+#[test]
+fn queued_mouse_and_resize_in_one_turn_use_the_committed_grid() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+    let generation = controller.terminal.lock().mouse_input_generation();
+    let notifier = Notifier(controller.channel());
+    notifier.notify_mouse_motion(b"\x1b[<35;19;4M".to_vec(), generation, false);
+    notifier
+        .0
+        .send(Msg::ResizeGrid(WindowSize {
+            num_cols: 10,
+            num_lines: 8,
+            cell_width: 9,
+            cell_height: 18,
+        }))
+        .unwrap();
+    notifier.0.send(Msg::Input(Cow::Borrowed(b"only-key"))).unwrap();
+    let worker = controller.spawn();
+    assert_pty_bytes(&mut slave, b"only-key");
+    notifier.0.send(Msg::Shutdown).unwrap();
+    let (controller, state) = worker.join().unwrap();
+    assert!(!state.needs_write());
+    assert_eq!(controller.terminal.lock().columns(), 10);
+}
+
+#[test]
+fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let mouse = Notifier(controller.channel());
+    let report = b"\x1b[<35;12;4M";
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+    let initial = controller.terminal.lock().mouse_input_generation();
+    mouse.notify_mouse_report(report.to_vec(), initial, 1);
+    controller.drain_recv_channel(&mut state).unwrap();
+    // This is the state a zero-byte/WouldBlock write leaves behind.
+    state.ensure_next();
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l\x1b[?1003h");
+    let next = controller.terminal.lock().mouse_input_generation();
+    assert_ne!(initial, next);
+    mouse.0.send(Msg::Input(Cow::Borrowed(b"key"))).unwrap();
+    mouse.notify_mouse_report(report.to_vec(), initial, 1);
+    mouse.notify_mouse_report(report.to_vec(), next, 1);
+    // Literal bytes looking like a report must not be filtered.
+    mouse.0.send(Msg::Input(Cow::Borrowed(report))).unwrap();
+    mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+    controller.drain_recv_channel(&mut state).unwrap();
+    controller.pty_write(&mut state).unwrap();
+    assert!(!state.needs_write());
+    assert_pty_bytes(&mut slave, &[b"key".as_slice(), report, report, b"end"].concat());
+}
+
+#[test]
+fn queued_motion_obeys_tracking_downgrades_without_losing_the_button_release() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let mouse = Notifier(controller.channel());
+    let hover = b"\x1b[<35;12;4M";
+    let drag = b"\x1b[<32;12;4M";
+    let release = b"\x1b[<0;12;4m";
+    for (mode, allow_drag) in [(b"\x1b[?1002h", true), (b"\x1b[?1000h", false)] {
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let initial = controller.terminal.lock().mouse_input_generation();
+        mouse.notify_mouse_motion(hover.to_vec(), initial, false);
+        mouse.notify_mouse_motion(drag.to_vec(), initial, true);
+        mouse.notify_mouse_report(release.to_vec(), initial, 1);
+        mouse.0.send(Msg::Input(Cow::Borrowed(hover))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        state.ensure_next();
+        read(&mut controller, &mut state, &mut slave, mode);
+        assert_eq!(controller.terminal.lock().mouse_input_generation(), initial);
+        controller.pty_write(&mut state).unwrap();
+        let expected_drag = if allow_drag { drag.as_slice() } else { &[] };
+        assert_pty_bytes(&mut slave, &[expected_drag, release, hover].concat());
+    }
+}
+
+#[test]
+fn a_partially_sent_mouse_sequence_is_finished_after_a_reset() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    let report = b"\x1b[<64;12;4M";
+    let mouse = Notifier(controller.channel());
+    for accepted in [3, report.len(), report.len() + 2] {
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let initial = controller.terminal.lock().mouse_input_generation();
+        mouse.notify_mouse_report(report.to_vec(), initial, 3);
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        state.ensure_next();
+        state.writing.as_mut().unwrap().advance(accepted);
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003l");
+        controller.pty_write(&mut state).unwrap();
+        let partial = accepted % report.len();
+        let suffix = if partial == 0 { &[][..] } else { &report[partial..] };
+        assert_pty_bytes(&mut slave, &[suffix, b"end"].concat());
+    }
 }
 
 #[test]

@@ -43,14 +43,11 @@ impl TerminalView {
             return None;
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
+        let foreground = self.running_program.as_deref();
         let child = (session.shell_pid != 0)
-            .then(|| crate::process_tree::busy_child(session.shell_pid))
+            .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();
-        crate::process_tree::close_warning_process(
-            remote,
-            self.running_program.as_deref(),
-            child.as_deref(),
-        )
+        crate::process_tree::close_warning_process(remote, foreground, child.as_deref())
     }
 
     pub(super) fn local_omp_foreground(&self) -> bool {
@@ -152,6 +149,7 @@ impl TerminalView {
         self.ssh_connect_last_step = std::time::Instant::now();
         if matches!(stage, crate::ssh_session::SshStage::Failed(_)) {
             self.path_drop.invalidate();
+            self.image_paste.cancel();
             self.port_forward_task = None;
             self.port_forwards.clear();
             self.pending_runtime_submit = None;
