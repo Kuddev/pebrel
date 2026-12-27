@@ -27,6 +27,7 @@ pub mod code_tab;
 pub(crate) mod completion_history;
 pub mod config;
 pub(crate) mod copy_feedback;
+mod desktop_open;
 pub mod doc_tabs;
 pub mod file_drop;
 mod file_editor;
@@ -257,8 +258,20 @@ pub fn run_shell(
     let application = gpui_platform::application()
         .with_assets(NebulaAssets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed);
+    let collect_folders = crate::platform::Platform::current() == crate::platform::Platform::MacOS
+        && initial_cwd.is_none()
+        && initial_command.is_none()
+        && shell_id.is_none()
+        && !hold
+        && !launched_at_login
+        && !instance::explicitly_requested();
+    let launch_urls =
+        std::rc::Rc::new(std::cell::RefCell::new(desktop_open::LaunchUrls::new(collect_folders)));
+    let pending = launch_urls.clone();
     application.on_open_urls(move |urls| {
-        let _ = open_urls_tx.send(GpuiShellEvent::OpenDirectories(urls));
+        if let Some(urls) = pending.borrow_mut().receive(urls) {
+            let _ = open_urls_tx.send(GpuiShellEvent::OpenDirectories(urls));
+        }
     });
     application.on_reopen(|cx| workspace::windowing::focus_notification(None, cx));
     application.run(move |cx| {
@@ -280,17 +293,43 @@ pub fn run_shell(
         {
             cx.activate(true);
         }
-        open_main_window(
-            cx,
-            ai_events,
-            shell_rx,
-            runtime_hub,
-            initial_cwd,
-            initial_command,
-            shell_id,
-            launched_at_login,
-            hold,
-        );
+        workspace::windowing::initialize(cx, runtime_hub);
+        let open = move |cx: &mut App, folders| {
+            workspace::windowing::open_initial_window(
+                cx,
+                ai_events,
+                shell_rx,
+                initial_cwd,
+                initial_command,
+                shell_id,
+                launched_at_login,
+                hold,
+                folders,
+            );
+        };
+        if collect_folders {
+            // Give launch-time AppKit callbacks one foreground dispatch, not a timed
+            // grace period. No restored shell is started and then torn down.
+            cx.spawn(async move |cx| {
+                let folders =
+                    launch_urls.borrow_mut().finish(crate::file_uri::file_uri_to_local_path);
+                let folders = cx
+                    .background_executor()
+                    .spawn(async move {
+                        folders
+                            .into_iter()
+                            .filter_map(|path| {
+                                crate::platform::launch_directory::validate(path, false)
+                            })
+                            .collect()
+                    })
+                    .await;
+                cx.update(|cx| open(cx, folders));
+            })
+            .detach();
+        } else {
+            open(cx, Vec::new());
+        }
     });
     crate::tray::shutdown();
     crate::ai_hook::shutdown();
@@ -366,30 +405,6 @@ fn register_bundled_fonts(cx: &App) {
             },
         }
     }
-}
-
-fn open_main_window(
-    cx: &mut App,
-    ai_events: std::sync::mpsc::Receiver<crate::ai_hook::AiHookEvent>,
-    shell_events: std::sync::mpsc::Receiver<GpuiShellEvent>,
-    runtime_hub: crate::runtime_api::RuntimeHub,
-    initial_cwd: Option<std::path::PathBuf>,
-    initial_command: Option<crate::config::ui_config::Program>,
-    shell_id: Option<String>,
-    launched_at_login: bool,
-    hold: bool,
-) {
-    workspace::windowing::initialize(cx, runtime_hub);
-    workspace::windowing::open_initial_window(
-        cx,
-        ai_events,
-        shell_events,
-        initial_cwd,
-        initial_command,
-        shell_id,
-        launched_at_login,
-        hold,
-    );
 }
 
 /// 按 `tray` 设置挂上或摘掉系统托盘图标（旧壳 `tray::set_enabled`）。
