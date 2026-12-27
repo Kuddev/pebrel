@@ -594,6 +594,131 @@ mod tests {
     }
 
     #[gpui::test]
+    fn losing_activation_cancels_tab_capture_without_committing_a_late_release(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        let start = window.debug_bounds("sidebar-tab-0").unwrap().center();
+        let end = window.debug_bounds("sidebar-tab-1").unwrap().center();
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        window.simulate_mouse_down(start, MouseButton::Left, alt);
+        // The first motion starts GPUI's cross-window payload and is consumed
+        // by the row. A subsequent motion arms the local reorder overlay.
+        window.simulate_mouse_move(start + point(px(0.0), px(10.0)), Some(MouseButton::Left), alt);
+        window.update(|_, cx| assert!(cx.has_active_drag()));
+        window.simulate_mouse_move(end, Some(MouseButton::Left), alt);
+        draw(&mut window);
+        workspace.read_with(&window, |workspace, _| {
+            let drag = workspace.tab_drag.as_ref().unwrap();
+            assert!(drag.active && drag.force_tear_out);
+        });
+        window.deactivate_window();
+        draw(&mut window);
+        assert!(!workspace.read_with(&window, |workspace, _| workspace.pointer_drag_active()));
+        window.update(|_, cx| assert!(!cx.has_active_drag()));
+        window.update(|window, _| window.activate_window());
+        draw(&mut window);
+        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        workspace.read_with(&window, |workspace, _| {
+            assert_eq!(workspace.tabs.len(), 2);
+            assert_eq!(workspace.tabs[0].focused_view().unwrap(), &terminals[0]);
+            assert_eq!(workspace.tabs[1].focused_view().unwrap(), &terminals[1]);
+        });
+        // A new click must get through the old full-window drag overlay.
+        window.simulate_mouse_down(end, MouseButton::Left, Modifiers::default());
+        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert_eq!(workspace.read_with(&window, |workspace, _| workspace.active), 1);
+        window.simulate_keystrokes("ctrl-a");
+        assert!(
+            receivers[1].try_iter().any(|m| matches!(m, Msg::Input(b) if b.as_ref() == b"\x01"))
+        );
+    }
+
+    #[gpui::test]
+    fn stale_divider_release_cannot_close_a_different_pane_or_steal_the_next_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[2], cx);
+        let ids = |window: &VisualTestContext| {
+            workspace.read_with(window, |ws, _| {
+                let WorkspaceTab::Terminal { tree, .. } = &ws.tabs[0] else { panic!("lost tab") };
+                tree.leaves()
+            })
+        };
+        let original = ids(&window);
+        for action in ["escape", "new-press", "swap"] {
+            let divider = window.debug_bounds("split-divider-0-[]").unwrap().center();
+            let edge = point(px(1278.0), divider.y);
+            window.simulate_mouse_down(divider, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_move(edge, Some(MouseButton::Left), Modifiers::default());
+            draw(&mut window);
+            assert!(workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            match action {
+                "escape" => window.simulate_keystrokes("escape"),
+                "new-press" => {
+                    let first = painted(&terminals[0], &mut window);
+                    let inside = first.origin + point(px(16.0), px(8.0));
+                    window.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+                },
+                _ => window.update(|window, cx| {
+                    workspace.update(cx, |ws, cx| {
+                        ws.swap_pane(pebrel_split::SplitNav::Right, window, cx)
+                    });
+                }),
+            }
+            window.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+            draw(&mut window);
+            assert!(!workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            let mut expected = original.clone();
+            if action == "swap" {
+                expected.reverse();
+            }
+            assert_eq!(ids(&window), expected, "{action}");
+            assert!(window.debug_bounds("split-drag-preview-line").is_none());
+            assert!(window.debug_bounds("confirm-dialog-ok").is_none());
+            for receiver in &receivers {
+                assert!(!receiver.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn tab_scroll_capture_ends_on_blur_escape_and_outside_release(cx: &mut TestAppContext) {
+        let (workspace, _, _, mut window) = open_painted_workspace(&[1; 12], cx);
+        window.simulate_resize(size(px(900.0), px(360.0)));
+        draw(&mut window);
+        for action in ["blur", "escape", "outside"] {
+            let row = window.debug_bounds("sidebar-tab-0").unwrap().center();
+            window.simulate_mouse_move(row, None, Modifiers::default());
+            draw(&mut window);
+            let thumb = window.debug_bounds("sidebar-tabs-scroll-thumb").unwrap().center();
+            window.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::default());
+            draw(&mut window);
+            assert!(workspace.read_with(&window, |w, _| w.tabs_scroll_grab.is_some()));
+            match action {
+                "blur" => window.deactivate_window(),
+                "escape" => window.simulate_keystrokes("escape"),
+                _ => window.simulate_mouse_up(
+                    point(px(-10.0), px(-10.0)),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                ),
+            }
+            draw(&mut window);
+            assert!(!workspace.read_with(&window, |w, _| w.pointer_drag_active()), "{action}");
+            if action == "blur" {
+                window.update(|window, _| window.activate_window());
+            }
+            if action != "outside" {
+                window.simulate_mouse_up(thumb, MouseButton::Left, Modifiers::default());
+            }
+            draw(&mut window);
+        }
+    }
+
+    #[gpui::test]
     fn spinner_frames_reuse_single_terminal_snapshot(cx: &mut TestAppContext) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1], cx);
         assert_spinner_reuses_terminal_paint(&workspace, &terminals, &mut window);

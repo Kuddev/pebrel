@@ -236,9 +236,13 @@ pub(crate) struct CrossWindowTabDrag {
     source: WeakEntity<NebulaWorkspace>,
     source_window_id: u64,
     pane_id: u64,
+    preview: Option<WeakEntity<TabDragPreview>>,
 }
 
 impl CrossWindowTabDrag {
+    pub(super) fn owns_live_preview(&self) -> bool {
+        self.preview.as_ref().and_then(|preview| preview.upgrade()).is_some()
+    }
     pub(crate) fn source_window_id(&self) -> u64 {
         self.source_window_id
     }
@@ -1532,14 +1536,37 @@ impl NebulaWorkspace {
             source: cx.entity().downgrade(),
             source_window_id: self.runtime_window_id,
             pane_id: *focused,
+            preview: None,
         })
     }
 
     pub(crate) fn cross_window_drag_preview(
-        _payload: &CrossWindowTabDrag,
+        payload: &CrossWindowTabDrag,
+        window: &mut Window,
         cx: &mut App,
     ) -> Entity<TabDragPreview> {
-        cx.new(|_| TabDragPreview)
+        let preview = cx.new(|_| TabDragPreview);
+        // GPUI consumes the threshold-crossing move before the row's parent
+        // sees it. Bind this preview even if our own drag is still pending.
+        let attached = payload.source.update(cx, |source, _| {
+            let owner = source.tab_drag.as_mut().and_then(|d| d.cross_window.as_mut());
+            let Some(owner) = owner.filter(|owner| owner.pane_id == payload.pane_id) else {
+                return false;
+            };
+            owner.preview = Some(preview.downgrade());
+            true
+        });
+        if !attached.unwrap_or(false) {
+            // A delayed move can arrive after an already cancelled press.
+            // GPUI installs the drag only after this callback returns.
+            let stale = preview.downgrade();
+            window.defer(cx, move |window, cx| {
+                if stale.upgrade().is_some() {
+                    cx.stop_active_drag(window);
+                }
+            });
+        }
+        preview
     }
 
     pub(crate) fn schedule_move_tab_to_new_window(&self, ix: usize, cx: &mut Context<Self>) {
