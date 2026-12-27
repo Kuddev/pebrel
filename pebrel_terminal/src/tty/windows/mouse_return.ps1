@@ -78,7 +78,11 @@ namespace Pebrel {
                 int pos = 0, complete = 0;
                 while (Report(records, (int)count, ref pos)) complete = pos;
                 if (complete == 0) {
-                    Console.Write(" stop "+count+" "+records[0].Event+" "+records[0].Down+" "+records[0].Repeat+" "+records[0].Key+" "+records[0].Scan+" "+records[0].Code+" "+records[0].Modifiers);
+                    Console.Write(" stop "+count+" pos="+pos);
+                    for(int i=0; i<Math.Min((int)count,60); ++i) {
+                        Record r = records[i];
+                        Console.Write(" "+r.Event+":"+r.Down+":"+r.Repeat+":"+r.Key+":"+r.Scan+":"+r.Code+":"+r.Modifiers);
+                    }
                     return;
                 }
                 Console.Write(" consuming="+complete+"/"+count);
