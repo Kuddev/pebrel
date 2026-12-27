@@ -445,7 +445,7 @@ pub struct TerminalView {
     scrollbar_hovered: bool,
     scrollbar_visibility: pebrel_settings::ScrollbarVisibility,
     origin: Point<Pixels>,
-    cell_width: Pixels,
+    pub(super) cell_width: Pixels,
     pub(super) line_height: Pixels,
     cols: usize,
     rows: usize,

@@ -35,6 +35,9 @@ async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut As
 const SOURCE: &str = r"printf '\033[2J\033[H\n  \033[1;36m%s%s\033[0m   /   demo\n\n  $ git diff --stat\n\n  src/main.rs      \033[36m+ 24\033[0m\n  src/session.rs   \033[36m+ 12\033[0m\n  src/terminal.rs  \033[36m+ 18\033[0m\n\n  \033[36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  3 files changed\n  54 insertions\n\n' SO URCE; read -r _";
 const TESTS: &str = r"printf '\033[2J\033[H\n  \033[1;33m%s%s\033[0m    /   demo\n\n  $ cargo test\n\n  \033[33mPASS\033[0m   split_left\n  \033[33mPASS\033[0m   swap_panes\n  \033[33mPASS\033[0m   keep_focus\n  \033[33mPASS\033[0m   keep_history\n\n  \033[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  4 passed   0 failed\n\n' TE STS; read -r _";
 
+const HIVE: &str = r"printf '\033[2J\033[H\nHive Session ID = e055c180-1ce2-4f89-8f45-15438971b656\n\nhive (default)> show tables;\n\n'; for i in 01 02 03 04 05 06 07 08 09 10 11 12; do printf '2026-12-23 20:38:35,3%s WARN DataNucleus.MetaData: Metadata has jdbc-type of null. Ignored\n' $i; done; printf '\nOK\norders\ncustomers\n\nTime taken: 0.214 seconds\n\nhive (default)> '; read -r _";
+const HBASE: &str = r"printf '\033[2J\033[H\nHBase Shell\n\nhbase(main):001:0> list\n\nTABLE\norders\ncustomers\n\n2 row(s)\n\nhbase(main):002:0> '; read -r _";
+
 async fn wait_for_panes(
     workspace: &Entity<NebulaWorkspace>,
     handle: AnyWindowHandle,
@@ -96,8 +99,10 @@ pub(super) async fn compare_swap(
                 assert_eq!(panes.len(), 2);
                 panes[0].custom_name = Some("Source".into());
                 panes[1].custom_name = Some("Tests".into());
-                for (pane, demo) in panes.iter().zip([SOURCE, TESTS]) {
-                    pane.view.update(cx, |view, cx| view.run_command(demo.into(), cx));
+                for (pane, demo) in
+                    panes.iter().zip([format!("{SOURCE}; {HBASE}"), format!("{TESTS}; {HIVE}")])
+                {
+                    pane.view.update(cx, |view, cx| view.run_command(demo, cx));
                 }
                 cx.notify();
                 state.runtime_window_id.to_string()
@@ -154,4 +159,28 @@ pub(super) async fn compare_swap(
         }
     }
     assert!(changed > 1000, "only {changed} changed body pixels after swapping");
+
+    // Exercise the same production capture path with VT output, not a mock UI.
+    handle
+        .update(cx, |_, _, cx| {
+            workspace.update(cx, |state, cx| {
+                let WorkspaceTab::Terminal { panes, .. } = &mut state.tabs[state.active] else {
+                    unreachable!()
+                };
+                for pane in panes {
+                    pane.view.update(cx, |view, cx| {
+                        view.runtime_send_key(
+                            crate::runtime_api::RuntimeKey::Enter,
+                            Default::default(),
+                            1,
+                            cx,
+                        )
+                        .unwrap();
+                    });
+                }
+            });
+        })
+        .unwrap();
+    wait_for_panes(workspace, handle, ["Time taken: 0.214", "hbase(main):002:0>"], cx).await;
+    shot(args(&output.join("terminal-log-prompts.png")), &events, cx).await;
 }
