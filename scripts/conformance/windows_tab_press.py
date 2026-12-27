@@ -33,6 +33,7 @@ def proof(ctx, case):
     pid=int(ctx.snapshot()['process_id'])
     handle=api.OpenProcess(0x1000,False,pid)
     require(handle,'missing app')
+    saved_cursor=None
     try:
         member=wt.BOOL()
         require(api.IsProcessInJob(handle,job._handle,c.byref(member)) and member.value,'wrong job')
@@ -41,6 +42,9 @@ def proof(ctx, case):
             f'[Diagnostics.Process]::GetProcessById({pid}).MainWindowHandle.ToInt64()',
         ],timeout=15)))
         ui=c.WinDLL('user32',use_last_error=True)
+        ui.GetForegroundWindow.restype=wt.HWND
+        ui.WindowFromPoint.restype=wt.HWND
+        ui.WindowFromPoint.argtypes=[wt.POINT]
         def pointer(message,button=0):
             owner=wt.DWORD()
             ui.GetWindowThreadProcessId(window,c.byref(owner))
@@ -68,6 +72,15 @@ def proof(ctx, case):
             for pane in tab:
                 ctx.poll(lambda:ctx.read(pane),lambda r: r['text'].strip().endswith('❯'),'no prompt',25)
         time.sleep(2)
+        # Only the disposable runner's own foreground window. Posted motion
+        # alone can disagree with native WM_MOUSELEAVE during a held button.
+        require(os.environ.get('GITHUB_ACTIONS')=='true' and ui.GetForegroundWindow()==window.value,'no isolated foreground window')
+        point=wt.POINT(193,114)
+        previous=wt.POINT()
+        require(ui.GetCursorPos(c.byref(previous)) and ui.ClientToScreen(window,c.byref(point)), 'cursor coordinates')
+        require(ui.WindowFromPoint(point)==window.value,'covered test button')
+        saved_cursor=previous
+        require(ui.SetCursorPos(point.x,point.y),'move within owned test window')
         pointer(0x200)
         snap(ctx, case+'-hover')
         pointer(0x201,1)
@@ -78,12 +91,16 @@ def proof(ctx, case):
         time.sleep(.6)
         armed=layout(ctx)
         snap(ctx,case+'-held')
+        actual=wt.POINT()
+        require(ui.GetCursorPos(c.byref(actual)) and (actual.x,actual.y)==(point.x,point.y),'outside input during gesture')
         pointer(0x202)
         time.sleep(1)
         after=layout(ctx)
         snap(ctx,case+'-released')
         return dict(case=case,before=before,armed=armed,after=after)
     finally:
+        if saved_cursor is not None:
+            ui.SetCursorPos(saved_cursor.x,saved_cursor.y)
         api.CloseHandle(handle)
 
 
