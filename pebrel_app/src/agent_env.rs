@@ -64,6 +64,9 @@ const PATH_ENV: &str = "PATH";
 /// [`crate::shell_detect::wsl_cwd_report_env`] 也会往里追加条目，本函数以
 /// 环境表里的现值为基准合并，从而与调用顺序无关地保住两边的条目。
 pub fn apply(env: &mut HashMap<String, String>, pane_id: impl Display) {
+    // A nested launch may carry an older process identity. Publish this
+    // instance before deriving the compatibility aliases, even on first use.
+    insert_env(env, PROCESS_ENV, std::process::id().to_string());
     let aliases = crate::platform::environment::environment_aliases(
         env.iter().map(|(name, value)| (name.into(), value.into())).collect(),
     );
@@ -75,7 +78,6 @@ pub fn apply(env: &mut HashMap<String, String>, pane_id: impl Display) {
     let pane_id = pane_id.to_string();
     insert_env(env, PANE_ENV, pane_id.clone());
     insert_env(env, crate::ai_hook::LEGACY_PANE_ENV, pane_id);
-    insert_env(env, PROCESS_ENV, std::process::id().to_string());
     insert_env(env, TERM_PROGRAM_ENV, TERM_PROGRAM.to_owned());
     insert_env(env, TERM_PROGRAM_VERSION_ENV, env!("VERSION").to_owned());
 
@@ -135,6 +137,13 @@ fn prepended_path(directory: &Path, current: Option<&str>) -> Option<String> {
         Some(value) => OsString::from(value),
         None => std::env::var_os(PATH_ENV).unwrap_or_default(),
     };
+    // Splitting an empty PATH yields one empty component, which would
+    // implicitly add the working directory when we prepend the executable.
+    if current.is_empty() {
+        return std::env::join_paths([directory])
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned());
+    }
     let mut entries: Vec<PathBuf> = std::env::split_paths(&current).collect();
     if entries.first().is_some_and(|first| same_directory(first, directory)) {
         return None;
@@ -246,6 +255,24 @@ mod tests {
     }
 
     #[test]
+    fn current_process_identity_is_consistent_on_first_and_repeated_setup() {
+        let mut env = HashMap::from([(PROCESS_ENV.to_owned(), "stale-parent".to_owned())]);
+        apply(&mut env, 9);
+        let current = std::process::id().to_string();
+        let aliases = crate::platform::environment::environment_aliases(vec![(
+            PROCESS_ENV.into(),
+            current.clone().into(),
+        )]);
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(env[PROCESS_ENV], current);
+        assert_eq!(env[&aliases[0].0], current);
+        let once = env.clone();
+        apply(&mut env, 9);
+        assert_eq!(env[&aliases[0].0], once[&aliases[0].0]);
+        assert_eq!(env[PROCESS_ENV], once[PROCESS_ENV]);
+    }
+
+    #[test]
     fn child_configuration_aliases_refer_to_the_same_directory() {
         let mut env = HashMap::from([
             ("PEBREL_CONFIG_DIR".to_owned(), "current-config".to_owned()),
@@ -284,6 +311,13 @@ mod tests {
             std::env::split_paths(env.get(PATH_ENV).expect("PATH")).collect();
         assert_eq!(entries, vec![bin_dir, fresh]);
         assert_eq!(env.keys().filter(|name| name.eq_ignore_ascii_case(PATH_ENV)).count(), 1);
+    }
+
+    #[test]
+    fn path_prepend_does_not_add_an_empty_search_directory() {
+        let directory = Path::new("/opt/pebrel");
+        let path = prepended_path(directory, Some("")).unwrap();
+        assert_eq!(std::env::split_paths(&path).collect::<Vec<_>>(), [directory]);
     }
 
     #[test]
