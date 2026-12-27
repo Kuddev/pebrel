@@ -136,6 +136,57 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn late_clipboard_wakes_share_the_original_deadline_without_burst_reads(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let (view, window, receiver) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let text = "语音识别 / sample 🧪 ".repeat(512);
+    for (ticks, expected_reads, deliver) in [
+        // Initial wake 20 ms late: relative intervals used to put the
+        // last read at 155 ms, beyond the existing 150 ms deadline.
+        (&[30_u64, 35, 90, 135][..], 5, true),
+        (&[110, 135][..], 3, true),
+        (&[110, 151][..], 2, false),
+        (&[151][..], 1, false),
+    ] {
+        let available = Rc::new(Cell::new(false));
+        let reads = Rc::new(Cell::new(0));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let available = available.clone();
+                let reads = reads.clone();
+                let text = text.clone();
+                view.paste_with(
+                    window,
+                    cx,
+                    || Some(7),
+                    move |_| {
+                        reads.set(reads.get() + 1);
+                        available.get().then(|| ClipboardItem::new_string(text.clone()))
+                    },
+                );
+            });
+        });
+        window.run_until_parked();
+        let mut previous = 0;
+        for &at in ticks {
+            available.set(at >= 125);
+            window.executor().advance_clock(Duration::from_millis(at - previous));
+            window.run_until_parked();
+            previous = at;
+        }
+        window.executor().advance_clock(Duration::from_millis(250));
+        window.run_until_parked();
+        assert_eq!(reads.get(), expected_reads, "{ticks:?}");
+        assert_eq!(input(&receiver), if deliver { text.as_bytes() } else { &[] }, "{ticks:?}");
+    }
+}
+
+#[gpui::test]
 fn confirmed_text_is_not_written_or_broadcast_after_held_session_exit(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     let events = std::rc::Rc::new(std::cell::Cell::new(0));
