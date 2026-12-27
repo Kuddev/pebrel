@@ -288,7 +288,9 @@ impl Views {
             (start <= projection.top && projection.top < start + slot.height)
                 .then_some((slot.id, projection.top - start))
         });
-        let had_slots = projection.active;
+        // Alternate-screen and mouse modes suspend projection, not the
+        // primary document's scroll anchor. Expanded groups have no slots.
+        let had_slots = projection.active || !projection.slots.is_empty();
         let follow = !had_slots
             || projection.visual(projection.bottom as f64)
                 - projection.screen as f64
