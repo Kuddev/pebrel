@@ -11,7 +11,7 @@ impl EventListener for Listener {
         self.0.lock().unwrap().push(event);
     }
 }
-struct Pty(File, bool);
+struct Pty(File, bool, Option<mpsc::Sender<()>>);
 impl tty::EventedReadWrite for Pty {
     type Reader = File;
     type Writer = File;
@@ -25,6 +25,9 @@ impl tty::EventedReadWrite for Pty {
         p.delete(&self.0)
     }
     fn reader(&mut self) -> &mut File {
+        if let Some(attempt) = &self.2 {
+            let _ = attempt.send(());
+        }
         &mut self.0
     }
     fn writer(&mut self) -> &mut File {
@@ -74,7 +77,7 @@ fn setup_with_primed_da1(primed: bool) -> (EventLoop<Pty, Listener>, State, List
     let event_loop = EventLoop::new(
         terminal,
         listener.clone(),
-        Pty(File::from(pair.controller), primed),
+        Pty(File::from(pair.controller), primed, None),
         false,
         false,
     )
@@ -96,6 +99,75 @@ fn read(
     assert_eq!(consumed, bytes.len());
     consumed
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn pty_hangup_delivers_the_last_read_and_wakes_even_while_the_grid_is_busy() {
+    for contended in [false, true] {
+        let (mut controller, mut state, listener, mut slave) = setup();
+        let term = controller.terminal.clone();
+        let guard = contended.then(|| term.lock());
+        let final_row = "end 结果".as_bytes();
+        slave.write_all(final_row).unwrap();
+        let mut ready =
+            libc::pollfd { fd: controller.pty.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        drop(slave); // The master yields its remaining bytes, then EIO on Linux.
+        let (attempt, reads) = mpsc::channel();
+        controller.pty.2 = Some(attempt);
+        let reader = std::thread::spawn(move || {
+            let mut recorded = Vec::new();
+            let mut buf = [0; 128];
+            let error = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+            assert_eq!(recorded, final_row);
+            // A repeated hangup must neither replay the prefix nor issue a second wake.
+            let error = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EIO));
+            assert_eq!(recorded, final_row);
+        });
+        for _ in 0..2 {
+            reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        drop(guard);
+        reader.join().unwrap();
+        let grid = term.lock();
+        assert_eq!(grid.grid()[Line(0)][Column(4)].c, '结');
+        assert_eq!(grid.grid()[Line(0)][Column(6)].c, '果');
+        let events = listener.0.lock().unwrap();
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::Wakeup)).count(), 1);
+    }
+}
+
+#[test]
+fn quiet_pty_waits_for_the_grid_instead_of_repeatedly_reading_an_empty_source() {
+    for size in [1, 4096] {
+        let (mut controller, mut state, listener, mut slave) = setup();
+        let term = controller.terminal.clone();
+        let guard = term.lock();
+        slave.write_all(b"x").unwrap();
+        let mut ready =
+            libc::pollfd { fd: controller.pty.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        let (attempt, reads) = mpsc::channel();
+        controller.pty.2 = Some(attempt);
+        let reader = std::thread::spawn(move || {
+            controller.pty_read::<io::Sink>(&mut state, &mut vec![0; size], None).unwrap()
+        });
+        // A one-byte buffer fills on the first read. The larger buffer gets one
+        // additional WouldBlock before parking on the held grid.
+        reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        if size > 1 {
+            reads.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let extra = reads.recv_timeout(Duration::from_millis(30));
+        drop(guard);
+        assert_eq!(reader.join().unwrap(), 1);
+        assert_eq!(extra, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(term.lock().grid()[Line(0)][Column(0)].c, 'x');
+        assert!(listener.0.lock().unwrap().iter().any(|event| matches!(event, Event::Wakeup)));
+    }
+}
+
 fn observe(graphics: &str, prefix: &str, images: usize, closed: bool) -> usize {
     let (mut loop_, mut state, listener, mut slave) = setup();
     let bytes = format!(
