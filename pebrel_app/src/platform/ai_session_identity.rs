@@ -87,7 +87,9 @@ for proc in /proc/[0-9]*; do
         *) continue ;;
     esac
     [ -r "$proc/environ" ] || continue
-    environment=$(tr "\0" "\n" < "$proc/environ" 2>/dev/null || true)
+    # Separate only NUL-delimited records. A newline inside an unrelated
+    # value must not turn the rest of that value into a pane assignment.
+    environment=$(tr '\n\000' '\001\n' < "$proc/environ" 2>/dev/null || true)
     # Keep the key so an explicitly empty current scope cannot revive an old pane.
     pane_entry=$(printf '%s\n' "$environment" | sed -n '/^PEBREL_PANE_ID=/p' | head -n 1)
     if [ -z "$pane_entry" ]; then
@@ -711,9 +713,12 @@ mod tests {
         fs::write(&rollout, format!("{meta}\n")).unwrap();
         symlink(&rollout, proc.join("fd/7")).unwrap();
 
-        for (current, owner) in
-            [("PEBREL_PANE_ID=8\0", Some("8")), ("PEBREL_PANE_ID=\0", None), ("", Some("7"))]
-        {
+        for (current, owner) in [
+            ("PEBREL_PANE_ID=8\0", Some("8")),
+            ("PEBREL_PANE_ID=\0", None),
+            ("", Some("7")),
+            ("OTHER=first\nPEBREL_PANE_ID=8\0", Some("7")),
+        ] {
             let environment = format!(
                 "NEBULA_PANE_ID=7\0{current}PEBREL_PROCESS_ID=99\0HOME={}\0",
                 home.display()
