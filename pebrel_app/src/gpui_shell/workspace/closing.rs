@@ -172,6 +172,48 @@ fn busy_close_dialog(
         )
 }
 
+fn tab_terminals(tab: &WorkspaceTab) -> impl Iterator<Item = &Entity<TerminalView>> {
+    let panes = match tab {
+        WorkspaceTab::Terminal { panes, .. } => panes.as_slice(),
+        _ => &[],
+    };
+    panes.iter().map(|pane| &pane.view)
+}
+
+/// A stable tab or window ID does not imply the same sessions are still inside.
+/// Do not keep a departed terminal alive just because its dialog is still open.
+struct CloseTargets {
+    terminals: std::collections::HashSet<gpui::EntityId>,
+    drafts: HashMap<gpui::EntityId, SharedString>,
+}
+
+impl CloseTargets {
+    fn capture(tabs: &[WorkspaceTab], cx: &App) -> Self {
+        let terminals = tabs.iter().flat_map(tab_terminals).map(Entity::entity_id).collect();
+        let drafts = tabs
+            .iter()
+            .filter_map(|tab| {
+                let file = tab.file_editor(cx)?;
+                let view = file.read(cx);
+                view.is_dirty().then(|| (file.entity_id(), view.draft(cx)))
+            })
+            .collect();
+        Self { terminals, drafts }
+    }
+
+    fn covers_terminals(&self, tabs: &[WorkspaceTab]) -> bool {
+        tabs.iter().flat_map(tab_terminals).all(|view| self.terminals.contains(&view.entity_id()))
+    }
+
+    fn covers_drafts(&self, tabs: &[WorkspaceTab], cx: &App) -> bool {
+        tabs.iter().filter_map(|tab| tab.file_editor(cx)).all(|file| {
+            let view = file.read(cx);
+            !view.is_saving()
+                && (!view.is_dirty() || self.drafts.get(&file.entity_id()) == Some(&view.draft(cx)))
+        })
+    }
+}
+
 impl NebulaWorkspace {
     pub(super) fn request_close_pane(
         &mut self,
@@ -233,6 +275,7 @@ impl NebulaWorkspace {
             return;
         }
         let tab_id = self.tab_meta[tab_ix].runtime_id.clone();
+        let targets = Rc::new(CloseTargets::capture(std::slice::from_ref(&self.tabs[tab_ix]), cx));
         let language = crate::gpui_shell::config::ui_language(cx);
         let body: SharedString =
             language.format(Message::WorkspaceCloseRunningProcess, &[("process", &process)]).into();
@@ -240,6 +283,7 @@ impl NebulaWorkspace {
         window.open_dialog(cx, move |dialog, window, cx| {
             let workspace = workspace.clone();
             let tab_id = tab_id.clone();
+            let targets = targets.clone();
             busy_close_dialog(
                 dialog,
                 window,
@@ -257,7 +301,13 @@ impl NebulaWorkspace {
             )
             .on_ok(move |_, window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
-                    if let Ok(current) = workspace.runtime_tab_index(&tab_id.0) {
+                    if let Ok(current) = workspace.runtime_tab_index(&tab_id.0)
+                        && matches!(
+                            workspace.tabs.get(current),
+                            Some(WorkspaceTab::Terminal { .. })
+                        )
+                        && targets.covers_terminals(std::slice::from_ref(&workspace.tabs[current]))
+                    {
                         workspace.close_tab(current, window, cx);
                     }
                 });
@@ -275,7 +325,7 @@ impl NebulaWorkspace {
     ) -> bool {
         self.theme_transition.clear(window);
         windowing::quick_terminal_bounds_changed(self.runtime_window_id, window, cx);
-        if self.window_close_pending {
+        if self.window_close_pending || self.window_close_confirm_open {
             return false;
         }
         let persist_session = self.window_role == windowing::WindowRole::Regular;
@@ -295,18 +345,20 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.window_close_confirm_open || self.window_close_pending {
+            return false;
+        }
         let persist_session = self.window_role == windowing::WindowRole::Regular;
         let Some(process) = self.busy_process_in_window(cx) else {
             if persist_session {
-                self.finish_close_window(window, cx);
+                self.finish_close_window(Rc::new(CloseTargets::capture(&self.tabs, cx)), cx);
                 return false;
             }
             return true;
         };
-        if self.window_close_confirm_open {
-            return false;
-        }
         self.window_close_confirm_open = true;
+        // Bind consent before displaying the warning, not when OK is clicked.
+        let targets = Rc::new(CloseTargets::capture(&self.tabs, cx));
 
         let language = crate::gpui_shell::config::ui_language(cx);
         let body: SharedString = language
@@ -317,6 +369,7 @@ impl NebulaWorkspace {
         window.open_dialog(cx, move |dialog, window, cx| {
             let confirm_workspace = confirm_workspace.clone();
             let close_workspace = close_workspace.clone();
+            let targets = targets.clone();
             busy_close_dialog(
                 dialog,
                 window,
@@ -334,10 +387,16 @@ impl NebulaWorkspace {
             )
             .on_ok(move |_, window, cx| {
                 let _ = confirm_workspace.update(cx, |workspace, cx| {
-                    if persist_session {
-                        workspace.finish_close_window(window, cx);
-                    }
                     workspace.window_close_confirm_open = false;
+                    if !targets.covers_terminals(&workspace.tabs)
+                        || !targets.covers_drafts(&workspace.tabs, cx)
+                    {
+                        cx.notify();
+                        return;
+                    }
+                    if persist_session {
+                        workspace.finish_close_window(targets.clone(), cx);
+                    }
                     // `remove_window` 是确认后的最终动作，不会重新触发
                     // should-close，从而避免再次弹出同一确认框。
                     if !persist_session {
@@ -356,18 +415,9 @@ impl NebulaWorkspace {
         false
     }
 
-    fn finish_close_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_close_window(&mut self, targets: Rc<CloseTargets>, cx: &mut Context<Self>) {
         self.window_close_pending = true;
         let panes = self.prepare_session_save(cx);
-        let approved_drafts: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.file_editor(cx))
-            .map(|file| {
-                let draft = file.read(cx).draft(cx);
-                (file, draft)
-            })
-            .collect();
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let ready = wait_for_session_ids(&panes, cx).await;
@@ -380,26 +430,13 @@ impl NebulaWorkspace {
             }
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |workspace, cx| {
-                    // The close was approved for the views captured before the wait. A new
-                    // tab, split or replacement has not gone through the busy-process check.
-                    let approved = panes
-                        .iter()
-                        .map(|view| view.entity_id())
-                        .collect::<std::collections::HashSet<_>>();
-                    if workspace.terminal_views().any(|view| !approved.contains(&view.entity_id()))
-                    {
+                    // Recheck the same approval after the session-ID wait.
+                    if !targets.covers_terminals(&workspace.tabs) {
                         workspace.window_close_pending = false;
                         cx.notify();
                         return;
                     }
-                    if workspace.tabs.iter().filter_map(|tab| tab.file_editor(cx)).any(|file| {
-                        let view = file.read(cx);
-                        view.is_saving()
-                            || (view.is_dirty()
-                                && !approved_drafts.iter().any(|(approved, draft)| {
-                                    approved == &file && *draft == view.draft(cx)
-                                }))
-                    }) {
+                    if !targets.covers_drafts(&workspace.tabs, cx) {
                         workspace.window_close_pending = false;
                         let language = crate::gpui_shell::config::ui_language(cx);
                         crate::gpui_shell::toast::banner(
@@ -430,22 +467,11 @@ impl NebulaWorkspace {
         .detach();
     }
 
-    fn terminal_views(&self) -> impl Iterator<Item = &Entity<TerminalView>> {
-        self.tabs
-            .iter()
-            .filter_map(|tab| match tab {
-                WorkspaceTab::Terminal { panes, .. } => Some(panes),
-                _ => None,
-            })
-            .flatten()
-            .map(|pane| &pane.view)
-    }
-
     pub(super) fn prepare_session_save(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Vec<Entity<TerminalView>> {
-        let panes = self.terminal_views().cloned().collect::<Vec<_>>();
+        let panes = self.tabs.iter().flat_map(tab_terminals).cloned().collect::<Vec<_>>();
         for pane in &panes {
             pane.update(cx, |view, cx| view.prepare_ai_session_save(cx));
         }
