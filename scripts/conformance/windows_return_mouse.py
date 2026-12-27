@@ -79,6 +79,15 @@ def move(ctx, count=12):
         api.CloseHandle(handle)
 
 
+def embedded():
+    source=Path('pebrel_terminal/src/tty/windows/mod.rs')
+    body=source.read_text(encoding='utf8').split('const NEBULA_PROMPT_PS1: &str = concat!(',1)[1].split('\n);',1)[0]
+    segments=re.findall(r'r#"(.*?)"#|include_str!\("([^"]+)"\)',body,re.S)
+    require(len(segments)==9,'unexpected bootstrap pieces')
+    script=''.join(data or (source.parent/file).read_text(encoding='utf8') for data,file in segments)
+    return script.encode('utf-8-sig')
+
+
 def probe(app, shell, status, clean, gesture):
     with tempfile.TemporaryDirectory(prefix='mouse-end-') as tmp:
         root = Path(tmp)
@@ -92,10 +101,16 @@ def probe(app, shell, status, clean, gesture):
             ctx.refresh_targets()
             ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'no editor', 20)
             time.sleep(0.5)
+            (ctx.work_dir/'local.ps1').write_bytes(embedded())
+            ctx.prompt(". .\\local.ps1; Write-Host ('UPDATED_' + 'SHELL')")
+            ctx.wait_for_line(re.compile('UPDATED_SHELL'),timeout=16)
+            ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'new editor', 16)
+            time.sleep(0.4)
             ctx.prompt(f'python mode.py {status} {"clean" if clean else "unclean"}')
             ctx.wait_for_line(re.compile('OWNER_READY'),timeout=16)
-            if gesture=='move':
-                move(ctx,2)
+            if gesture in ('move','typeahead','burst'):
+                move(ctx,62 if gesture=='burst' else 2)
+                if gesture=='typeahead':ctx.prompt('KeepMyKeys', submit=False)
             elif gesture=='literal':
                 ctx.prompt('[555;11;12M',submit=False)
             else:
@@ -113,7 +128,8 @@ def probe(app, shell, status, clean, gesture):
             tail = after.split('OWNER_RETURNED')[-1].split('❯')[-1].strip()
             reports = re.findall(r'\[[<0-9]+;\d+;\d+[mM]',tail)
             records=json.loads((ctx.work_dir/'records.json').read_text())
-            return dict(shell=shell,status=status,clean=clean,gesture=gesture,changed=before!=after,
+            expected={'literal':'[555;11;12M','typeahead':'KeepMyKeys'}.get(gesture,'')
+            return dict(shell=shell,status=status,clean=clean,gesture=gesture,changed=before!=after,expected=tail==expected,
                         during=during,after=counters(ctx),suffix_length=len(tail), reports=len(reports),sample=reports[:3],records=records)
         finally:
             ctx.stop(force=True)
@@ -130,13 +146,14 @@ def main():
     rows = []
     try:
         for shell in ['powershell','pwsh']:
-            for status,clean,gesture in [(0,True,'move'),(0,True,'literal'),(0,False,'move'),(1,False,'none'),(137,False,'move'),(0,True,'none')]:
+            for status,clean,gesture in [(0,True,'move'),(0,True,'literal'),(0,False,'move'),(1,False,'none'),(137,False,'move'),(0,True,'none'),(0,False,'typeahead'),(1,False,'burst')]:
                 row = probe(app,shell,status,clean,gesture)
                 print(json.dumps({k:v for k,v in row.items() if k!='records'}),flush=True)
                 rows.append(row)
                 dest.write_text(json.dumps(dict(sha256=digest,rows=rows),indent=2),encoding='utf8')
                 if clean and gesture=='none':
                     require(not row['changed'] and not row['reports'], 'tracking leaked in the control')
+        require(all(r['expected'] and not r['changed'] for r in rows),'unexpected editor contents after handoff')
     finally:
         app.close()
 
