@@ -57,7 +57,11 @@ jobs:
         if: ${{ runner.arch == 'ARM64' }}
         shell: pwsh
         run: ./scripts/conformance/windows_arm64_module_path.ps1
+      - name: Confirm full-screen cross-pane input in the built application
+        if: ${{ !cancelled() }}
+        run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_mouse_crossings.py
       - name: Press owner and replacement tab membership in the built application
+        if: ${{ !cancelled() }}
         run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_tab_press.py
       - name: Command handoff through the normal embedded bootstrap
         if: ${{ !cancelled() }}
