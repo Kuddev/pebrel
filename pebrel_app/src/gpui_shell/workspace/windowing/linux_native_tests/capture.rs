@@ -12,6 +12,7 @@ mod commands;
 mod hover;
 mod search;
 mod selection;
+mod thread_id;
 
 async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut AsyncApp) {
     let task = cx.background_executor().spawn(async move {
@@ -269,6 +270,7 @@ pub(super) async fn compare_swap(
         hover::compare_details(workspace, handle, output, &args, &events, cx).await;
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;
+        thread_id::compare_id(workspace, handle, output, &args, &events, cx).await;
     }
 }
 
