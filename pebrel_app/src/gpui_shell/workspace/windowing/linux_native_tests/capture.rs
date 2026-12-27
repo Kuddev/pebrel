@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 
 mod commands;
 mod search;
+mod selection;
 
 async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut AsyncApp) {
     let task = cx.background_executor().spawn(async move {
@@ -262,6 +263,7 @@ pub(super) async fn compare_swap(
     {
         // Capture the log before moving the pointer across picker/manager
         // actions: a delayed hover hint must not appear in an unrelated frame.
+        selection::compare_selection(workspace, handle, output, &args, &events, cx).await;
         search::compare_hits(workspace, handle, output, &args, &events, cx).await;
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;

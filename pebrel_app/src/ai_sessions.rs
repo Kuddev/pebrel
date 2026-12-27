@@ -159,7 +159,34 @@ struct RegistrySession {
     last_seen: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    static QA_REGISTRY: std::cell::RefCell<Option<PathBuf>> = const {std::cell::RefCell::new(None)};
+}
+
+#[cfg(test)]
+pub(crate) fn with_qa_registry(path: PathBuf, f: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            QA_REGISTRY.with(|slot| {
+                slot.take();
+            });
+        }
+    }
+    QA_REGISTRY.with(|slot| {
+        assert!(slot.borrow().is_none());
+        slot.replace(Some(path));
+    });
+    let _reset = Reset;
+    f();
+}
+
 fn registry_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = QA_REGISTRY.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| crate::platform::dirs::adopted_data_entry("ai_sessions.json")).clone()
 }

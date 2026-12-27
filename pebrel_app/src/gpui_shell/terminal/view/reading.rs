@@ -14,6 +14,19 @@ mod tests;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 impl TerminalView {
+    pub(in crate::gpui_shell) fn qa_pointer_at(
+        &self,
+        column: f32,
+        row: f32,
+    ) -> gpui::Point<gpui::Pixels> {
+        gpui::point(
+            self.origin.x + self.cell_width * column,
+            self.origin.y + self.line_height * row,
+        )
+    }
+    pub(in crate::gpui_shell) fn qa_selection_text(&self) -> Option<String> {
+        self.session.as_ref()?.term.lock().selection_to_string()
+    }
     pub(in crate::gpui_shell) fn native_qa_find(
         &mut self,
         query: &str,

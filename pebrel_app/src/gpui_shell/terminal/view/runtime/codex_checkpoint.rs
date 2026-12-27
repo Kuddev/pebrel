@@ -247,6 +247,97 @@ impl TerminalView {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn nine_addressed_rollouts_keep_separate_runtime_index_and_cold_resume_targets(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::gpui_shell::terminal::view::startup_tests::open;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("registry.json");
+        crate::ai_sessions::with_qa_registry(registry.clone(), || {
+            let mut snapshots = Vec::new();
+            for n in 1..=9u64 {
+                let (entity, window, _rx) = open(cx);
+                let id = format!("0199a213-c2a4-7cf5-8f6b-{n:012}");
+                let file = format!("/demo/sessions/rollout-date-{id}.jsonl");
+                let serialized = entity.update(window, |view, cx| {
+                    view.pane_id = 1000 + n;
+                    view.cwd = format!("/demo/project-{n}");
+                    for (kind, field) in [
+                        ("SessionStart", "session_file"),
+                        ("UserPromptSubmit", "transcript_path"),
+                        ("Stop", "session_file"),
+                    ] {
+                        let payload = serde_json::json!({
+                            "hook_event_name":kind, "session_id":"qa-shared-group", (field):file,
+                        });
+                        let wire =
+                            format!("pebrel-hook/1 source=codex codex_hooks=full\n{payload}");
+                        let event = crate::ai_hook::parse_remote_envelope(
+                            wire.as_bytes(),
+                            Some(view.pane_id),
+                        )
+                        .unwrap();
+                        assert!(view.handle_ai_hook(&event, cx));
+                        assert_eq!(
+                            view.runtime_agent().unwrap().session_id.as_deref(),
+                            Some(id.as_str())
+                        );
+                    }
+                    serde_json::to_vec(&view.session_agent().unwrap()).unwrap()
+                });
+                snapshots.push((n, id, file, serialized));
+            }
+            for (n, id, file, serialized) in snapshots.into_iter().rev() {
+                let saved: crate::session::AgentSession =
+                    serde_json::from_slice(&serialized).unwrap();
+                assert_eq!(saved.resume_command(), Some(format!("codex resume {id}")));
+                let (entity, window, _rx) = open(cx);
+                entity.update(window, |view, cx| {
+                    view.pane_id = 2000 + n;
+                    view.cwd = format!("/demo/project-{n}");
+                    view.restore_agent(saved, cx);
+                    assert!(view.recovery_pending());
+                    let other =
+                        "/demo/sessions/rollout-date-01a079fa-4a9b-7d93-8a4a-4a7a9edaf247.jsonl";
+                    for (expected, path) in [(false, other), (true, file.as_str())] {
+                        let payload = serde_json::json!({
+                            "hook_event_name":"SessionStart", "session_id":"another-shared-group",
+                            "session_file":path,
+                        });
+                        let wire =
+                            format!("pebrel-hook/1 source=codex codex_hooks=full\n{payload}");
+                        let event = crate::ai_hook::parse_remote_envelope(
+                            wire.as_bytes(),
+                            Some(view.pane_id),
+                        )
+                        .unwrap();
+                        assert_eq!(view.handle_ai_hook(&event, cx), expected);
+                        assert_eq!(view.recovery_pending(), !expected);
+                        assert_eq!(
+                            view.session_agent().unwrap().session_id.as_deref(),
+                            Some(id.as_str())
+                        );
+                    }
+                    assert_eq!(
+                        view.runtime_agent().unwrap().session_id.as_deref(),
+                        Some(id.as_str())
+                    );
+                });
+            }
+            let raw: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+            let rows = raw["sessions"].as_array().unwrap();
+            assert_eq!(rows.len(), 9);
+            for n in 1..=9u64 {
+                let id = format!("0199a213-c2a4-7cf5-8f6b-{n:012}");
+                let row = rows.iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row["cwd"], format!("/demo/project-{n}"));
+            }
+        });
+    }
+
     #[test]
     fn thread_footer_belongs_below_the_codex_composer() {
         let prompt = "› Ask Codex to do anything";
