@@ -242,7 +242,11 @@ fn tab_environment<'de, D: serde::Deserializer<'de>>(
     // existing profile files readable even when they contain one of these keys.
     let reserved = ["PREDICTION_ENDPOINT", "PREDICTION_TOKEN", "NATIVE_RESULTS", "PANE_REMOTE"];
     for name in values.keys() {
-        let canonical = if cfg!(windows) { name.to_ascii_uppercase() } else { name.clone() };
+        let canonical = if crate::platform::environment::names_case_insensitive() {
+            name.to_ascii_uppercase()
+        } else {
+            name.clone()
+        };
         if let Some(("PEBREL" | "NEBULA", suffix)) = canonical.split_once('_')
             && reserved.contains(&suffix)
         {

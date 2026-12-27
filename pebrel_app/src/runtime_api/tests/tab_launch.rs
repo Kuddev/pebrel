@@ -171,7 +171,10 @@ fn tab_new_environment_limits_count_utf8_bytes_and_allow_empty_values() {
     assert_eq!(parse(json!({"ABC":value})).unwrap_err().code, "invalid_params");
     let entries = (0..64).map(|i| (format!("K{i}"), json!(""))).collect::<serde_json::Map<_, _>>();
     assert!(parse(Value::Object(entries)).is_ok());
-    assert_eq!(parse(json!({"Path":"one","PATH":"two"})).is_err(), cfg!(windows));
+    let case_insensitive = cfg!(windows);
+    assert_eq!(parse(json!({"Path":"one","PATH":"two"})).is_err(), case_insensitive);
+    assert_eq!(parse(json!({"Pebrel_Prediction_Token":"x"})).is_err(), case_insensitive);
+    assert_eq!(parse(json!({"nebula_native_results":"x"})).is_err(), case_insensitive);
 }
 
 #[cfg(feature = "gpui-shell")]
