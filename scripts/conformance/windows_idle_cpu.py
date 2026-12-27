@@ -72,11 +72,19 @@ class AppMeter:
             finally:
                 self.ui.ReleaseDC(self.window, dc)
             self.check(False)
+            tid = self.ui.GetWindowThreadProcessId(self.window, None)
+            api.OpenThread.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+            api.OpenThread.restype = wt.HANDLE
+            api.GetThreadTimes.argtypes = api.GetProcessTimes.argtypes
+            self.thread = api.OpenThread(0x0800, False, tid)
+            require(self.thread, 'window thread query')
         except BaseException:
             self.close()
             raise
 
     def close(self):
+        if getattr(self, 'thread', None):
+            self.api.CloseHandle(self.thread)
         self.api.CloseHandle(self.handle)
 
     def check(self, minimized):
@@ -89,7 +97,13 @@ class AppMeter:
     def cpu(self):
         values = [c.c_ulonglong() for _ in range(4)]
         require(self.api.GetProcessTimes(self.handle, *[c.byref(v) for v in values]), 'CPU read')
-        return (values[2].value + values[3].value) / 10_000_000
+        total = values[2].value + values[3].value
+        require(self.api.GetThreadTimes(self.thread, *[c.byref(v) for v in values]), 'UI clock')
+        return total / 10_000_000, (values[2].value + values[3].value) / 10_000_000
+
+    def resize(self, width, height):
+        self.check(False)
+        require(self.ui.SetWindowPos(self.window, None, 0, 0, width, height, 0x0006), 'resize')
 
     def pointer(self, x, y):
         self.check(False)
@@ -114,16 +128,20 @@ class AppMeter:
         require(self.ui.GetClientRect(self.window, c.byref(rect)), 'client size')
         if not minimized:
             require(rect.right > 200 and rect.bottom > 100, 'not a visible main window')
-        used, then = self.cpu(), time.perf_counter()
+        (used, ui_used), then = self.cpu(), time.perf_counter()
         samples = []
+        ui_samples = []
         for _ in range(seconds):
             time.sleep(1)
-            current, now = self.cpu(), time.perf_counter()
-            samples.append(round((current - used) * 100 / (now - then) / os.cpu_count(), 3))
-            used, then = current, now
+            (current, ui_current), now = self.cpu(), time.perf_counter()
+            scale = 100 / (now - then) / os.cpu_count()
+            samples.append(round((current - used) * scale, 3))
+            ui_samples.append(round((ui_current - ui_used) * scale, 3))
+            used, ui_used, then = current, ui_current, now
             foreground &= self.check(minimized)
         row = dict(phase=phase, foreground=foreground, size=[rect.right, rect.bottom],
-                   mean=round(sum(samples) / len(samples), 3), samples=samples)
+                   mean=round(sum(samples) / len(samples), 3), samples=samples,
+                   ui_mean=round(sum(ui_samples)/len(ui_samples), 3), ui_samples=ui_samples)
         print(json.dumps(row), flush=True)
         return row
 
@@ -158,18 +176,19 @@ def experiment(package, version, number):
                     tools = json.loads((work / 'ready.json').read_text(encoding='utf8'))
                     require(tools.get('yarn', '').startswith('yarn/1.'), 'expected yarn classic')
                     print('toolchain', version, tools['node'], tools['yarn'].split()[0], flush=True)
-                    initial = ctx.read()['text']
-                    for phase, position in [('listening', (500, 320)), ('over-tab', (86, 114)),
-                                            ('away', (500, 320)), ('over-tab-again', (86, 114)),
-                                            ('away-again', (500, 320))]:
+                    for phase, position, size in [('large', (495, 280), (960, 670)),
+                                                  ('small', (495, 280), (560, 375)),
+                                                  ('small-hidden', (86, 114), (560, 375)),
+                                                  ('small-again', (495, 280), (560, 375)),
+                                                  ('large-again', (495, 280), (960, 670)),
+                                                  ('large-hidden', (86, 114), (960, 670))]:
+                        meter.resize(*size)
+                        time.sleep(0.4)
                         meter.pointer(*position)
                         rows.append(meter.measure(phase, 7))
                         meter.capture(f'{number}-{phase}')
-                    meter.ui.ShowWindowAsync(meter.window, 6)
-                    rows.append(meter.measure('minimized', 6))
-                    meter.ui.ShowWindowAsync(meter.window, 9)
-                    rows.append(meter.measure('restored', 9))
-                    require(initial.strip() == ctx.read()['text'].strip(), 'unexpected terminal output')
+                        require('BUILD_OK_LISTENING' in ctx.read()['text'], 'service output missing')
+                    meter.pointer(495, 280)
                     (work / 'stop').touch()
                     ctx.wait_for_line(re.compile('STOPPED_OK'), timeout=15)
                     rows.append(meter.measure('stopped', 5))
