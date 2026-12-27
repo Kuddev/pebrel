@@ -244,8 +244,8 @@ impl NebulaWorkspace {
 
                 let row = h_flex()
                     .id(("top-tab", ix))
-                    .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, text| row.tooltip(move |window, cx| {
-                        super::tab_presentation::tooltip(text.clone(), window, cx)
+                    .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, hint| row.tooltip(move |window, cx| {
+                        super::tab_presentation::tooltip(hint.text(cx), window, cx)
                     }))
                     .debug_selector(|| format!("top-tab-{ix}"))
                     .group(hover_group.clone())

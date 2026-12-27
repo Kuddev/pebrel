@@ -75,9 +75,11 @@ pub fn is_interactive_shell_command(command: &str) -> bool {
 /// 一个可执行文件路径的基名（去掉目录与 `.exe`）是否在交互式 shell 表里。
 pub(crate) fn is_shell_executable(path: &str) -> bool {
     let name = path.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or(path);
-    let name = name.to_ascii_lowercase();
-    let stem = name.strip_suffix(".exe").unwrap_or(name.as_str());
-    INTERACTIVE_SHELLS.contains(&stem)
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(name, |(stem, _)| stem);
+    INTERACTIVE_SHELLS.iter().any(|shell| stem.eq_ignore_ascii_case(shell))
 }
 
 /// Turn a raw exe name into something a confirm dialog can show: drop the
@@ -917,6 +919,10 @@ mod tests {
         }
         // 带路径也认。
         assert!(is_interactive_shell_command(r"C:\Windows\System32\cmd.exe"));
+        assert!(is_interactive_shell_command(r"D:\工作目录\PwSh.ExE"));
+        assert!(!is_interactive_shell_command("yarn.exe"));
+        assert!(!is_interactive_shell_command("cmd.exe.exe"));
+        assert!(!is_interactive_shell_command("工具程序"));
         assert!(is_interactive_shell_command("\"C:/Program Files/pwsh.exe\""));
 
         for command in ["cmd /c dir", "bash script.sh", "wsl ls", "git log", "npm run dev", ""] {

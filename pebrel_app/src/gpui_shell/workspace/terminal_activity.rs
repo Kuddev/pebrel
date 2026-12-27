@@ -632,6 +632,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn busy_tab_tooltips_resolve_only_on_demand_and_follow_the_original_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        workspace.update(&mut window, |workspace, _| {
+            workspace.tab_meta[0].custom_name = Some("Preview".into());
+            workspace.tab_meta[1].custom_name = Some("Other".into());
+        });
+        for terminal in &terminals {
+            terminal.update(&mut window, |view, cx| {
+                view.cwd = "/work/initial".into();
+                view.running_program = Some("yarn".into());
+                cx.notify();
+            });
+        }
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        let hints = workspace.read_with(&window, |workspace, cx| {
+            [workspace.tab_presentation(0, cx, false), workspace.top_tab_presentation(0, cx, false)]
+                .map(|row| row.tooltip.unwrap())
+        });
+        terminals[0].update(&mut window, |view, _| view.cwd = "/work/shop".into());
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.move_tab(0, 1, window, cx));
+            for hint in hints {
+                assert_eq!(&*hint.text(cx), "Preview\n/work/shop\nyarn");
+            }
+        });
+    }
+
+    #[gpui::test]
     fn busy_tabs_share_one_deadline_and_stop_before_a_hidden_frame(cx: &mut TestAppContext) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
         for terminal in terminals {
