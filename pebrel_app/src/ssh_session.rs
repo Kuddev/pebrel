@@ -444,7 +444,8 @@ fn ssh_config_command(target: &str, config: Option<&Path>) -> Command {
 }
 
 fn expand_home(value: &str) -> PathBuf {
-    let value = value.trim_matches(|character| matches!(character, '"' | '\''));
+    // Both OpenSSH's expansion and the fallback tokenizer already removed
+    // syntactic quotes. Any remaining apostrophe is part of the path.
     if value == "~" {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             return PathBuf::from(home);
