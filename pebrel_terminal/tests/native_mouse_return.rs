@@ -34,7 +34,10 @@ public static class MouseInputFixture {{
             Remove-PebrelPendingMouseReports
             $rest = ''
             while ([Console]::KeyAvailable) {{ $rest += [Console]::ReadKey($true).KeyChar }}
-            if ($rest -cne '[555;11;12Mkeep') {{ throw 'lost type-ahead or stale mouse' }}
+            if ($rest -cne '[555;11;12Mkeep') {{
+                [Console]::Write('MOUSE_INPUT_FAILED length='+$rest.Length)
+                throw 'lost type-ahead or stale mouse'
+            }}
             [Console]::Write('MOUSE_INPUT_PRESERVED')"#,
             length = input().len(),
         );
@@ -66,7 +69,9 @@ public static class MouseInputFixture {{
                         sent = true;
                         pty.writer().write_all(&input()).unwrap();
                     }
-                    if output.contains("MOUSE_INPUT_PRESERVED") {
+                    if output.contains("MOUSE_INPUT_PRESERVED")
+                        || output.contains("MOUSE_INPUT_FAILED")
+                    {
                         break;
                     }
                 },
@@ -75,7 +80,11 @@ public static class MouseInputFixture {{
             }
         }
         let output = String::from_utf8_lossy(&wire);
-        assert!(sent && output.contains("MOUSE_INPUT_PRESERVED"), "{executable}: {output:?}");
+        assert!(
+            sent && output.contains("MOUSE_INPUT_PRESERVED")
+                && !output.contains("MOUSE_INPUT_FAILED"),
+            "{executable}: {output:?}"
+        );
     }
 }
 

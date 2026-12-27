@@ -35,11 +35,32 @@ namespace Pebrel {
 
         // Only the synthetic, unmodified VT key-down stream, never a real
         // Escape keystroke or the similar-looking text rendered by the editor.
+        private static bool Shift(Record r, bool down) {
+            return r.Event == 1 && r.Down == (down ? 1 : 0) && r.Repeat == 1 &&
+                   r.Key == 16 && r.Scan == 42 && r.Code == 0 && r.Modifiers == (down ? 16u : 0u);
+        }
+
         private static int Next(Record[] records, int end, ref int pos) {
             if (pos >= end) return -1;
+            // The inbox console can split a VT frame at its read boundary.
+            // It replays the tail as synthetic downs plus matching key-ups,
+            // with a balanced Shift around uppercase M (or '<'). A physical
+            // character down, missing partner or any other modifier stops us.
+            bool shift = Shift(records[pos], true);
+            if (shift && ++pos >= end) return -1;
             Record r = records[pos++];
-            return r.Event == 1 && r.Down == 1 && r.Repeat == 1 && r.Key == 0 &&
-                   r.Scan == 0 && r.Modifiers == 0 ? (int)r.Code : -1;
+            if (r.Event != 1 || r.Down != 1 || r.Repeat != 1 || r.Key != 0 ||
+                r.Scan != 0 || r.Modifiers != 0) return -1;
+            if (shift && r.Code != '<' && r.Code != 'M') return -1;
+            if (pos < end) {
+                Record up = records[pos];
+                if (up.Event == 1 && up.Down == 0 && up.Repeat == 1 && up.Code == r.Code &&
+                    up.Key != 0 && up.Scan != 0 && up.Modifiers == (shift ? 16u : 0u)) {
+                    pos++;
+                } else if (shift) return -1;
+            }
+            if (shift && (pos >= end || !Shift(records[pos++], false))) return -1;
+            return r.Code;
         }
 
         private static bool Report(Record[] records, int end, ref int pos) {
@@ -76,7 +97,9 @@ namespace Pebrel {
                 uint count;
                 if (!PeekConsoleInputW(input, records, (uint)records.Length, out count)) return;
                 int pos = 0, complete = 0;
-                while (Report(records, (int)count, ref pos)) complete = pos;
+                // At an exact window boundary leave the last frame for the
+                // next peek: it might still have a matching release record.
+                while (Report(records, (int)count, ref pos) && pos < records.Length) complete = pos;
                 if (complete == 0) return;
                 uint taken;
                 if (!ReadConsoleInputW(input, records, (uint)complete, out taken) || taken != complete) return;

@@ -21,6 +21,11 @@ scan and modifier fields, one Unicode unit per record. Even after an explicit
 tracking reset, the next editable line displayed `[555;11;12M[555;14;12M`.
 Without a reset, subsequent moves after exit 0 or 1 also reached the editor.
 A literal `[555;11;12M` looked identical but had no framed report in the queue.
+The inbox console on build 20348 also [split a burst](https://github.com/Kuddev/pebrel/actions/runs/52099195021)
+after 256 input bytes. After 21 complete motion reports the tail of the next
+report contained key-up records and a balanced Shift around `M`. The character
+downs still had zero virtual key, scan and modifier fields. Windows 11 ARM64
+passed the original contiguous case without that fallback.
 
 ## Decision
 
@@ -32,7 +37,9 @@ Do not reset on initial render, a successful redraw or a blank submission.
 [The Windows-only adapter](../../../../../pebrel_terminal/src/tty/windows/mouse_return.ps1)
 checks for queued keys before PSReadLine resumes. Only the sole attached console
 client may consume a complete prefix of synthetic SGR press, motion, wheel or
-release records. Stop at a physical key, malformed or partial record, different
+release records. Accept the inbox host's matching key-ups and paired Shift
+wrappers only within a complete report; retain lookahead across peek windows.
+Stop at a physical character down, malformed or partial record, different
 protocol or ordinary text. Pending input is neither logged nor reinserted.
 This does not interpret the editor buffer or history. No application process
 can reliably retract a report once the shell has already edited it as text.
