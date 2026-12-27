@@ -198,7 +198,7 @@ fn options(cli: &str, words: &[String]) -> Option<Vec<String>> {
     }
     let mut out = Vec::new();
     let mut codex_resume = false;
-    let mut allow_last = false;
+    let mut allow_selector = false;
     let mut iter = words.iter().map(String::as_str).peekable();
     while let Some(word) = iter.next() {
         if cli == "claude" && word == "--" && out.iter().any(|s| s == "-p") {
@@ -242,28 +242,25 @@ fn options(cli: &str, words: &[String]) -> Option<Vec<String>> {
             out.push(word.into());
             continue;
         }
-        if cli == "codex" && word == "--last" && allow_last {
-            // A selector at launch is not a durable identity. The actual
-            // pane-owned thread (or an explicit picker) must replace it.
-            allow_last = false;
+        if cli == "codex" && word == "resume" && !codex_resume {
+            codex_resume = true;
+            allow_selector = true;
+            continue;
+        }
+        if allow_selector && (word == "--last" || literal(word)) {
+            // The one positional ID or name may follow resume-scoped flags.
+            // Consume it like --last, never as launch metadata. A second
+            // positional (or one with --last) could be a prompt: reject it.
+            allow_selector = false;
             continue;
         }
         if matches!(
             (cli, flag),
-            ("claude" | "gemini", "--resume" | "-r")
-                | ("opencode", "--session" | "-s")
-                | ("codex", "resume")
+            ("claude" | "gemini", "--resume" | "-r") | ("opencode", "--session" | "-s")
         ) {
             let id = attached.or_else(|| iter.next_if(|s| !s.starts_with('-')));
             if id.is_some_and(|id| !literal(id)) {
                 return None;
-            }
-            if cli == "codex" {
-                if codex_resume || attached.is_some() {
-                    return None;
-                }
-                codex_resume = true;
-                allow_last = id.is_none();
             }
             continue;
         }
@@ -381,6 +378,12 @@ mod tests {
         for (start, expected) in [
             ("codex --no-daemon", "codex --no-daemon resume"),
             ("codex.exe resume previous --no-daemon", "codex --no-daemon resume"),
+            ("codex resume --no-daemon previous", "codex --no-daemon resume"),
+            ("codex resume -p work previous --no-daemon", "codex -p work --no-daemon resume"),
+            (
+                "codex.ps1 resume --no-daemon --profile=work 0199a213-c2a4-7cf5-8f6b-d746fbb6e86c",
+                "codex --no-daemon -p work resume",
+            ),
             ("codex.cmd --no-daemon resume --last", "codex --no-daemon resume"),
             ("codex -p work resume --last --no-daemon", "codex -p work --no-daemon resume"),
             ("codex resume --no-daemon --last --profile=work", "codex --no-daemon -p work resume"),
@@ -391,6 +394,13 @@ mod tests {
             assert_eq!(exact, format!("{expected} verified"));
             assert_eq!(LaunchOptions::capture(&exact), Some(options));
         }
+        let previous =
+            LaunchOptions::capture("codex resume -s read-only previous --no-daemon").unwrap();
+        assert!(previous.codex_picker_command().is_none());
+        assert_eq!(
+            previous.command("codex", "codex resume verified".into(), None).unwrap(),
+            "codex --sandbox read-only --no-daemon resume verified"
+        );
         let restricted = LaunchOptions::capture("codex --no-daemon -s read-only").unwrap();
         assert!(restricted.codex_picker_command().is_none());
         assert_eq!(
@@ -406,6 +416,13 @@ mod tests {
             "codex --no-daemon --no-daemon",
             "codex --no-daemon --last",
             "codex --no-daemon resume id --last",
+            "codex resume --no-daemon previous --last",
+            "codex resume --no-daemon previous second",
+            "codex resume --no-daemon --last prompt",
+            "codex resume --no-daemon previous resume",
+            "codex resume --no-daemon '$previous'",
+            "codex resume=previous --no-daemon",
+            "codex --no-daemon previous",
             "codex resume --last --last --no-daemon",
             "codex --no-daemon resume --last 'old prompt'",
             "codex --no-daemon --remote remote",
