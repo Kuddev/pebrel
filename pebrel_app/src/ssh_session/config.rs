@@ -346,66 +346,66 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut auth_config = SshAuthConfig::default();
     let mut remote_forwards = Vec::new();
     for line in text.lines() {
-        if let Some((key, command)) = line.trim_start().split_once(char::is_whitespace)
-            && key.eq_ignore_ascii_case("proxycommand")
-        {
-            let command = command.trim();
-            if !command.is_empty() && !command.eq_ignore_ascii_case("none") {
-                let address = original.strip_prefix("ssh://").unwrap_or(original);
-                let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
-                let (original_host, _) = parse_host_port_optional(host).ok()?;
-                proxy_command = Some(ProxyCommand::new(command, &original_host));
-            }
+        // `ssh -G` emits an already parsed scalar after one delimiter. The
+        // file tokenizer would reinterpret apostrophes and ` #` as syntax
+        // and collapse spaces in interface aliases and identity paths.
+        let Some((key, value)) = line.trim_start().split_once(char::is_whitespace) else {
             continue;
-        }
-        let tokens = crate::ssh::ssh_config_tokens(line);
-        let Some(key) = tokens.first() else { continue };
-        let value = tokens[1..].join(" ");
+        };
         if value.is_empty() {
             continue;
         }
         match key.to_ascii_lowercase().as_str() {
+            "proxycommand" => {
+                let command = value.trim();
+                if !command.is_empty() && !command.eq_ignore_ascii_case("none") {
+                    let address = original.strip_prefix("ssh://").unwrap_or(original);
+                    let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
+                    let (original_host, _) = parse_host_port_optional(host).ok()?;
+                    proxy_command = Some(ProxyCommand::new(command, &original_host));
+                }
+            },
             "user" if user.is_none() => user = Some(value.to_owned()),
             "hostname" if host.is_none() => host = Some(value.to_owned()),
             "port" if port.is_none() => port = value.parse().ok(),
             // Only the system endpoint is supported. An explicit socket path or
             // IdentityAgent override must never silently select a different agent.
             "forwardagent" => {
-                forward_agent.get_or_insert(parse_ssh_yes_no(&value).unwrap_or(false));
+                forward_agent.get_or_insert(parse_ssh_yes_no(value).unwrap_or(false));
             },
             "identityagent" => {
-                custom_agent |= !crate::platform::ssh_agent::default_agent_selector(&value)
+                custom_agent |= !crate::platform::ssh_agent::default_agent_selector(value)
             },
             key @ ("bindaddress" | "bindinterface") => {
-                select_binding(&mut source_binding, key, &value)
+                select_binding(&mut source_binding, key, value)
             },
             "addressfamily" if address_family.is_none() => {
-                address_family = Some(parse_address_family(&value)?);
+                address_family = Some(parse_address_family(value)?);
             },
             "identityfile" => {
                 if !value.eq_ignore_ascii_case("none") {
-                    identity_files.push(expand_home(&value));
+                    identity_files.push(expand_home(value));
                 }
             },
             "proxyjump" if !value.eq_ignore_ascii_case("none") => {
-                proxy_jump = Some(value);
+                proxy_jump = Some(value.to_owned());
             },
             "remoteforward" => {
-                super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..]);
+                super::remote_forward::push_resolved(&mut remote_forwards, value);
             },
             "identitiesonly" => {
-                if let Some(parsed) = parse_ssh_yes_no(&value) {
+                if let Some(parsed) = parse_ssh_yes_no(value) {
                     auth_config.identities_only = parsed;
                 }
             },
             "pubkeyauthentication" => {
-                if let Some(parsed) = parse_pubkey_authentication(&value) {
+                if let Some(parsed) = parse_pubkey_authentication(value) {
                     auth_config.pubkey_authentication = parsed;
                 }
             },
             "preferredauthentications" => {
                 auth_config.preferred_authentications =
-                    Some(parse_preferred_authentications(&value));
+                    Some(parse_preferred_authentications(value));
             },
             _ => {},
         }
