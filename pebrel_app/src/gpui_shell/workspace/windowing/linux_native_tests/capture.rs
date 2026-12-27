@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 
 mod commands;
+mod hover;
 mod search;
 mod selection;
 
@@ -265,6 +266,7 @@ pub(super) async fn compare_swap(
         // actions: a delayed hover hint must not appear in an unrelated frame.
         selection::compare_selection(workspace, handle, output, &args, &events, cx).await;
         search::compare_hits(workspace, handle, output, &args, &events, cx).await;
+        hover::compare_details(workspace, handle, output, &args, &events, cx).await;
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;
     }

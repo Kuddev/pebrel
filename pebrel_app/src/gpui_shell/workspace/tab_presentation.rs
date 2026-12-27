@@ -52,14 +52,22 @@ pub(super) enum TabTooltip {
     Sleeping(SharedString),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static QA_HINTS: std::cell::RefCell<Vec<String>> = const {std::cell::RefCell::new(Vec::new())};
+}
+
 impl TabTooltip {
     pub(super) fn text(&self, cx: &App) -> SharedString {
-        match self {
+        let text: SharedString = match self {
             Self::Terminal { view, title } => view
                 .upgrade()
                 .map_or_else(|| title.clone(), |view| view.read(cx).tab_tooltip(title).into()),
             Self::Sleeping(text) => text.clone(),
-        }
+        };
+        #[cfg(test)]
+        QA_HINTS.with(|hints| hints.borrow_mut().push(text.to_string()));
+        text
     }
 }
 

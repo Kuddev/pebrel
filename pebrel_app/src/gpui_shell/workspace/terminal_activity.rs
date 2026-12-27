@@ -813,6 +813,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_service_activity_frames_do_not_materialize_tooltips(cx: &mut TestAppContext) {
+        use crate::gpui_shell::workspace::tab_presentation::QA_HINTS;
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 13], cx);
+        for (i, terminal) in terminals.iter().enumerate() {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = Some("yarn".to_owned());
+                view.cwd = format!("/tmp/project-{i}");
+                cx.notify();
+            });
+        }
+        draw(&mut window);
+        let count = painted(&terminals[0], &mut window).count;
+        QA_HINTS.with(|hints| hints.borrow_mut().clear());
+        for _ in 0..12 {
+            assert_eq!(spinner_tick(&mut window), 1);
+        }
+        assert_eq!(painted(&terminals[0], &mut window).count, count);
+        assert!(QA_HINTS.with(|hints| hints.borrow().is_empty()));
+        let row = window.debug_bounds("sidebar-tab-0").unwrap();
+        window.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(&mut window);
+        window.executor().advance_clock(Duration::from_millis(650));
+        window.run_until_parked();
+        draw(&mut window);
+        QA_HINTS.with(|hints| {
+            let hints = hints.borrow();
+            assert_eq!(hints.len(), 1);
+            assert!(hints[0].contains("/tmp/project-0") && hints[0].contains("yarn"));
+        });
+        assert_eq!(workspace.read_with(&window, |w, _| w.active), 0);
+    }
+
+    #[gpui::test]
     fn busy_tabs_share_one_deadline_and_stop_before_a_hidden_frame(cx: &mut TestAppContext) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
         for terminal in terminals {
