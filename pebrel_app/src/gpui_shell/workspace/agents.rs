@@ -129,32 +129,57 @@ fn window_minimized(_window: &Window) -> bool {
     false
 }
 
-impl NebulaWorkspace {
-    pub(super) fn arm_activity_spinner_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
-        const PERIOD_SECS: f32 = 1.0;
+mod cadence;
 
-        if self.spinner_frame_pending.get()
+#[derive(Default)]
+pub(super) struct SpinnerClock {
+    cadence: cadence::FrameCadence,
+    pending: Option<gpui::Task<()>>,
+}
+
+impl NebulaWorkspace {
+    pub(super) fn arm_activity_spinner_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spinner_clock.pending.is_some()
             || !self.spinner_visible.get()
             || self.spinner_offscreen(window)
         {
             return;
         }
-        self.spinner_frame_pending.set(true);
-        let workspace = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.spinner_frame_pending.set(false);
+        // on_next_frame wakes the platform even without a dirty view. Wait
+        // before queuing it, not inside a display-rate callback loop.
+        let executor = cx.background_executor().clone();
+        let delay = self.spinner_clock.cadence.delay(executor.now());
+        let timer = executor.timer(delay);
+        self.spinner_clock.pending = Some(cx.spawn_in(window, async move |workspace, cx| {
+            timer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
                 if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                    workspace.spinner_clock = SpinnerClock::default();
                     return;
                 }
-                let now = cx.background_executor().now();
-                let delta = now.saturating_duration_since(workspace.spinner_last);
-                workspace.spinner_last = now;
-                workspace.spinner_phase =
-                    (workspace.spinner_phase + delta.as_secs_f32() / PERIOD_SECS).rem_euclid(1.0);
-                cx.notify();
+                let owner = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner.update(cx, |workspace, cx| {
+                        workspace.spinner_clock.pending = None;
+                        if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                            workspace.spinner_clock.cadence = Default::default();
+                            return;
+                        }
+                        let now = cx.background_executor().now();
+                        let delta = now.saturating_duration_since(workspace.spinner_last);
+                        workspace.spinner_last = now;
+                        workspace.spinner_phase =
+                            (workspace.spinner_phase + delta.as_secs_f32()).rem_euclid(1.0);
+                        workspace.spinner_clock.cadence.presented(now);
+                        cx.notify();
+                    });
+                });
             });
-        });
+        }));
     }
 
     /// 转圈没有观众只有两种情况：托盘隐藏（Nebula 自己记账）和最小化。

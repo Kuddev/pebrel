@@ -2,7 +2,7 @@
 //! OpenSSH remains authoritative for Include, Match, tokens and other advanced options.
 
 use super::{SshDestination, default_identity_files, expand_home, parse_host_port_optional};
-use crate::platform::tcp::AddressFamily;
+use crate::platform::tcp::{AddressFamily, SourceBinding};
 use std::io;
 
 mod proxy_command;
@@ -84,6 +84,16 @@ fn parse_preferred_authentications(value: &str) -> Vec<SshConfigAuthKind> {
     parsed
 }
 
+/// For CSV matching only. Probe the alias *without* the CSV's explicit port,
+/// using the existing fail-closed parser. No subprocesses or DNS lookups.
+pub(crate) fn implicit_port_is_default(host: &str, text: &str) -> bool {
+    match resolve_from_ssh_config_text(host, text) {
+        Ok(None) => true,
+        Ok(Some(resolved)) => resolved.port == 22,
+        Err(_) => false,
+    }
+}
+
 pub(super) fn resolve_from_ssh_config(original: &str) -> io::Result<Option<SshDestination>> {
     match crate::ssh::read_ssh_config() {
         Ok(text) => resolve_from_ssh_config_text(original, &text),
@@ -111,6 +121,7 @@ pub(super) fn resolve_from_ssh_config_text(
     let (mut identities_only, mut pubkey_authentication, mut preferred_authentications) =
         (None, None, None);
     let mut address_family = None;
+    let mut source_binding = None;
     let mut forward_agent = None;
     let mut identities = Vec::new();
     let mut identities_specified = false;
@@ -173,6 +184,9 @@ pub(super) fn resolve_from_ssh_config_text(
                 let parsed = parse_ssh_yes_no(value)
                     .ok_or_else(|| invalid("unsupported ForwardAgent value"))?;
                 forward_agent.get_or_insert(parsed);
+            },
+            "bindaddress" | "bindinterface" => {
+                select_binding(&mut source_binding, &keyword, value);
             },
             "addressfamily" => {
                 let parsed =
@@ -243,6 +257,7 @@ pub(super) fn resolve_from_ssh_config_text(
         host,
         port: explicit_port.or(port).unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        source_binding,
         forward_agent: forward_agent.unwrap_or(false),
         identity_files: if identities_specified { identities } else { default_identity_files() },
         proxy_jump: proxy_jump.filter(|jump| !jump.eq_ignore_ascii_case("none")),
@@ -303,11 +318,26 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
     pattern_index == pattern.len()
 }
 
+// OpenSSH keeps the first setting of each kind. A specific source address
+// takes precedence over an interface, regardless of the order of the two.
+fn select_binding(binding: &mut Option<SourceBinding>, key: &str, value: &str) {
+    match key {
+        "bindaddress" if !matches!(binding, Some(SourceBinding::Address(_))) => {
+            *binding = Some(SourceBinding::Address(value.to_owned()));
+        },
+        "bindinterface" if binding.is_none() => {
+            *binding = Some(SourceBinding::Interface(value.to_owned()));
+        },
+        _ => {},
+    }
+}
+
 pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDestination> {
     let mut user = None;
     let mut host = None;
     let mut port = None;
     let mut address_family = None;
+    let mut source_binding = None;
     let mut forward_agent = None;
     let mut custom_agent = false;
     let mut identity_files = Vec::new();
@@ -316,63 +346,66 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
     let mut auth_config = SshAuthConfig::default();
     let mut remote_forwards = Vec::new();
     for line in text.lines() {
-        if let Some((key, command)) = line.trim_start().split_once(char::is_whitespace)
-            && key.eq_ignore_ascii_case("proxycommand")
-        {
-            let command = command.trim();
-            if !command.is_empty() && !command.eq_ignore_ascii_case("none") {
-                let address = original.strip_prefix("ssh://").unwrap_or(original);
-                let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
-                let (original_host, _) = parse_host_port_optional(host).ok()?;
-                proxy_command = Some(ProxyCommand::new(command, &original_host));
-            }
+        // `ssh -G` emits an already parsed scalar after one delimiter. The
+        // file tokenizer would reinterpret apostrophes and ` #` as syntax
+        // and collapse spaces in interface aliases and identity paths.
+        let Some((key, value)) = line.trim_start().split_once(char::is_whitespace) else {
             continue;
-        }
-        let tokens = crate::ssh::ssh_config_tokens(line);
-        let Some(key) = tokens.first() else { continue };
-        let value = tokens[1..].join(" ");
+        };
         if value.is_empty() {
             continue;
         }
         match key.to_ascii_lowercase().as_str() {
+            "proxycommand" => {
+                let command = value.trim();
+                if !command.is_empty() && !command.eq_ignore_ascii_case("none") {
+                    let address = original.strip_prefix("ssh://").unwrap_or(original);
+                    let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
+                    let (original_host, _) = parse_host_port_optional(host).ok()?;
+                    proxy_command = Some(ProxyCommand::new(command, &original_host));
+                }
+            },
             "user" if user.is_none() => user = Some(value.to_owned()),
             "hostname" if host.is_none() => host = Some(value.to_owned()),
             "port" if port.is_none() => port = value.parse().ok(),
             // Only the system endpoint is supported. An explicit socket path or
             // IdentityAgent override must never silently select a different agent.
             "forwardagent" => {
-                forward_agent.get_or_insert(parse_ssh_yes_no(&value).unwrap_or(false));
+                forward_agent.get_or_insert(parse_ssh_yes_no(value).unwrap_or(false));
             },
             "identityagent" => {
-                custom_agent |= !crate::platform::ssh_agent::default_agent_selector(&value)
+                custom_agent |= !crate::platform::ssh_agent::default_agent_selector(value)
+            },
+            key @ ("bindaddress" | "bindinterface") => {
+                select_binding(&mut source_binding, key, value)
             },
             "addressfamily" if address_family.is_none() => {
-                address_family = Some(parse_address_family(&value)?);
+                address_family = Some(parse_address_family(value)?);
             },
             "identityfile" => {
                 if !value.eq_ignore_ascii_case("none") {
-                    identity_files.push(expand_home(&value));
+                    identity_files.push(expand_home(value));
                 }
             },
             "proxyjump" if !value.eq_ignore_ascii_case("none") => {
-                proxy_jump = Some(value);
+                proxy_jump = Some(value.to_owned());
             },
             "remoteforward" => {
-                super::remote_forward::push_tokens(&mut remote_forwards, &tokens[1..]);
+                super::remote_forward::push_resolved(&mut remote_forwards, value);
             },
             "identitiesonly" => {
-                if let Some(parsed) = parse_ssh_yes_no(&value) {
+                if let Some(parsed) = parse_ssh_yes_no(value) {
                     auth_config.identities_only = parsed;
                 }
             },
             "pubkeyauthentication" => {
-                if let Some(parsed) = parse_pubkey_authentication(&value) {
+                if let Some(parsed) = parse_pubkey_authentication(value) {
                     auth_config.pubkey_authentication = parsed;
                 }
             },
             "preferredauthentications" => {
                 auth_config.preferred_authentications =
-                    Some(parse_preferred_authentications(&value));
+                    Some(parse_preferred_authentications(value));
             },
             _ => {},
         }
@@ -383,6 +416,7 @@ pub(crate) fn parse_resolved_config(original: &str, text: &str) -> Option<SshDes
         host: host?,
         port: port.unwrap_or(22),
         address_family: address_family.unwrap_or(AddressFamily::Any),
+        source_binding,
         forward_agent: forward_agent.unwrap_or(false) && !custom_agent,
         identity_files,
         proxy_jump,

@@ -118,6 +118,17 @@ fn shell_integrations_clear_stale_mouse_reporting_after_abnormal_exit() {
 }
 
 #[test]
+fn powershell_reclaims_mouse_reporting_when_the_command_returns_to_the_editor() {
+    let prelude = format!(
+        "{PS_PRELUDE}\nfunction global:Clear-Host {{ }}\n\
+         function global:prompt {{ [Console]::Write(\"$([char]27)[?1003h$([char]27)[?1006h\"); 'PROFILE> ' }}"
+    );
+    for executable in ["powershell", "pwsh"] {
+        run_powershell_case(executable, &prelude, include_str!("mouse_return.ps1"));
+    }
+}
+
+#[test]
 fn explicit_powershell_keeps_existing_args_and_adds_only_integration() {
     let script = std::path::Path::new(r"C:\Temp Folder\nebula_prompt.ps1");
     let args = powershell_integration_args(vec!["-NoLogo".to_owned()], script);

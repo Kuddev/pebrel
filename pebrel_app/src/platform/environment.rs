@@ -49,6 +49,21 @@ fn prepare_windows_local_pty(options: &mut pebrel_terminal::tty::Options, refres
     let inherited_override =
         !options.env_is_complete && std::env::var_os(GROK_LEGACY_CONSOLE).is_some();
     apply_local_console_defaults(options, inherited_override);
+    keep_complete_search_environment(options);
+}
+
+#[cfg(windows)]
+fn keep_complete_search_environment(options: &mut pebrel_terminal::tty::Options) {
+    // Later pane setup normally falls back to the process PATH and WSLENV
+    // when the map is a delta. In a refreshed snapshot absence is authoritative:
+    // an old parent value must not resurrect tools or WSL forwarding rules.
+    if options.env_is_complete {
+        for name in ["PATH", "WSLENV"] {
+            if !options.env.keys().any(|key| key.eq_ignore_ascii_case(name)) {
+                options.env.insert(name.into(), String::new());
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -199,6 +214,31 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refreshed_snapshot_does_not_revive_removed_search_paths_during_pane_setup() {
+        let mut options = pebrel_terminal::tty::Options::default();
+        super::keep_complete_search_environment(&mut options);
+        assert!(options.env.is_empty(), "a delta still inherits the parent");
+        options.env_is_complete = true;
+        super::keep_complete_search_environment(&mut options);
+        assert_eq!(options.env["WSLENV"], "");
+        assert_eq!(options.env["PATH"], "");
+        crate::agent_env::apply(&mut options.env, 9);
+        let bin = std::path::PathBuf::from(&options.env[crate::agent_env::BIN_DIR_ENV]);
+        assert_eq!(std::env::split_paths(&options.env["PATH"]).collect::<Vec<_>>(), [bin]);
+        let once = options.clone();
+        super::keep_complete_search_environment(&mut options);
+        crate::agent_env::apply(&mut options.env, 9);
+        assert!(options == once, "repeated setup changed the pane environment");
+
+        options.env =
+            [("Path".into(), r"C:\tools".into()), ("WslEnv".into(), "KEEP/p".into())].into();
+        let explicit = options.clone();
+        super::keep_complete_search_environment(&mut options);
+        assert_eq!(options, explicit);
     }
 
     #[cfg(windows)]

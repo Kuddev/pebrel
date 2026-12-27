@@ -43,14 +43,11 @@ impl TerminalView {
             return None;
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
+        let foreground = self.running_program.as_deref();
         let child = (session.shell_pid != 0)
-            .then(|| crate::process_tree::busy_child(session.shell_pid))
+            .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();
-        crate::process_tree::close_warning_process(
-            remote,
-            self.running_program.as_deref(),
-            child.as_deref(),
-        )
+        crate::process_tree::close_warning_process(remote, foreground, child.as_deref())
     }
 
     pub(super) fn local_omp_foreground(&self) -> bool {
@@ -752,10 +749,28 @@ impl TerminalView {
         if submit {
             self.capture_runtime_prompt();
         }
+        let mode = self.term_mode();
+        let prompt_agent = self
+            .effective_program_status()
+            .filter(|status| !status.is_result())
+            .and_then(|status| status.app.as_deref())
+            .map_or_else(
+                || {
+                    runtime_chat_agent_kind(
+                        self.running_program.as_deref(),
+                        self.command_running_disproved,
+                    )
+                },
+                crate::ai_agents::AgentKind::parse,
+            );
         let mut bytes = if codex_submit {
-            crate::input::terminal_input::build_runtime_codex_submission(&text, self.term_mode())
+            crate::input::terminal_input::build_runtime_codex_submission(&text, mode)
         } else {
-            crate::input::terminal_input::build_runtime_text_sequence(&text, self.term_mode())
+            crate::input::terminal_input::build_runtime_prompt_sequence(
+                prompt_agent.map(crate::ai_agents::AgentKind::slug),
+                &text,
+                mode,
+            )
         };
         if submit && !codex_submit {
             // Non-Codex input keeps the echo barrier. Enter must still follow

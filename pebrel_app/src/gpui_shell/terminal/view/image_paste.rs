@@ -3,8 +3,12 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use pebrel_terminal::Term;
+use pebrel_terminal::sync::FairMutex;
+use pebrel_terminal::term::TermMode;
 
 use gpui::{ClipboardEntry, ClipboardItem, Context, ParentElement as _, SharedString, Window};
 use gpui_component::{Sizable as _, WindowExt as _, checkbox::Checkbox};
@@ -29,6 +33,7 @@ struct QueuedImagePaste {
 
 #[derive(Default)]
 pub(super) struct ImagePasteState {
+    pub(super) clipboard_retry: Option<gpui::Task<()>>,
     pending: bool,
     pending_ssh: bool,
     cancelling: bool,
@@ -53,6 +58,7 @@ impl ImagePasteState {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.clipboard_retry = None;
         self.generation = self.generation.wrapping_add(1);
         self.queued.clear();
         self.needs_separator = false;
@@ -78,6 +84,42 @@ impl ImagePasteState {
         {
             self.cancel();
         }
+    }
+}
+
+/// A clipboard retry or a confirmation can outlive the originating editor.
+/// In particular, a bracketed block must not turn into ordinary shell input.
+#[derive(Clone)]
+struct TextTarget {
+    term: Weak<FairMutex<Term<super::session::EventProxy>>>,
+    epoch: u64,
+    started: Option<Instant>,
+    mode: TermMode,
+}
+
+impl TextTarget {
+    fn capture(view: &TerminalView) -> Option<Self> {
+        let term = &view.session.as_ref()?.term;
+        Some(Self {
+            term: Arc::downgrade(term),
+            epoch: view.prompt_input_epoch,
+            started: view.command_started,
+            mode: *term.lock().mode() & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN),
+        })
+    }
+
+    fn current(&self, view: &TerminalView) -> bool {
+        view.exited.is_none()
+            && !view.ssh_failed()
+            && view.marked_text.is_none()
+            && self.epoch == view.prompt_input_epoch
+            && self.started == view.command_started
+            && view.session.as_ref().is_some_and(|session| {
+                std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term))
+                    && self.mode
+                        == *session.term.lock().mode()
+                            & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN)
+            })
     }
 }
 
@@ -131,7 +173,103 @@ enum StageError {
 
 impl TerminalView {
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(payload) = cx.read_from_clipboard().and_then(clipboard_payload) else { return };
+        self.paste_with(window, cx, crate::platform::clipboard_text_sequence, |cx| {
+            cx.read_from_clipboard()
+        });
+    }
+
+    // A clipboard listener can still hold OpenClipboard when a speech tool sends
+    // Ctrl+V. Do not sleep on the UI thread or consume the next clipboard instead.
+    pub(super) fn paste_with(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
+        self.image_paste.clipboard_retry = None;
+        let generation = sequence();
+        let started = cx.background_executor().now();
+        if let Some(item) = read(cx) {
+            if let Some(payload) = clipboard_payload(item) {
+                self.apply_paste(payload, window, cx);
+            }
+            return;
+        }
+        let Some(generation) = generation else { return };
+        self.retry_busy_text(window, cx, started, generation, sequence, read);
+    }
+
+    // Start the budget at the original read, even if the foreground task
+    // starts late. Only a known generation can reach this path.
+    pub(super) fn retry_busy_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        started: Instant,
+        generation: u32,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
+        let Some(target) = TextTarget::capture(self) else { return };
+        if !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+            || !target.current(self)
+        {
+            return;
+        }
+        // Focus may visit a child input and return between two reads. The
+        // parent's focus-out handler does not fire for that transition.
+        let blur = cx.on_blur(&self.focus_handle, window, |view, _, _| {
+            view.image_paste.clipboard_retry = None;
+        });
+        let executor = cx.background_executor().clone();
+        let deadline = started + Duration::from_millis(150);
+        self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
+            let _blur = blur;
+            // Target the original time slots, not intervals after a possibly
+            // delayed read. A late wake consumes every slot it has passed.
+            let mut last_read = Duration::ZERO;
+            for offset in [10, 35, 90, 135].map(Duration::from_millis) {
+                if offset <= last_read {
+                    continue;
+                }
+                let due = started + offset;
+                executor.timer(due.saturating_duration_since(executor.now())).await;
+                let retry = this.update_in(cx, |view, window, cx| {
+                    if executor.now() > deadline
+                        || !target.current(view)
+                        || !window.is_window_active()
+                        || !view.focus_handle.is_focused(window)
+                        || sequence() != Some(generation)
+                    {
+                        return false;
+                    }
+                    let Some(item) = read(cx) else { return true };
+                    // A delayed read never initiates a file or image transfer.
+                    if executor.now() <= deadline
+                        && sequence() == Some(generation)
+                        && let Some(payload @ ClipboardPayload::Text(_)) = clipboard_payload(item)
+                        && target.current(view)
+                    {
+                        view.apply_paste(payload, window, cx);
+                    }
+                    false
+                });
+                if !matches!(retry, Ok(true)) {
+                    break;
+                }
+                last_read = executor.now().saturating_duration_since(started);
+            }
+        }));
+    }
+
+    fn apply_paste(
+        &mut self,
+        payload: ClipboardPayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match payload {
             ClipboardPayload::Text(text) => {
                 if self.try_native_clipboard_paste(&text, true, cx) {
@@ -423,10 +561,9 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use pebrel_terminal::term::TermMode;
-
+        let Some(target) = TextTarget::capture(self) else { return };
         let language = ui_language();
-        let runs_line_by_line = !self.term_mode().contains(TermMode::BRACKETED_PASTE);
+        let runs_line_by_line = !target.mode.contains(TermMode::BRACKETED_PASTE);
         let title: SharedString =
             language.format(Message::CommonPasteLines, &[("lines", &lines.to_string())]).into();
         let body: SharedString = if runs_line_by_line {
@@ -450,6 +587,7 @@ impl TerminalView {
         window.open_dialog(cx, move |dialog, window, _cx| {
             let text = text.clone();
             let view = view.clone();
+            let target = target.clone();
             let checked = never_ask_again.load(std::sync::atomic::Ordering::Relaxed);
             let checkbox_state = never_ask_again.clone();
             let persist_state = never_ask_again.clone();
@@ -473,13 +611,18 @@ impl TerminalView {
                     }),
             )
             .on_ok(move |_, _window, cx| {
-                if persist_state.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = pebrel_settings::persist_keys(&[(
-                        "multiline_paste_confirm",
-                        "0".to_owned(),
-                    )]);
-                }
-                let _ = view.update(cx, |this, cx| this.paste_now(&text, cx));
+                let _ = view.update(cx, |this, cx| {
+                    if !target.current(this) {
+                        return;
+                    }
+                    if persist_state.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = pebrel_settings::persist_keys(&[(
+                            "multiline_paste_confirm",
+                            "0".to_owned(),
+                        )]);
+                    }
+                    this.paste_now(&text, cx);
+                });
                 true
             })
         });
@@ -574,6 +717,36 @@ fn parse_wsl_image_path(bytes: &[u8]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn delayed_text_target_expires_on_mode_command_and_session_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::startup_tests::{feed, open};
+        let (view, window, _) = open(cx);
+        view.update(window, |view, cx| {
+            feed(view, b"\x1b[?2004h");
+            let target = TextTarget::capture(view).unwrap();
+            assert!(target.current(view));
+            feed(view, b"\x1b[?1003h");
+            assert!(target.current(view), "unrelated mouse mode does not change the editor");
+            feed(view, b"\x1b[?2004l");
+            assert!(!target.current(view), "a bracketed block must not become ordinary input");
+            let target = TextTarget::capture(view).unwrap();
+            feed(view, b"\x1b[?1049h");
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            view.command_started = Some(Instant::now());
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            view.write_input(b"x".to_vec(), cx);
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            let _replacement = view.install_completion_test_session();
+            assert!(!target.current(view));
+        });
+    }
 
     #[test]
     fn image_only_clipboard_is_preserved_and_text_keeps_priority() {

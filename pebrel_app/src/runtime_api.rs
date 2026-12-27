@@ -6,6 +6,7 @@
 //! transport workers only validate, wait, and serialize.
 
 mod agent_api;
+pub(crate) mod capture;
 mod cli;
 mod command;
 pub(crate) mod conversation;

@@ -101,6 +101,9 @@ impl Processor {
         command: &RuntimeCommand,
     ) -> Result<Value, ApiError> {
         match command {
+            RuntimeCommand::CaptureWindow(_) => {
+                Err(ApiError::new("method_not_found", "window.capture requires the GPUI runtime"))
+            },
             RuntimeCommand::Tab { .. } | RuntimeCommand::Conversation { .. } => Err(ApiError::new(
                 "method_not_found",
                 "shared files and conversations require the GPUI runtime",

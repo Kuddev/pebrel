@@ -217,7 +217,9 @@ impl NebulaWorkspace {
                     pane_count,
                     local_administrator,
                 } = self.top_tab_presentation(ix, cx, dark);
-                let hover_group: SharedString = format!("top-tab-hover-{ix}").into();
+                let hover_group: SharedString = self.tab_control_id(ix).unwrap_or_default().to_owned().into();
+                let middle_owner = hover_group.clone();
+                let close_owner = hover_group.clone();
                 let cross_window_drag = self.cross_window_drag_payload(ix, cx);
                 let resting_status = self.tab_activity_badge(activity, active, cx).or_else(|| {
                     shell_tag.map(|tag| {
@@ -243,9 +245,9 @@ impl NebulaWorkspace {
                 };
 
                 let row = h_flex()
-                    .id(("top-tab", ix))
-                    .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, text| row.tooltip(move |window, cx| {
-                        super::tab_presentation::tooltip(text.clone(), window, cx)
+                    .id((hover_group.clone(), ix))
+                    .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, hint| row.tooltip(move |window, cx| {
+                        super::tab_presentation::tooltip(hint.text(cx), window, cx)
                     }))
                     .debug_selector(|| format!("top-tab-{ix}"))
                     .group(hover_group.clone())
@@ -306,7 +308,7 @@ impl NebulaWorkspace {
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_top_tab(ix, window, cx);
+                            this.close_presented_tab(ix, &middle_owner, window, cx);
                         }),
                     )
                     .on_double_click(cx.listener(move |this, _, window, cx| {
@@ -426,13 +428,14 @@ impl NebulaWorkspace {
                                     .when(tab_close_visible || settings_navigation, |slot| {
                                             slot.child(Self::tab_status_icon(
                                                 Button::new(("top-close-tab", ix))
+                                                    .debug_selector(move || format!("top-close-tab-{ix}"))
                                                     .icon(IconName::Close)
                                                     .ghost()
                                                     .xsmall()
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
-                                                            this.close_top_tab(ix, window, cx);
+                                                            this.close_presented_tab(ix, &close_owner, window, cx);
                                                         },
                                                     )),
                                             ))
@@ -440,8 +443,8 @@ impl NebulaWorkspace {
                             ),
                     )
                     .when_some(cross_window_drag, |row, payload| {
-                        row.on_drag(payload, |payload, _, _, cx| {
-                            NebulaWorkspace::cross_window_drag_preview(payload, cx)
+                        row.on_drag(payload, |payload, _, window, cx| {
+                            NebulaWorkspace::cross_window_drag_preview(payload, window, cx)
                         })
                     });
 

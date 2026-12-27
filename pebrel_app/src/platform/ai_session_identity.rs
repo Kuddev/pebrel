@@ -125,12 +125,13 @@ EOF
 done
 "###;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ProbeRecord {
-    _pid: u32,
-    _fd: u32,
-    link: String,
-    first_line: String,
+/// Keep only the identity projection. Two valid files may each contain tens
+/// of KiB of unrelated instructions in the first line.
+#[derive(Default)]
+struct RolloutProbe {
+    candidates: Vec<CodexSession>,
+    records: usize,
+    retained: usize,
 }
 
 /// Identity and working directory from the active rollout's own metadata.
@@ -156,11 +157,14 @@ impl CodexRollouts {
     }
 
     pub(crate) fn select(mut self, displayed_id: Option<&str>) -> Option<CodexSession> {
-        if !self.needs_selection() {
+        // The client may have switched threads while this probe was running.
+        // A conflicting status-line ID rules out even a single old handle.
+        if displayed_id.is_none() && !self.needs_selection() {
             return self.0.pop();
         }
         let id = displayed_id?;
-        let mut matches = self.0.into_iter().filter(|session| session.session_id == id);
+        let mut matches =
+            self.0.into_iter().filter(|session| session.session_id.eq_ignore_ascii_case(id));
         let session = matches.next()?;
         matches.next().is_none().then_some(session)
     }
@@ -248,70 +252,77 @@ pub(crate) fn local_hook_agent_pid(_source: &str, client_pid: u32) -> Result<Opt
 }
 
 fn parse_probe_context(output: &str) -> Option<CodexRollouts> {
-    let mut candidates = Vec::new();
-    for record in output.lines().filter_map(parse_probe_record) {
-        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&record.first_line) else {
-            continue;
-        };
-        if meta.get("type").and_then(serde_json::Value::as_str) != Some("session_meta") {
-            continue;
-        }
-        let payload = meta.get("payload").unwrap_or(&meta);
-        let Some(id) = payload.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if !valid_uuid(id) {
-            continue;
-        }
-        // 部分 Codex TUI 借 app-server 写入 vscode 来源；仅在 originator 和
-        // 主线程标记均明确匹配时接受，仍由前面的进程/文件归属限定候选。
-        let tui_via_app_server = payload
-            .get("source")
-            .or_else(|| meta.get("source"))
-            .and_then(serde_json::Value::as_str)
-            == Some("vscode")
-            && payload
-                .get("originator")
-                .or_else(|| meta.get("originator"))
-                .and_then(serde_json::Value::as_str)
-                == Some("codex-tui")
-            && payload
-                .get("thread_source")
-                .or_else(|| meta.get("thread_source"))
-                .and_then(serde_json::Value::as_str)
-                == Some("user");
-        if !(matches_optional_string(payload, &meta, "source", "cli") || tui_via_app_server)
-            || !matches_optional_string(payload, &meta, "thread_source", "user")
-        {
-            continue;
-        }
-        let Some(filename_id) = rollout_id(Path::new(&record.link)) else { continue };
-        if filename_id != id {
-            continue;
-        }
-        let context = CodexSession {
-            session_id: id.to_owned(),
-            session_file: record.link,
-            cwd: payload
-                .get("cwd")
-                .and_then(serde_json::Value::as_str)
-                .filter(|cwd| valid_cwd(cwd))
-                .map(str::to_owned),
-        };
-        if !candidates.contains(&context) {
-            candidates.push(context);
-        }
+    let mut probe = RolloutProbe::default();
+    for (path, first_line) in output.lines().filter_map(parse_probe_record) {
+        probe.observe(path, first_line)?;
     }
-    (!candidates.is_empty()).then_some(CodexRollouts(candidates))
+    probe.finish()
 }
 
-fn valid_cwd(cwd: &str) -> bool {
-    !cwd.chars().any(char::is_control)
-        && (cwd.starts_with('/')
-            || cwd.starts_with(r"\\")
-            || (cwd.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && cwd.as_bytes().get(1) == Some(&b':')
-                && matches!(cwd.as_bytes().get(2), Some(b'/' | b'\\'))))
+impl RolloutProbe {
+    #[cfg(unix)]
+    fn read_local(&mut self, file: &Path, path: &str) -> Option<()> {
+        // An unreadable or oversized sibling must not turn an ambiguous
+        // snapshot into an apparently unique (possibly stale) target.
+        self.observe(path, &read_first_line(file).ok()?)
+    }
+
+    fn observe(&mut self, path: &str, first_line: &str) -> Option<()> {
+        self.records += 1;
+        if self.records >= MAX_PROBE_RECORDS || first_line.len() >= MAX_PROBE_LINE {
+            return None;
+        }
+        let meta = serde_json::from_str::<serde_json::Value>(first_line).ok()?;
+        if let Some(session) = parse_rollout(path, &meta)
+            && !self.candidates.contains(&session)
+        {
+            self.retained += session.session_id.len()
+                + session.session_file.len()
+                + session.cwd.as_ref().map_or(0, String::len);
+            if self.retained >= MAX_PROBE_OUTPUT {
+                return None;
+            }
+            self.candidates.push(session);
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Option<CodexRollouts> {
+        (!self.candidates.is_empty()).then_some(CodexRollouts(self.candidates))
+    }
+}
+
+fn parse_rollout(path: &str, meta: &serde_json::Value) -> Option<CodexSession> {
+    if meta.get("type")?.as_str()? != "session_meta" {
+        return None;
+    }
+    let payload = meta.get("payload").unwrap_or(meta);
+    let id = crate::session::codex_metadata_id(payload, path)?;
+    if crate::session::codex_rollout_id(path)? != id {
+        return None;
+    }
+    // App-server can write a vscode source for a TUI. Require both explicit
+    // markers; the caller must still establish pane and file ownership.
+    let field = |key: &str| payload.get(key).or_else(|| meta.get(key));
+    let thread = field("thread_source");
+    if thread.is_some_and(|value| value != "user") {
+        return None;
+    }
+    if let Some(source) = field("source") {
+        let tui = source == "vscode" && thread.is_some() && field("originator")? == "codex-tui";
+        if source != "cli" && !tui {
+            return None;
+        }
+    }
+    Some(CodexSession {
+        session_id: id.to_owned(),
+        session_file: path.to_owned(),
+        cwd: payload
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .filter(|cwd| crate::session::valid_absolute_native_path(cwd))
+            .map(str::to_owned),
+    })
 }
 
 #[cfg(test)]
@@ -319,37 +330,11 @@ fn parse_probe_records(output: &str) -> Option<String> {
     parse_probe_context(output)?.select(None).map(|context| context.session_id)
 }
 
-fn parse_probe_record(line: &str) -> Option<ProbeRecord> {
+fn parse_probe_record(line: &str) -> Option<(&str, &str)> {
     let mut fields = line.splitn(4, '\t');
-    Some(ProbeRecord {
-        _pid: fields.next()?.parse().ok()?,
-        _fd: fields.next()?.parse().ok()?,
-        link: fields.next()?.to_owned(),
-        first_line: fields.next()?.to_owned(),
-    })
-}
-
-fn matches_optional_string(
-    payload: &serde_json::Value,
-    root: &serde_json::Value,
-    key: &str,
-    expected: &str,
-) -> bool {
-    payload
-        .get(key)
-        .or_else(|| root.get(key))
-        .map_or(true, |value| value.as_str() == Some(expected))
-}
-
-fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.as_bytes().iter().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
-        })
-}
-
-fn rollout_id(path: &Path) -> Option<String> {
-    crate::session::codex_rollout_id(path.to_str()?).map(str::to_owned)
+    fields.next()?.parse::<u32>().ok()?;
+    fields.next()?.parse::<u32>().ok()?;
+    Some((fields.next()?, fields.next()?))
 }
 
 fn probe_wsl(
@@ -434,8 +419,7 @@ fn probe_local_proc(pane_id: &str, instance: &str, shell_pid: u32) -> Option<Cod
         return None;
     }
     let deadline = Instant::now() + PROBE_TIMEOUT;
-    let mut output = String::new();
-    let mut records = 0;
+    let mut probe = RolloutProbe::default();
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
         if Instant::now() >= deadline {
             return None;
@@ -483,18 +467,13 @@ fn probe_local_proc(pane_id: &str, instance: &str, shell_pid: u32) -> Option<Cod
             if !is_rollout_link(&link, &sessions_root) {
                 continue;
             }
-            let Ok(first_line) = read_first_line(&fd_path) else { continue };
-            let fd_number = fd.file_name().to_string_lossy().parse::<u32>().ok();
-            let Some(fd_number) = fd_number else { continue };
-            use std::fmt::Write as _;
-            let _ = writeln!(output, "{pid}\t{fd_number}\t{}\t{first_line}", link.display());
-            records += 1;
-            if records >= MAX_PROBE_RECORDS || output.len() >= MAX_PROBE_OUTPUT {
+            if Instant::now() >= deadline {
                 return None;
             }
+            probe.read_local(&fd_path, link.to_str()?)?;
         }
     }
-    parse_probe_context(&output)
+    probe.finish()
 }
 
 #[cfg(unix)]
@@ -626,6 +605,34 @@ mod tests {
     }
 
     #[test]
+    fn app_server_session_id_alias_requires_a_matching_user_rollout() {
+        let check = |payload: serde_json::Value| {
+            let meta = serde_json::json!({"type":"session_meta", "payload":payload});
+            parse_probe_records(&format!(
+                "42\t7\t/home/demo/rollout-date-{ROOT_ID}.jsonl\t{meta}\n"
+            ))
+        };
+        let mut payload = serde_json::json!({
+            "source":"vscode", "originator":"codex-tui", "thread_source":"user",
+            "session_id":ROOT_ID,
+        });
+        assert_eq!(check(payload.clone()).as_deref(), Some(ROOT_ID));
+        for (field, value) in [
+            ("originator", "vscode"),
+            ("source", "subagent"),
+            ("thread_source", "guardian"),
+            ("session_id", GUARDIAN_ID),
+            ("id", GUARDIAN_ID),
+        ] {
+            let mut invalid = payload.clone();
+            invalid[field] = value.into();
+            assert_eq!(check(invalid), None, "{field}");
+        }
+        payload["id"] = serde_json::Value::Null;
+        assert_eq!(check(payload), None, "a malformed canonical ID cannot fall back");
+    }
+
+    #[test]
     fn selects_cli_user_rollout_and_rejects_guardian_thread() {
         let output = format!(
             "1996\t37\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{ROOT_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ROOT_ID}\",\"source\":\"cli\",\"thread_source\":\"user\"}}}}\n1996\t80\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{GUARDIAN_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{GUARDIAN_ID}\",\"source\":\"cli\",\"thread_source\":\"guardian\"}}}}\n"
@@ -725,6 +732,18 @@ mod tests {
     }
 
     #[test]
+    fn a_single_native_rollout_cannot_override_a_different_displayed_thread() {
+        let meta = serde_json::json!({"type":"session_meta", "payload":{
+            "id":ROOT_ID, "source":"vscode", "originator":"codex-tui", "thread_source":"user"
+        }});
+        let output = format!("12\t3\t/tmp/sessions/rollout-x-{ROOT_ID}.jsonl\t{meta}\n");
+        let select = |id: Option<&str>| parse_probe_context(&output).unwrap().select(id);
+        assert_eq!(select(None).unwrap().session_id, ROOT_ID);
+        assert_eq!(select(Some(&ROOT_ID.to_ascii_uppercase())).unwrap().session_id, ROOT_ID);
+        assert!(select(Some(GUARDIAN_ID)).is_none());
+    }
+
+    #[test]
     fn multiple_distinct_main_rollouts_are_rejected_as_ambiguous() {
         let output = format!(
             "1996\t37\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{ROOT_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ROOT_ID}\",\"source\":\"cli\"}}}}\n1996\t38\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{GUARDIAN_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{GUARDIAN_ID}\",\"source\":\"cli\"}}}}\n"
@@ -735,6 +754,79 @@ mod tests {
         assert_eq!(rollouts().select(Some(GUARDIAN_ID)).unwrap().session_id, GUARDIAN_ID);
         assert_eq!(rollouts().select(Some(ROOT_ID)).unwrap().session_id, ROOT_ID);
         assert_eq!(rollouts().select(Some("foreign-thread")), None);
+    }
+
+    #[test]
+    fn large_user_headers_keep_both_identities_without_picking_the_first() {
+        let observe = |ids: &[&str]| {
+            let mut probe = RolloutProbe::default();
+            for id in ids {
+                let path = format!("/sessions/rollout-x-{id}.jsonl");
+                let first = serde_json::json!({"type":"session_meta","payload":{
+                    "id":id, "source":"vscode", "originator":"codex-tui", "thread_source":"user",
+                    "cwd":format!("/work/{id}"), "base_instructions":{"text":"x".repeat(36 * 1024)}
+                }})
+                .to_string();
+                assert!(first.len() < MAX_PROBE_LINE && first.len() * 2 > MAX_PROBE_OUTPUT);
+                probe.observe(&path, &first).unwrap();
+            }
+            assert!(probe.retained < 1024);
+            probe.finish().unwrap()
+        };
+        for ids in [[ROOT_ID, GUARDIAN_ID], [GUARDIAN_ID, ROOT_ID]] {
+            assert_eq!(observe(&ids).select(None), None);
+            let selected = observe(&ids).select(Some(ids[1])).unwrap();
+            assert_eq!(selected.session_id, ids[1]);
+            assert_eq!(selected.cwd, Some(format!("/work/{}", ids[1])));
+        }
+        assert_eq!(observe(&[ROOT_ID, ROOT_ID]).select(None).unwrap().session_id, ROOT_ID);
+    }
+
+    #[test]
+    fn partial_or_over_budget_rollout_sets_never_yield_the_first_candidate() {
+        let collect = |count: usize, padding: usize, sibling: &str| {
+            let mut probe = RolloutProbe::default();
+            let first = serde_json::json!({"type":"session_meta", "payload":{"id":ROOT_ID}});
+            for index in 0..count {
+                let path =
+                    format!("/sessions/{index}{}/rollout-x-{ROOT_ID}.jsonl", "x".repeat(padding));
+                probe.observe(&path, &first.to_string())?;
+            }
+            let path = format!("/sessions/rollout-x-{GUARDIAN_ID}.jsonl");
+            probe.observe(&path, sibling)?;
+            probe.finish()
+        };
+        assert!(collect(1, 0, "{}").is_some());
+        assert!(collect(1, 0, "{").is_none());
+        assert!(collect(1, 0, &format!("{{}}{}", " ".repeat(MAX_PROBE_LINE))).is_none());
+        assert!(collect(MAX_PROBE_RECORDS, 0, "{}").is_none());
+        assert!(collect(20, 3800, "{}").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_rollouts_read_only_bounded_headers_and_reject_an_unreadable_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join(format!("rollout-a-{ROOT_ID}.jsonl"));
+        let second = dir.path().join(format!("rollout-b-{GUARDIAN_ID}.jsonl"));
+        let read = || {
+            let mut probe = RolloutProbe::default();
+            for file in [&first, &second] {
+                probe.read_local(file, file.to_str()?)?;
+            }
+            probe.finish()
+        };
+        for (file, id) in [(&first, ROOT_ID), (&second, GUARDIAN_ID)] {
+            let meta = serde_json::json!({"type":"session_meta", "payload":{
+                "id":id, "base_instructions":{"text":"x".repeat(36 * 1024)}
+            }});
+            std::fs::write(file, format!("{meta}\nnot metadata\n")).unwrap();
+        }
+        assert!(read().unwrap().needs_selection());
+        std::fs::write(&second, vec![b'x'; MAX_PROBE_LINE]).unwrap();
+        assert!(read().is_none());
+        std::fs::remove_file(second.as_path()).unwrap();
+        assert!(read().is_none());
     }
 
     #[cfg(unix)]

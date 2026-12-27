@@ -13,6 +13,8 @@ fn ime_end_after_focus_moves_releases_subsequent_terminal_escapes(cx: &mut gpui:
     use pebrel_terminal::event_loop::Msg;
 
     let (view, window, receiver) = super::startup_tests::open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
     let escape = gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse("escape").unwrap(),
         is_held: false,

@@ -189,7 +189,9 @@ fn validate_source(identity: &Identity, path: &str, head: &[u8]) -> Result<(), A
             .next()
             .and_then(|line| serde_json::from_slice::<Value>(line).ok())
             .is_some_and(|record| {
-                record["type"] == "session_meta" && record["payload"]["id"] == identity.session_id
+                record["type"] == "session_meta"
+                    && crate::session::codex_metadata_id(&record["payload"], path)
+                        == Some(identity.session_id.as_str())
             }),
         "claude" => {
             path.rsplit(['/', '\\']).next().and_then(|name| name.strip_suffix(".jsonl"))
@@ -523,6 +525,24 @@ mod tests {
             writeln!(file, "{record}").unwrap();
         }
         (directory, path)
+    }
+
+    #[test]
+    fn codex_tui_alias_is_checked_against_both_the_rollout_path_and_selected_thread() {
+        let identity = identity("codex");
+        let path = format!("/tmp/rollout-date-{}.jsonl", identity.session_id);
+        let mut meta = json!({"type":"session_meta","payload":{
+            "originator":"codex-tui", "source":"vscode", "thread_source":"user",
+            "session_id":identity.session_id,
+        }});
+        let head = meta.to_string();
+        validate_source(&identity, &path, head.as_bytes()).unwrap();
+        assert!(validate_source(&identity, "/tmp/other.jsonl", head.as_bytes()).is_err());
+        let mut other = identity.clone();
+        other.session_id = "different".into();
+        assert!(validate_source(&other, &path, head.as_bytes()).is_err());
+        meta["payload"]["id"] = "different".into();
+        assert!(validate_source(&identity, &path, meta.to_string().as_bytes()).is_err());
     }
 
     #[test]
