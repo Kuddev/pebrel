@@ -18,9 +18,11 @@ collapsed the IDs presented to the history index.
 
 ## Decision
 Select one field in the [hook decoder](../../../../pebrel_app/src/ai_hook/protocol.rs),
-with the explicit transcript taking precedence even if null. For native Codex
-hooks, use the same existing rollout parser for both spellings. No file field
-at all retains the legacy ID-only path. Do not change `notify` thread IDs, other
+with the explicit transcript taking precedence even if null. A recognized
+rollout wins for either spelling. Older `session_file` payloads can also name
+an absolute non-rollout JSONL alongside a separate thread ID: retain that pair
+for cold restore, but do not let it override a verified foreground rollout.
+No file field at all retains the legacy ID-only path. Do not change `notify` thread IDs, other
 providers' payloads or identities already saved on disk.
 
 ## Rejected alternatives
@@ -38,7 +40,10 @@ Correctly addressed events are required; this does not reroute a daemon's event.
 [Envelope and lifecycle tests](../../../../pebrel_app/src/ai_hook/native_tests.rs)
 exercise nine independent synthetic pane contexts with the same group and
 alternating path fields, Windows paths, both hook modes, precedence and malformed
-fields. Existing tests cover older payloads without either path and other providers.
+fields. [The first run](https://github.com/Kuddev/pebrel/actions/runs/52029084508/job/160871140675)
+exposed the legacy `conversation.jsonl` case: requiring rollout filenames for
+all file fields prevented submission of the saved resume command. Keep that
+existing cold-start regression, ID-only hooks and other providers intact.
 
 ## Supersedes
 None.

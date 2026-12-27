@@ -249,7 +249,7 @@ fn codex_rollout_alias_preserves_nine_distinct_threads_in_one_lifecycle_group() 
 }
 
 #[test]
-fn codex_rollout_alias_cannot_override_an_explicit_transcript_or_fall_back_to_a_group() {
+fn codex_rollout_alias_respects_transcript_precedence_and_legacy_file_identity() {
     let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
     let file = format!(r"C:\sessions\rollout-date-{id}.jsonl");
     let other = "/tmp/rollout-date-01a079fa-4a9b-7d93-8a4a-4a7a9edaf247.jsonl";
@@ -260,8 +260,13 @@ fn codex_rollout_alias_cannot_override_an_explicit_transcript_or_fall_back_to_a_
         let mut both = make(json!(other));
         both["transcript_path"] = json!(file);
         assert_eq!(native(mode, None, both).session_id.as_deref(), Some(id));
-        for invalid in [Value::Null, json!("relative.jsonl"), json!("/tmp/other.jsonl"), json!(42)]
-        {
+        let legacy = native(mode, None, make(json!("/tmp/other.jsonl")));
+        assert_eq!(legacy.session_id.as_deref(), Some("group"));
+        assert_eq!(legacy.session_file.as_deref(), Some("/tmp/other.jsonl"));
+        let mut strict = make(json!("/tmp/other.jsonl"));
+        strict["transcript_path"] = json!("/tmp/other.jsonl");
+        assert!(native(mode, None, strict).session_id.is_none());
+        for invalid in [Value::Null, json!("relative.jsonl"), json!(42), json!("/tmp/bad.txt")] {
             assert!(native(mode, None, make(invalid)).session_id.is_none());
         }
     }
