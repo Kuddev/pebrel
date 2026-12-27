@@ -58,10 +58,15 @@ impl Projection {
         }
         source + extra
     }
-    fn source(&self, visual: f64) -> f64 {
+    fn source(&self, mut visual: f64) -> f64 {
         let mut extra = 0.0;
         for slot in &self.slots {
             let start = slot.start as f64 + extra;
+            // Pointer and paint coordinates round to viewport-relative f32.
+            // A fractional block above a fold can round its edge down.
+            if slot.height == 0.0 && (visual - self.top) as f32 == (start - self.top) as f32 {
+                visual = start;
+            }
             if visual < start || (visual == start && slot.height > 0.0) {
                 break;
             }
@@ -511,6 +516,9 @@ mod tests {
         assert_eq!(p.source_row(5.25), 3.75);
         assert_eq!(p.source_row(5.75), 26.25);
         assert!(p.covers(4) && p.covers(25) && !p.covers(26));
+        let mut fractional = p;
+        fractional.slots[0].height = 2.1;
+        assert_eq!(fractional.source_row(fractional.row(26.0)), 26.0);
     }
 
     #[test]

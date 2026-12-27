@@ -97,6 +97,15 @@ fn live_fallback_rejects_lookalikes_wraps_hidden_cursors_and_styled_prompts() {
         assert!(chips(&terminal(sample)).is_empty(), "{sample:?}");
     }
     assert!(chips(&terminal(&format!("{}hive> ", "x".repeat(80)))).is_empty());
+    assert_eq!(chips(&terminal(&format!("hive> {}", "x".repeat(75)))).len(), 1);
+    assert!(
+        chips(&terminal(&format!(
+            "{}HBase Shell{}hbase(main):001:0> list\r\n",
+            "x".repeat(80),
+            "\r\n".repeat(64)
+        )))
+        .is_empty()
+    );
     assert_eq!(chips(&terminal("hello\r\nordinary terminal output\r\n$ ")).capacity(), 0);
 }
 

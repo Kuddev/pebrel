@@ -60,7 +60,30 @@ fn live_replacement_and_incomplete_input_do_not_hide_a_changed_record() {
 }
 
 #[test]
+fn eviction_keeps_the_retained_part_of_a_run() {
+    let mut term = Term::new(
+        Config { scrolling_history: 5, ..Default::default() },
+        &TermSize::new(80, 6),
+        VoidListener,
+    );
+    let mut stream = StreamProcessor::default();
+    let mut repeats = Repeats::default();
+    stream.feed(&mut term, &VoidListener, &b"WARN x\r\n".repeat(10));
+    repeats.update(&term, 5, 72);
+    assert_eq!(repeats.groups[0].count, 10);
+    repeats.toggle(0);
+    stream.feed(&mut term, &VoidListener, b"WARN x\r\n");
+    let floor = (term.grid().scrolled_out() + term.history_size()) as i64;
+    assert_eq!(floor, 6);
+    repeats.update(&term, floor, 72);
+    assert_eq!((repeats.groups[0].start, repeats.groups[0].count), (1, 10));
+    assert!(repeats.expanded(1));
+}
+
+#[test]
 fn bursts_bound_the_size_of_the_retained_index_and_projected_span() {
+    let wrapped = format!("WARN {}\r\n", "x".repeat(160)).repeat(100);
+    assert!(scan(&wrapped, 80, 10).1.groups.is_empty());
     let (_, long) = scan(&"WARN same\r\n".repeat(1000), 80, 40);
     assert!(long.groups.is_empty(), "a truncated suffix is not the total");
     let text = (0..300).map(|n| format!("[INFO] job {n}\r\n").repeat(5)).collect::<String>();

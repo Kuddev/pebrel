@@ -150,8 +150,13 @@ pub(super) fn capture<T>(
         // Scan only the bounded gap not already checked for a previous candidate.
         // `for_text` keeps off-screen compressed rows out of the live grid cache.
         let oldest = (line - CONTEXT_ROWS).max(grid.topmost_line());
-        let mut wrapped = false;
-        for index in next.max(oldest).0..line.0 {
+        let from = next.max(oldest);
+        let mut wrapped = from > grid.topmost_line()
+            && grid[from - 1_i32]
+                .for_text(&mut scratch)
+                .last()
+                .is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
+        for index in from.0..line.0 {
             let previous = grid[Line(index)].for_text(&mut scratch);
             if !wrapped && let Some(kind) = banner(&previous[..]) {
                 context = Some((kind, Line(index)));
@@ -159,7 +164,16 @@ pub(super) fn capture<T>(
             wrapped = previous.last().is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
         }
         next = line;
-        let live = cursor.is_some_and(|cursor| cursor.shape != CursorShape::Hidden);
+        let live = snap.cursor.as_ref().is_some_and(|cursor| {
+            cursor.shape != CursorShape::Hidden
+                && cursor.row >= segment.row
+                && (segment.row..cursor.row).all(|row| {
+                    grid[top + usize::from(row)]
+                        .for_text(&mut scratch)
+                        .last()
+                        .is_some_and(|c| c.flags.contains(Flags::WRAPLINE))
+                })
+        });
         if !wrapped && (live || context.is_some_and(|(kind, at)| kind == shell && at >= oldest)) {
             chips.push(Chip { row, end, first_segment });
         }

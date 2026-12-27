@@ -182,5 +182,25 @@ pub(super) async fn compare_swap(
         })
         .unwrap();
     wait_for_panes(workspace, handle, ["Time taken: 0.214", "hbase(main):002:0>"], cx).await;
-    shot(args(&output.join("terminal-log-prompts.png")), &events, cx).await;
+    let path = output.join("terminal-log-prompts.png");
+    shot(args(&path), &events, cx).await;
+    let frame = image::open(path).unwrap().to_rgb8();
+    // The PTYs provide text, not these fills. Check the presented image as
+    // well as the raw terminal: skipping paint must not pass this fixture.
+    let mut chips = [0usize; 2];
+    let mut badge = 0;
+    for (x, y, pixel) in frame.enumerate_pixels() {
+        if y < 55 {
+            continue;
+        }
+        let near = |rgb: [u8; 3]| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 6);
+        if near([0x21, 0x4d, 0x78]) {
+            chips[usize::from(x >= frame.width() / 2)] += 1;
+        }
+        if near([0x28, 0x48, 0x66]) {
+            badge += 1;
+        }
+    }
+    assert!(chips.iter().all(|n| *n > 100), "missing prompt fills: {chips:?}");
+    assert!(badge > 50, "missing repeat count fill: {badge}");
 }

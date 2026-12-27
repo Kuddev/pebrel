@@ -64,11 +64,28 @@ impl Repeats {
         if self.next < from || self.next > floor {
             self.history.clear();
             self.next = from;
-            self.uncertain_start = (from > first).then_some(from);
             self.continuation =
                 from > first && wraps(&term.grid()[row(from - 1)].for_text(&mut scratch)[..]);
+            while self.continuation && self.next < cursor {
+                self.continuation = wraps(&term.grid()[row(self.next)].for_text(&mut scratch)[..]);
+                self.next += 1;
+            }
+            self.uncertain_start = (from > first).then_some(self.next);
         }
-        self.history.retain(|run| run.start >= first);
+        self.history.retain_mut(|run| {
+            if run.start < first {
+                // Eviction may cut through a soft wrap. Keep only complete
+                // retained records; the rest can still join the live suffix.
+                let lost = (first - run.start + run.stride - 1) / run.stride;
+                let was_expanded = self.expanded.remove(&run.start);
+                run.start += lost * run.stride;
+                run.count -= lost;
+                if was_expanded && run.count > 0 {
+                    self.expanded.insert(run.start);
+                }
+            }
+            run.count > 0
+        });
         let mut scan = |runs: &mut Vec<Run>, start: i64, end: i64, mut continuation: bool| {
             let mut at = start;
             while at < end {
