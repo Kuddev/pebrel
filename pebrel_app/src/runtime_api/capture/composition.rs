@@ -102,6 +102,12 @@ pub(super) fn compose(
         }
         imageops::overlay(&mut out, &scaled(src, (w, h)), x.into(), y.into());
     }
+    // Both layouts start with an opaque matte. Float source-over can round
+    // alpha down to 254 around text, shadows and translucent window edges.
+    // Only the uncomposed native capture above carries meaningful transparency.
+    for pixel in out.pixels_mut() {
+        pixel[3] = 255;
+    }
     Ok(out)
 }
 
@@ -330,6 +336,17 @@ mod tests {
         let out = compose(&new, Some(&old), false, "", None).unwrap();
         assert_eq!(imageops::crop_imm(&out, 100, 65, 8, 4).to_image(), old);
         assert_eq!(imageops::crop_imm(&out, 286, 64, 3, 7).to_image(), new);
+    }
+
+    #[test]
+    fn composed_mattes_are_opaque_but_raw_captures_keep_native_alpha() {
+        let frame = RgbaImage::from_fn(256, 1, |x, _| Rgba([34, 56, 78, x as u8]));
+        assert_eq!(compose(&frame, None, false, "", None).unwrap(), frame);
+        for (old, promo) in [(None, true), (Some(&frame), false), (Some(&frame), true)] {
+            let out = compose(&frame, old, promo, "2.7.0", Some("分屏 / Split")).unwrap();
+            assert!(out.pixels().all(|pixel| pixel[3] == 255));
+            assert!(out.pixels().any(|pixel| pixel.0 == [34, 56, 78, 255]));
+        }
     }
 
     #[test]
