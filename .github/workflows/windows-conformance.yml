@@ -53,6 +53,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot run the application' }
           New-Item -Type Directory -Force target/ci/runtime | Out-Null
           Copy-Item assets/windows/conhost/conpty.dll,assets/windows/conhost/OpenConsole.exe target/ci/runtime/
+      - name: Apply the existing Windows ARM64 conformance module path on this disposable runner
+        if: ${{ runner.arch == 'ARM64' }}
+        shell: pwsh
+        run: ./scripts/conformance/windows_arm64_module_path.ps1
       - name: Press owner and replacement tab membership in the built application
         run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_tab_press.py
       - name: Command handoff through the normal embedded bootstrap
