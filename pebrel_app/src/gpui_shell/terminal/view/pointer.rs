@@ -1062,7 +1062,6 @@ impl TerminalView {
                     lines.unsigned_abs() as usize,
                 );
             }
-            cx.notify();
             return;
         }
         if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
@@ -1089,7 +1088,6 @@ impl TerminalView {
                     mode,
                 );
                 session.notifier.notify(bytes);
-                cx.notify();
                 return;
             }
             // 备用屏（less/vim）：滚轮翻译成方向键。
@@ -1116,8 +1114,10 @@ impl TerminalView {
             if !self.native_results.scroll_to(target, &mut term) {
                 term.scroll_display(Scroll::Delta(lines));
             }
+            // Forwarded reports and keys leave the viewport unchanged. PTY output
+            // schedules their redraw, while local scrolling needs one immediately.
+            cx.notify();
         }
-        cx.notify();
     }
 }
 
