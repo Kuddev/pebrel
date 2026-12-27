@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pebrel_terminal::Term;
 use pebrel_terminal::sync::FairMutex;
@@ -189,6 +189,7 @@ impl TerminalView {
     ) {
         self.image_paste.clipboard_retry = None;
         let generation = sequence();
+        let started = cx.background_executor().now();
         if let Some(item) = read(cx) {
             if let Some(payload) = clipboard_payload(item) {
                 self.apply_paste(payload, window, cx);
@@ -196,6 +197,20 @@ impl TerminalView {
             return;
         }
         let Some(generation) = generation else { return };
+        self.retry_busy_text(window, cx, started, generation, sequence, read);
+    }
+
+    // Start the budget at the original read, even if the foreground task
+    // starts late. Only a known generation can reach this path.
+    pub(super) fn retry_busy_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        started: Instant,
+        generation: u32,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
         let Some(target) = TextTarget::capture(self) else { return };
         if !window.is_window_active()
             || !self.focus_handle.is_focused(window)
@@ -209,13 +224,18 @@ impl TerminalView {
             view.image_paste.clipboard_retry = None;
         });
         let executor = cx.background_executor().clone();
-        let deadline = executor.now() + std::time::Duration::from_millis(150);
+        let deadline = started + Duration::from_millis(150);
         self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
             let _blur = blur;
-            // 10, 35, 90 and 135 ms: use the last part of the existing budget
-            // for producers that hold the clipboard for more than 90 ms.
-            for delay in [10, 25, 55, 45] {
-                executor.timer(std::time::Duration::from_millis(delay)).await;
+            // Target the original time slots, not intervals after a possibly
+            // delayed read. A late wake consumes every slot it has passed.
+            let mut last_read = Duration::ZERO;
+            for offset in [10, 35, 90, 135].map(Duration::from_millis) {
+                if offset <= last_read {
+                    continue;
+                }
+                let due = started + offset;
+                executor.timer(due.saturating_duration_since(executor.now())).await;
                 let retry = this.update_in(cx, |view, window, cx| {
                     if executor.now() > deadline
                         || !target.current(view)
@@ -239,6 +259,7 @@ impl TerminalView {
                 if !matches!(retry, Ok(true)) {
                     break;
                 }
+                last_read = executor.now().saturating_duration_since(started);
             }
         }));
     }
