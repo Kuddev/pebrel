@@ -10,7 +10,7 @@ publish = false
 default = []
 relay = ["dep:axum", "dep:hyper-util", "dep:tokio", "dep:tokio-rustls", "dep:tokio-util", "dep:futures-util", "dep:rustls-pemfile", "dep:rcgen", "dep:libc"]
 endpoint = ["relay", "dep:tokio-tungstenite", "dep:x509-parser"]
-preview = ["endpoint", "dep:if-addrs", "dep:mdns-sd"]
+preview = ["endpoint", "dep:if-addrs", "dep:mdns-sd", "dep:windows-sys"]
 
 [[bin]]
 name = "pebrel-relay"
@@ -36,13 +36,22 @@ tokio-util = { version = "0.7", features = ["rt"], optional = true }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
-if-addrs = { version = "0.14", optional = true }
 mdns-sd = { version = "=0.21.4", optional = true }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"], optional = true }
 x509-parser = { version = "0.18.1", optional = true }
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"
+
+[target.'cfg(not(windows))'.dependencies]
+if-addrs = { version = "0.14", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", optional = true, features = [
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }
