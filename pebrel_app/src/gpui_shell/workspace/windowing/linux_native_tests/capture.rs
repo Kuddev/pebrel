@@ -35,8 +35,10 @@ async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut As
 const SOURCE: &str = r"printf '\033[2J\033[H\n  \033[1;36m%s%s\033[0m   /   demo\n\n  $ git diff --stat\n\n  src/main.rs      \033[36m+ 24\033[0m\n  src/session.rs   \033[36m+ 12\033[0m\n  src/terminal.rs  \033[36m+ 18\033[0m\n\n  \033[36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  3 files changed\n  54 insertions\n\n' SO URCE; read -r _";
 const TESTS: &str = r"printf '\033[2J\033[H\n  \033[1;33m%s%s\033[0m    /   demo\n\n  $ cargo test\n\n  \033[33mPASS\033[0m   split_left\n  \033[33mPASS\033[0m   swap_panes\n  \033[33mPASS\033[0m   keep_focus\n  \033[33mPASS\033[0m   keep_history\n\n  \033[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  4 passed   0 failed\n\n' TE STS; read -r _";
 
-const HIVE: &str = r"printf '\033[2J\033[H\nHive Session ID = e055c180-1ce2-4f89-8f45-15438971b656\n\nhive (default)> show tables;\n\n'; for i in 01 02 03 04 05 06 07 08 09 10 11 12; do printf '2026-12-23 20:38:35,3%s WARN DataNucleus.MetaData: Metadata has jdbc-type of null. Ignored\n' $i; done; printf '\nOK\norders\ncustomers\n\nTime taken: 0.214 seconds\n\nhive (default)> '; read -r _";
-const HBASE: &str = r"printf '\033[2J\033[H\nHBase Shell\n\nhbase(main):001:0> list\n\nTABLE\norders\ncustomers\n\n2 row(s)\n\nhbase(main):002:0> '; read -r _";
+// The swap demo is deliberately unrelated. Clear that fixture's scrollback
+// as well as its viewport so folding can't bring its shell input back on screen.
+const HIVE: &str = r"printf '\033[2J\033[3J\033[H\nHive Session ID = e055c180-1ce2-4f89-8f45-15438971b656\n\nhive (default)> show tables;\n\n'; for i in 01 02 03 04 05 06 07 08 09 10 11 12; do printf '2026-12-23 20:38:35,3%s \033[33mWARN\033[0m DataNucleus.MetaData: Metadata has jdbc-type of null. Ignored\n' $i; done; printf '\nOK\norders\ncustomers\n\nTime taken: 0.214 seconds\n\nhive (default)> '; read -r _";
+const HBASE: &str = r"printf '\033[2J\033[3J\033[H\nHBase Shell\n\nhbase(main):001:0> list\n\nTABLE\norders\ncustomers\n\n2 row(s)\nTook 0.0034 seconds\n\nhbase(main):002:0> '; read -r _";
 
 async fn wait_for_panes(
     workspace: &Entity<NebulaWorkspace>,
@@ -167,6 +169,8 @@ pub(super) async fn compare_swap(
                 let WorkspaceTab::Terminal { panes, .. } = &mut state.tabs[state.active] else {
                     unreachable!()
                 };
+                panes[0].custom_name = Some("HBase".into());
+                panes[1].custom_name = Some("Hive".into());
                 for pane in panes {
                     pane.view.update(cx, |view, cx| {
                         view.runtime_send_key(
@@ -194,8 +198,12 @@ pub(super) async fn compare_swap(
             continue;
         }
         let near = |rgb: [u8; 3]| pixel.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 6);
-        if near([0x21, 0x4d, 0x78]) {
-            chips[usize::from(x >= frame.width() / 2)] += 1;
+        // The right pane is inactive: pane_header::layout blends 20% of
+        // the Nord surface over both its background and foreground.
+        let side = usize::from(x >= frame.width() / 2);
+        let fill = [[0x21, 0x4d, 0x78], [0x23, 0x48, 0x6d]][side];
+        if near(fill) {
+            chips[side] += 1;
         }
         if near([0x28, 0x48, 0x66]) {
             badge += 1;
