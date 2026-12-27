@@ -36,6 +36,106 @@ fn input(receiver: &std::sync::mpsc::Receiver<Msg>) -> Vec<u8> {
 }
 
 #[gpui::test]
+fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let (view, window, receiver) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let text = "语音输入 / voice ".repeat(128);
+    for case in [
+        "available",
+        "busy",
+        "late-release",
+        "tracking-change",
+        "bracketed",
+        "alternate",
+        "replaced",
+        "changed-during-read",
+        "typed",
+        "superseded",
+        "new-command",
+        "cancelled-preedit",
+        "replacement-session",
+    ] {
+        let mut replacement = None;
+        let reads = Rc::new(Cell::new(0));
+        let sequence = Rc::new(Cell::new(1));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let version = sequence.clone();
+                let changed = sequence.clone();
+                let count = reads.clone();
+                let text = text.clone();
+                view.paste_with(
+                    window,
+                    cx,
+                    move || Some(version.get()),
+                    move |_| {
+                        count.set(count.get() + 1);
+                        if count.get() == 1
+                            || case == "busy"
+                            || (case == "late-release" && count.get() < 5)
+                        {
+                            return None;
+                        }
+                        if case == "changed-during-read" {
+                            changed.set(2);
+                        }
+                        Some(ClipboardItem::new_string(text.clone()))
+                    },
+                );
+                match case {
+                    "tracking-change" => feed(view, b"\x1b[?1003h"),
+                    "bracketed" => feed(view, b"\x1b[?2004h"),
+                    "alternate" => feed(view, b"\x1b[?1049h"),
+                    "replaced" => sequence.set(2),
+                    "new-command" => view.command_started = Some(std::time::Instant::now()),
+                    "cancelled-preedit" => {
+                        use gpui::EntityInputHandler as _;
+                        view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                        view.unmark_text(window, cx);
+                    },
+                    "replacement-session" => {
+                        replacement = Some(view.install_completion_test_session());
+                    },
+                    "typed" => view.write_input(b"x".to_vec(), cx),
+                    "superseded" => view.paste_with(
+                        window,
+                        cx,
+                        || None,
+                        |_| Some(ClipboardItem::new_string("second".into())),
+                    ),
+                    _ => {},
+                }
+            });
+        });
+        window.run_until_parked();
+        for delay in [10, 25, 55, 45, 100] {
+            window.executor().advance_clock(Duration::from_millis(delay));
+            window.run_until_parked();
+        }
+        let (expected, count) = match case {
+            "available" | "tracking-change" => (text.as_str(), 2),
+            "late-release" => (text.as_str(), 5),
+            "changed-during-read" => ("", 2),
+            "busy" => ("", 5),
+            "typed" => ("x", 1),
+            "superseded" => ("second", 1),
+            _ => ("", 1),
+        };
+        assert_eq!(reads.get(), count, "{case}");
+        assert_eq!(input(&receiver), expected.as_bytes(), "{case}");
+        view.update(window, |view, _| feed(view, b"\x1b[?1049l\x1b[?2004l\x1b[?1003l"));
+        if let Some(replacement) = replacement {
+            assert!(input(&replacement).is_empty());
+        }
+    }
+}
+
+#[gpui::test]
 fn confirmed_text_is_not_written_or_broadcast_after_held_session_exit(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     let events = std::rc::Rc::new(std::cell::Cell::new(0));
