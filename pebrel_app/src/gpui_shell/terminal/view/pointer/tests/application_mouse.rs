@@ -61,8 +61,20 @@ fn forwarded_wheel_waits_for_output_but_local_history_redraws_immediately(cx: &m
     });
     window.simulate_event(wheel());
     assert_eq!(view.read_with(&window, |view, _| view.scroll_state().0), 1);
-    assert_eq!(notifications.get(), 1, "local scrollback does not wait for PTY output");
+    assert_eq!(notifications.replace(0), 1, "local scrollback does not wait for PTY output");
     assert!(input(&receiver).is_empty());
+
+    // Reporting on the main screen: the top row belongs to scrollback,
+    // the row just below it maps to the application's first row.
+    view.update(&mut window, |view, _| feed(view, b"\x1b[?1002h\x1b[?1006h"));
+    window.simulate_event(wheel());
+    assert!(input(&receiver).is_empty());
+    let mut live = wheel();
+    live.position.y += height;
+    window.simulate_event(live);
+    assert_eq!(input_bytes(&receiver), b"\x1b[<64;3;1M");
+    assert_eq!(view.read_with(&window, |view, _| view.scroll_state().0), 1);
+    assert_eq!(notifications.get(), 0);
 }
 
 #[gpui::test]

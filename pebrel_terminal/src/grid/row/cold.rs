@@ -342,9 +342,12 @@ mod tests {
             next = term.compact_scrollback_batch(offset);
         }
 
-        for (budget, truncated) in [(1024, true), (1024 * 1024, false)] {
+        // The newest lines contain three digits, a wide glyph and its spacer,
+        // and a base character with one combining mark.
+        let row_bytes = size_of::<Vec<Cell>>() + 6 * size_of::<Cell>() + size_of::<char>();
+        for (budget, expected) in [(3 * row_bytes - 1, 2), (3 * row_bytes, 3), (1024 * 1024, 129)] {
             let snapshot = term.capture_scrollback(budget).unwrap();
-            assert_eq!(snapshot.was_truncated(), truncated);
+            assert_eq!(snapshot.was_truncated(), expected < lines.len());
             for n in -128..0 {
                 let Cells::Cold(row) = &term.grid()[Line(n)].inner else { panic!("not compact") };
                 assert!(row.cells.get().is_none(), "expanded row {n} with budget {budget}");
@@ -354,8 +357,11 @@ mod tests {
             resumed.seed_scrollback(snapshot);
             resumed.nebula_add_prompt_mark();
             let saved = resumed.history_size();
-            assert!(saved > 1);
-            assert_eq!(saved < lines.len(), truncated);
+            assert_eq!(saved, expected);
+            let newest = &resumed.grid()[Line(-1)];
+            assert!(newest[Column(3)].flags.contains(Flags::WIDE_CHAR));
+            assert!(newest[Column(4)].flags.contains(Flags::WIDE_CHAR_SPACER));
+            assert_eq!(newest[Column(5)].zerowidth(), Some(['\u{301}'].as_slice()));
             let start = Point::new(resumed.topmost_line(), Column(0));
             let end = Point::new(Line(-1), resumed.last_column());
             assert_eq!(
