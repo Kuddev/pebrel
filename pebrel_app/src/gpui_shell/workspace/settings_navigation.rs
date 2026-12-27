@@ -206,12 +206,28 @@ impl NebulaWorkspace {
         }
     }
 
-    pub(super) fn close_top_tab(
+    /// The settings navigation item is not a persistent workspace tab. Its
+    /// control must never become a terminal close target at the same index.
+    pub(super) fn tab_control_id(&self, index: usize) -> Option<&str> {
+        if self.settings_tab_open && index == self.tabs.len() {
+            Some("settings-navigation")
+        } else {
+            self.tab_meta.get(index).map(|meta| meta.runtime_id.0.as_str())
+        }
+    }
+
+    pub(super) fn close_presented_tab(
         &mut self,
         index: usize,
+        identity: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A queued listener may still refer to the previous frame. Only
+        // close if both the displayed slot and its owner are unchanged.
+        if self.tab_control_id(index) != Some(identity) {
+            return;
+        }
         if self.settings_tab_open && index == self.tabs.len() {
             self.close_settings(window, cx);
         } else {
