@@ -17,17 +17,52 @@ pub enum AskpassPromptKind {
 }
 
 pub fn classify_prompt(prompt: &str) -> AskpassPromptKind {
-    let lower = prompt.to_ascii_lowercase();
+    let lower = prompt.to_lowercase();
     if lower.contains("yes/no")
         || lower.contains("authenticity")
         || lower.contains("continue connecting")
     {
         AskpassPromptKind::ConfirmHost
-    } else if lower.contains("password") {
+    } else if is_login_password_prompt(&lower) {
         AskpassPromptKind::Password
     } else {
         AskpassPromptKind::Other
     }
+}
+
+// Match a login question, not arbitrary text containing “password” (e.g. one-time
+// passwords, password changes, or an encrypted private key's passphrase).
+fn is_login_password_prompt(lower: &str) -> bool {
+    let label = lower.trim().trim_end_matches([':', '：']).trim_end();
+    let label = label
+        .strip_prefix('(')
+        .and_then(|s| s.split_once(')'))
+        .filter(|(peer, _)| peer.contains('@') && !peer.contains(char::is_whitespace))
+        .map_or(label, |(_, question)| question.trim_start());
+    if let Some(peer) =
+        label.strip_suffix("'s password").or_else(|| label.strip_prefix("password for "))
+    {
+        return !peer.is_empty() && !peer.contains(char::is_whitespace);
+    }
+    matches!(
+        label,
+        "password"
+            | "enter password"
+            | "enter your password"
+            | "login password"
+            | "密码"
+            | "登录密码"
+            | "请输入密码"
+            | "请输入登录密码"
+            | "口令"
+            | "请输入口令"
+            | "密碼"
+            | "請輸入密碼"
+            | "passwort"
+            | "mot de passe"
+            | "contraseña"
+            | "пароль"
+    )
 }
 
 pub fn credential_target(destination: &str) -> String {
@@ -292,7 +327,8 @@ pub(crate) mod windows_store {
 
     pub fn run_askpass() -> i32 {
         let prompt = std::env::args().nth(1).unwrap_or_default();
-        if classify_prompt(&prompt) == super::AskpassPromptKind::ConfirmHost {
+        let kind = classify_prompt(&prompt);
+        if kind == super::AskpassPromptKind::ConfirmHost {
             return confirm_host(&prompt);
         }
         let destination =
@@ -300,6 +336,10 @@ pub(crate) mod windows_store {
                 Some(value) if !value.trim().is_empty() => value,
                 _ => return 1,
             };
+        // A key passphrase or MFA challenge is not a failed login password attempt.
+        if kind != super::AskpassPromptKind::Password {
+            return prompt_and_return(&destination, None, None, false);
+        }
         let marker = super::askpass_env_value(super::ATTEMPT_ENV, |key| std::env::var(key).ok());
         let marker_exists = marker.as_deref().is_some_and(|path| Path::new(path).exists());
         let stored = load_password(&destination).ok().flatten();
@@ -319,12 +359,7 @@ pub(crate) mod windows_store {
                 let _ = delete_password(&destination);
                 prompt_and_return(&destination, None, marker.as_deref(), true)
             },
-            AskpassAction::Prompt => prompt_and_return(
-                &destination,
-                stored.as_deref(),
-                marker.as_deref(),
-                classify_prompt(&prompt) == super::AskpassPromptKind::Password,
-            ),
+            AskpassAction::Prompt => prompt_and_return(&destination, None, marker.as_deref(), true),
         }
     }
 
@@ -550,7 +585,22 @@ mod tests {
             classify_prompt("Are you sure you want to continue connecting (yes/no/[fingerprint])?"),
             AskpassPromptKind::ConfirmHost
         );
-        assert_eq!(classify_prompt("Verification code:"), AskpassPromptKind::Other);
+        for prompt in
+            ["Password: ", "(dev@host) Password:", "请输入登录密码：", "Passwort:", "Пароль:"]
+        {
+            assert_eq!(classify_prompt(prompt), AskpassPromptKind::Password, "{prompt}");
+        }
+        for prompt in [
+            "Verification code:",
+            "One-time password:",
+            "Password + OTP:",
+            "动态口令：",
+            "New password:",
+            "Retype new password:",
+            "Enter passphrase for key 'id_ed25519':",
+        ] {
+            assert_eq!(classify_prompt(prompt), AskpassPromptKind::Other, "{prompt}");
+        }
     }
 
     #[cfg(windows)]

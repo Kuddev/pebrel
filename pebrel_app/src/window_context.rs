@@ -561,7 +561,7 @@ impl WindowContext {
         )?;
 
         let loop_tx = event_loop.channel();
-        let _io_thread = event_loop.spawn();
+        let _io_thread = event_loop.try_spawn()?;
 
         // Start cursor blinking, in case `Focused` isn't sent on startup.
         if config.cursor.style().blinking {

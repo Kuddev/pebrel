@@ -41,6 +41,14 @@ pub fn home_dir() -> Option<PathBuf> {
     raw.map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
 }
 
+/// Local Codex history and hook configuration must follow the same home.
+pub(crate) fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".codex")))
+}
+
 /// SSH discovery and probes share an owned test home without changing host HOME.
 pub(crate) fn ssh_config_home() -> Option<PathBuf> {
     #[cfg(test)]
