@@ -47,6 +47,31 @@ jobs:
         shell: pwsh
         run: |
           python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app diagnostic-runtime/pebrel.exe --platform windows-x86_64 --output diagnostic-output/windows-report.json
+      - name: Set up the reported Node major and patch for the A/B
+        if: ${{ inputs.runtime_run == '52079649479' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: Load the prior stable portable package
+        if: ${{ inputs.runtime_run == '52079649479' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stable-package-windows-x64
+          run-id: 51103188261
+          github-token: ${{ github.token }}
+          path: service-packages/2.7.0
+      - name: Load the pinned candidate portable package
+        if: ${{ inputs.runtime_run == '52079649479' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stable-package-windows-x64
+          run-id: 52079649479
+          github-token: ${{ github.token }}
+          path: service-packages/2.7.1
+      - name: Compare CPU while a quiet Yarn service owns a single foreground pane
+        if: ${{ inputs.runtime_run == '52079649479' }}
+        shell: pwsh
+        run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_idle_cpu.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
