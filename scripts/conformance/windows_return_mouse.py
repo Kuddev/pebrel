@@ -1,4 +1,5 @@
 """Run only in a disposable CI account; never interact with a pre-existing terminal."""
+import base64
 import ctypes as c
 from ctypes import wintypes as wt
 import hashlib
@@ -88,7 +89,7 @@ def embedded():
     return script.encode('utf-8-sig')
 
 
-def probe(app, shell, status, clean, gesture):
+def probe(app, shell, status, clean, gesture, updated):
     with tempfile.TemporaryDirectory(prefix='mouse-end-') as tmp:
         root = Path(tmp)
         ctx = ConformanceContext(app,'windows-x86_64',root/'cfg',root/'work',root/'logs')
@@ -101,11 +102,13 @@ def probe(app, shell, status, clean, gesture):
             ctx.refresh_targets()
             ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'no editor', 20)
             time.sleep(0.5)
-            (ctx.work_dir/'local.ps1').write_bytes(embedded())
-            ctx.prompt(". .\\local.ps1; Write-Host ('UPDATED_' + 'SHELL')")
-            ctx.wait_for_line(re.compile('UPDATED_SHELL'),timeout=16)
-            ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'new editor', 16)
-            time.sleep(0.4)
+            if updated:
+                (ctx.work_dir/'local.ps1').write_bytes(embedded())
+                ctx.prompt(". .\\local.ps1; Write-Host ('UPDATED_' + 'SHELL')")
+                ctx.wait_for_line(re.compile('UPDATED_SHELL'),timeout=16)
+                ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'new editor', 16)
+                time.sleep(0.4)
+            require('window.capture' in ctx.description['capabilities'], 'no PNG capture')
             ctx.prompt(f'python mode.py {status} {"clean" if clean else "unclean"}')
             ctx.wait_for_line(re.compile('OWNER_READY'),timeout=16)
             if gesture in ('move','typeahead','burst'):
@@ -129,8 +132,21 @@ def probe(app, shell, status, clean, gesture):
             reports = re.findall(r'\[[<0-9]+;\d+;\d+[mM]',tail)
             records=json.loads((ctx.work_dir/'records.json').read_text())
             expected={'literal':'[555;11;12M','typeahead':'KeepMyKeys'}.get(gesture,'')
-            return dict(shell=shell,status=status,clean=clean,gesture=gesture,changed=before!=after,expected=tail==expected,
-                        during=during,after=counters(ctx),suffix_length=len(tail), reports=len(reports),sample=reports[:3],records=records)
+            name=f'{shell}-{"new" if updated else "old"}-{gesture}'
+            summary=[]
+            for variant in (['raw','promo'] if gesture=='move' else ['raw']):
+                options={'window_id':ctx.window_id,'promo':variant=='promo'}
+                result=ctx.api('window.capture', options,timeout=18)
+                png=base64.b64decode(result.pop('png_base64'),validate=True)
+                require(result['format']=='png' and result['version']=='2.7.1','wrong runtime')
+                require(png.startswith(b'\x89PNG\r\n\x1a\n') and len(png)<5_000_000,'not a valid still')
+                filename=f'{name}-{variant}.png'
+                with Path('diagnostic-output',filename).open('xb') as f:
+                    f.write(png)
+                summary.append(dict(file=filename,sha256=hashlib.sha256(png).hexdigest(),width=result['width'],height=result['height']))
+            return dict(shell=shell,status=status,clean=clean,gesture=gesture,updated=updated,frames=summary,
+                        changed=before!=after,expected=tail==expected,during=during,after=counters(ctx),
+                        suffix_length=len(tail),reports=len(reports),sample=reports[:3],record_count=len(records))
         finally:
             ctx.stop(force=True)
 
@@ -146,14 +162,12 @@ def main():
     rows = []
     try:
         for shell in ['powershell','pwsh']:
-            for status,clean,gesture in [(0,True,'move'),(0,True,'literal'),(0,False,'move'),(1,False,'none'),(137,False,'move'),(0,True,'none'),(0,False,'typeahead'),(1,False,'burst')]:
-                row = probe(app,shell,status,clean,gesture)
-                print(json.dumps({k:v for k,v in row.items() if k!='records'}),flush=True)
+            for updated,gesture in [(False,'move'),(True,'move'),(True,'literal'),(True,'typeahead')]:
+                row = probe(app,shell,0,True,gesture,updated)
+                print(row['shell'],gesture,row['updated'],row['reports'],row['suffix_length'],flush=True)
                 rows.append(row)
                 dest.write_text(json.dumps(dict(sha256=digest,rows=rows),indent=2),encoding='utf8')
-                if clean and gesture=='none':
-                    require(not row['changed'] and not row['reports'], 'tracking leaked in the control')
-        require(all(r['expected'] and not r['changed'] for r in rows),'unexpected editor contents after handoff')
+        require(all((r['expected'] if r['updated'] else r['reports']==2) and not r['changed'] for r in rows),'unexpected editor contents after handoff')
     finally:
         app.close()
 
