@@ -13,6 +13,58 @@ permissions:
   actions: read
 
 jobs:
+  owned-application:
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref,'refs/heads/test/owned-tab-and-console-') && inputs.runtime_run == '52079649479' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 80
+    env:
+      PYTHONUTF8: '1'
+      RUST_TOOLCHAIN: '1.97.1'
+      PEBREL_BOOT_TRACE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native
+          extra-key: '-release-check-v2'
+          target: |
+            target/ci
+            target/release
+          revision: dependencies-v1
+          save-if: 'false'
+      - name: Compile the exact GPUI product source in the CI profile
+        shell: pwsh
+        run: |
+          $arch = if ('${{ runner.arch }}' -eq 'ARM64') { 'arm64' } else { 'x64' }
+          ./scripts/prepare-windows-runtime.ps1 -Destination assets/windows/conhost -Architecture $arch
+          cargo build --locked --config .github/ci-profile.toml --profile ci -p pebrel --bin pebrel --features gpui-shell
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot run the application' }
+          New-Item -Type Directory -Force target/ci/runtime | Out-Null
+          Copy-Item assets/windows/conhost/conpty.dll,assets/windows/conhost/OpenConsole.exe target/ci/runtime/
+      - name: Press owner and replacement tab membership in the built application
+        run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_tab_press.py
+      - name: Command handoff through the normal embedded bootstrap
+        if: ${{ !cancelled() }}
+        run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_return_mouse.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owned-check-${{ matrix.host }}
+          path: diagnostic-output
+          retention-days: 7
+          if-no-files-found: error
   diagnose:
     runs-on: windows-2022
     timeout-minutes: 10
