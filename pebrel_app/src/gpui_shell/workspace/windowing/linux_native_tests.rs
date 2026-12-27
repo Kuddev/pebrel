@@ -2,6 +2,8 @@
 use super::*;
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, WindowOptions, point};
 
+mod capture;
+
 struct ActivationFixture;
 impl Render for ActivationFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -155,6 +157,9 @@ fn native_linux_silent_start_close_and_restore_keep_the_same_session() {
                     assert!(!workspace.read(cx).window_hidden);
                     assert_eq!(pane_entities(workspace.read(cx)), panes);
                 });
+                if backend == "x11" && std::env::var_os("GITHUB_ACTIONS").is_some() {
+                    capture::compare_swap(&workspace, handle, &output, cx).await;
+                }
                 // Exercise the actual resident dispatcher on an isolated GUI, not a test renderer.
                 let mut highlight: Option<usize> = None;
                 for filename in ["pebrel-window.png", "pebrel-update.png"] {

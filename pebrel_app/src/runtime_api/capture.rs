@@ -1,5 +1,9 @@
 //! Explicit window captures. Never put image bytes into snapshots, subscriptions or logs.
 mod composition;
+mod export;
+
+pub(super) use export::save;
+pub(super) const MAX_REPLY: u64 = 72 * 1024 * 1024;
 
 use super::{ApiError, Value, json, parse_params};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
