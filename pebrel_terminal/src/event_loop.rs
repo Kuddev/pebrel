@@ -650,6 +650,7 @@ where
         let mut unprocessed = 0;
         let mut processed = 0;
         let mut parser_input_bytes = 0;
+        let mut read_error = None;
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
@@ -693,7 +694,13 @@ where
                             break;
                         }
                     },
-                    _ => return Err(err),
+                    // A hangup can follow valid bytes while the grid is busy.
+                    // Commit the prefix and its wakeup before reporting the error.
+                    _ if unprocessed == 0 => {
+                        read_error = Some(err);
+                        break;
+                    },
+                    _ => read_error = Some(err),
                 },
             }
 
@@ -723,7 +730,7 @@ where
             unprocessed = 0;
 
             // Assure we're not blocking the terminal too long unnecessarily.
-            if processed >= MAX_LOCKED_READ {
+            if read_error.is_some() || processed >= MAX_LOCKED_READ {
                 break;
             }
         }
@@ -732,6 +739,10 @@ where
         // markers on both sides. Wire bytes alone can hide a committed prefix.
         if state.stream.sync_bytes_count() < parser_input_bytes && processed > 0 {
             self.event_proxy.send_event(Event::Wakeup);
+        }
+
+        if let Some(error) = read_error {
+            return Err(error);
         }
 
         // Boot profiling: a readable wake that carried no bytes is the
