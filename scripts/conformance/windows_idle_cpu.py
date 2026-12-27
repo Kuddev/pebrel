@@ -1,4 +1,5 @@
 """One-off #1342 A/B on disposable Windows CI; no network package installation."""
+import base64
 import ctypes as c
 from ctypes import wintypes as wt
 import hashlib
@@ -90,6 +91,21 @@ class AppMeter:
         require(self.api.GetProcessTimes(self.handle, *[c.byref(v) for v in values]), 'CPU read')
         return (values[2].value + values[3].value) / 10_000_000
 
+    def pointer(self, x, y):
+        self.check(False)
+        dpi = self.ui.GetDpiForWindow(self.window)
+        require(96 <= dpi <= 240, 'unexpected scale')
+        lparam = (round(y*dpi/96) << 16) | round(x*dpi/96)
+        require(self.ui.PostMessageW(self.window, 0x0200, 0, lparam), 'move over owned client')
+
+    def capture(self, label):
+        result = self.ctx.api('window.capture', {'window_id': self.ctx.window_id}, timeout=12)
+        data = base64.b64decode(result.pop('png_base64'), validate=True)
+        require(data.startswith(b'\x89PNG\r\n\x1a\n'), 'missing native capture')
+        dest = Path('diagnostic-output', label+'.png')
+        with dest.open('xb') as f:
+            f.write(data)
+
     def measure(self, phase, seconds):
         minimized = phase == 'minimized'
         time.sleep(2.5)
@@ -112,7 +128,7 @@ class AppMeter:
         return row
 
 
-def experiment(package, version):
+def experiment(package, version, number):
     app = ResolvedApp(package)
     try:
         with tempfile.TemporaryDirectory(prefix='serve-test-') as tmp:
@@ -135,6 +151,7 @@ def experiment(package, version):
                 ctx.wait_for_line(re.compile(r'READY_7'))
                 meter = AppMeter(ctx)
                 try:
+                    meter.pointer(500, 320)
                     rows = [meter.measure('idle', 5)]
                     ctx.prompt('yarn.cmd --offline --silent run serve')
                     ctx.wait_for_line(re.compile('BUILD_OK_LISTENING'), timeout=25)
@@ -142,7 +159,12 @@ def experiment(package, version):
                     require(tools.get('yarn', '').startswith('yarn/1.'), 'expected yarn classic')
                     print('toolchain', version, tools['node'], tools['yarn'].split()[0], flush=True)
                     initial = ctx.read()['text']
-                    rows.append(meter.measure('listening', 12))
+                    for phase, position in [('listening', (500, 320)), ('over-tab', (86, 114)),
+                                            ('away', (500, 320)), ('over-tab-again', (86, 114)),
+                                            ('away-again', (500, 320))]:
+                        meter.pointer(*position)
+                        rows.append(meter.measure(phase, 7))
+                        meter.capture(f'{number}-{phase}')
                     meter.ui.ShowWindowAsync(meter.window, 6)
                     rows.append(meter.measure('minimized', 6))
                     meter.ui.ShowWindowAsync(meter.window, 9)
@@ -177,9 +199,9 @@ def main():
     output = Path('diagnostic-output', 'idle-cpu.json')
     output.parent.mkdir(parents=True, exist_ok=True)
     rows = []
-    for version in ['2.7.0', '2.7.1', '2.7.1', '2.7.0']:
+    for number, version in enumerate(['2.7.1', '2.7.1']):
         print('measuring', version, flush=True)
-        rows.append(experiment(packages[version], version))
+        rows.append(experiment(packages[version], version, number))
         output.write_text(json.dumps(rows, indent=2), encoding='utf8')
 
 
