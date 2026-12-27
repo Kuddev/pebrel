@@ -20,13 +20,13 @@ fn held_win32_clipboard_recovers_after_late_timer_wakes(cx: &mut TestAppContext)
     window.run_until_parked();
     let platform = gpui_platform::current_platform(true);
     let text = "语音输入 / test 🧪 e\u{301} ".repeat(512);
-    for (replace, ticks, due) in [
-        (false, &[10_u64, 25, 55][..], 45),
-        (false, &[30, 5, 55][..], 45),
-        (false, &[110][..], 25),
-        (true, &[30, 5, 55][..], 45),
-        (true, &[110][..], 25),
-        (false, &[110][..], 41),
+    for (replace, delay, release_at) in [
+        (false, 0_u64, 90_u64),
+        (false, 30, 125),
+        (false, 110, 125),
+        (true, 30, 125),
+        (true, 110, 125),
+        (false, 151, 151),
     ] {
         platform.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         let original = crate::platform::clipboard_text_sequence().expect("real text clipboard");
@@ -67,29 +67,42 @@ fn held_win32_clipboard_recovers_after_late_timer_wakes(cx: &mut TestAppContext)
         held.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(crate::platform::clipboard_text_sequence(), Some(original));
         assert!(platform.read_from_clipboard().is_none());
+        let started = window.update(|_, cx| cx.background_executor().now());
+        window.executor().advance_clock(Duration::from_millis(delay));
+        window.run_until_parked();
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 let reader = platform.clone();
-                view.paste_with(window, cx, crate::platform::clipboard_text_sequence, move |_| {
-                    reader.read_from_clipboard()
-                });
+                if delay == 0 {
+                    view.paste_with(
+                        window,
+                        cx,
+                        crate::platform::clipboard_text_sequence,
+                        move |_| reader.read_from_clipboard(),
+                    );
+                } else {
+                    view.retry_busy_text(
+                        window,
+                        cx,
+                        started,
+                        original,
+                        crate::platform::clipboard_text_sequence,
+                        move |_| reader.read_from_clipboard(),
+                    );
+                }
             });
         });
         window.run_until_parked();
-        for &step in ticks {
-            window.executor().advance_clock(Duration::from_millis(step));
-            window.run_until_parked();
-            assert!(!rx.try_iter().any(|m| matches!(m, Msg::Input(_))));
-        }
+        window.executor().advance_clock(Duration::from_millis(release_at - delay));
+        window.run_until_parked();
+        assert!(!rx.try_iter().any(|m| matches!(m, Msg::Input(_))));
         release.send(()).unwrap();
         holder.join().unwrap();
         if replace {
             platform.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
         }
-        for step in [due, 200] {
-            window.executor().advance_clock(Duration::from_millis(step));
-            window.run_until_parked();
-        }
+        window.executor().advance_clock(Duration::from_millis(200));
+        window.run_until_parked();
         let input: Vec<u8> = rx
             .try_iter()
             .filter_map(|m| match m {
@@ -98,7 +111,7 @@ fn held_win32_clipboard_recovers_after_late_timer_wakes(cx: &mut TestAppContext)
             })
             .flatten()
             .collect();
-        if replace || ticks.iter().sum::<u64>() + due > 150 {
+        if replace || release_at > 150 {
             assert!(input.is_empty());
         } else {
             assert_eq!(input.len(), text.len());

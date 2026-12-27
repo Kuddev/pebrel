@@ -145,24 +145,31 @@ fn late_clipboard_wakes_share_the_original_deadline_without_burst_reads(cx: &mut
     window.update(|window, _| window.activate_window());
     window.run_until_parked();
     let text = "语音识别 / sample 🧪 ".repeat(512);
-    for (ticks, expected_reads, deliver) in [
-        // Initial wake 20 ms late: relative intervals used to put the
-        // last read at 155 ms, beyond the existing 150 ms deadline.
-        (&[30_u64, 35, 90, 135][..], 5, true),
-        (&[110, 135][..], 3, true),
-        (&[110, 151][..], 2, false),
-        (&[151][..], 1, false),
+    for (delay, available_at, expected_retries, deliver) in [
+        // Dispatch after 30 ms: relative intervals used to put the final
+        // attempt beyond the existing 150 ms deadline.
+        (30_u64, 125_u64, 4, true),
+        (110, 125, 2, true),
+        (110, 151, 2, false),
+        (151, 125, 0, false),
     ] {
-        let available = Rc::new(Cell::new(false));
+        // GPUI services intermediate timers during advance_clock. Delay
+        // dispatch itself instead of pretending an armed timer woke late.
+        let started = window.update(|_, cx| cx.background_executor().now());
+        window.executor().advance_clock(Duration::from_millis(delay));
+        window.run_until_parked();
+        let available = Rc::new(Cell::new(delay >= available_at));
         let reads = Rc::new(Cell::new(0));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 let available = available.clone();
                 let reads = reads.clone();
                 let text = text.clone();
-                view.paste_with(
+                view.retry_busy_text(
                     window,
                     cx,
+                    started,
+                    7,
                     || Some(7),
                     move |_| {
                         reads.set(reads.get() + 1);
@@ -172,17 +179,20 @@ fn late_clipboard_wakes_share_the_original_deadline_without_burst_reads(cx: &mut
             });
         });
         window.run_until_parked();
-        let mut previous = 0;
-        for &at in ticks {
-            available.set(at >= 125);
-            window.executor().advance_clock(Duration::from_millis(at - previous));
+        if available_at > delay {
+            window.executor().advance_clock(Duration::from_millis(available_at - delay));
             window.run_until_parked();
-            previous = at;
+            assert!(input(&receiver).is_empty());
+            available.set(true);
         }
         window.executor().advance_clock(Duration::from_millis(250));
         window.run_until_parked();
-        assert_eq!(reads.get(), expected_reads, "{ticks:?}");
-        assert_eq!(input(&receiver), if deliver { text.as_bytes() } else { &[] }, "{ticks:?}");
+        assert_eq!(reads.get(), expected_retries, "delay {delay}, released {available_at}");
+        assert_eq!(
+            input(&receiver),
+            if deliver { text.as_bytes() } else { &[] },
+            "delay {delay}, released {available_at}"
+        );
     }
 }
 

@@ -189,6 +189,7 @@ impl TerminalView {
     ) {
         self.image_paste.clipboard_retry = None;
         let generation = sequence();
+        let started = cx.background_executor().now();
         if let Some(item) = read(cx) {
             if let Some(payload) = clipboard_payload(item) {
                 self.apply_paste(payload, window, cx);
@@ -196,6 +197,20 @@ impl TerminalView {
             return;
         }
         let Some(generation) = generation else { return };
+        self.retry_busy_text(window, cx, started, generation, sequence, read);
+    }
+
+    // Start the budget at the original read, even if the foreground task
+    // starts late. Only a known generation can reach this path.
+    pub(super) fn retry_busy_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        started: Instant,
+        generation: u32,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
         let Some(target) = TextTarget::capture(self) else { return };
         if !window.is_window_active()
             || !self.focus_handle.is_focused(window)
@@ -209,7 +224,6 @@ impl TerminalView {
             view.image_paste.clipboard_retry = None;
         });
         let executor = cx.background_executor().clone();
-        let started = executor.now();
         let deadline = started + Duration::from_millis(150);
         self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
             let _blur = blur;
