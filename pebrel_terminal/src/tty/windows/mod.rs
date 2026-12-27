@@ -356,6 +356,7 @@ function global:Get-NebulaBoolSetting {
 "#,
     include_str!("proxy.ps1"),
     include_str!("git_branch.ps1"),
+    include_str!("mouse_return.ps1"),
     r#"
 # 用户自己的提示符（$PROFILE 里的 oh-my-posh / starship / 手写 prompt）是不是
 # 已经就位。判据只能看函数体：PowerShell 内置 prompt 固定引用
@@ -377,6 +378,7 @@ function global:Test-NebulaUserPrompt {
 $existingPrompt = Get-Command prompt -CommandType Function -ErrorAction SilentlyContinue
 if (-not $ExecutionContext.SessionState.PSVariable.GetValue('global:NebulaPromptInstalled')) {
     $global:NebulaPromptRenderDepth = 0
+    $global:PebrelCommandOwnsInput = $false
     $global:NebulaPreviousPrompt = if ($existingPrompt) { $existingPrompt.ScriptBlock } else { $null }
     # 视觉归属。用户已经有提示符时，Nebula 只补协议标记，不画自己的 powerline：
     # 终端只负责补充协议标记，不替 shell 决定提示符外观。
@@ -430,8 +432,28 @@ $global:NebulaPromptTemplate = {
     $global:NebulaPromptRenderDepth = [int]$global:NebulaPromptRenderDepth + 1
     try {
         $ErrorActionPreference = 'SilentlyContinue'
+        $e = $NebE
+        # OSC 133;D;<code> — the previous command just finished (this prompt proves
+        # it), carrying its exit status for the assistant's error recovery. `$?` is
+        # the arbiter (it is False for BOTH failed cmdlets and non-zero native
+        # commands, and unlike $LASTEXITCODE it resets every command — a stale
+        # non-zero $LASTEXITCODE after a successful cmdlet must not read as
+        # failure). The code detail comes from $LASTEXITCODE when it agrees,
+        # otherwise a plain 1. First prompt of a session: $? is True → 0.
+        $nebExit = 0
+        if (-not $originalDollarQuestion) {
+            $nebExit = if ($null -ne $originalLastExitCode -and $originalLastExitCode -ne 0) { $originalLastExitCode } else { 1 }
+        }
         if ($outermost) {
-            [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_shell=$global:PebrelShellToken$([char]7)")
+            # An application may leave tracking active even on a successful
+            # exit. Reclaim input before prompt hooks can request their own
+            # modes. A redraw or blank Enter is not a command handoff.
+            if ($global:PebrelCommandOwnsInput -or $nebExit -lt 0 -or ($nebExit -gt 128 -and $nebExit -le 192)) {
+                [Console]::Write("$e[?1000l$e[?1002l$e[?1003l$e[?1006l")
+                $global:PebrelCommandOwnsInput = $false
+                Remove-PebrelPendingMouseReports
+            }
+            [Console]::Write("$e]1337;SetUserVar=pebrel_shell=$global:PebrelShellToken$([char]7)")
             $clipboardReady = Get-PebrelClipboardCapability
             [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_clipboard_ready=$clipboardReady$([char]7)")
             if ($global:PebrelCompletionInputReady) { [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_editor_ready=$global:PebrelEditorReady$([char]7)") }
@@ -448,24 +470,6 @@ $global:NebulaPromptTemplate = {
                     )
                 }
             } catch {}
-        }
-
-        $e = $NebE
-        # OSC 133;D;<code> — the previous command just finished (this prompt proves
-        # it), carrying its exit status for the assistant's error recovery. `$?` is
-        # the arbiter (it is False for BOTH failed cmdlets and non-zero native
-        # commands, and unlike $LASTEXITCODE it resets every command — a stale
-        # non-zero $LASTEXITCODE after a successful cmdlet must not read as
-        # failure). The code detail comes from $LASTEXITCODE when it agrees,
-        # otherwise a plain 1. First prompt of a session: $? is True → 0.
-        $nebExit = 0
-        if (-not $originalDollarQuestion) {
-            $nebExit = if ($null -ne $originalLastExitCode -and $originalLastExitCode -ne 0) { $originalLastExitCode } else { 1 }
-        }
-        if ($outermost) {
-            if ($nebExit -lt 0 -or ($nebExit -gt 128 -and $nebExit -le 192)) {
-                [Console]::Write("$e[?1000l$e[?1002l$e[?1003l$e[?1006l")
-            }
             [Console]::Write("$e]133;D;$nebExit$([char]7)")
         }
         $useShellPrompt = -not (Get-NebulaBoolSetting 'powerline' $true)
@@ -847,6 +851,7 @@ if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
             [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_input=$input64$([char]7)")
             $scopeLine64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($owner + "`n" + $scopeLine))
             [Console]::Write("$([char]27)]1337;SetUserVar=pebrel_command=$scopeLine64$([char]7)")
+            $global:PebrelCommandOwnsInput = $true
             [Console]::Write("$([char]27)]133;C$([char]7)")
         }
         $line

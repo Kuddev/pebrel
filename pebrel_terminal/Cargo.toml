@@ -38,6 +38,9 @@ sha2 = "0.11"
 piper = "0.2.1"
 miow = "0.6.0"
 windows-sys = { version = "0.59.0", features = [
+    # The ConPTY host selection reads the OS build even outside the app workspace.
+    "Wdk_System_SystemServices",
+    "Win32_System_SystemInformation",
     "Win32_System_Console",
     "Win32_Foundation",
     "Win32_Globalization",
