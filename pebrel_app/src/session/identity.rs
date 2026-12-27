@@ -26,6 +26,22 @@ pub(crate) fn codex_rollout_id(path: &str) -> Option<&str> {
     valid_uuid(id).then_some(id)
 }
 
+/// Only native rollout metadata can name a thread. Some TUI writers call the
+/// field `session_id`; unlike a hook session ID it must match the rollout file.
+pub(crate) fn codex_metadata_id<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a str> {
+    if let Some(id) = payload.get("id") {
+        return id.as_str();
+    }
+    if payload.get("source")?.as_str()? != "vscode"
+        || payload.get("originator")?.as_str()? != "codex-tui"
+        || payload.get("thread_source")?.as_str()? != "user"
+    {
+        return None;
+    }
+    let id = payload.get("session_id")?.as_str()?;
+    (codex_rollout_id(path)? == id).then_some(id)
+}
+
 /// Read an Antigravity conversation UUID from a native presence lock filename
 /// without consulting the host filesystem. Callers must still enforce the
 /// platform's canonical `presence/` directory boundary.

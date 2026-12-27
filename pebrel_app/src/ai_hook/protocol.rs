@@ -103,18 +103,27 @@ fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<
     let native_transcript = matches!(source.as_str(), "claude" | "codex")
         .then(|| payload.get("transcript_path"))
         .flatten();
-    let session_file = native_transcript
-        .or_else(|| payload.get("session_file"))
+    // Resolve the path and the resume ID from the same field. Otherwise a
+    // session_file event can publish a lifecycle group to the live pane and
+    // index, while a later resume uses the rollout UUID from that very file.
+    // An explicit null transcript must not fall through to another field.
+    let file_field = native_transcript.or_else(|| payload.get("session_file"));
+    let session_file = file_field
         .and_then(Value::as_str)
         .filter(|path| crate::session::valid_native_session_file(path))
         .map(str::to_owned);
     // Native hooks can name the running session/group rather than the thread
     // accepted by `codex resume`. The transcript belongs to the actual thread,
     // including when a conversation was forked or loaded into another session.
-    // An explicit null/invalid transcript is not a durable resume target. Older
-    // hook payloads that omit the field retain their historical ID contract.
-    let session_id = if native_codex && native_transcript.is_some() {
-        session_file.as_deref().and_then(crate::session::codex_rollout_id).map(str::to_owned)
+    // Only transcript_path promises a rollout filename. Older bridges also
+    // send absolute session_file paths like /sessions/conversation.jsonl
+    // with a separately supplied thread ID. Preserve that legacy pairing.
+    let session_id = if native_codex && file_field.is_some() {
+        match session_file.as_deref().and_then(crate::session::codex_rollout_id) {
+            Some(id) => Some(id.to_owned()),
+            None if native_transcript.is_none() && session_file.is_some() => reported_session_id,
+            None => None,
+        }
     } else {
         reported_session_id
     };

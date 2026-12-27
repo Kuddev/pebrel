@@ -156,11 +156,14 @@ impl CodexRollouts {
     }
 
     pub(crate) fn select(mut self, displayed_id: Option<&str>) -> Option<CodexSession> {
-        if !self.needs_selection() {
+        // The client may have switched threads while this probe was running.
+        // A conflicting status-line ID rules out even a single old handle.
+        if displayed_id.is_none() && !self.needs_selection() {
             return self.0.pop();
         }
         let id = displayed_id?;
-        let mut matches = self.0.into_iter().filter(|session| session.session_id == id);
+        let mut matches =
+            self.0.into_iter().filter(|session| session.session_id.eq_ignore_ascii_case(id));
         let session = matches.next()?;
         matches.next().is_none().then_some(session)
     }
@@ -257,7 +260,7 @@ fn parse_probe_context(output: &str) -> Option<CodexRollouts> {
             continue;
         }
         let payload = meta.get("payload").unwrap_or(&meta);
-        let Some(id) = payload.get("id").and_then(serde_json::Value::as_str) else {
+        let Some(id) = crate::session::codex_metadata_id(payload, &record.link) else {
             continue;
         };
         if !valid_uuid(id) {
@@ -626,6 +629,34 @@ mod tests {
     }
 
     #[test]
+    fn app_server_session_id_alias_requires_a_matching_user_rollout() {
+        let check = |payload: serde_json::Value| {
+            let meta = serde_json::json!({"type":"session_meta", "payload":payload});
+            parse_probe_records(&format!(
+                "42\t7\t/home/demo/rollout-date-{ROOT_ID}.jsonl\t{meta}\n"
+            ))
+        };
+        let mut payload = serde_json::json!({
+            "source":"vscode", "originator":"codex-tui", "thread_source":"user",
+            "session_id":ROOT_ID,
+        });
+        assert_eq!(check(payload.clone()).as_deref(), Some(ROOT_ID));
+        for (field, value) in [
+            ("originator", "vscode"),
+            ("source", "subagent"),
+            ("thread_source", "guardian"),
+            ("session_id", GUARDIAN_ID),
+            ("id", GUARDIAN_ID),
+        ] {
+            let mut invalid = payload.clone();
+            invalid[field] = value.into();
+            assert_eq!(check(invalid), None, "{field}");
+        }
+        payload["id"] = serde_json::Value::Null;
+        assert_eq!(check(payload), None, "a malformed canonical ID cannot fall back");
+    }
+
+    #[test]
     fn selects_cli_user_rollout_and_rejects_guardian_thread() {
         let output = format!(
             "1996\t37\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{ROOT_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ROOT_ID}\",\"source\":\"cli\",\"thread_source\":\"user\"}}}}\n1996\t80\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{GUARDIAN_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{GUARDIAN_ID}\",\"source\":\"cli\",\"thread_source\":\"guardian\"}}}}\n"
@@ -722,6 +753,18 @@ mod tests {
             "1996\t37\t/home/hello/.codex/sessions/2026/09/07/rollout-x-{ROOT_ID}.jsonl\t{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ROOT_ID}\",\"source\":\"subagent\",\"thread_source\":\"user\"}}}}\n"
         );
         assert_eq!(parse_probe_records(&output), None);
+    }
+
+    #[test]
+    fn a_single_native_rollout_cannot_override_a_different_displayed_thread() {
+        let meta = serde_json::json!({"type":"session_meta", "payload":{
+            "id":ROOT_ID, "source":"vscode", "originator":"codex-tui", "thread_source":"user"
+        }});
+        let output = format!("12\t3\t/tmp/sessions/rollout-x-{ROOT_ID}.jsonl\t{meta}\n");
+        let select = |id: Option<&str>| parse_probe_context(&output).unwrap().select(id);
+        assert_eq!(select(None).unwrap().session_id, ROOT_ID);
+        assert_eq!(select(Some(&ROOT_ID.to_ascii_uppercase())).unwrap().session_id, ROOT_ID);
+        assert!(select(Some(GUARDIAN_ID)).is_none());
     }
 
     #[test]
