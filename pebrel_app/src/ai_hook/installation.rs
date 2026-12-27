@@ -125,9 +125,21 @@ pub(crate) fn merge_groups(
             if !current.contains(group) && !current.is_empty() {
                 return Err(format!("edited {event} hook preserved"));
             }
-            if !wanted.is_some_and(|groups| groups.contains(group)) {
-                current.retain(|item| item != group);
+            if wanted.is_some_and(|groups| groups.contains(group)) {
+                continue;
             }
+            // Codex keys a handler by event and group/handler indices.
+            // A one-for-one update must not renumber unrelated commands.
+            // Leave an already present replacement at its existing slot.
+            if owned.len() == 1
+                && let Some([replacement]) = wanted.map(Vec::as_slice)
+                && !current.contains(replacement)
+                && let Some(slot) = current.iter_mut().find(|item| *item == group)
+            {
+                *slot = replacement.clone();
+                changed = true;
+            }
+            current.retain(|item| item != group);
         }
         if original_len != current.len() {
             changed = true;
@@ -249,6 +261,51 @@ mod tests {
             serde_json::from_str::<Value>(&removed).unwrap(),
             serde_json::from_str::<Value>(&original).unwrap()
         );
+    }
+
+    #[test]
+    fn upgrading_the_managed_command_preserves_other_group_indices() {
+        let old = codex_groups("original", None, CodexHookMode::Turns);
+        let new = codex_groups("relocated", Some("new-win"), CodexHookMode::Full);
+        let first = json!({"hooks":[{"type":"command","command":"first"}]});
+        let last = json!({"hooks":[{"type":"command","command":"last"}]});
+        let mut root = json!({"hooks":old});
+        for event in CODEX_TURN_EVENTS {
+            root["hooks"][*event] = json!([first, old[*event][0], last]);
+        }
+        let (updated, receipt) =
+            merge_groups(Some(&root.to_string()), Some(&old.to_string()), &new).unwrap();
+        let installed: Value = serde_json::from_str(&updated).unwrap();
+        for event in CODEX_TURN_EVENTS {
+            assert_eq!(installed["hooks"][*event], json!([first, new[*event][0], last]));
+        }
+        assert_eq!(merge_groups(Some(&updated), Some(&receipt), &new).unwrap().0, updated);
+        let (removed, _) = merge_groups(Some(&updated), Some(&receipt), &json!({})).unwrap();
+        let clean: Value = serde_json::from_str(&removed).unwrap();
+        for event in CODEX_TURN_EVENTS {
+            assert_eq!(clean["hooks"][*event], json!([first, last]));
+        }
+    }
+
+    #[test]
+    fn replacement_does_not_claim_edited_hooks_or_duplicate_a_partial_upgrade() {
+        let old = codex_groups("old", None, CodexHookMode::Turns);
+        let new = codex_groups("new", None, CodexHookMode::Turns);
+        let user = json!({"hooks":[{"type":"command","command":"custom"}]});
+        let mut root = json!({"hooks":old});
+        root["hooks"]["Stop"] = json!([user]);
+        let merge =
+            |root: &Value| merge_groups(Some(&root.to_string()), Some(&old.to_string()), &new);
+        assert!(merge(&root).is_err());
+        for entries in [
+            json!([new["Stop"][0], user, old["Stop"][0]]),
+            json!([old["Stop"][0], user, old["Stop"][0]]),
+        ] {
+            root["hooks"]["Stop"] = entries;
+            let (updated, _) = merge(&root).unwrap();
+            let result: Value = serde_json::from_str(&updated).unwrap();
+            assert_eq!(result["hooks"]["Stop"], json!([new["Stop"][0], user]));
+        }
     }
 
     #[test]

@@ -301,7 +301,9 @@ mod tests {
         let hooks: Value =
             serde_json::from_str(&read(&root.path().join("hooks.json")).unwrap().unwrap()).unwrap();
         let mut expected = json!({"hooks": groups(helper, CodexHookMode::Full)});
-        expected["hooks"]["Stop"].as_array_mut().unwrap().insert(0, foreign);
+        // This group was appended after the obsolete command. Its index is
+        // part of the provider's lookup key even when its contents are unchanged.
+        expected["hooks"]["Stop"].as_array_mut().unwrap().push(foreign);
         assert_eq!(hooks, expected);
         assert_eq!(read(&root.path().join("config.toml")).unwrap().unwrap(), config);
     }
@@ -366,11 +368,21 @@ mod tests {
             !install(root.path(), "C:/Program Files/Pebrel/pebrel-hook.exe", CodexHookMode::Turns)
                 .unwrap()
         );
-        assert!(install(root.path(), "D:/new/pebrel-hook.exe", CodexHookMode::Full).unwrap());
+        let hooks_path = root.path().join("hooks.json");
+        let mut before: Value = serde_json::from_str(&read(&hooks_path).unwrap().unwrap()).unwrap();
+        let added = json!({"hooks":[{"type":"command", "command":"added-later"}]});
+        before["hooks"]["Stop"].as_array_mut().unwrap().push(added.clone());
+        std::fs::write(&hooks_path, before.to_string()).unwrap();
+        let relocated = "D:/new/pebrel-hook.exe";
+        assert!(install(root.path(), relocated, CodexHookMode::Full).unwrap());
+        let after: Value = serde_json::from_str(&read(&hooks_path).unwrap().unwrap()).unwrap();
+        assert_eq!(after["hooks"]["Stop"][0], before["hooks"]["Stop"][0]);
+        assert_eq!(after["hooks"]["Stop"][1], groups(relocated, CodexHookMode::Full)["Stop"][0]);
+        assert_eq!(after["hooks"]["Stop"][2], added);
+        assert!(!install(root.path(), relocated, CodexHookMode::Full).unwrap());
         assert!(remove(root.path()).unwrap());
-        let hooks: Value =
-            serde_json::from_str(&read(&root.path().join("hooks.json")).unwrap().unwrap()).unwrap();
-        assert_eq!(hooks["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        let hooks: Value = serde_json::from_str(&read(&hooks_path).unwrap().unwrap()).unwrap();
+        assert_eq!(hooks["hooks"]["Stop"], json!([before["hooks"]["Stop"][0], added]));
         let config = read(&config).unwrap().unwrap();
         assert!(config.contains("# user") && config.contains("notify = ['notifier', 'argument']"));
         assert!(config.contains("hooks = true"), "another hook still needs the feature");
