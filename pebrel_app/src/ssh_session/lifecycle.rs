@@ -713,15 +713,23 @@ fn handle_sync_deadline<H: SshEventHost>(
     event_proxy: &H,
     deadline: std::time::Instant,
 ) {
-    // A queued end marker may finish the frame and start another in the same bounded batch.
-    match channel.ready_message() {
-        Some(message @ (ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. })) => {
-            feed_ready_output(channel, message, stream, terminal, event_proxy);
-        },
-        Some(control) => channel.pending.push_front(control),
-        None => {},
+    if stream.next_sync_timeout() != Some(deadline) {
+        return;
     }
-    if stream.next_sync_timeout() == Some(deadline) {
+    // A queued end marker may finish the frame and start another in the same bounded batch.
+    let committed = match channel.ready_message() {
+        Some(message @ (ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. })) => {
+            feed_ready_output(channel, message, stream, terminal, event_proxy)
+        },
+        Some(control) => {
+            channel.pending.push_front(control);
+            false
+        },
+        None => false,
+    };
+    // A repeated begin marker can renew VTE's deadline without committing
+    // the expired frame. Only an actual commit earns a new watchdog period.
+    if !committed && stream.next_sync_timeout().is_some() {
         stream.stop_sync(&mut *terminal.lock());
         event_proxy.send_event(TerminalEvent::Wakeup);
     }
@@ -734,7 +742,7 @@ fn feed_ready_output<H: SshEventHost>(
     stream: &mut StreamProcessor,
     terminal: &FairMutex<Term<H>>,
     event_proxy: &H,
-) {
+) -> bool {
     const MAX_BYTES: usize = 64 * 1024;
     const MAX_MESSAGES: usize = 128;
     let mut wire_bytes = 0;
@@ -773,9 +781,11 @@ fn feed_ready_output<H: SshEventHost>(
     }
     // As on the local PTY, compare the held DEC 2026 tail with the actual
     // parser input after identity filtering and image marker insertion.
-    if stream.sync_bytes_count() < parser_input_bytes {
+    let committed = stream.sync_bytes_count() < parser_input_bytes;
+    if committed {
         event_proxy.send_event(TerminalEvent::Wakeup);
     }
+    committed
 }
 
 async fn wait_for_sync(deadline: Option<std::time::Instant>) {

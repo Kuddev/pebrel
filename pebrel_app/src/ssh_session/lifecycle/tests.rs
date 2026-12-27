@@ -1189,6 +1189,18 @@ fn ssh_sync_deadline_drains_one_ready_batch_before_expiring_the_frame() {
         assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::Eof)));
         assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::ExitStatus { .. })));
 
+        // A begin without an end renews VTE's timer but does not replace the frame.
+        stream.feed(&mut terminal.lock(), &events, b"\x1b[?2026h\rFIRST");
+        let deadline = stream.next_sync_timeout().unwrap();
+        channel.pending.extend([
+            ChannelMsg::Data { data: b"\x1b[?2026h\rRENEW".as_slice().into() },
+            ChannelMsg::Eof,
+        ]);
+        handle_sync_deadline(&mut channel, &mut stream, &terminal, &events, deadline);
+        assert!(stream.next_sync_timeout().is_none());
+        assert_eq!(first_row(&terminal), "RENEW");
+        assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::Eof)));
+
         stream.feed(&mut terminal.lock(), &events, b"\x1b[?2026h\rBUSY");
         let deadline = stream.next_sync_timeout().unwrap();
         channel

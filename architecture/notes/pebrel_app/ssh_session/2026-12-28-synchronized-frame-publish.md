@@ -16,7 +16,7 @@ An interactive remote application can send a DEC 2026 synchronized redraw across
 
 Keep the 64 KiB / 128 message transport limit. Count the actual parser input returned by `feed` across normal and extended data, including generated image markers and excluding stripped startup identity. As for local PTYs, request a redraw only if the buffered tail is shorter than this input. A visible prefix remains publishable in the same batch that begins a synchronized frame.
 
-At an expired deadline, attempt one bounded, nonblocking receive batch before deciding to flush. Do not consume a pending control event out of order. Re-check the deadline: the batch may have completed the old frame and started a new one. Check expiry before entering the next select so a perpetually ready stream cannot indefinitely postpone recovery. A silent or broken peer still cannot hold the display forever.
+At an expired deadline, attempt one bounded, nonblocking receive batch before deciding to flush. Do not consume a pending control event out of order. Re-check whether any parser input was committed: the batch may have completed the old frame and started a new one. An additional begin marker alone renews the parser timer without committing the expired frame, so comparing deadlines alone is insufficient. Check expiry before entering the next select so a perpetually ready stream cannot indefinitely postpone recovery. A silent or broken peer still cannot hold the display forever.
 
 ## Rejected alternatives
 
