@@ -267,10 +267,10 @@ pub(super) async fn compare_swap(
         // actions: a delayed hover hint must not appear in an unrelated frame.
         selection::compare_selection(workspace, handle, output, &args, &events, cx).await;
         search::compare_hits(workspace, handle, output, &args, &events, cx).await;
+        thread_id::compare_id(workspace, handle, output, &args, &events, cx).await;
         hover::compare_details(workspace, handle, output, &args, &events, cx).await;
         history(workspace, handle, output, &args, &events, cx).await;
         commands::compare_order(workspace, handle, output, &args, &events, cx).await;
-        thread_id::compare_id(workspace, handle, output, &args, &events, cx).await;
     }
 }
 
