@@ -30,6 +30,51 @@ async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut As
     task.await.unwrap();
 }
 
+// Isolated, fixed demonstration output, not real checkout paths or machine logs.
+// Use the two real shell PTYs so the swap has to carry both screens with it.
+const SOURCE: &str = r"printf '\033[2J\033[H\n  \033[1;36m%s%s\033[0m   /   demo\n\n  $ git diff --stat\n\n  src/main.rs      \033[36m+ 24\033[0m\n  src/session.rs   \033[36m+ 12\033[0m\n  src/terminal.rs  \033[36m+ 18\033[0m\n\n  \033[36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  3 files changed\n  54 insertions\n\n' SO URCE; read -r _";
+const TESTS: &str = r"printf '\033[2J\033[H\n  \033[1;33m%s%s\033[0m    /   demo\n\n  $ cargo test\n\n  \033[33mPASS\033[0m   split_left\n  \033[33mPASS\033[0m   swap_panes\n  \033[33mPASS\033[0m   keep_focus\n  \033[33mPASS\033[0m   keep_history\n\n  \033[33m━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n\n  4 passed   0 failed\n\n' TE STS; read -r _";
+
+async fn wait_for_panes(
+    workspace: &Entity<NebulaWorkspace>,
+    handle: AnyWindowHandle,
+    expected: [&str; 2],
+    cx: &mut AsyncApp,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ready = handle
+            .update(cx, |_, window, cx| {
+                let state = workspace.read(cx);
+                let WorkspaceTab::Terminal { panes, tree, .. } = &state.tabs[state.active] else {
+                    panic!("expected the split tab");
+                };
+                let leaves = tree.leaves();
+                assert_eq!(leaves.len(), 2);
+                let ready = leaves.iter().zip(expected).all(|(id, marker)| {
+                    let pane = panes.iter().find(|pane| pane.id == *id).unwrap();
+                    pane.view
+                        .read(cx)
+                        .runtime_read(state.runtime_window_id, 32, None)
+                        .is_ok_and(|read| read.text.contains(marker))
+                });
+                if ready {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                }
+                ready
+            })
+            .unwrap();
+        if ready {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "expected {expected:?} in pane order");
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+    // The native X server still has to present the submitted frame.
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+}
+
 pub(super) async fn compare_swap(
     workspace: &Entity<NebulaWorkspace>,
     handle: AnyWindowHandle,
@@ -50,13 +95,16 @@ pub(super) async fn compare_swap(
                 };
                 assert_eq!(panes.len(), 2);
                 panes[0].custom_name = Some("Source".into());
-                panes[1].custom_name = Some("History".into());
+                panes[1].custom_name = Some("Tests".into());
+                for (pane, demo) in panes.iter().zip([SOURCE, TESTS]) {
+                    pane.view.update(cx, |view, cx| view.run_command(demo.into(), cx));
+                }
                 cx.notify();
                 state.runtime_window_id.to_string()
             })
         })
         .unwrap();
-    cx.background_executor().timer(Duration::from_millis(450)).await;
+    wait_for_panes(workspace, handle, ["SOURCE", "TESTS"], cx).await;
     let before = output.join("split-before.png");
     let after = output.join("split-change.png");
     let args = |path: &Path| {
@@ -78,7 +126,7 @@ pub(super) async fn compare_swap(
             });
         })
         .unwrap();
-    cx.background_executor().timer(Duration::from_millis(450)).await;
+    wait_for_panes(workspace, handle, ["TESTS", "SOURCE"], cx).await;
     let mut command = args(&after);
     command.extend(["--before".into(), before.to_str().unwrap().to_owned(), "--promo".into()]);
     let section = crate::update_check::release_notes::current_version_section().unwrap();
@@ -92,4 +140,18 @@ pub(super) async fn compare_swap(
     let comparison = image::open(&after).unwrap();
     assert!(comparison.width() > original.width());
     assert!(comparison.height() > original.height());
+    // Same-size windows in the two comparison slots. Ignore the title bar,
+    // cursor and tab strip: an unchanged body isn't evidence of a swap.
+    let original = original.to_rgba8();
+    let comparison = comparison.to_rgba8();
+    let pad = (comparison.width() - 2 * original.width()) / 3;
+    let top = comparison.height() - original.height() - pad;
+    let mut changed = 0;
+    for (x, y, pixel) in original.enumerate_pixels() {
+        assert_eq!(pixel, comparison.get_pixel(pad + x, top + y));
+        if y > 125 && comparison.get_pixel(pad * 2 + original.width() + x, top + y) != pixel {
+            changed += 1;
+        }
+    }
+    assert!(changed > 1000, "only {changed} changed body pixels after swapping");
 }
