@@ -84,6 +84,16 @@ fn parse_preferred_authentications(value: &str) -> Vec<SshConfigAuthKind> {
     parsed
 }
 
+/// For CSV matching only. Probe the alias *without* the CSV's explicit port,
+/// using the existing fail-closed parser. No subprocesses or DNS lookups.
+pub(crate) fn implicit_port_is_default(host: &str, text: &str) -> bool {
+    match resolve_from_ssh_config_text(host, text) {
+        Ok(None) => true,
+        Ok(Some(resolved)) => resolved.port == 22,
+        Err(_) => false,
+    }
+}
+
 pub(super) fn resolve_from_ssh_config(original: &str) -> io::Result<Option<SshDestination>> {
     match crate::ssh::read_ssh_config() {
         Ok(text) => resolve_from_ssh_config_text(original, &text),

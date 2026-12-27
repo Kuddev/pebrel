@@ -37,6 +37,8 @@ pub(super) struct ServerOptions {
     pub username: Option<String>,
     pub key: Option<PublicKey>,
     pub password: Option<String>,
+    pub pam: Option<(&'static str, bool)>,
+    pub password_then_code: bool,
     pub second_factor: bool,
     pub rsa_hash: Option<HashAlg>,
     pub forward: Option<(String, u16)>,
@@ -59,6 +61,7 @@ pub(super) struct ServerStats {
 struct Server {
     options: ServerOptions,
     stats: Arc<ServerStats>,
+    awaiting_code: bool,
 }
 
 impl server::Handler for Server {
@@ -131,10 +134,44 @@ impl server::Handler for Server {
         &'a mut self,
         _user: &str,
         _submethods: &str,
-        _response: Option<server::Response<'a>>,
+        response: Option<server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
         self.stats.kbd_interactive.fetch_add(1, Ordering::SeqCst);
-        Ok(Auth::reject())
+        let Some((prompt, echo)) = self.options.pam else { return Ok(Auth::reject()) };
+        // The pinned test server clears partial_success after auth_password.
+        // Exercise a real two-round PAM exchange instead. The second request
+        // is issued only after the first answer, not in the same prompt list.
+        let challenge = |question: &'static str, echo| Auth::Partial {
+            name: "PAM".into(),
+            instructions: "".into(),
+            prompts: vec![(question.into(), echo)].into(),
+        };
+        let Some(mut response) = response else {
+            self.awaiting_code = false;
+            return Ok(if self.options.password_then_code {
+                challenge("Password:", false)
+            } else {
+                challenge(prompt, echo)
+            });
+        };
+        let answer = response.next();
+        if self.awaiting_code {
+            self.awaiting_code = false;
+            return Ok(if answer.as_deref() == Some(b"fixture-code".as_slice()) {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            });
+        }
+        if answer.as_deref() != Some(b"fixture-login".as_slice()) {
+            return Ok(Auth::reject());
+        }
+        if self.options.password_then_code {
+            self.awaiting_code = true;
+            Ok(challenge(prompt, echo))
+        } else {
+            Ok(Auth::Accept)
+        }
     }
 
     async fn channel_open_direct_tcpip(
@@ -199,7 +236,7 @@ impl Fixture {
                 vec![Algorithm::Ed25519, Algorithm::Rsa { hash: Some(hash) }].into();
         }
         let config = Arc::new(config);
-        let handler = Server { options, stats: stats.clone() };
+        let handler = Server { options, stats: stats.clone(), awaiting_code: false };
         let listener = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let config = config.clone();

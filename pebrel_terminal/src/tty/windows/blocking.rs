@@ -11,7 +11,7 @@ use piper::{Reader, Writer, pipe};
 use polling::os::iocp::{CompletionPacket, PollerIocpExt};
 use polling::{Event, PollMode, Poller};
 
-use crate::thread::spawn_named;
+use crate::thread::try_spawn_named;
 
 struct Registration {
     interest: Mutex<Option<Interest>>,
@@ -55,7 +55,7 @@ pub struct UnblockedReader<R> {
 
 impl<R: Read + Send + 'static> UnblockedReader<R> {
     /// Spawn a new unblocked reader.
-    pub fn new(source: R, pipe_capacity: usize) -> Self {
+    pub fn new(source: R, pipe_capacity: usize) -> io::Result<Self> {
         let (reader, mut writer) = pipe(pipe_capacity);
         let drain = Arc::new(AtomicBool::new(false));
         let drain_requested = drain.clone();
@@ -65,7 +65,7 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
         });
 
         // Spawn the reader thread.
-        spawn_named("nebula-tty-reader-thread", move || {
+        try_spawn_named("nebula-tty-reader-thread", move || {
             let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
             let mut context = Context::from_waker(&waker);
 
@@ -101,9 +101,9 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
                     crate::pty_trace("conout reader thread: read error");
                 },
             }
-        });
+        })?;
 
-        Self { interest, pipe: Some(reader), drain, first_register: true, _reader: PhantomData }
+        Ok(Self { interest, pipe: Some(reader), drain, first_register: true, _reader: PhantomData })
     }
 
     /// Register interest in the reader.
@@ -193,7 +193,7 @@ pub struct UnblockedWriter<W> {
 
 impl<W: Write + Send + 'static> UnblockedWriter<W> {
     /// Spawn a new unblocked writer.
-    pub fn new(mut sink: W, pipe_capacity: usize) -> Self {
+    pub fn new(mut sink: W, pipe_capacity: usize) -> io::Result<Self> {
         // Create a new pipe.
         let (mut reader, writer) = pipe(pipe_capacity);
         let interest = Arc::new(Registration {
@@ -202,7 +202,7 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
         });
 
         // Spawn the writer thread.
-        spawn_named("nebula-tty-writer-thread", move || {
+        try_spawn_named("nebula-tty-writer-thread", move || {
             let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
             let mut context = Context::from_waker(&waker);
 
@@ -239,9 +239,9 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
                     },
                 }
             }
-        });
+        })?;
 
-        Self { interest, pipe: writer, _reader: PhantomData }
+        Ok(Self { interest, pipe: writer, _reader: PhantomData })
     }
 
     /// Register interest in the writer.
@@ -402,7 +402,8 @@ mod tests {
             let (tx, requests) = mpsc::channel();
             let (replies, rx) = mpsc::channel();
             let reader =
-                UnblockedReader::new(ControlledSource { requests: tx, replies: rx }, capacity);
+                UnblockedReader::new(ControlledSource { requests: tx, replies: rx }, capacity)
+                    .unwrap();
             let worker = requests.recv_timeout(TIMEOUT).unwrap();
             assert_ne!(worker, thread::current().id());
             (reader, Self { requests, replies, worker })
@@ -509,7 +510,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let poller = Arc::new(Poller::new().unwrap());
         let event = Event::readable(KEY);
-        let mut reader = UnblockedReader::new(ScriptedSource { rx, pending: Vec::new() }, 4096);
+        let mut reader =
+            UnblockedReader::new(ScriptedSource { rx, pending: Vec::new() }, 4096).unwrap();
 
         // Readiness permits another poll; it does not guarantee bytes. piper
         // can deliberately yield for fairness and wake us again, and a queued
