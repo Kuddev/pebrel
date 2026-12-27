@@ -315,7 +315,11 @@ impl NebulaWorkspace {
                     pane_count,
                     local_administrator,
                 } = self.tab_presentation(ix, cx, dark);
-                let hover_group: SharedString = format!("sidebar-tab-hover-{ix}").into();
+                // GPUI retains a pending press under the row's element ID.
+                // A tab taking the same slot must start with fresh input state.
+                let hover_group: SharedString = self.tab_control_id(ix).unwrap_or_default().to_owned().into();
+                let middle_owner = hover_group.clone();
+                let close_owner = hover_group.clone();
                 let cross_window_drag = self.cross_window_drag_payload(ix, cx);
                 // 用户明确设置过的标签色：行左侧一条竖光条（上下各留 7、宽 2.5，
                 // 与旧壳 strip 同源）。默认标签不占这层视觉层级。
@@ -347,7 +351,7 @@ impl NebulaWorkspace {
                     _ => (false, 0.0),
                 };
                 let row = h_flex()
-                .id(("sidebar-tab", ix))
+                .id((hover_group.clone(), ix))
                 .debug_selector(move || format!("sidebar-tab-{ix}"))
                 .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, hint| row.tooltip(move |window, cx| {
                     tab_presentation::tooltip(hint.text(cx), window, cx)
@@ -418,7 +422,7 @@ impl NebulaWorkspace {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.request_close_tab(ix, window, cx);
+                        this.close_presented_tab(ix, &middle_owner, window, cx);
                     }),
                 )
                 .on_double_click(cx.listener(move |this, _, window, cx| {
@@ -543,7 +547,7 @@ impl NebulaWorkspace {
                                             .child(Icon::new(IconName::Close).size(px(14.0)))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.request_close_tab(ix, window, cx);
+                                                this.close_presented_tab(ix, &close_owner, window, cx);
                                             })),
                                     ),
                             )
