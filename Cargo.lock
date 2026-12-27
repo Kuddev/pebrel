@@ -6495,6 +6495,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "windows-sys 0.59.0",
  "x509-parser",
  "zeroize",
 ]
