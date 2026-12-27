@@ -145,6 +145,87 @@ fn tab_menu_close_ignores_the_replacement_when_its_target_exits(cx: &mut TestApp
     close_from_open_tab_menu_after_exit(1, cx);
 }
 
+fn release_close_over_replacement(top: bool, remove: bool, cx: &mut TestAppContext) {
+    let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 2, 1], cx);
+    for terminal in &terminals {
+        terminal.update(&mut window, |view, _| view.running_program = None);
+    }
+    let (row_selector, button) = if top {
+        workspace.update(&mut window, |workspace, cx| {
+            workspace.tabs_position = pebrel_settings::TabsPositionName::Top;
+            cx.notify();
+        });
+        ("top-tab-0", "top-close-tab-0")
+    } else {
+        ("sidebar-tab-0", "sidebar-close-tab-0")
+    };
+    draw_controls(&mut window);
+    let row = window.debug_bounds(row_selector).unwrap().center();
+    window.simulate_mouse_move(row, None, Modifiers::default());
+    draw_controls(&mut window);
+    let position = window.debug_bounds(button).unwrap().center();
+    window.simulate_mouse_move(position, None, Modifiers::default());
+    window.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    if remove {
+        exit(&terminals[0], 0, &mut window);
+    } else {
+        window.update(|window, cx| {
+            workspace.update(cx, |w, cx| w.move_tab(0, 1, window, cx));
+        });
+    }
+    draw_controls(&mut window);
+    assert!(window.debug_bounds(button).unwrap().contains(&position));
+    window.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    draw_controls(&mut window);
+    workspace.read_with(&window, |workspace, _| {
+        assert_eq!(workspace.tabs.len(), if remove { 2 } else { 3 });
+        for index in [1, 2] {
+            assert_eq!(workspace.locate_pane(terminals[index].entity_id()).unwrap().0, 0);
+            assert!(!receivers[index].try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+        }
+    });
+    // A new deliberate press still owns the replacement's close control.
+    window.simulate_click(position, Modifiers::default());
+    draw(&mut window);
+    for index in [1, 2] {
+        assert!(receivers[index].try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    }
+}
+
+#[gpui::test]
+fn sidebar_press_cannot_close_a_replacement_after_exit_or_move(cx: &mut TestAppContext) {
+    for remove in [true, false] {
+        release_close_over_replacement(false, remove, cx);
+    }
+}
+
+#[gpui::test]
+fn top_press_cannot_close_a_replacement_after_exit_or_move(cx: &mut TestAppContext) {
+    for remove in [true, false] {
+        release_close_over_replacement(true, remove, cx);
+    }
+}
+
+#[gpui::test]
+fn a_retired_listener_cannot_close_the_tab_now_at_its_index(cx: &mut TestAppContext) {
+    let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 2], cx);
+    for terminal in &terminals {
+        terminal.update(&mut window, |view, _| view.running_program = None);
+    }
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let owner = workspace.tab_control_id(0).unwrap().to_owned();
+            workspace.move_tab(0, 1, window, cx);
+            workspace.close_presented_tab(0, &owner, window, cx);
+            assert_eq!(workspace.tabs.len(), 2);
+            assert_eq!(workspace.tab_control_id(1), Some(owner.as_str()));
+        });
+    });
+    for receiver in receivers {
+        assert!(!receiver.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    }
+}
+
 fn add_fixture_split(
     workspace: &Entity<NebulaWorkspace>,
     window: &mut VisualTestContext,
