@@ -1784,6 +1784,9 @@ impl gpui::EntityInputHandler for TerminalView {
         {
             return;
         }
+        // Starting preedit changes the insertion owner even if it is later
+        // cancelled and the PTY never receives a byte.
+        self.image_paste.clipboard_retry = None;
         if self.marked_text.as_deref() != Some(new_text) {
             self.marked_text = Some(new_text.to_owned());
             self.restart_cursor_blink(cx);

@@ -373,6 +373,7 @@ impl TerminalView {
             cx.observe_window_activation(window, |view, window, cx| {
                 let active = window.is_window_active();
                 if !active {
+                    view.image_paste.clipboard_retry = None;
                     view.shell_pointer.invalidate();
                     view.cancel_pointer_gesture();
                     // Blur is dispatched at paint time. A suspended window may
@@ -399,6 +400,7 @@ impl TerminalView {
                 }
             }),
             cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
+                view.image_paste.clipboard_retry = None;
                 view.shell_pointer.invalidate();
                 view.cancel_pointer_gesture();
                 if view.cursor_pane_focused {
