@@ -48,7 +48,7 @@ jobs:
         run: |
           python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app diagnostic-runtime/pebrel.exe --platform windows-x86_64 --output diagnostic-output/windows-report.json
       - name: Validate every numbered capture and invalid indices in both languages
-        if: ${{ always() && inputs.runtime_run == '52079649479' }}
+        if: ${{ always() && inputs.runtime_run == '52109522600' }}
         shell: pwsh
         run: python scripts/conformance/windows_standard_user.py scripts/conformance/windows_caption_proof.py
       - uses: actions/upload-artifact@v4

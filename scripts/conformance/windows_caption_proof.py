@@ -44,16 +44,16 @@ Start-Sleep -Seconds 180
     frames=[]
     for english,lang in [(False,'zh'),(True,'en')]:
         raw,entries=capture(lang+'-raw',changes=True,english=english)
-        require(len(entries)==17 and len(set(entries))==17,'unexpected list of updates')
+        require(len(entries)==21 and len(set(entries))==21,'unexpected list of updates')
         frames.append(raw)
         for index,entry in enumerate(entries,1):
             frame,_=capture(f'{lang}-{index:02}',english=english,highlight=index)
             require(frame['caption']==entry,'wrong caption')
             frames.append(frame)
-        for value in (0,18):
+        for value in (0,22):
             response=ctx.api('window.capture',dict(window_id=ctx.window_id,highlight=value,english=english),timeout=15,allow_error=True)
             require(not response['ok'] and response['error']['code']=='invalid_params','invalid index accepted')
-    require(len(frames)==36,'incomplete capture set')
+    require(len(frames)==44,'incomplete capture set')
     return frames
 
 
@@ -70,7 +70,7 @@ def main():
                 frames=run(ctx,dest)
                 with app.executable.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
                 (dest/'captured.json').write_text(json.dumps(dict(sha256=digest,frames=frames,invalid=4),indent=2),encoding='utf8')
-                print('Verified 2 raw captures, 34 release entry frames and 4 invalid indices')
+                print('Verified 2 raw captures, 42 release entry frames and 4 invalid indices')
             finally:ctx.stop(force=True)
     finally:app.close()
 
