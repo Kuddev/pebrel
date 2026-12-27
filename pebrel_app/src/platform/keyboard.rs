@@ -4,6 +4,8 @@
 mod tests;
 
 #[cfg(test)]
+pub(crate) use tests::check_agent_input;
+#[cfg(test)]
 pub(crate) use tests::write_input as write_conpty_test_input;
 
 /// Recover native character data without changing keyboard composition state.

@@ -1493,6 +1493,51 @@ fn reading_overlay_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn left_right_mcp_escape_reaches_the_foreground_agent_after_repeated_screen_switches(
+    cx: &mut TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, proxy) = open(cx);
+    view.update(&mut cx, |view, cx| {
+        view.running_program = Some("claude".into());
+        view.ghost_enabled = true;
+        cx.notify();
+    });
+    for native in [false, true] {
+        if native {
+            feed(&view, &mut cx, &proxy, b"\x1b[?9001h");
+        }
+        let mut chunks = Vec::new();
+        for (key, screen) in [("left", b"\x1b[?1049h".as_slice()), ("right", b"\x1b[?1049l")] {
+            cx.simulate_keystrokes(key);
+            chunks.push(input(&receiver));
+            feed(&view, &mut cx, &proxy, screen);
+            draw(&mut cx);
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.replace_text_in_range(None, "/mcp", window, cx))
+        });
+        chunks.push(input(&receiver));
+        cx.simulate_keystrokes("enter");
+        chunks.push(input(&receiver));
+        feed(&view, &mut cx, &proxy, b"\x1b[?1049hMenu\r\nEsc to cancel");
+        draw(&mut cx);
+        cx.simulate_keystrokes("escape");
+        chunks.push(input(&receiver));
+        assert_eq!(chunks[2], b"/mcp");
+        assert!(chunks.iter().all(|chunk| !chunk.is_empty()));
+        if native && cfg!(windows) {
+            #[cfg(windows)]
+            crate::platform::keyboard::check_agent_input(&chunks);
+        } else {
+            assert_eq!(chunks.concat(), b"\x1b[D\x1b[C/mcp\r\x1b");
+        }
+        feed(&view, &mut cx, &proxy, b"\x1b[?1049l");
+        draw(&mut cx);
+    }
+}
+
+#[gpui::test]
 fn inactive_window_drops_late_preedit_before_escape_without_an_intermediate_draw(
     cx: &mut TestAppContext,
 ) {

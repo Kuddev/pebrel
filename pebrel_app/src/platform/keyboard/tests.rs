@@ -32,7 +32,7 @@ fn read_console(directory: &Path) -> io::Result<()> {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     let reader = std::env::var("PEBREL_TEST_KEYBOARD_MODE").unwrap();
-    let native = reader == "native";
+    let native = matches!(reader.as_str(), "native" | "agent-native");
     let mode = if native { 0 } else { ENABLE_VIRTUAL_TERMINAL_INPUT };
     if unsafe { SetConsoleMode(input, mode) } == 0 {
         return Err(io::Error::last_os_error());
@@ -56,6 +56,16 @@ fn read_console(directory: &Path) -> io::Result<()> {
                 continue;
             }
             let key = unsafe { record.Event.KeyEvent };
+            if reader == "agent-native" {
+                if key.bKeyDown != 0 {
+                    result.extend_from_slice(&key.wVirtualKeyCode.to_le_bytes());
+                    result.extend_from_slice(&unsafe { key.uChar.UnicodeChar }.to_le_bytes());
+                    if key.wVirtualKeyCode == 27 {
+                        break;
+                    }
+                }
+                continue;
+            }
             if key.bKeyDown != 0 && key.wVirtualKeyCode == 13 {
                 result = format!(
                     "{}:{}:{}",
@@ -73,6 +83,10 @@ fn read_console(directory: &Path) -> io::Result<()> {
             }
             if count == 0 {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "console input ended"));
+            }
+            if reader == "agent-bytes" && byte == 27 && result.ends_with(b"/mcp\r") {
+                result.push(byte);
+                break;
             }
             if byte == b'~' {
                 break;
@@ -235,6 +249,46 @@ fn a_rendered_rz_offer_receives_cancel_through_real_conpty() {
     write_input(pty.writer(), b"~", Duration::from_secs(10)).unwrap();
     let bytes = wait_file(&mut pty, &directory.path().join("result"));
     assert!(bytes.windows(5).any(|w| w == [0x18; 5]), "cancel did not reach reader: {bytes:?}");
+}
+
+/// Replay only the strings captured from the mounted test pane, not network or real agent input.
+pub(crate) fn check_agent_input(chunks: &[Vec<u8>]) {
+    for mode in ["agent-native", "agent-bytes"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pty = open_reader(dir.path(), mode);
+        wait_file(&mut pty, &dir.path().join("ready"));
+        for chunk in chunks {
+            write_input(pty.writer(), chunk, Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let result = wait_file(&mut pty, &dir.path().join("result"));
+        if mode == "agent-native" {
+            let events: Vec<_> = result
+                .chunks_exact(4)
+                .map(|bytes| {
+                    (
+                        u16::from_le_bytes([bytes[0], bytes[1]]),
+                        u16::from_le_bytes([bytes[2], bytes[3]]),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|(vk, _)| *vk == 37 || *vk == 39)
+                    .map(|e| e.0)
+                    .collect::<Vec<_>>(),
+                [37, 39]
+            );
+            assert_eq!(events.last(), Some(&(27, 27)));
+            assert_eq!(
+                events.iter().filter(|e| e.1 != 0).map(|e| e.1).collect::<Vec<_>>(),
+                "/mcp\r\u{1b}".encode_utf16().collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(result, b"\x1b[D\x1b[C/mcp\r\x1b");
+        }
+    }
 }
 
 #[test]
