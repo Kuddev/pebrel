@@ -145,6 +145,109 @@ fn tab_menu_close_ignores_the_replacement_when_its_target_exits(cx: &mut TestApp
     close_from_open_tab_menu_after_exit(1, cx);
 }
 
+fn add_fixture_split(
+    workspace: &Entity<NebulaWorkspace>,
+    window: &mut VisualTestContext,
+) -> (Entity<TerminalView>, Receiver<Msg>) {
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let pane = workspace.new_pane(
+                (40, 24),
+                TerminalLaunch::Local {
+                    cwd: None,
+                    shell: Some(pebrel_terminal::tty::Shell::new(
+                        "pebrel-test-missing-shell-executable".into(),
+                        Vec::new(),
+                    )),
+                    shell_name: None,
+                },
+                None,
+                window,
+                cx,
+            );
+            let view = pane.view.clone();
+            let receiver = view.update(cx, |view, _| {
+                let receiver = view.install_completion_test_session();
+                view.running_program = Some("pi".into());
+                receiver
+            });
+            let WorkspaceTab::Terminal { panes, tree, focused, .. } = &mut workspace.tabs[0] else {
+                panic!("expected terminal tab")
+            };
+            assert!(tree.split_leaf(*focused, pane.id, SplitDirection::LeftRight, 0.5));
+            panes.push(pane);
+            cx.notify();
+            (view, receiver)
+        })
+    })
+}
+
+#[gpui::test]
+fn busy_tab_confirmation_cannot_include_a_later_split(cx: &mut TestAppContext) {
+    let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+    let ask = |window: &mut VisualTestContext| {
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.request_close_tab(0, window, cx));
+        });
+        draw_controls(window);
+    };
+    let confirm = |window: &mut VisualTestContext| {
+        draw_controls(window);
+        let button = window.debug_bounds("confirm-dialog-ok").expect("busy tab");
+        window.simulate_click(button.center(), Modifiers::default());
+        window.run_until_parked();
+    };
+    ask(&mut window);
+    let (split, receiver) = add_fixture_split(&workspace, &mut window);
+    confirm(&mut window);
+    workspace.read_with(&window, |workspace, _| {
+        assert_eq!(workspace.tabs.len(), 2);
+        for view in [&terminals[0], &split] {
+            assert_eq!(workspace.locate_pane(view.entity_id()).unwrap().0, 0);
+        }
+    });
+    for channel in [&receivers[0], &receiver] {
+        assert!(!channel.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    }
+    // A fresh confirmation covers both, but never the unrelated tab.
+    ask(&mut window);
+    confirm(&mut window);
+    for channel in [&receivers[0], &receiver] {
+        assert!(channel.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    }
+    assert!(!receivers[1].try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    assert_eq!(workspace.read_with(&window, |workspace, _| workspace.tabs.len()), 1);
+}
+
+#[gpui::test]
+fn busy_window_confirmation_rejects_same_count_replacement_before_session_save(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[2, 1], cx);
+    let handle = window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(!workspace.close_window_after_documents(window, cx));
+        });
+        window.window_handle()
+    });
+    draw_controls(&mut window);
+    exit(&terminals[1], 0, &mut window);
+    let (split, receiver) = add_fixture_split(&workspace, &mut window);
+    draw_controls(&mut window);
+    let button = window.debug_bounds("busy-window-force").expect("busy window");
+    window.simulate_click(button.center(), Modifiers::default());
+    window.run_until_parked();
+    assert!(cx.windows().contains(&handle));
+    workspace.read_with(&window, |workspace, _| {
+        assert!(!workspace.window_close_confirm_open && !workspace.window_close_pending);
+        assert_eq!(workspace.tabs.len(), 2);
+        assert!(workspace.locate_pane(split.entity_id()).is_some());
+    });
+    for channel in [&receivers[0], &receiver, &receivers[2]] {
+        assert!(!channel.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+    }
+}
+
 fn confirm_close_waiting_for_identity(
     workspace: &Entity<NebulaWorkspace>,
     terminal: &Entity<TerminalView>,
