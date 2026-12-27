@@ -52,6 +52,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.2'
+      - name: Load the version immediately before 2.7.0
+        if: ${{ inputs.runtime_run == '52079649479' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: stable-package-windows-x64
+          run-id: 49232584016
+          github-token: ${{ github.token }}
+          path: service-packages/2.6.81
       - name: Load the prior stable portable package
         if: ${{ inputs.runtime_run == '52079649479' }}
         uses: actions/download-artifact@v4

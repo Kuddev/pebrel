@@ -18,6 +18,7 @@ from conformance.harness import ConformanceContext, ResolvedApp, require
 
 
 PACKAGES = {
+    '2.6.81': 'e9de5391d0c56691d7d1e234aca7b758622ef5a4bfe765113da0c8e13570372e',
     '2.7.0': 'ec3637430c39138c5a737d207b757611881d8eabfa1e194e101131297048caad',
     '2.7.1': 'ad2b591633cdd92e726ef7bdef3d1f7a04da8a97c6708aee81bafe5e492be70e',
 }
@@ -128,12 +129,28 @@ class AppMeter:
         return row
 
 
+class TraceSession(ConformanceContext):
+    def _spawn_process(self, command, env):
+        env['PEBREL_EXTRA_LOG_TARGETS'] = 'gpui_windows;gpui'
+        env['NEBULA_EXTRA_LOG_TARGETS'] = 'gpui_windows;gpui'
+        return super()._spawn_process([command[0], '-v', *command[1:]], env)
+
+    def adapter_attempts(self, pid):
+        for f in [self.artifact_dir/'pebrel-1.log', Path(tempfile.gettempdir(), f'Pebrel-{pid}.log')]:
+            if f.is_file():
+                log = f.read_text(encoding='utf8', errors='replace')
+                names = re.findall(r'Using GPU: ([^\r\n]{1,128})',log)
+                if names:
+                    return names
+        return []
+
+
 def experiment(package, version, number):
     app = ResolvedApp(package)
     try:
         with tempfile.TemporaryDirectory(prefix='serve-test-') as tmp:
             root = Path(tmp)
-            ctx = ConformanceContext(app, 'windows-x86_64', root / 'cfg', root / 'work', root / 'logs')
+            ctx = TraceSession(app, 'windows-x86_64', root / 'cfg', root / 'work', root / 'logs')
             ctx.prepare()
             with (ctx.config_dir / 'pebrel_settings.txt').open('a', encoding='utf8') as f:
                 f.write('shell=pwsh\nrefresh_environment=0\n')
@@ -159,21 +176,17 @@ def experiment(package, version, number):
                     require(tools.get('yarn', '').startswith('yarn/1.'), 'expected yarn classic')
                     print('toolchain', version, tools['node'], tools['yarn'].split()[0], flush=True)
                     initial = ctx.read()['text']
+                    attempts = ctx.adapter_attempts(meter.pid)
+                    print('adapter attempts', attempts, flush=True)
                     for phase, position in [('listening', (500, 320)), ('over-tab', (86, 114)),
-                                            ('away', (500, 320)), ('over-tab-again', (86, 114)),
-                                            ('away-again', (500, 320))]:
+                                            ('away', (500, 320))]:
                         meter.pointer(*position)
                         rows.append(meter.measure(phase, 7))
-                        meter.capture(f'{number}-{phase}')
-                    meter.ui.ShowWindowAsync(meter.window, 6)
-                    rows.append(meter.measure('minimized', 6))
-                    meter.ui.ShowWindowAsync(meter.window, 9)
-                    rows.append(meter.measure('restored', 9))
                     require(initial.strip() == ctx.read()['text'].strip(), 'unexpected terminal output')
                     (work / 'stop').touch()
                     ctx.wait_for_line(re.compile('STOPPED_OK'), timeout=15)
                     rows.append(meter.measure('stopped', 5))
-                    return dict(version=version, sha256=PACKAGES[version], stages=rows,
+                    return dict(version=version, sha256=PACKAGES[version], stages=rows, attempts=attempts,
                                 node=tools['node'], yarn=tools['yarn'].split()[0], hz=meter.hz,
                                 os_build=sys.getwindowsversion().build, logical_cpus=os.cpu_count())
                 finally:
@@ -199,7 +212,7 @@ def main():
     output = Path('diagnostic-output', 'idle-cpu.json')
     output.parent.mkdir(parents=True, exist_ok=True)
     rows = []
-    for number, version in enumerate(['2.7.1', '2.7.1']):
+    for number, version in enumerate(['2.6.81', '2.7.0', '2.7.1', '2.7.1', '2.7.0', '2.6.81']):
         print('measuring', version, flush=True)
         rows.append(experiment(packages[version], version, number))
         output.write_text(json.dumps(rows, indent=2), encoding='utf8')
