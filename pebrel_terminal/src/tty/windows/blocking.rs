@@ -107,13 +107,15 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
     }
 
     /// Register interest in the reader.
-    pub fn register(&mut self, poller: &Arc<Poller>, event: Event, mode: PollMode) {
+    pub fn register(&mut self, poller: &Arc<Poller>, mut event: Event, mode: PollMode) {
         let Some(pipe) = &self.pipe else { return };
+        // Both pipes share a token, but output cannot release input backpressure.
+        event.writable = false;
         let mut interest = self.interest.interest.lock().unwrap();
         *interest = Some(Interest { event, poller: poller.clone(), mode });
 
         // Send the event to start off with if we have any data.
-        if (!pipe.is_empty() && event.readable) || self.first_register {
+        if event.readable && (!pipe.is_empty() || self.first_register) {
             self.first_register = false;
             poller.post(CompletionPacket::new(event)).ok();
         }
@@ -245,12 +247,14 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
     }
 
     /// Register interest in the writer.
-    pub fn register(&self, poller: &Arc<Poller>, event: Event, mode: PollMode) {
+    pub fn register(&self, poller: &Arc<Poller>, mut event: Event, mode: PollMode) {
+        event.readable = false;
         let mut interest = self.interest.interest.lock().unwrap();
         *interest = Some(Interest { event, poller: poller.clone(), mode });
 
-        // Send the event to start off with if we have room for data.
-        if !self.pipe.is_full() && event.writable {
+        // A failed sink leaves the last bytes in the pipe. Its close wake
+        // can precede registration for writable interest, even when full.
+        if event.writable && (!self.pipe.is_full() || self.pipe.is_closed()) {
             poller.post(CompletionPacket::new(event)).ok();
         }
     }
@@ -274,7 +278,11 @@ impl<W: Write + Send + 'static> UnblockedWriter<W> {
 
 impl<W: Write + Send + 'static> Write for UnblockedWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        Ok(self.try_write(buf))
+        let written = self.try_write(buf);
+        if written == 0 && !buf.is_empty() && self.pipe.is_closed() {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -489,6 +497,96 @@ mod tests {
         assert!(wait_until(TIMEOUT, || reader.try_read(&mut bytes) == 2));
         assert_eq!(bytes[..2], [1, 2]);
         assert_eq!(reader.try_read(&mut bytes), 0);
+    }
+
+    struct BlockedInput {
+        writer: UnblockedWriter<GatedSink>,
+        allow: mpsc::Sender<io::Result<()>>,
+        received: mpsc::Receiver<Vec<u8>>,
+    }
+
+    fn backpressured_writer() -> BlockedInput {
+        let (tx, rx) = mpsc::channel();
+        let (allow, wait) = mpsc::channel();
+        let mut writer = UnblockedWriter::new(GatedSink { tx, wait }, 4).unwrap();
+        // The sink owns the first four bytes but has not acknowledged any.
+        // A nonempty write to a live full pipe must still yield zero.
+        assert!(wait_until(Duration::from_secs(2), || writer.write(b"abcd").unwrap() == 4));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), b"abcd");
+        assert_eq!(writer.write(b"next").unwrap(), 0);
+        BlockedInput { writer, allow, received: rx }
+    }
+
+    struct GatedSink {
+        tx: mpsc::Sender<Vec<u8>>,
+        wait: mpsc::Receiver<io::Result<()>>,
+    }
+
+    impl Write for GatedSink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            self.tx.send(bytes.to_vec()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            self.wait
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn conpty_writer_closure_is_not_permanent_backpressure() {
+        for close_first in [false, true] {
+            let BlockedInput { mut writer, allow, received: _received } = backpressured_writer();
+            let poller = Arc::new(Poller::new().unwrap());
+            if close_first {
+                allow.send(Err(io::ErrorKind::BrokenPipe.into())).unwrap();
+                assert!(wait_until(Duration::from_secs(2), || writer.pipe.is_closed()));
+            }
+            writer.register(&poller, Event::writable(91), PollMode::Level);
+            if !close_first {
+                allow.send(Err(io::ErrorKind::BrokenPipe.into())).unwrap();
+            }
+            let mut events = Events::new();
+            poller.wait(&mut events, Some(Duration::from_secs(2))).unwrap();
+            assert!(events.iter().any(|event| event.key == 91 && event.writable));
+            assert_eq!(writer.write(b"next").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            assert_eq!(writer.write(b"").unwrap(), 0);
+            writer.deregister();
+        }
+    }
+
+    #[test]
+    fn conpty_writer_resumes_after_real_backpressure_without_replaying_bytes() {
+        let BlockedInput { mut writer, allow, received } = backpressured_writer();
+        let poller = Arc::new(Poller::new().unwrap());
+        writer.register(&poller, Event::all(92), PollMode::Level);
+        allow.send(Ok(())).unwrap();
+        let mut events = Events::new();
+        poller.wait(&mut events, Some(Duration::from_secs(2))).unwrap();
+        assert!(events.iter().any(|event| event.key == 92 && event.writable && !event.readable));
+        assert!(wait_until(Duration::from_secs(2), || writer.write(b"next").unwrap() == 4));
+        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), b"next");
+        allow.send(Ok(())).unwrap();
+        assert!(wait_until(Duration::from_secs(2), || writer.pipe.is_empty()));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn conpty_output_does_not_signal_input_capacity() {
+        let (_tx, rx) = mpsc::channel();
+        let poller = Arc::new(Poller::new().unwrap());
+        let mut reader =
+            UnblockedReader::new(ScriptedSource { rx, pending: Vec::new() }, 4).unwrap();
+        reader.register(&poller, Event::all(93), PollMode::Level);
+        let mut events = Events::new();
+        poller.wait(&mut events, Some(Duration::from_secs(2))).unwrap();
+        assert!(events.iter().any(|event| event.key == 93 && event.readable && !event.writable));
     }
 
     fn readable_arrived(poller: &Poller, key: usize) -> bool {
