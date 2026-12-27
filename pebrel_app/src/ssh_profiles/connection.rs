@@ -140,6 +140,12 @@ pub(super) fn valid_ssh_username(username: &str) -> bool {
 }
 
 pub(crate) fn validate_ssh_destination(value: &str) -> Result<(), String> {
+    destination_parts(value).map(|_| ())
+}
+
+/// Keep validation, jump-loop checks and CSV identity comparisons on the same
+/// address grammar. In particular a bare IPv6 address has no port suffix.
+pub(super) fn destination_parts(value: &str) -> Result<(&str, &str, Option<u16>), String> {
     let value = value.trim();
     if value.is_empty()
         || value.chars().any(|character| {
@@ -154,16 +160,16 @@ pub(crate) fn validate_ssh_destination(value: &str) -> Result<(), String> {
     if address.starts_with('-') {
         return Err("SSH 地址不能以选项前缀开头".to_owned());
     }
-    let host_port = if let Some((username, host)) = address.rsplit_once('@') {
+    let (username, host_port) = if let Some((username, host)) = address.rsplit_once('@') {
         // JumpServer encodes the target account in the SSH username (for
         // example, jumpserverUser@root). The last @ separates the host, just
         // as it does in SshDestination::parse; empty components remain invalid.
         if !valid_ssh_username(username) {
             return Err("SSH 用户名无效".to_owned());
         }
-        host
+        (username, host)
     } else {
-        address
+        ("", address)
     };
     let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
         let (host, suffix) = rest.split_once(']').ok_or("IPv6 地址缺少右方括号")?;
@@ -182,10 +188,15 @@ pub(crate) fn validate_ssh_destination(value: &str) -> Result<(), String> {
         (host_port, None)
     };
     validate_host(host)?;
-    if port.is_some_and(|port| port.parse::<u16>().map_or(true, |port| port == 0)) {
-        return Err("SSH 端口必须在 1–65535 之间".to_owned());
-    }
-    Ok(())
+    let port = port
+        .map(|port| {
+            port.parse::<u16>()
+                .ok()
+                .filter(|p| *p != 0)
+                .ok_or_else(|| "SSH 端口必须在 1–65535 之间".to_owned())
+        })
+        .transpose()?;
+    Ok((username, host, port))
 }
 
 fn validate_host(host: &str) -> Result<(), String> {
@@ -203,11 +214,9 @@ fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn normalized_destination(destination: &str) -> String {
-    let destination = destination.trim().strip_prefix("ssh://").unwrap_or(destination.trim());
-    let (username, host) = destination.rsplit_once('@').unwrap_or(("", destination));
-    let host = host.strip_suffix(":22").unwrap_or(host).to_ascii_lowercase();
-    format!("{username}@{host}")
+pub(super) fn normalized_destination(destination: &str) -> Option<(String, String, u16)> {
+    let (user, host, port) = destination_parts(destination).ok()?;
+    Some((user.to_owned(), host.to_ascii_lowercase(), port.unwrap_or(22)))
 }
 
 #[cfg(test)]
