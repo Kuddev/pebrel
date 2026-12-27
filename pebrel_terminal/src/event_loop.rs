@@ -24,6 +24,8 @@ use crate::term::{Term, TermMode};
 use crate::{thread, tty};
 use vte::ansi;
 
+mod writer;
+
 /// ConPTY pipe capacity and the final output drain target on child exit.
 pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
 
@@ -758,69 +760,6 @@ where
         Ok(processed)
     }
 
-    #[inline]
-    fn pty_write(&mut self, state: &mut State) -> io::Result<()> {
-        state.ensure_next();
-
-        // The PTY reader also owns parsing. One snapshot per write batch is
-        // sufficient; never take the grid lock for ordinary input or hold it
-        // across I/O. A wheel batch may contain several complete reports.
-        let mut tracking = None;
-        'write_many: while let Some(mut current) = state.take_current() {
-            if let Some(mouse) = current.mouse
-                && !mouse.allowed(*tracking.get_or_insert_with(|| {
-                    let term = self.terminal.lock();
-                    (term.mouse_input_generation(), *term.mode())
-                }))
-            {
-                let width = mouse.report_len.get() as usize;
-                let partial = current.written % width;
-                if partial == 0 {
-                    state.goto_next();
-                    continue;
-                }
-                // Only finish the unit already started, not the rest of a scroll.
-                current.source.to_mut().truncate(current.written + (width - partial));
-            }
-            'write_one: loop {
-                match self.pty.writer().write(current.remaining_bytes()) {
-                    Ok(0) => {
-                        state.set_current(Some(current));
-                        break 'write_many;
-                    },
-                    Ok(n) => {
-                        {
-                            use std::sync::atomic::{AtomicUsize, Ordering};
-                            static WRITES: AtomicUsize = AtomicUsize::new(0);
-                            let index = WRITES.fetch_add(1, Ordering::Relaxed);
-                            if index < 12 {
-                                let shown = &current.remaining_bytes()[..n.min(200)];
-                                crate::pty_trace(&format!(
-                                    "conin write {index} ({n} bytes): {}",
-                                    shown.escape_ascii()
-                                ));
-                            }
-                        }
-                        current.advance(n);
-                        if current.finished() {
-                            state.goto_next();
-                            break 'write_one;
-                        }
-                    },
-                    Err(err) => {
-                        state.set_current(Some(current));
-                        match err.kind() {
-                            ErrorKind::Interrupted | ErrorKind::WouldBlock => break 'write_many,
-                            _ => return Err(err),
-                        }
-                    },
-                }
-            }
-        }
-
-        Ok(())
-    }
-
     pub fn spawn(self) -> JoinHandle<(Self, State)> {
         self.try_spawn().expect("thread spawn works")
     }
@@ -917,23 +856,15 @@ where
 
                 let child_ready =
                     events.iter().any(|event| event.key == tty::PTY_CHILD_EVENT_TOKEN);
+                let mut resume_mouse = false;
                 if state.needs_write() && !child_ready {
-                    // Fresh input can try the nonblocking writer immediately. After
-                    // backpressure, retry only once per writable batch, before reads.
-                    let mut writable = !interest.writable;
-                    for event in
-                        events.iter().filter(|event| event.key == tty::PTY_READ_WRITE_TOKEN)
-                    {
-                        if event.is_interrupt() {
-                            writable = false;
-                            break;
-                        }
-                        writable |= event.writable;
-                    }
-                    if writable && let Err(err) = self.pty_write(&mut state) {
-                        error!("Error writing to PTY in event loop: {err}");
-                        failure = Some(format!("PTY write failed: {err}"));
-                        break 'event_loop;
+                    match self.write_ready_prefix(&mut state, &events, interest.writable) {
+                        Ok(deferred) => resume_mouse = deferred,
+                        Err(err) => {
+                            error!("Error writing to PTY in event loop: {err}");
+                            failure = Some(format!("PTY write failed: {err}"));
+                            break 'event_loop;
+                        },
                     }
                 }
 
@@ -1060,6 +991,7 @@ where
                                     // blocking.
                                     #[cfg(target_os = "linux")]
                                     if err.raw_os_error() == Some(libc::EIO) {
+                                        resume_mouse = false;
                                         continue;
                                     }
 
@@ -1071,6 +1003,14 @@ where
                         },
                         _ => (),
                     }
+                }
+
+                // One output turn is enough: a continuous redraw must not
+                // starve clicks or the keys queued behind them.
+                if resume_mouse && let Err(err) = self.pty_write(&mut state) {
+                    error!("Error writing to PTY in event loop: {err}");
+                    failure = Some(format!("PTY write failed: {err}"));
+                    break 'event_loop;
                 }
 
                 // Register write interest if necessary.
