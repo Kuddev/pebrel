@@ -147,6 +147,46 @@ mod codex_notify_tests {
     }
 
     #[test]
+    fn equivalent_windows_notify_spellings_do_not_trigger_reinstallation() {
+        for path in [
+            r"C:\Program Files\Pebrel\runtime\pebrel-hook.exe",
+            r"c:\Program Files/Pebrel\runtime\pebrel-hook.exe",
+        ] {
+            let current = argv(&[path, "codex", "--chain", "user-notifier", "keep"]);
+            assert!(desired_codex_notify(&current, HELPER).is_none());
+            assert_eq!(stripped_codex_notify(&current), Some(argv(&["user-notifier", "keep"])));
+        }
+        let unc = argv(&[r"\\server\share\pebrel-hook.exe", "codex"]);
+        assert!(desired_codex_notify(&unc, "//server/share/pebrel-hook.exe").is_none());
+        for (old, new) in [
+            (r"D:\Program Files\Pebrel\runtime\pebrel-hook.exe", HELPER),
+            (r"C:\Program Files\PEBREL\runtime\pebrel-hook.exe", HELPER),
+            (r"/home/test\runtime/pebrel-hook", "/home/test/runtime/pebrel-hook"),
+            (r"C:\tools\nebula-hook.exe", "C:/tools/pebrel-hook.exe"),
+        ] {
+            assert_eq!(
+                desired_codex_notify(&argv(&[old, "codex"]), new),
+                Some(argv(&[new, "codex"]))
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_wrapped_notify_keeps_equivalent_windows_path_json_verbatim() {
+        let nested = r#"[ "C:\\Program Files\\Pebrel\\runtime\\pebrel-hook.exe", "codex" ]"#;
+        let current = argv(&["desktop.exe", "--previous-notify", nested, "keep"]);
+        assert!(desired_codex_notify(&current, HELPER).is_none());
+        assert!(stripped_codex_notify(&current).is_some());
+        let moved = desired_codex_notify(&current, "D:/new/pebrel-hook.exe").unwrap();
+        assert_eq!(moved[..2], current[..2]);
+        assert_eq!(moved[3], "keep");
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&moved[2]).unwrap(),
+            argv(&["D:/new/pebrel-hook.exe", "codex"])
+        );
+    }
+
+    #[test]
     fn an_up_to_date_wiring_is_left_alone() {
         let current = argv(&[HELPER, "codex"]);
         assert_eq!(desired_codex_notify(&current, HELPER), None);
