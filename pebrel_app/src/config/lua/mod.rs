@@ -143,6 +143,7 @@ mod tests {
         for (name, source) in [
             ("unknown.lua", "return { windwo = {} }"),
             ("invalid.lua", "return { scrolling = { history = 'many' } }"),
+            ("weight.luau", "return { ui = { font_weight = '600' } }"),
         ] {
             let path = temp.path().join(name);
             fs::write(&path, source).unwrap();
@@ -160,11 +161,15 @@ mod tests {
             local nebula = require 'nebula'
             local config = nebula.config_builder()
             config.scrolling = { history = 4242 }
+            config.ui = { font_weight = 550 }
             return config
             "#,
         )
         .unwrap();
         let loaded = load_lua_file(&path, ReloadSignal::default()).unwrap();
         assert_eq!(loaded.config.scrolling.history(), 4242);
+
+        let defaults = crate::config::desktop::defaults(&loaded.config, temp.path()).unwrap();
+        assert_eq!(pebrel_settings::RuntimeSettings::from_raw(&defaults).font_weight, Some(550.0));
     }
 }

@@ -8,5 +8,6 @@
 
 - 行内补全模式与 Shell Tab 的兼容、持久化和按键归属见 [`completion`](../architecture/notes/pebrel_settings/completion/)。
 - 原生 UI 的 Luau 默认值与界面保存优先级见 [脚本默认值](../architecture/notes/pebrel_settings/config_defaults/2026-11-02-script-ui-defaults.md)；设置核心不执行脚本。
+- 终端字重的主题继承与 ANSI 粗体映射见 [终端字重](../architecture/notes/pebrel_settings/font_weight/2026-12-27-terminal-font-weight.md)。
 
 - 旧应用数据的非覆盖补迁复用路径模块的文件发布实现，见 [补迁边界](../architecture/notes/pebrel_settings/paths/2026-11-11-late-data-adoption.md)。

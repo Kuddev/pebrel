@@ -39,6 +39,7 @@ pub struct Settings {
     /// GPUI 逻辑像素（配置里是 pt，1pt = 4/3 px @96dpi）。
     pub font_size_px: f32,
     pub ligatures: bool,
+    pub font_weight: f32,
     /// 配置文件的基准字号，不含设置页/Ctrl+滚轮持久化的终端缩放。
     /// 启动窗口按它定形，和旧壳的 `window_size` 契约一致。
     pub base_font_size_px: f32,
@@ -245,6 +246,12 @@ impl Settings {
             resolved_theme.typography().and_then(|typography| typography.font_size);
         let (font_size_px, base_font_size_px) =
             effective_font_sizes(runtime.font_size_px, theme_font_size_px, raw.font.size);
+        let base_font_weight = resolved_theme
+            .typography()
+            .and_then(|typography| typography.font_weight)
+            .map(f32::from)
+            .unwrap_or(400.0);
+        let font_weight = runtime.font_weight.unwrap_or(base_font_weight);
         let offset = raw.font.offset.unwrap_or_else(default_font_offset);
         let theme_line_height = effective_theme_line_height(&resolved_theme);
         let visual_opacity = resolved_theme.effective_opacity(&runtime);
@@ -278,6 +285,7 @@ impl Settings {
             ligatures: runtime
                 .ligatures
                 .enabled(resolved_theme.typography().map(|typography| typography.ligatures)),
+            font_weight,
             base_font_size_px,
             ctrl_wheel_font_zoom: runtime.ctrl_wheel_font_zoom,
             automatic_command_views: runtime.automatic_command_views,
@@ -327,11 +335,12 @@ impl Settings {
             // 未指定中文字体时沿用主字体及平台缺字回退，不隐式指定完整 Maple。
             font_cjk: runtime.font_family_cjk.as_deref().map(|family| {
                 use gpui::{FontStyle, FontWeight};
+                let bold = FontWeight(pebrel_settings::terminal_bold_weight(font_weight));
                 [
-                    (FontWeight::NORMAL, FontStyle::Normal),
-                    (FontWeight::BOLD, FontStyle::Normal),
-                    (FontWeight::NORMAL, FontStyle::Italic),
-                    (FontWeight::BOLD, FontStyle::Italic),
+                    (FontWeight(font_weight), FontStyle::Normal),
+                    (bold, FontStyle::Normal),
+                    (FontWeight(font_weight), FontStyle::Italic),
+                    (bold, FontStyle::Italic),
                 ]
                 .map(|(weight, style)| gpui::Font {
                     weight,
@@ -1202,6 +1211,35 @@ mod tests {
         assert_eq!(effective_font_sizes(None, Some(18.0), Some(12.0)), (18.0, 18.0));
         assert_eq!(effective_font_sizes(Some(20.0), Some(18.0), Some(12.0)), (20.0, 18.0));
         assert_eq!(effective_font_sizes(None, None, Some(12.0)), (16.0, 16.0));
+    }
+
+    #[test]
+    fn terminal_font_weight_prefers_the_user_setting_then_the_theme_then_normal() {
+        use gpui::FontWeight;
+
+        let mut definition = ThemeDefinition::from_builtin(ThemeName::Nord);
+        definition.typography.font_weight = Some(500);
+        let theme = crate::theme_library::from_definition(&definition).unwrap().to_value();
+
+        for (text, expected, expected_bold) in [
+            (String::new(), 400.0, 700.0),
+            (format!("custom_theme={theme}"), 500.0, 800.0),
+            (format!("custom_theme={theme}\nfont_weight=invalid"), 500.0, 800.0),
+            (format!("custom_theme={theme}\nfont_weight=600"), 600.0, 900.0),
+            (format!("custom_theme={theme}\nfont_weight=800"), 800.0, 900.0),
+            (format!("custom_theme={theme}\nfont_weight=900"), 900.0, 900.0),
+        ] {
+            let text = format!("{text}\nfont_family_cjk=Example CJK");
+            let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&text));
+            let settings = Settings::load_with_runtime(ThemeName::Nord, runtime);
+            assert_eq!(settings.font_weight, expected);
+
+            let [regular, bold, italic, bold_italic] = settings.font_cjk.unwrap();
+            assert_eq!(regular.weight, FontWeight(expected));
+            assert_eq!(italic.weight, FontWeight(expected));
+            assert_eq!(bold.weight, FontWeight(expected_bold));
+            assert_eq!(bold_italic.weight, FontWeight(expected_bold));
+        }
     }
 
     #[test]

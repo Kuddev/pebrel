@@ -331,9 +331,10 @@ mod tests {
         ] {
             assert_eq!(matching_sections(query, language).first(), Some(&1), "{query}");
         }
-        for language in UiLanguage::ALL {
-            for query in ["FONT", "字体"] {
-                assert_eq!(matching_sections(query, *language).first(), Some(&1), "{query}");
+        for &language in UiLanguage::ALL {
+            let weight_label = language.text(crate::i18n::Message::SettingsFontWeight);
+            for query in ["FONT", "字体", weight_label] {
+                assert_eq!(matching_sections(query, language).first(), Some(&1), "{query}");
             }
         }
         assert!(matching_sections("存在しない設定", UiLanguage::JaJp).is_empty());

@@ -24,15 +24,9 @@ impl SettingsPane {
                               current: &str,
                               window: &mut Window,
                               cx: &mut Context<Self>| {
-            let ix = values.iter().position(|v| *v == current).unwrap_or(0);
-            let select = cx.new(|cx| {
-                SelectState::new(
-                    localized_select_labels(key, values, language),
-                    Some(IndexPath::default().row(ix)),
-                    window,
-                    cx,
-                )
-            });
+            let (items, ix) = select_options(key, values, current, language);
+            let select = cx
+                .new(|cx| SelectState::new(items, Some(IndexPath::default().row(ix)), window, cx));
             subscriptions.push(cx.subscribe_in(
                 &select,
                 window,
@@ -58,6 +52,10 @@ impl SettingsPane {
                             }
                             if key == "notification_duration" {
                                 this.set_notification_duration(value, window, cx);
+                                return;
+                            }
+                            if key == "font_weight" {
+                                this.set_font_weight(value, window, cx);
                                 return;
                             }
                             if key == "scrollback_lines" {
@@ -170,6 +168,13 @@ impl SettingsPane {
             "vcs_display",
             &["auto", "git", "svn"],
             runtime.vcs_display.settings_value(),
+            window,
+            cx,
+        );
+        add_select(
+            "font_weight",
+            FONT_WEIGHT_VALUES,
+            &runtime.font_weight.map(|weight| weight.to_string()).unwrap_or_default(),
             window,
             cx,
         );

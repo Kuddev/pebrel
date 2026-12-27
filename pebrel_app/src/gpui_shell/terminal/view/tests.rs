@@ -162,6 +162,45 @@ fn paste_confirmation_follows_execution_risk_not_volume() {
     assert!(!paste_needs_confirmation(&many_lines, TermMode::ALT_SCREEN));
 }
 
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
+fn terminal_font_weight_applies_at_startup_and_on_reload_without_replacing_the_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use pebrel_settings::{RawSettings, RuntimeSettings};
+
+    let runtime = RuntimeSettings::from_raw(&RawSettings::from_text("font_weight=600"));
+    let (view, window, _receiver) = super::startup_tests::open_with_runtime(cx, None, runtime);
+    view.update(window, |view, cx| {
+        let check_faces = |view: &super::TerminalView, weight: FontWeight, bold: FontWeight| {
+            assert_eq!((view.font.weight, view.font.style), (weight, FontStyle::Normal));
+            assert_eq!(
+                (view.font_italic.weight, view.font_italic.style),
+                (weight, FontStyle::Italic)
+            );
+            assert_eq!(view.font_bold.weight, bold);
+            assert_eq!(view.font_bold_italic.weight, bold);
+        };
+        check_faces(view, FontWeight::SEMIBOLD, FontWeight::BLACK);
+        let term = view.session.as_ref().unwrap().term.clone();
+
+        for (regular, bold) in [
+            (100.0, 400.0),
+            (300.0, 600.0),
+            (400.0, 700.0),
+            (550.0, 850.0),
+            (700.0, 900.0),
+            (800.0, 900.0),
+            (900.0, 900.0),
+        ] {
+            cx.global_mut::<super::Settings>().font_weight = regular;
+            view.apply_settings(cx);
+            check_faces(view, FontWeight(regular), FontWeight(bold));
+        }
+        assert!(std::sync::Arc::ptr_eq(&term, &view.session.as_ref().unwrap().term));
+    });
+}
+
 #[test]
 fn all_font_faces_explicitly_control_ligatures_without_enabling_kerning() {
     for enabled in [true, false] {

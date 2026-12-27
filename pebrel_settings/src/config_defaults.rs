@@ -55,6 +55,7 @@ pub fn ui_value_kind(key: &str) -> Option<UiValueKind> {
         | "panel_resize"
         | "pane_card_shadow" => Boolean,
         "font_size"
+        | "font_weight"
         | "ui_font_size"
         | "scrollback_lines"
         | "scroll_speed"

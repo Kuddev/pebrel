@@ -1,5 +1,28 @@
 use gpui::SharedString;
 
+pub(super) const FONT_WEIGHT_VALUES: &[&str] =
+    &["", "100", "200", "300", "400", "500", "600", "700", "800", "900"];
+
+pub(super) fn select_options(
+    key: &str,
+    values: &[&'static str],
+    current: &str,
+    language: crate::display::UiLanguage,
+) -> (Vec<SharedString>, usize) {
+    let mut labels = localized_select_labels(key, values, language);
+    let row = match values.iter().position(|&value| value == current) {
+        Some(row) => row,
+        // A manually configured weight such as 550 is valid. Keep it visible until
+        // the user chooses a preset, without rounding it or treating it as inherited.
+        None if key == "font_weight" => {
+            labels.push(current.to_owned().into());
+            values.len()
+        },
+        None => 0,
+    };
+    (labels, row)
+}
+
 /// 固定下拉只在这里把稳定 value 映射为显示文案。创建和语言切换刷新共用
 /// 同一入口，避免 `SelectState` 留着构造时的旧语言。
 pub(super) fn localized_select_labels(
@@ -7,6 +30,28 @@ pub(super) fn localized_select_labels(
     values: &[&'static str],
     language: crate::display::UiLanguage,
 ) -> Vec<SharedString> {
+    if key == "font_weight" {
+        use crate::i18n::Message;
+        return values
+            .iter()
+            .map(|&value| {
+                let name = match value {
+                    "" => return language.text(Message::SettingsFontWeightTheme).into(),
+                    "100" => Message::SettingsFontWeightThin,
+                    "200" => Message::SettingsFontWeightExtraLight,
+                    "300" => Message::SettingsFontWeightLight,
+                    "400" => Message::SettingsFontWeightRegular,
+                    "500" => Message::SettingsFontWeightMedium,
+                    "600" => Message::SettingsFontWeightSemibold,
+                    "700" => Message::SettingsFontWeightBold,
+                    "800" => Message::SettingsFontWeightExtraBold,
+                    "900" => Message::SettingsFontWeightBlack,
+                    _ => return value.into(),
+                };
+                format!("{value} · {}", language.text(name)).into()
+            })
+            .collect();
+    }
     if key == "tab_sleep_minutes" {
         use crate::i18n::Message;
         return values

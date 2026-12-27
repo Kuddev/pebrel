@@ -347,6 +347,10 @@ impl SettingsPane {
     fn refresh_localized_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let language = crate::gpui_shell::config::ui_language(cx);
         for (key, select, values) in &self.selects {
+            if *key == "font_weight" {
+                self.sync_font_weight(window, cx);
+                continue;
+            }
             let selected = select.read(cx).selected_index(cx);
             let items = localized_select_labels(key, values, language);
             select.update(cx, |state, cx| {
@@ -863,6 +867,7 @@ impl SettingsPane {
             "new_tab_position" => pick!(new_tab_position),
             "windowing_behavior" => pick!(windowing_behavior),
             "cell_width_mode" => pick!(cell_width_mode),
+            "font_weight" => Some((cur.font_weight.is_some(), String::new())),
             "ligatures" => pick!(ligatures),
             "scrollbar_visibility" => pick!(scrollbar_visibility),
             "scrollback_lines" => Some((
@@ -927,6 +932,10 @@ impl SettingsPane {
                     desc,
                     dirty,
                     move |this, window, cx| {
+                        if key == "font_weight" {
+                            this.set_font_weight(&factory, window, cx);
+                            return;
+                        }
                         if key == "scrollback_lines" {
                             this.commit_scrollback_lines(&factory, window, cx);
                             return;
