@@ -1518,7 +1518,18 @@ fn left_right_mcp_escape_reaches_the_foreground_agent_after_repeated_screen_swit
             view.update(cx, |view, cx| view.replace_text_in_range(None, "/mcp", window, cx))
         });
         chunks.push(input(&receiver));
-        cx.simulate_keystrokes("enter");
+        // simulate_keystrokes synthesizes a line feed via with_simulated_ime.
+        // The Windows event path strips control characters from key_char.
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
         chunks.push(input(&receiver));
         feed(&view, &mut cx, &proxy, b"\x1b[?1049hMenu\r\nEsc to cancel");
         draw(&mut cx);
@@ -1535,6 +1546,41 @@ fn left_right_mcp_escape_reaches_the_foreground_agent_after_repeated_screen_swit
         feed(&view, &mut cx, &proxy, b"\x1b[?1049l");
         draw(&mut cx);
     }
+}
+
+#[gpui::test]
+fn shift_drag_on_a_mouse_reporting_tui_copies_the_exact_visible_thread_id(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    let (view, mut cx, receiver, proxy) = open(cx);
+    let sample = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    feed(
+        &view,
+        &mut cx,
+        &proxy,
+        format!("\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[2J\x1b[H    {sample}    demo").as_bytes(),
+    );
+    view.update(&mut cx, |view, cx| {
+        view.running_program = Some("codex".into());
+        view.copy_on_select = false;
+        cx.notify();
+    });
+    draw(&mut cx);
+    let (start, end) =
+        view.read_with(&cx, |v, _| (v.qa_pointer_at(4.2, 0.5), v.qa_pointer_at(39.8, 0.5)));
+    let shift = Modifiers { shift: true, ..Default::default() };
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, shift);
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), shift);
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, shift);
+    draw(&mut cx);
+    assert_eq!(view.read_with(&cx, |v, _| v.qa_selection_text()).as_deref(), Some(sample));
+    cx.simulate_keystrokes("ctrl-shift-c");
+    draw(&mut cx);
+    assert_eq!(clipboard(&mut cx).as_deref(), Some(sample));
+    assert!(view.read_with(&cx, |v, _| v.qa_selection_text()).is_none());
+    assert!(input(&receiver).is_empty());
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(start, gpui::MouseButton::Left, Modifiers::default());
+    assert!(input(&receiver).starts_with(b"\x1b[<"));
 }
 
 #[gpui::test]
