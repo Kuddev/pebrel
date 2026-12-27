@@ -18,7 +18,11 @@ fn codex_lifecycle_group_is_not_a_resume_index_key_after_a_native_probe() {
     assert_eq!(resumable_hook_id(&hook, false), Some("runtime-group"));
     assert_eq!(resumable_hook_id(&hook, true), None);
     let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    hook.session_file = Some("/sessions/conversation.jsonl".into());
+    assert_eq!(resumable_hook_id(&hook, false), Some("runtime-group"));
+    assert_eq!(resumable_hook_id(&hook, true), None);
     hook.session_file = Some(format!("/sessions/rollout-date-{id}.jsonl"));
+    assert_eq!(resumable_hook_id(&hook, true), None);
     hook.session_id = Some(id.into());
     assert_eq!(resumable_hook_id(&hook, true), Some(id));
 }
@@ -26,8 +30,13 @@ fn codex_lifecycle_group_is_not_a_resume_index_key_after_a_native_probe() {
 // A lifecycle-only Codex ID cannot replace an independently verified rollout
 // or create a second, contradictory entry in the cross-project resume index.
 fn resumable_hook_id(event: &AiHookEvent, from_probe: bool) -> Option<&str> {
-    if from_probe && event.source == "codex" && event.session_file.is_none() {
-        return None;
+    if from_probe && event.source == "codex" {
+        // Legacy files with standalone IDs remain usable for cold restore,
+        // but cannot override independent foreground rollout evidence.
+        let id = crate::session::codex_rollout_id(event.session_file.as_deref()?)?;
+        if event.session_id.as_deref() != Some(id) {
+            return None;
+        }
     }
     event.session_id.as_deref()
 }
