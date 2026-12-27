@@ -260,10 +260,29 @@ fn descendants_with_children(
     Ok(result)
 }
 
-/// First non-stateless process under `root_pid` (the pane's shell), or `None`
-/// when the whole tree is safe to kill. The name is used in the confirm modal.
+/// The legacy caller has no separate foreground fallback here.
+#[cfg(feature = "legacy-shell")]
 pub fn busy_child(root_pid: u32) -> Option<String> {
-    busy_descendant(descendants(root_pid).ok()?)
+    busy_child_for_close(root_pid, None)
+}
+
+/// A failed enumeration is not a successful observation of an idle shell.
+/// Never use the fallback to establish process ancestry or agent identity.
+pub(crate) fn busy_child_for_close(root_pid: u32, foreground: Option<&str>) -> Option<String> {
+    busy_child_from_rows(root_pid, foreground, process_snapshot::snapshot())
+}
+
+fn busy_child_from_rows(
+    root_pid: u32,
+    foreground: Option<&str>,
+    rows: Result<Vec<ProcessRow>, String>,
+) -> Option<String> {
+    match rows {
+        Ok(rows) => busy_descendant(descendants_from_rows(root_pid, rows).ok()?),
+        Err(_) => foreground
+            .filter(|name| !name.trim().is_empty() && !is_interactive_shell_command(name))
+            .map(str::to_owned),
+    }
 }
 
 /// Liveness evidence for status reconciliation, separate from the close-warning
@@ -562,6 +581,21 @@ mod tests {
         is_interactive_shell_command, is_stateless_process, resolve_agent_ancestor,
         resolve_within_tree, verified_parentage,
     };
+
+    #[test]
+    fn failed_close_inspection_keeps_known_work_but_successful_idle_does_not() {
+        let failed = |name| super::busy_child_from_rows(10, name, Err("unavailable".into()));
+        for program in ["pi", "claude", "cargo"] {
+            assert_eq!(failed(Some(program)).as_deref(), Some(program));
+            let idle = vec![row(10, 1, 10, "pwsh.exe"), row(11, 10, 11, "conhost.exe")];
+            assert_eq!(super::busy_child_from_rows(10, Some(program), Ok(idle)), None);
+        }
+        for empty in [None, Some(""), Some("pwsh.exe"), Some("bash")] {
+            assert_eq!(failed(empty), None);
+        }
+        let busy = vec![row(10, 1, 10, "pwsh.exe"), row(11, 10, 11, "node.exe")];
+        assert_eq!(super::busy_child_from_rows(10, None, Ok(busy)).as_deref(), Some("node.exe"));
+    }
 
     #[test]
     fn login_shell_process_names_are_stateless_without_exempting_other_programs() {
