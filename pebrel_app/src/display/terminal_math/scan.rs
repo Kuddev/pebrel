@@ -1131,6 +1131,15 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
     let mut bare_budget = BARE_SEARCH_CELL_BUDGET;
 
     while position.row < grid.viewport.end && overlays.len() < MAX_VISIBLE_FORMULAS {
+        // Opaque rows retain their full geometry for neighbouring formulas,
+        // but none of their cells can start a delimiter.
+        if position.column == 0
+            && grid.character(position) == Some(OBJECT)
+            && grid.rows[position.row].iter().all(|c| *c == Some(OBJECT))
+        {
+            position.row += 1;
+            continue;
+        }
         let in_viewport = grid.viewport.contains(&position.row);
         let (candidate, incomplete_display) =
             if grid.starts_with(position, &['$', '$']) && !grid.is_escaped(position) {
@@ -1964,4 +1973,5 @@ pub(super) fn make_overlay(
 }
 
 #[cfg(test)]
+#[path = "scan/tests.rs"]
 mod tests;
