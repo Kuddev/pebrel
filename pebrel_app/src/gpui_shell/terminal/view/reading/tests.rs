@@ -1493,6 +1493,70 @@ fn reading_overlay_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inactive_window_drops_late_preedit_before_escape_without_an_intermediate_draw(
+    cx: &mut TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.simulate_keystrokes("left right");
+    assert_eq!(input(&receiver), b"\x1b[D\x1b[C");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("zh"));
+        });
+    });
+    cx.deactivate_window();
+    cx.update(|window, cx| {
+        assert!(!window.is_window_active());
+        view.update(cx, |view, cx| {
+            assert!(view.focus_handle.is_focused(window), "logical selection is unchanged");
+            assert!(view.marked_text.is_none());
+            view.replace_and_mark_text_in_range(None, "late", None, window, cx);
+            assert!(view.marked_text.is_none());
+        });
+        window.activate_window();
+    });
+    draw(&mut cx);
+    assert!(input(&receiver).is_empty());
+    cx.simulate_keystrokes("escape escape");
+    assert_eq!(input(&receiver), b"\x1b\x1b");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("xin"));
+            view.replace_text_in_range(None, "新", window, cx);
+        });
+    });
+    assert_eq!(input(&receiver), "新".as_bytes());
+}
+
+#[gpui::test]
+fn search_taking_text_ownership_does_not_leave_escape_stuck_after_refocus(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("zh"));
+            view.open_reading(false, window, cx);
+        });
+    });
+    draw(&mut cx);
+    // The old handler receives no explicit IME commit or unmark.
+    let input_focus = view.read_with(&cx, |view, cx| {
+        view.reading.panel.as_ref().unwrap().input.read(cx).focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| input_focus.is_focused(window)));
+    assert!(view.read_with(&cx, |view, _| view.marked_text.is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(input(&receiver).is_empty());
+    cx.simulate_keystrokes("left right escape escape");
+    assert_eq!(input(&receiver), b"\x1b[D\x1b[C\x1b\x1b");
+}
+
+#[gpui::test]
 fn search_tab_traverses_controls_without_sending_terminal_tab(cx: &mut TestAppContext) {
     let (view, mut cx, receiver, _) = open(cx);
     cx.update(|window, cx| {

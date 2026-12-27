@@ -521,7 +521,7 @@ pub struct TerminalView {
     last_output_frame: Option<std::time::Instant>,
     /// 在途的输出尾帧定时器（间隔内批次的补帧）。
     output_trailing_frame: Option<gpui::Task<()>>,
-    _cursor_blink_subscriptions: [gpui::Subscription; 3],
+    _cursor_blink_subscriptions: [gpui::Subscription; 4],
     _history_subscription: gpui::Subscription,
     /// 最近一次由设置页下发的默认样式。只在它真正变化时清理 shell 的
     /// DECSCUSR/DEC mode 12 覆盖，避免无关设置变更打断 vim 等程序光标。
@@ -1776,7 +1776,12 @@ impl gpui::EntityInputHandler for TerminalView {
             self.unmark_text(window, cx);
             return;
         }
-        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
+        // The focus handle can remain selected while the native window is
+        // inactive. A delayed preedit cannot acquire ownership in that gap.
+        if self.answer_reader.is_some()
+            || !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+        {
             return;
         }
         if self.marked_text.as_deref() != Some(new_text) {
