@@ -14,17 +14,37 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from conformance.harness import ConformanceContext, ResolvedApp, require
 
-FIXTURE = r'''const fs = require('node:fs');
-const modes = [1000, 1002, 1003, 1006];
-const emit = letter => modes.forEach(m => fs.writeSync(1, `\x1b[?${m}${letter}`));
-emit('h');
-if (process.argv[3] === 'clean') emit('l');
-fs.writeSync(1, 'OWNER_RETURNED\r\n');
-process.exitCode = Number(process.argv[2]);
+FIXTURE = r'''import ctypes as c,os,sys,time
+from ctypes import wintypes as wt
+k=c.WinDLL('kernel32',use_last_error=True)
+k.GetStdHandle.restype = wt.HANDLE
+stdout=wt.HANDLE(k.GetStdHandle(-11));stdin=wt.HANDLE(k.GetStdHandle(-10))
+current=wt.DWORD();assert k.GetConsoleMode(stdout,c.byref(current))
+assert k.SetConsoleMode(stdout,current.value|4)
+assert k.GetConsoleMode(stdin,c.byref(current))
+assert k.SetConsoleMode(stdin,(current.value|0x0200)&~6)
+def write(s):
+    n=wt.DWORD();assert k.WriteConsoleW(stdout,s,len(s),c.byref(n),None) and n.value==len(s)
+def toggle(on):
+    for code in (1000,1002,1003,1006):write(f'\x1b[?{code}{on}')
+toggle('h');write('OWNER_READY\r\n')
+for _ in range(200):
+    if os.path.exists('done'): break
+    time.sleep(0.08)
+else:sys.exit(64)
+if sys.argv[2]=='clean':toggle('l')
+write('OWNER_RETURNED\r\n')
+sys.exit(int(sys.argv[1]))
 '''
 
 
-def move(ctx):
+def counters(ctx):
+    text=(ctx.artifact_dir/'pebrel-1.log').read_text(encoding='utf8',errors='replace')
+    records = [line for line in text.splitlines() if 'conin write ' in line]
+    return len(records),sum('[<35;' in line for line in records)
+
+
+def move(ctx, count=12):
     job = ctx._windows_job
     api = job._api
     pid = int(ctx.snapshot()['process_id'])
@@ -42,7 +62,7 @@ def move(ctx):
         rect = wt.RECT()
         require(ui.GetClientRect(window, c.byref(rect)), 'no client geometry')
         require(rect.right > 640 and rect.bottom > 400, 'unexpected size')
-        for index in range(12):
+        for index in range(count):
             owner = wt.DWORD()
             ui.GetWindowThreadProcessId(window, c.byref(owner))
             require(owner.value == pid and ui.IsWindowVisible(window), 'unexpected client')
@@ -59,13 +79,18 @@ def probe(app, shell, status, clean):
         ctx.prepare()
         with (ctx.config_dir/'pebrel_settings.txt').open('a', encoding='utf8') as f:
             f.write(f'shell={shell}\n')
-        (ctx.work_dir/'mode.cjs').write_text(FIXTURE, encoding='utf8')
+        (ctx.work_dir/'mode.py').write_text(FIXTURE, encoding='utf8')
         try:
             ctx.start()
             ctx.refresh_targets()
             ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'no editor', 20)
             time.sleep(0.5)
-            ctx.prompt(f'node mode.cjs {status} {"clean" if clean else "unclean"}')
+            ctx.prompt(f'python mode.py {status} {"clean" if clean else "unclean"}')
+            ctx.wait_for_line(re.compile('OWNER_READY'),timeout=16)
+            move(ctx,2)
+            time.sleep(0.3)
+            during=counters(ctx)
+            (ctx.work_dir/'done').touch()
             ctx.wait_for_line(re.compile('OWNER_RETURNED'),timeout=15)
             ctx.poll(ctx.read, lambda r: r['text'].strip().endswith('❯'), 'missing return', 12)
             time.sleep(0.6)
@@ -76,7 +101,7 @@ def probe(app, shell, status, clean):
             tail = after.split('OWNER_RETURNED')[-1].split('❯')[-1].strip()
             reports = re.findall(r'\[[<0-9]+;\d+;\d+[mM]',tail)
             return dict(shell=shell,status=status,clean=clean,changed=before!=after,
-                        suffix_length=len(tail), reports=len(reports),sample=reports[:3])
+                        during=during,after=counters(ctx),suffix_length=len(tail), reports=len(reports),sample=reports[:3])
         finally:
             ctx.stop(force=True)
 
