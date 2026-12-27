@@ -231,6 +231,72 @@ fn assert_pty_bytes(slave: &mut File, expected: &[u8]) {
 }
 
 #[test]
+fn ready_output_can_revoke_a_queued_mouse_report_without_delaying_leading_keys() {
+    let report = b"\x1b[<35;12;4M";
+    for (wire, keep) in [
+        (b"normal redraw".as_slice(), true),
+        (b"\x1b[?1003l\x1b[?1003h", false),
+        (b"\x1b[?1002h", false),
+        (b"\x1b[?1006l", false),
+    ] {
+        let (mut controller, mut state, _, mut slave) = setup();
+        read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+        let mouse = Notifier(controller.channel());
+        let generation = controller.terminal.lock().mouse_input_generation();
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"key"))).unwrap();
+        mouse.notify_mouse_motion(report.to_vec(), generation, false);
+        mouse.0.send(Msg::Input(Cow::Borrowed(report))).unwrap();
+        mouse.0.send(Msg::Input(Cow::Borrowed(b"end"))).unwrap();
+        controller.drain_recv_channel(&mut state).unwrap();
+        // Use a fresh poller: the earlier channel notifications must not
+        // substitute for a real readable event from the controller.
+        let poll = Poller::new().unwrap();
+        let mut events = Events::new();
+        let token = PollingEvent::readable(tty::PTY_READ_WRITE_TOKEN);
+        // SAFETY: delete the registration before dropping the controller.
+        unsafe { poll.add_with_mode(&controller.pty.0, token, PollMode::Level).unwrap() };
+        slave.write_all(wire).unwrap();
+        assert!(poll.wait(&mut events, Some(Duration::from_secs(2))).unwrap() > 0);
+        poll.delete(&controller.pty.0).unwrap();
+        assert!(controller.write_ready_prefix(&mut state, &events, false).unwrap());
+        assert_pty_bytes(&mut slave, b"key");
+        assert_eq!(
+            controller.pty_read::<io::Sink>(&mut state, &mut [0; 1024], None).unwrap(),
+            wire.len()
+        );
+        controller.pty_write(&mut state).unwrap();
+        let mouse = if keep { report.as_slice() } else { &[] };
+        assert_pty_bytes(&mut slave, &[mouse, report, b"end"].concat());
+        assert!(!state.needs_write());
+    }
+}
+
+#[test]
+fn queued_mouse_and_resize_in_one_turn_use_the_committed_grid() {
+    let (mut controller, mut state, _, mut slave) = setup();
+    read(&mut controller, &mut state, &mut slave, b"\x1b[?1003h\x1b[?1006h");
+    let generation = controller.terminal.lock().mouse_input_generation();
+    let notifier = Notifier(controller.channel());
+    notifier.notify_mouse_motion(b"\x1b[<35;19;4M".to_vec(), generation, false);
+    notifier
+        .0
+        .send(Msg::ResizeGrid(WindowSize {
+            num_cols: 10,
+            num_lines: 8,
+            cell_width: 9,
+            cell_height: 18,
+        }))
+        .unwrap();
+    notifier.0.send(Msg::Input(Cow::Borrowed(b"only-key"))).unwrap();
+    let worker = controller.spawn();
+    assert_pty_bytes(&mut slave, b"only-key");
+    notifier.0.send(Msg::Shutdown).unwrap();
+    let (controller, state) = worker.join().unwrap();
+    assert!(!state.needs_write());
+    assert_eq!(controller.terminal.lock().columns(), 10);
+}
+
+#[test]
 fn a_mouse_report_waiting_for_writable_cannot_cross_a_tracking_reset() {
     let (mut controller, mut state, _, mut slave) = setup();
     let mouse = Notifier(controller.channel());
