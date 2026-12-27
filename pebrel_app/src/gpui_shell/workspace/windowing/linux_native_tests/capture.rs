@@ -20,7 +20,10 @@ async fn shot(args: Vec<String>, events: &Receiver<RuntimeCallback>, cx: &mut As
     let start = std::time::Instant::now();
     loop {
         if let Ok(RuntimeCallback::Control(message)) = events.try_recv() {
-            assert!(matches!(&message.command, RuntimeCommand::CaptureWindow(_)));
+            assert!(matches!(
+                &message.command,
+                RuntimeCommand::CaptureWindow(_) | RuntimeCommand::Prompt { .. }
+            ));
             cx.update(|cx| dispatch_runtime(message, cx));
             break;
         }
@@ -154,4 +157,11 @@ pub(super) async fn compare_swap(
         }
     }
     assert!(changed > 1000, "only {changed} changed body pixels after swapping");
+    if std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+    {
+        delivery::record(workspace, handle, output, args, &events, cx).await;
+    }
 }
+
+mod delivery;
