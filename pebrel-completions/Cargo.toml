@@ -1,6 +1,6 @@
 [package]
 name = "pebrel-completions"
-version = "2.7.0"
+version = "2.7.1"
 edition.workspace = true
 
 [features]

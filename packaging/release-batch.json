@@ -1,106 +1,66 @@
 {
-  "base": "v2.6.81",
-  "main": "d466fbc490aa5324f1dbb6294089cd7aa4f695a7",
+  "base": "v2.7.0",
+  "main": "78962a31de49dd4493020e7501a8ce7b338fb6cf",
   "fixes": [
     {
-      "id": "mouse-report-tracking-transition",
-      "commit": "949db6c2fe2c2f8700ad8a3df2e4f79b88801c15",
-      "verification": "Stale mouse motion is discarded on mode changes, while the next valid move remains available. PR #1302 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50806967364"
+      "id": "remote-tmux-large-hook-frame",
+      "commit": "39065d6e00ea04d187e5b7c9842ce8c3917fd9c1",
+      "verification": "Isolated tmux redraw and slow-reader test delivered all ten large frames intact. https://github.com/Kuddev/pebrel/actions/runs/51972852481"
     },
     {
-      "id": "scroll-gesture-ctrl-transition",
-      "commit": "96acb4468ebacb024ea2b5ba74a7da967cb0f4c2",
-      "verification": "Scroll momentum does not switch to zoom after Ctrl is pressed. PR #1303 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50803273188"
+      "id": "ssh-csv-unchanged-saved-login",
+      "commit": "d1be35c8971bc9355819837c171ad8e83b211d96",
+      "verification": "Reimported unchanged hosts retain opted-in login identity while distinct ports and accounts stay separate. https://github.com/Kuddev/pebrel/actions/runs/52039472809"
     },
     {
-      "id": "codex-current-config-line-endings",
-      "commit": "892bd3e052e4ef37039f080b2515e0c7d29aa1d2",
-      "verification": "An already configured hook preserves CRLF and the absence of a final newline. PR #1305 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50930884271"
+      "id": "finder-cold-open-extra-window",
+      "commit": "f2cfcc8c34ff97ac5813de929e2fe8d94959e0b7",
+      "verification": "macOS LaunchServices cold open with one or two folders showed one window per directory. https://github.com/Kuddev/pebrel/actions/runs/52041802149"
     },
     {
-      "id": "vertical-motion-scroll-margins",
-      "commit": "a20e643a5796dbe3c1eca4a438fc82d4f2eaaeea",
-      "verification": "Vertical cursor motion respects scrolling margins and explicit line feeds clear pending wrap. PR #1306 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50934526630"
+      "id": "selection-survives-suffix-erase",
+      "commit": "5d6c39f3212ce21a11e53093007d0ed86b67070c",
+      "verification": "Unrelated suffix erasure keeps the selected thread ID; overlapping erasure still invalidates it. https://github.com/Kuddev/pebrel/actions/runs/52055063606"
     },
     {
-      "id": "ime-end-after-focus-loss",
-      "commit": "b3148c3b16cf42c27259f30410ceb81560007560",
-      "verification": "Composition ending after focus loss clears stale input without writing to the old pane. PR #1309 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50942999839"
+      "id": "pty-drained-stream-busy-read",
+      "commit": "eb9f6c10ab8b67449991fd403628273627766b9a",
+      "verification": "Contended-grid PTY regression stops empty reads while preserving the buffered output. https://github.com/Kuddev/pebrel/actions/runs/52044148750"
     },
     {
-      "id": "approved-close-target-identity",
-      "commit": "b7319bac638e53d6142befc3a64ad2b53c6b1789",
-      "verification": "A pending close does not acquire a different tab or newly created panes. PR #1311 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50950619513"
+      "id": "clipboard-text-owner-contention",
+      "commit": "1f31177c589458113572cdc7334913e44fd623fa",
+      "verification": "Busy text clipboard retries the original paste; changed contents, focus and sessions cancel it. https://github.com/Kuddev/pebrel/actions/runs/52050656641"
     },
     {
-      "id": "ssh-alt-screen-preview-geometry",
-      "commit": "adacfaed36ebe04a55039b316f76f786cae12325",
-      "verification": "Uncommitted SSH size previews preserve fixed rows and the remote scroll region. PR #1312 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50954222531"
+      "id": "inactive-window-preedit-release",
+      "commit": "1f31177c589458113572cdc7334913e44fd623fa",
+      "verification": "Deactivation without a paint releases preedit; two subsequent Escape events reach the terminal. https://github.com/Kuddev/pebrel/actions/runs/52050656641"
     },
     {
-      "id": "foreground-job-rollout-detection",
-      "commit": "1585bf1dea39db9f62f15d4ba0335806663dc44c",
-      "verification": "Linux and WSL session detection rejects background jobs holding a rollout open. PR #1313 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50956188180"
+      "id": "windows-cross-hive-tool-path",
+      "commit": "74f0b8413b20bcae97da54dee54a75ca126e3b77",
+      "verification": "A machine search path referencing a user-defined expandable tool root resolves through a real Windows child. https://github.com/Kuddev/pebrel/actions/runs/52052837475"
     },
     {
-      "id": "ssh-direct-address-family",
-      "commit": "ba7f474c05cc55281785406ff38801b11214b230",
-      "verification": "Direct SSH selects the requested address family and keeps the corresponding pool keys distinct. PR #1314 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50958844967"
+      "id": "ssh-direct-source-binding",
+      "commit": "dfa010631ccde694a974b548c961c119275b9db1",
+      "verification": "Loopback checks exercise configured source selection and invalid interface rejection without unbound fallback. https://github.com/Kuddev/pebrel/actions/runs/52056780297"
     },
     {
-      "id": "windows-path-expansion-order",
-      "commit": "d9ff2167a775a48de9254dd104e5faca3c499369",
-      "verification": "Expandable Windows tool paths resolve regardless of registry enumeration order. PR #1315 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50962187722"
+      "id": "managed-hook-upgrade-slot",
+      "commit": "6129b8d4d04790dde1cdb6f66ffe22d20494068f",
+      "verification": "Replacing the recorded command keeps adjacent user groups in their original slots through upgrade and recheck. https://github.com/Kuddev/pebrel/actions/runs/52066906972"
     },
     {
-      "id": "synchronized-frame-busy-poller",
-      "commit": "29b8e504b80ccf7f0188843143a7e32543ab1588",
-      "verification": "A stalled synchronized update expires while the poller keeps returning other events. PR #1316 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50965448977"
+      "id": "windows-process-query-reservation",
+      "commit": "4c95b66deb6fb0c38fd87f7a01978ccc7a3a06a2",
+      "verification": "Injected initial and growth allocation refusals return errors and allow a subsequent Windows process query. https://github.com/Kuddev/pebrel/actions/runs/52074083182"
     },
     {
-      "id": "saved-cursor-origin-mode",
-      "commit": "377979a7a3369ee53589ace555aa9d73fac3b4a0",
-      "verification": "Saved origin mode is restored per screen after changes to the scroll region. PR #1320 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50978792689"
-    },
-    {
-      "id": "pty-input-between-read-batches",
-      "commit": "d89968c70df89388802bc900a19ff8eef3563951",
-      "verification": "Queued input is serviced between read batches during continuous output. PR #1321 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50981353432"
-    },
-    {
-      "id": "compressed-search-retained-copies",
-      "commit": "faa7ea7072f8ffc7f370a95d8989e82a94e671c5",
-      "verification": "Text search reads compressed rows without retaining expanded copies. PR #1323 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/50988219179"
-    },
-    {
-      "id": "conpty-reader-shutdown-drain",
-      "commit": "ba65f970081658ec3413cf0a89817a64e16b7309",
-      "verification": "The existing ConPTY reader drains during teardown without creating a new thread. PR #1324 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51000891828"
-    },
-    {
-      "id": "terminated-pane-paste-confirmation",
-      "commit": "b01341724c0ddd1e5956ba011ff6f51e867bd110",
-      "verification": "A stale paste confirmation after exit cannot write to the input mirror or broadcast. PR #1325 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51004444082"
-    },
-    {
-      "id": "ssh-completion-pane-generation",
-      "commit": "1abd8de0daf75351d30f1056f0785ea1ffa79510",
-      "verification": "Completion rejects stale pane results and preserves scoped history on shell-only connections. PR #1329 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51025649614"
-    },
-    {
-      "id": "hidden-pane-expired-command-results",
-      "commit": "8ed581ed66d12a5e9507d87680be43975b27b06b",
-      "verification": "Hidden output releases removed and evicted results without a redraw and preserves live identities. PR #1330 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51069234864"
-    },
-    {
-      "id": "windows-child-early-wakeup",
-      "commit": "0ed28711c82fa0d314477064b34b154015b4b047",
-      "verification": "Early child exit wakes the registered poller once, including a real exit between poller registrations. PR #1331 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51073818830"
-    },
-    {
-      "id": "guest-root-path-completion",
-      "commit": "d466fbc490aa5324f1dbb6294089cd7aa4f695a7",
-      "verification": "Bare and relative path completion preserve the POSIX root directory without adding a second slash. PR #1333 native tests passed. https://github.com/Kuddev/pebrel/actions/runs/51084611607"
+      "id": "codex-explicit-isolation-resume",
+      "commit": "78962a31de49dd4493020e7501a8ce7b338fb6cf",
+      "verification": "Nine saved tabs retain their isolated launch mode and distinct thread IDs across reordering and two saves. https://github.com/Kuddev/pebrel/actions/runs/52076364938"
     }
   ]
 }
