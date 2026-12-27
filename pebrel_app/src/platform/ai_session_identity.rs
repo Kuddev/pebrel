@@ -88,12 +88,13 @@ for proc in /proc/[0-9]*; do
     esac
     [ -r "$proc/environ" ] || continue
     environment=$(tr "\0" "\n" < "$proc/environ" 2>/dev/null || true)
-    pane_id=$(printf '%s\n' "$environment" | sed -n "s/^PEBREL_PANE_ID=//p" | head -n 1)
-    if [ "$pane_id" != "$pane" ]; then
-        pane_id=$(printf '%s\n' "$environment" | sed -n "s/^NEBULA_PANE_ID=//p" | head -n 1)
+    # Keep the key so an explicitly empty current scope cannot revive an old pane.
+    pane_entry=$(printf '%s\n' "$environment" | sed -n '/^PEBREL_PANE_ID=/p' | head -n 1)
+    if [ -z "$pane_entry" ]; then
+        pane_entry=$(printf '%s\n' "$environment" | sed -n '/^NEBULA_PANE_ID=/p' | head -n 1)
     fi
     process_id=$(printf '%s\n' "$environment" | sed -n "s/^PEBREL_PROCESS_ID=//p" | head -n 1)
-    [ "$pane_id" = "$pane" ] && [ "$process_id" = "$instance" ] || continue
+    [ "${pane_entry#*=}" = "$pane" ] && [ "$process_id" = "$instance" ] || continue
     # A background job can retain both the pane environment and its terminal.
     IFS= read -r stat < "$proc/stat" 2>/dev/null || continue
     IFS=' ' read -r state ppid pgrp sid tty tpgid rest <<EOF
@@ -434,9 +435,7 @@ fn probe_local_proc(pane_id: &str, instance: &str, shell_pid: u32) -> Option<Cod
             continue;
         }
         let Ok(environment) = std::fs::read(proc_dir.join("environ")) else { continue };
-        if !environment_has_value(&environment, b"PEBREL_PANE_ID", pane_id.as_bytes())
-            && !environment_has_value(&environment, b"NEBULA_PANE_ID", pane_id.as_bytes())
-        {
+        if codex_pane_id(&environment) != Some(pane_id.as_bytes()) {
             continue;
         }
         if !environment_has_value(
@@ -486,15 +485,22 @@ fn environment_has_value(environment: &[u8], key: &[u8], expected: &[u8]) -> boo
         .any(|item| item.strip_prefix(prefix.as_slice()).is_some_and(|value| value == expected))
 }
 
+// Match the hook's alias precedence before comparing with the requested pane.
+#[cfg(target_os = "linux")]
+fn codex_pane_id(environment: &[u8]) -> Option<&[u8]> {
+    environment_entry(environment, crate::ai_hook::PANE_ENV.as_bytes())
+        .or_else(|| environment_entry(environment, crate::ai_hook::LEGACY_PANE_ENV.as_bytes()))
+        .filter(|id| !id.is_empty())
+}
+
+#[cfg(unix)]
+fn environment_entry<'a>(environment: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    environment.split(|byte| *byte == 0).find_map(|item| item.strip_prefix(key)?.strip_prefix(b"="))
+}
+
 #[cfg(unix)]
 fn environment_value<'a>(environment: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut prefix = Vec::with_capacity(key.len() + 1);
-    prefix.extend_from_slice(key);
-    prefix.push(b'=');
-    environment
-        .split(|byte| *byte == 0)
-        .find_map(|item| item.strip_prefix(prefix.as_slice()))
-        .filter(|value| !value.is_empty())
+    environment_entry(environment, key).filter(|value| !value.is_empty())
 }
 
 #[cfg(unix)]
@@ -669,6 +675,64 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn guest_probe_records(home: &Path, pane: &str) -> String {
+        let script = PROBE_SCRIPT.replace("/proc/[0-9]*", "./[0-9]*");
+        assert!(!script.contains("/proc/"));
+        let output = Command::new("/bin/sh")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(home)
+            .args(["-c", &script, "probe", pane, "99"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn codex_probes_do_not_assign_a_foreground_client_to_its_stale_pane_alias() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let sessions = home.join(".codex/sessions/2026");
+        fs::create_dir_all(&sessions).unwrap();
+        let proc = home.join("43");
+        fs::create_dir_all(proc.join("fd")).unwrap();
+        fs::write(proc.join("comm"), "codex\n").unwrap();
+        fs::write(proc.join("stat"), "43 (codex) S 9 43 9 34818 43 0\n").unwrap();
+        let rollout = sessions.join(format!("rollout-x-{ROOT_ID}.jsonl"));
+        let meta = serde_json::json!({"type":"session_meta","payload":{
+            "id":ROOT_ID,"cwd":"/project-b","source":"vscode",
+            "originator":"codex-tui","thread_source":"user"
+        }});
+        fs::write(&rollout, format!("{meta}\n")).unwrap();
+        symlink(&rollout, proc.join("fd/7")).unwrap();
+
+        for (current, owner) in
+            [("PEBREL_PANE_ID=8\0", Some("8")), ("PEBREL_PANE_ID=\0", None), ("", Some("7"))]
+        {
+            let environment = format!(
+                "NEBULA_PANE_ID=7\0{current}PEBREL_PROCESS_ID=99\0HOME={}\0",
+                home.display()
+            );
+            assert_eq!(codex_pane_id(environment.as_bytes()), owner.map(str::as_bytes));
+            fs::write(proc.join("environ"), environment).unwrap();
+            for pane in ["7", "8"] {
+                let records = guest_probe_records(&home, pane);
+                assert_eq!(records.is_empty(), owner != Some(pane));
+                assert_eq!(
+                    parse_probe_records(&records).as_deref(),
+                    (owner == Some(pane)).then_some(ROOT_ID),
+                    "current={current:?} pane={pane}"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn guest_probe_follows_the_foreground_job_across_projects() {
         use std::fs;
@@ -697,8 +761,6 @@ mod tests {
             symlink(&rollout, proc.join("fd/7")).unwrap();
         }
 
-        let script = PROBE_SCRIPT.replace("/proc/[0-9]*", "./[0-9]*");
-        assert!(!script.contains("/proc/"));
         for (foreground, expected) in
             [(41, Some(ROOT_ID)), (43, Some(GUARDIAN_ID)), (44, None), (-1, None)]
         {
@@ -709,15 +771,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            let output = Command::new("/bin/sh")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .current_dir(&home)
-                .args(["-c", &script, "probe", "7", "99"])
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            let records = String::from_utf8(output.stdout).unwrap();
+            let records = guest_probe_records(&home, "7");
             assert_eq!(records.is_empty(), expected.is_none(), "tpgid={foreground}");
             assert_eq!(parse_probe_records(&records).as_deref(), expected, "tpgid={foreground}");
         }
