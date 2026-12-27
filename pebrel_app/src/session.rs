@@ -35,7 +35,9 @@ pub(crate) fn submitted_launch_options(command: &str) -> Option<launch_options::
 #[cfg(test)]
 mod recovery_tests;
 mod window_layout;
-pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id, valid_uuid};
+pub(crate) use identity::{
+    antigravity_presence_lock_id, codex_metadata_id, codex_rollout_id, valid_uuid,
+};
 pub use window_layout::WindowLayout;
 pub(crate) use window_layout::combine_sessions;
 

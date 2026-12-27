@@ -33,7 +33,7 @@ pub(super) struct TabMeta {
 /// 持有；这里只集中 cwd 标题、程序图标、AI 活动和用户元数据的解释。
 pub(super) struct TabPresentation {
     pub(super) title: SharedString,
-    pub(super) tooltip: Option<SharedString>,
+    pub(super) tooltip: Option<TabTooltip>,
     pub(super) activity: SidebarActivity,
     pub(super) icon: TabIcon,
     pub(super) shell_tag: Option<SharedString>,
@@ -43,6 +43,24 @@ pub(super) struct TabPresentation {
     /// 见 [`pane_header::split_layout_icon`]。
     pub(super) pane_count: usize,
     pub(super) local_administrator: bool,
+}
+
+/// A delayed hover must follow the original pane, not its old tab index.
+/// Never retain a terminal (and its PTY) just to serve a future tooltip.
+pub(super) enum TabTooltip {
+    Terminal { view: gpui::WeakEntity<TerminalView>, title: SharedString },
+    Sleeping(SharedString),
+}
+
+impl TabTooltip {
+    pub(super) fn text(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Terminal { view, title } => view
+                .upgrade()
+                .map_or_else(|| title.clone(), |view| view.read(cx).tab_tooltip(title).into()),
+            Self::Sleeping(text) => text.clone(),
+        }
+    }
 }
 
 pub(super) enum TabIcon {
@@ -142,8 +160,8 @@ impl NebulaWorkspace {
     /// 窄侧栏下漏出、在宽侧栏下白扔字符。截断由 `render_sidebar` 按实测
     /// cell 宽换算成列数后交给旧壳的 `truncate_tab_label`（带省略号）。
     pub(super) fn tab_title(&self, ix: usize, cx: &App) -> SharedString {
-        if let Some(custom) = self.meta(ix).custom_name {
-            return custom.into();
+        if let Some(custom) = self.tab_meta.get(ix).and_then(|meta| meta.custom_name.as_ref()) {
+            return custom.clone().into();
         }
         match &self.tabs[ix] {
             WorkspaceTab::Sleeping(saved) => saved.title.clone(),
@@ -181,11 +199,13 @@ impl NebulaWorkspace {
         };
         // 事件 vs 状态的唯一裁定处（侧栏与顶栏共用这份 presentation），规则与
         // 理由见 [`sidebar::resting_activity`]。
-        let meta = self.meta(ix);
+        // Animation ticks need these three values, never a cloned launch
+        // configuration, command arguments, runtime ID or custom title.
+        let meta = self.tab_meta.get(ix);
         let activity = sidebar::resting_activity(
             view.map_or(SidebarActivity::Idle, TerminalView::sidebar_activity),
             active,
-            meta.has_bell,
+            meta.is_some_and(|meta| meta.has_bell),
         );
         let icon = match tab {
             WorkspaceTab::Sleeping(_) => TabIcon::Symbol(IconName::Pause),
@@ -202,7 +222,7 @@ impl NebulaWorkspace {
         // The leading icon follows the focused pane. On split tabs, leave the
         // trailing space for the layout miniature and title.
         let shell_tag = (pane_count == 1 && activity == SidebarActivity::Idle)
-            .then_some(meta.shell_tag)
+            .then(|| meta.and_then(|meta| meta.shell_tag.clone()))
             .flatten()
             .filter(|tag| !tag.is_empty());
         let renaming = self
@@ -213,9 +233,12 @@ impl NebulaWorkspace {
         let tooltip = if let WorkspaceTab::Sleeping(saved) = tab {
             let status = crate::gpui_shell::config::ui_language(cx)
                 .text(crate::i18n::Message::TabSleepStatus);
-            Some(format!("{title} · {status}\n{}", saved.cwd.display()).into())
+            Some(TabTooltip::Sleeping(
+                format!("{title} · {status}\n{}", saved.cwd.display()).into(),
+            ))
         } else {
-            view.map(|view| view.tab_tooltip(&title).into())
+            tab.focused_view()
+                .map(|view| TabTooltip::Terminal { view: view.downgrade(), title: title.clone() })
         };
         TabPresentation {
             title,
@@ -223,7 +246,7 @@ impl NebulaWorkspace {
             activity,
             icon,
             shell_tag,
-            color: meta.color,
+            color: meta.and_then(|meta| meta.color),
             renaming,
             pane_count,
             local_administrator,
