@@ -5,6 +5,7 @@ use gpui_component::{Root, WindowExt as _};
 use pebrel_terminal::event_loop::StreamProcessor;
 use std::sync::mpsc::Receiver;
 
+mod log_repeats;
 mod output_hover;
 mod raw_selection;
 
