@@ -31,14 +31,11 @@ public static class MouseInputFixture {{
                 if (-not [MouseInputFixture]::GetNumberOfConsoleInputEvents($h,[ref]$n)) {{ throw 'count' }}
                 Start-Sleep -Milliseconds 10
             }}
-            [Console]::Write(' input='+$n+' pending='+[Console]::KeyAvailable+' redirected='+[Console]::IsInputRedirected)
             Remove-PebrelPendingMouseReports
-            [Console]::Write(' loaded='+[bool]('Pebrel.ConsoleMouseReturn' -as [type]))
             $rest = ''
             while ([Console]::KeyAvailable) {{ $rest += [Console]::ReadKey($true).KeyChar }}
             if ($rest -cne '[555;11;12Mkeep') {{
-                $codes = ($rest.ToCharArray() | Select-Object -First 18 | ForEach-Object {{ [int]$_ }}) -join ','
-                [Console]::Write(' failure length='+$rest.Length+' first='+$codes+' MOUSE_INPUT_FAILED')
+                [Console]::Write('MOUSE_INPUT_FAILED length='+$rest.Length)
                 throw 'lost type-ahead or stale mouse'
             }}
             [Console]::Write('MOUSE_INPUT_PRESERVED')"#,
@@ -83,7 +80,11 @@ public static class MouseInputFixture {{
             }
         }
         let output = String::from_utf8_lossy(&wire);
-        assert!(sent && output.contains("MOUSE_INPUT_PRESERVED"), "{executable}: {output:?}");
+        assert!(
+            sent && output.contains("MOUSE_INPUT_PRESERVED")
+                && !output.contains("MOUSE_INPUT_FAILED"),
+            "{executable}: {output:?}"
+        );
     }
 }
 
