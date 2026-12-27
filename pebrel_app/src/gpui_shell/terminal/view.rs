@@ -522,6 +522,7 @@ pub struct TerminalView {
     output_trailing_frame: Option<gpui::Task<()>>,
     _cursor_blink_subscriptions: [gpui::Subscription; 4],
     _history_subscription: gpui::Subscription,
+    _font_weight_subscription: gpui::Subscription,
     /// 最近一次由设置页下发的默认样式。只在它真正变化时清理 shell 的
     /// DECSCUSR/DEC mode 12 覆盖，避免无关设置变更打断 vim 等程序光标。
     default_cursor_style: CursorStyle,
@@ -1245,6 +1246,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn apply_fonts(&mut self, settings: &Settings) {
+        [self.font, self.font_bold, self.font_italic, self.font_bold_italic] =
+            typography::build_fonts(Some(settings));
+        self.ligatures = settings.ligatures;
+    }
+
     /// 热应用运行时设置（设置页改动后由宿主调用）。默认光标样式只更新
     /// `Term` 的 fallback；程序通过 DECSCUSR 设置的临时样式仍保持权威。
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
@@ -1268,14 +1275,8 @@ impl TerminalView {
         self.completion_editor.invalidate();
         self.editor_query_task = None;
 
-        let [regular, bold, italic, bold_italic] = typography::build_fonts(Some(settings));
-
-        self.font = regular;
-        self.font_bold = bold;
-        self.font_italic = italic;
-        self.font_bold_italic = bold_italic;
+        self.apply_fonts(settings);
         self.font_size = font_size;
-        self.ligatures = settings.ligatures;
         self.cell_width_mode = settings.cell_width_mode;
         self.font_offset_x = settings.font_offset_x;
         self.font_offset_y = settings.font_offset_y;

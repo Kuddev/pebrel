@@ -92,6 +92,7 @@ fn ligature_menu_defaults_on_and_persists_keyboard_choices(cx: &mut TestAppConte
 #[gpui::test]
 fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut TestAppContext) {
     use crate::gpui_shell::config::Settings;
+    use crate::gpui_shell::terminal::view::{TerminalLaunch, TerminalView};
 
     let _fixture_guard = lock_theme_studio();
     let _settings_guard = SettingsBytesGuard::capture();
@@ -101,10 +102,39 @@ fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut Test
     std::fs::create_dir_all(pebrel_settings::settings_dir()).unwrap();
     std::fs::write(
         pebrel_settings::settings_path(),
-        format!("{TEST_SETTINGS}language=en-US\ncustom_theme={theme}\n"),
+        format!(
+            "{TEST_SETTINGS}language=en-US\ncustom_theme={theme}\nfont_family_cjk=Example CJK\n"
+        ),
     )
     .unwrap();
     let (pane, mut window) = open_settings(cx);
+    // This pane belongs to another window, outside the settings owner's tab list.
+    cx.update(crate::gpui_shell::scientific_render::init);
+    let (terminal, other) = cx.add_window_view(|window, cx| {
+        TerminalView::new(
+            42,
+            (80, 24),
+            TerminalLaunch::Local {
+                cwd: None,
+                shell: Some(pebrel_terminal::tty::Shell::new(
+                    "pebrel-test-missing-shell-executable".into(),
+                    vec![],
+                )),
+                shell_name: None,
+            },
+            window,
+            cx,
+        )
+    });
+    let _receiver = terminal.update(other, |view, _| view.install_completion_test_session());
+    let check_other_window = |regular: f32, bold: f32| {
+        terminal.read_with(other, |view, cx| {
+            let latin = [&view.font, &view.font_bold, &view.font_italic, &view.font_bold_italic];
+            let cjk = cx.global::<Settings>().font_cjk.as_ref().unwrap();
+            assert_eq!(latin.map(|font| font.weight.0), [regular, bold, regular, bold]);
+            assert_eq!(latin.map(|font| font.weight), cjk.each_ref().map(|font| font.weight));
+        });
+    };
     pane.update(&mut window, |pane, cx| {
         pane.active_section = 1;
         pane.active_nav_child = Some(NavChild::TerminalLook);
@@ -121,6 +151,7 @@ fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut Test
     press("enter", &mut window);
     assert_eq!(RuntimeSettings::load().font_weight, Some(600.0));
     assert_eq!(window.read(|cx| cx.global::<Settings>().font_weight), 600.0);
+    check_other_window(600.0, 900.0);
     let warning = "font-weight-warning";
     assert!(window.debug_bounds(warning).is_none());
 
@@ -136,6 +167,7 @@ fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut Test
     press("escape", &mut window);
     assert_eq!(selected(&pane, &mut window), "600 · Semibold");
     assert_eq!(RuntimeSettings::load().font_weight, Some(600.0));
+    check_other_window(600.0, 900.0);
 
     click(selector, &mut window);
     for _ in 0..3 {
@@ -153,11 +185,13 @@ fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut Test
     press("up", &mut window);
     press("enter", &mut window);
     assert_eq!(RuntimeSettings::load().font_weight, Some(800.0));
+    check_other_window(800.0, 900.0);
     assert!(window.debug_bounds(warning).is_none());
 
     click("setting-reset-Font weight", &mut window);
     assert_eq!(RuntimeSettings::load().font_weight, None);
     assert_eq!(window.read(|cx| cx.global::<Settings>().font_weight), 900.0);
+    check_other_window(900.0, 900.0);
     assert_eq!(selected(&pane, &mut window), "Follow theme");
     assert!(window.debug_bounds(warning).is_some());
     assert!(window.debug_bounds("setting-reset-Font weight").is_none());

@@ -409,6 +409,15 @@ impl TerminalView {
                 .observe_global::<crate::gpui_shell::completion_history::ClearState>(|view, cx| {
                     view.invalidate_completion_history(cx);
                 }),
+            // Only the window hosting Settings reloads its panes. Other windows
+            // must keep their cached faces in sync with the global CJK faces.
+            _font_weight_subscription: cx.observe_global::<Settings>(|view, cx| {
+                let settings = cx.global::<Settings>();
+                if view.font.weight.0 != settings.font_weight {
+                    view.apply_fonts(settings);
+                    cx.notify();
+                }
+            }),
             native_results: Default::default(),
             character_art: Default::default(),
             pane_id,
