@@ -449,6 +449,44 @@ mod tests {
     }
 
     #[test]
+    fn desktop_wrapped_notify_and_native_hooks_stay_unchanged_across_repeated_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let helper = "C:/Program Files/Pebrel/runtime/pebrel-hook.exe";
+        let config = dir.join("config.toml");
+        let nested = r#"[ "C:\\Program Files\\Pebrel\\runtime\\pebrel-hook.exe", "codex" ]"#;
+        let raw = format!(
+            "notify = ['desktop.exe', '--previous-notify', '{nested}']\r\n[features]\r\nhooks = true"
+        );
+        std::fs::write(&config, &raw).unwrap();
+        assert!(install(dir, helper, CodexHookMode::Full).unwrap());
+        let files = [config.clone(), dir.join("hooks.json"), dir.join(MARKER)];
+        let snapshot = || {
+            files.each_ref().map(|path| {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                    .unwrap();
+                drop(file);
+                (std::fs::read(path).unwrap(), std::fs::metadata(path).unwrap().modified().unwrap())
+            })
+        };
+        let expected = snapshot();
+        assert_eq!(expected[0].0, raw.as_bytes());
+        for _ in 0..3 {
+            let doc = read(&config).unwrap().unwrap().parse::<toml_edit::DocumentMut>().unwrap();
+            let argv = installation::codex_notify_arguments(&doc).unwrap();
+            assert!(installation::has_codex_notify(&argv));
+            assert!(installation::desired_codex_notify(&argv, helper).is_none());
+            assert!(current_for_mode(dir, helper, Some(CodexHookMode::Full)).unwrap());
+            assert!(!install(dir, helper, CodexHookMode::Full).unwrap());
+            for (path, (content, modified)) in files.iter().zip(&expected) {
+                assert_eq!(&std::fs::read(path).unwrap(), content);
+                assert_eq!(&std::fs::metadata(path).unwrap().modified().unwrap(), modified);
+            }
+        }
+    }
+
+    #[test]
     fn unchanged_reconciliation_preserves_external_formatting_and_hook_positions() {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config.toml");
