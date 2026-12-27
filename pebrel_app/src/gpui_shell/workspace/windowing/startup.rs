@@ -11,7 +11,9 @@ pub(crate) fn open_initial_window(
     shell_id: Option<String>,
     launched_at_login: bool,
     hold: bool,
+    desktop_folders: Vec<PathBuf>,
 ) {
+    let mut folders = desktop_folders.into_iter();
     if !hold
         && !crate::platform::startup::instance::explicitly_requested()
         && let Some(sessions) = crate::update_download::handoff::restore_ticket()
@@ -24,6 +26,7 @@ pub(crate) fn open_initial_window(
             );
         }
     } else {
+        let initial_cwd = initial_cwd.or_else(|| folders.next());
         let startup = if shell_id.is_some() {
             match runtime_window_startup(initial_cwd, shell_id.as_deref()) {
                 Ok(startup) => startup,
@@ -55,6 +58,14 @@ pub(crate) fn open_initial_window(
             start_hidden,
         )
         .expect("failed to open Pebrel GPUI window");
+    }
+
+    // An update ticket already supplied its windows. In that case all requested
+    // folders remain; otherwise the first folder replaced RestoreOrDefault.
+    for folder in folders {
+        if let Err(error) = open_new_window(cx, Some(folder)) {
+            log::warn!("Could not open a desktop folder: {error}");
+        }
     }
 
     // The Runtime can accept subscriptions during boot. Publish once after
@@ -260,6 +271,7 @@ mod startup_tests {
                 None,
                 false,
                 terminal_options.hold,
+                vec![],
             );
             let workspace = cx.global::<WindowRegistry>().entries[0].workspace.upgrade().unwrap();
             let terminal = workspace.read(cx).tabs[0].focused_view().unwrap().clone();
@@ -359,6 +371,52 @@ mod startup_tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn finder_launch_opens_only_the_requested_folders(cx: &mut gpui::TestAppContext) {
+        let filter = "gpui_shell::workspace::windowing::startup::startup_tests::finder_launch_opens_only_the_requested_folders";
+        if crate::platform::profile_test_isolation::run_exact_child(filter, None) {
+            return;
+        }
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let profile = super::super::tab_launch_tests::imported_profile(first.path(), "missing.exe");
+        let mut store = crate::terminal_profiles::TerminalProfiles::default();
+        store.upsert(profile.clone()).unwrap();
+        store.save().unwrap();
+        pebrel_settings::persist_keys(&[("shell", format!("profile:custom|{}", profile.id))])
+            .unwrap();
+        transfer_tests::initialize_test(cx);
+        let (_ai, ai_events) = std::sync::mpsc::channel();
+        let (_shell, shell_events) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            cx.set_global(crate::gpui_shell::config::Settings::load(
+                pebrel_settings::ThemeName::Nord,
+            ));
+            let requested = vec![first.path().to_path_buf(), second.path().to_path_buf()];
+            open_initial_window(
+                cx,
+                ai_events,
+                shell_events,
+                None,
+                None,
+                None,
+                false,
+                false,
+                requested.clone(),
+            );
+            let entries = &cx.global::<WindowRegistry>().entries;
+            assert_eq!(entries.len(), requested.len());
+            let mut actual = Vec::new();
+            for entry in entries {
+                let workspace = entry.workspace.upgrade().unwrap();
+                let tab = &workspace.read(cx).tabs[0];
+                actual.push(PathBuf::from(&tab.focused_view().unwrap().read(cx).cwd));
+            }
+            assert!(requested.iter().all(|path| actual.contains(path)), "{actual:?}");
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn initial_window_reaches_a_subscriber_without_a_snapshot_request(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -383,6 +441,7 @@ mod startup_tests {
                 None,
                 false,
                 false,
+                vec![],
             );
             let workspace = cx.global::<WindowRegistry>().entries[0].workspace.upgrade().unwrap();
             workspace.read(cx).active_terminal_pane_id().unwrap()

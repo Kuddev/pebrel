@@ -221,6 +221,58 @@ fn codex_native_hooks_resume_the_transcript_thread_not_the_runtime_group() {
 }
 
 #[test]
+fn codex_rollout_alias_preserves_nine_distinct_threads_in_one_lifecycle_group() {
+    let mut threads = std::collections::HashSet::new();
+    for pane in 1..=9 {
+        let id = format!("0199a213-c2a4-7cf5-8f6b-{pane:012}");
+        let file = format!("/home/demo/.codex/sessions/rollout-date-{id}.jsonl");
+        let mut activity = AgentActivity::default();
+        for (name, key) in [
+            ("SessionStart", "session_file"),
+            ("UserPromptSubmit", "transcript_path"),
+            ("Stop", "session_file"),
+        ] {
+            let payload = json!({
+                "hook_event_name":name, "session_id":"one-runtime-group", (key):file,
+            });
+            let wire = format!("pebrel-hook/1 source=codex codex_hooks=full\n{payload}");
+            let event = parse_remote_envelope(wire.as_bytes(), Some(pane)).unwrap();
+            assert_eq!(event.session_id.as_deref(), Some(id.as_str()));
+            assert_eq!(event.session_file.as_deref(), Some(file.as_str()));
+            assert!(activity.apply_hook(&event));
+            assert_eq!(activity.primary_session(), Some(id.as_str()));
+        }
+        assert_eq!(activity.status(), AgentStatus::Done);
+        assert!(threads.insert(activity.primary_session().unwrap().to_owned()));
+    }
+    assert_eq!(threads.len(), 9);
+}
+
+#[test]
+fn codex_rollout_alias_respects_transcript_precedence_and_legacy_file_identity() {
+    let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    let file = format!(r"C:\sessions\rollout-date-{id}.jsonl");
+    let other = "/tmp/rollout-date-01a079fa-4a9b-7d93-8a4a-4a7a9edaf247.jsonl";
+    for mode in ["full", "turns"] {
+        let make = |alias| json!({"hook_event_name":"SessionStart", "session_id":"group", "session_file":alias});
+        let event = native(mode, None, make(json!(file)));
+        assert_eq!(event.session_id.as_deref(), Some(id));
+        let mut both = make(json!(other));
+        both["transcript_path"] = json!(file);
+        assert_eq!(native(mode, None, both).session_id.as_deref(), Some(id));
+        let legacy = native(mode, None, make(json!("/tmp/other.jsonl")));
+        assert_eq!(legacy.session_id.as_deref(), Some("group"));
+        assert_eq!(legacy.session_file.as_deref(), Some("/tmp/other.jsonl"));
+        let mut strict = make(json!("/tmp/other.jsonl"));
+        strict["transcript_path"] = json!("/tmp/other.jsonl");
+        assert!(native(mode, None, strict).session_id.is_none());
+        for invalid in [Value::Null, json!("relative.jsonl"), json!(42), json!("/tmp/bad.txt")] {
+            assert!(native(mode, None, make(invalid)).session_id.is_none());
+        }
+    }
+}
+
+#[test]
 fn claude_transcript_is_retained_without_changing_its_native_session_id() {
     let event = parse_remote_envelope(
         b"nebula-hook/1 source=claude\n{\"hook_event_name\":\"SessionStart\",\"session_id\":\"claude-id\",\"transcript_path\":\"/home/user/.claude/projects/project/claude-id.jsonl\"}",

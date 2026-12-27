@@ -649,8 +649,8 @@ pub struct NebulaWorkspace {
     /// 侧栏和顶栏共用 GPUI 屏幕帧时钟。
     spinner_phase: f32,
     spinner_last: std::time::Instant,
-    /// render 与 next-frame 回调之间的单槽门闩：防止其他 UI 更新重复挂帧。
-    spinner_frame_pending: std::cell::Cell<bool>,
+    /// One pending timer or queued vsync per window, shared by all badges.
+    spinner_clock: agents::SpinnerClock,
     /// 上一次 render 是否真的画出了运行态徽章；滚出视口后不应继续唤醒窗口。
     spinner_visible: std::cell::Cell<bool>,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
@@ -732,10 +732,7 @@ impl NebulaWorkspace {
             cx.observe_window_activation(window, |workspace, window, cx| {
                 let active = window.is_window_active();
                 if !active {
-                    workspace.cancel_details_panel_resize(cx);
-                    workspace.cancel_left_sidebar_resize(cx);
-                    workspace.cancel_split_drag(cx);
-                    workspace.cancel_pane_drag(cx);
+                    workspace.cancel_pointer_drag(window, cx);
                 }
                 if workspace.spinner_window_active != active {
                     workspace.spinner_window_active = active;
@@ -872,7 +869,7 @@ impl NebulaWorkspace {
             _spinner_activation_sub: spinner_activation_sub,
             spinner_phase: 0.0,
             spinner_last: cx.background_executor().now(),
-            spinner_frame_pending: std::cell::Cell::new(false),
+            spinner_clock: Default::default(),
             spinner_visible: std::cell::Cell::new(false),
             window_close_confirm_open: false,
             window_close_pending: false,

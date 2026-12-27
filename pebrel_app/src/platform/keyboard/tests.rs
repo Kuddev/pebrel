@@ -31,12 +31,19 @@ fn read_console(directory: &Path) -> io::Result<()> {
     // pseudoconsole; attaching here affects this isolated fixture process only.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    let native = std::env::var("PEBREL_TEST_KEYBOARD_MODE").unwrap() == "native";
+    let reader = std::env::var("PEBREL_TEST_KEYBOARD_MODE").unwrap();
+    let native = reader == "native";
     let mode = if native { 0 } else { ENABLE_VIRTUAL_TERMINAL_INPUT };
     if unsafe { SetConsoleMode(input, mode) } == 0 {
         return Err(io::Error::last_os_error());
     }
     std::fs::write(directory.join("ready"), b"ready")?;
+    // Only this isolated byte reader emits the rendered header from #806.
+    // The parent must see it through the PTY, not via the readiness file.
+    if reader == "rz" {
+        writeln!(io::stdout(), "\r\nrz waiting to receive.**B0100000023be50")?;
+        io::stdout().flush()?;
+    }
     let mut result = Vec::new();
     loop {
         let mut count = 0;
@@ -172,6 +179,64 @@ fn conpty_fixture_write_preserves_partial_input_and_bounds_backpressure() {
     assert!(stalled.accepted.is_empty());
 }
 
+fn open_reader(directory: &Path, reader: &str) -> tty::Pty {
+    let executable = std::env::current_exe().unwrap();
+    let options = tty::Options {
+        shell: Some(tty::Shell::new(
+            "cmd.exe".into(),
+            vec![format!(
+                "/d /s /c start \"\" /b /wait \"{}\" --exact {FIXTURE} --nocapture",
+                executable.display(),
+            )],
+        )),
+        env: HashMap::from([
+            ("PEBREL_TEST_KEYBOARD_READER".into(), directory.to_string_lossy().into()),
+            ("PEBREL_TEST_KEYBOARD_MODE".into(), reader.into()),
+        ]),
+        ..Default::default()
+    };
+    tty::new(
+        &options,
+        WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 },
+        0,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_rendered_rz_offer_receives_cancel_through_real_conpty() {
+    use pebrel_terminal::zmodem::{ABORT_SEQUENCE, ZmodemOffer, ZmodemSniffer};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut pty = open_reader(directory.path(), "rz");
+    let mut sniffer = ZmodemSniffer::default();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut buffer = [0; 7];
+    loop {
+        assert!(Instant::now() < deadline, "missing rendered rz offer through ConPTY");
+        match pty.reader().read(&mut buffer) {
+            Ok(n) if n > 0 => {
+                if let Some(offer) = sniffer.feed(&buffer[..n]) {
+                    assert_eq!(offer, ZmodemOffer::Upload);
+                    break;
+                }
+                continue;
+            },
+            Ok(_) => {},
+            Err(e)
+                if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {},
+            Err(e) => panic!("ConPTY read failed: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The marker is a separate subsequent write. Require the five consecutive
+    // CAN bytes needed by lrzsz, not a particular translation of Backspace.
+    write_input(pty.writer(), ABORT_SEQUENCE.as_bytes(), Duration::from_secs(10)).unwrap();
+    write_input(pty.writer(), b"~", Duration::from_secs(10)).unwrap();
+    let bytes = wait_file(&mut pty, &directory.path().join("result"));
+    assert!(bytes.windows(5).any(|w| w == [0x18; 5]), "cancel did not reach reader: {bytes:?}");
+}
+
 #[test]
 fn modified_enter_reaches_native_and_byte_readers_through_conpty() {
     let native = TermMode::WIN32_INPUT_MODE;
@@ -182,27 +247,7 @@ fn modified_enter_reaches_native_and_byte_readers_through_conpty() {
         ("codebuddy", native | TermMode::DISAMBIGUATE_ESC_CODES, "bytes", b"\x1b[13;2u"),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let options = tty::Options {
-            shell: Some(tty::Shell::new(
-                "cmd.exe".into(),
-                vec![format!(
-                    "/d /s /c start \"\" /b /wait \"{}\" --exact {FIXTURE} --nocapture",
-                    executable.display(),
-                )],
-            )),
-            env: HashMap::from([
-                ("PEBREL_TEST_KEYBOARD_READER".into(), directory.path().to_string_lossy().into()),
-                ("PEBREL_TEST_KEYBOARD_MODE".into(), reader.into()),
-            ]),
-            ..Default::default()
-        };
-        let mut pty = tty::new(
-            &options,
-            WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 },
-            0,
-        )
-        .unwrap();
+        let mut pty = open_reader(directory.path(), reader);
         wait_file(&mut pty, &directory.path().join("ready"));
         let mut input = build_runtime_sequence_for_program(
             RuntimeKey::Enter,

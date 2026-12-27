@@ -36,6 +36,12 @@ pub(super) fn screen_program(
     }
 }
 
+/// A known non-agent command (for example a quiet `yarn serve`) cannot
+/// consume screen evidence. Shell wrappers still need guest identification.
+pub(super) fn needs_agent_screen(current: Option<&str>, passthrough: bool) -> bool {
+    passthrough || current.and_then(AgentKind::parse).is_some() || screen_identity_allowed(current)
+}
+
 pub(super) fn screen_identity_allowed(current: Option<&str>) -> bool {
     current.is_none_or(|program| {
         crate::process_tree::is_interactive_shell_command(program)
@@ -82,6 +88,31 @@ mod tests {
             screen_notification(AgentStatus::Working, AgentStatus::Blocked, true),
             Some(true)
         );
+    }
+
+    #[test]
+    fn screen_capture_is_skipped_only_when_no_detected_agent_can_be_used() {
+        for current in [
+            None,
+            Some("yarn"),
+            Some("node.exe"),
+            Some("vim"),
+            Some("ssh"),
+            Some("pwsh.exe"),
+            Some("codex"),
+            Some("claude"),
+            Some("mydev"),
+        ] {
+            for passthrough in [false, true] {
+                let can_consume =
+                    screen_program(current, Some(AgentKind::Claude), passthrough).is_some();
+                assert_eq!(
+                    needs_agent_screen(current, passthrough),
+                    can_consume,
+                    "{current:?} {passthrough}"
+                );
+            }
+        }
     }
 
     #[test]

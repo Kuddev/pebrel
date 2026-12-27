@@ -171,6 +171,13 @@ fn native_shells_bind_only_their_own_open_rollout_and_keep_the_id_and_file_curso
             None,
             "reject recycled shell identity"
         );
+        let alias = serde_json::json!({"type":"session_meta", "payload": {
+            "session_id":ID, "originator":"codex-tui", "source":"vscode",
+            "thread_source":"user", "private_context":"do not transport",
+        }});
+        std::fs::write(&file, format!("{alias}\n")).unwrap();
+        let refreshed = probe(fixture.child.id()).and_then(|rollouts| rollouts.select(None));
+        assert_eq!(refreshed.unwrap().session_id, ID);
         let updated = serde_json::json!({"type":"session_meta", "payload": {
             "id": ID, "cwd": root.path(), "source": "cli", "thread_source": "user",
         }});

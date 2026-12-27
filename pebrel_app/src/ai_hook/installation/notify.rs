@@ -18,6 +18,9 @@ pub(crate) fn desired_codex_notify(current: &[String], helper: &str) -> Option<V
     let desired: Vec<String> = match current.first() {
         // Already ours: heal the helper path, keep any chain tail as-is.
         Some(_) if owns_notify(current) => {
+            if same_notify_helper(&current[0], helper) {
+                return None;
+            }
             let mut argv = current.to_vec();
             argv[0] = helper.to_owned();
             argv
@@ -54,12 +57,32 @@ pub(crate) fn desired_codex_notify(current: &[String], helper: &str) -> Option<V
     Some(desired)
 }
 
+// Desktop wrappers may serialize Windows argv paths with native separators.
+// Compare spelling only after owns_notify has established command ownership.
+// Do not fold directory case, resolve links or reinterpret POSIX backslashes.
+fn same_notify_helper(current: &str, helper: &str) -> bool {
+    if current == helper {
+        return true;
+    }
+    let drive =
+        |s: &str| matches!(s.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]);
+    if drive(current) && drive(helper) {
+        return current.as_bytes()[0].eq_ignore_ascii_case(&helper.as_bytes()[0])
+            && current[2..].replace('\\', "/") == helper[2..].replace('\\', "/");
+    }
+    current.starts_with(r"\\")
+        && !current.starts_with(r"\\?\")
+        && !current.starts_with(r"\\.\")
+        && helper.starts_with("//")
+        && current.replace('\\', "/") == helper
+}
+
 fn heal_nested_codex_notify(argv: &mut [String], helper: &str, depth: usize) -> bool {
     if depth >= 8 || argv.iter().map(String::len).sum::<usize>() > NOTIFY_BYTE_BUDGET {
         return false;
     }
     let mut changed = false;
-    if owns_notify(argv) && argv[0] != helper {
+    if owns_notify(argv) && !same_notify_helper(&argv[0], helper) {
         argv[0] = helper.to_owned();
         changed = true;
     }

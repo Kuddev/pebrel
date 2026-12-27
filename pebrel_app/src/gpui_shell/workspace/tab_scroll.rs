@@ -212,8 +212,10 @@ impl NebulaWorkspace {
         true
     }
 
-    fn end_tabs_scrollbar_drag(&mut self) -> bool {
-        self.tabs_scroll_grab.take().is_some()
+    pub(super) fn end_tabs_scrollbar_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(_) = self.tabs_scroll_grab.take() else { return false };
+        cx.notify();
+        true
     }
 
     fn on_tabs_wheel(
@@ -350,9 +352,7 @@ impl NebulaWorkspace {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        if this.end_tabs_scrollbar_drag() {
-                            cx.notify();
-                        }
+                        this.end_tabs_scrollbar_drag(cx);
                     }),
                 )
                 .into_any_element(),

@@ -349,8 +349,8 @@ impl NebulaWorkspace {
                 let row = h_flex()
                 .id(("sidebar-tab", ix))
                 .debug_selector(move || format!("sidebar-tab-{ix}"))
-                .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, text| row.tooltip(move |window, cx| {
-                    tab_presentation::tooltip(text.clone(), window, cx)
+                .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, hint| row.tooltip(move |window, cx| {
+                    tab_presentation::tooltip(hint.text(cx), window, cx)
                 }))
                 .group(hover_group.clone())
                 .relative()
@@ -560,8 +560,8 @@ impl NebulaWorkspace {
                     }),
                 )
                 .when_some(cross_window_drag, |row, payload| {
-                    row.on_drag(payload, |payload, _, _, cx| {
-                        NebulaWorkspace::cross_window_drag_preview(payload, cx)
+                    row.on_drag(payload, |payload, _, window, cx| {
+                        NebulaWorkspace::cross_window_drag_preview(payload, window, cx)
                     })
                 });
                 if dragged {
