@@ -27,6 +27,12 @@ use tokio_tungstenite::{
     },
 };
 
+fn can_retry_automatic_port(credentials: &LanCredentials, kind: io::ErrorKind) -> bool {
+    credentials.automatic_port
+        && credentials.port != 0
+        && matches!(kind, io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
+}
+
 pub async fn start_lan(
     credentials: &mut LanCredentials,
     host: Arc<Mutex<HostState>>,
@@ -44,6 +50,11 @@ pub async fn start_lan(
             Err(error) if error.kind() == io::ErrorKind::AddrInUse && attempts < 20 => {
                 attempts += 1;
                 time::sleep(Duration::from_millis(25)).await;
+            },
+            // Windows can reserve a previously assigned port between launches. Keep the
+            // selected interface and identity, and let the OS pick a port exactly once.
+            Err(error) if can_retry_automatic_port(credentials, error.kind()) => {
+                break TcpListener::bind((credentials.address, 0)).await?;
             },
             Err(error) => return Err(error),
         }
@@ -161,4 +172,28 @@ pub async fn start_lan(
         }
     });
     Ok(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+
+    #[test]
+    fn only_a_cached_automatic_port_can_fall_back() {
+        let ip = "127.0.0.1".parse().unwrap();
+        let mut credentials = LanCredentials::generate(ip, 0).unwrap();
+        assert!(!can_retry_automatic_port(&credentials, PermissionDenied));
+        credentials.port = 41234;
+        let saved = credentials.encode().unwrap();
+        let mut restored = LanCredentials::parse(&saved).unwrap();
+        restored.relocate(ip, 0).unwrap();
+        assert!(can_retry_automatic_port(&restored, PermissionDenied));
+        assert!(can_retry_automatic_port(&restored, AddrInUse));
+        assert!(!can_retry_automatic_port(&restored, AddrNotAvailable));
+        restored.relocate(ip, 41234).unwrap();
+        assert!(!can_retry_automatic_port(&restored, PermissionDenied));
+        assert!(!can_retry_automatic_port(&restored, AddrInUse));
+        assert!(restored.encode().unwrap() == saved);
+    }
 }

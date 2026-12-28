@@ -145,8 +145,38 @@ fn mobile_three_states_and_manual_copy_use_the_rendered_controls(cx: &mut gpui::
     assert!(cx.debug_bounds("mobile-pairing").is_none());
     assert!(cx.debug_bounds("mobile-interface-row").is_none());
 
+    // A rejected fixed port must be editable without starting the listener first.
     cx.update(|_, cx| {
         pane.update(cx, |pane, cx| {
+            pane.mobile.failure = Some(Failure::Port);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("mobile-off").is_some());
+    let retry_port = cx.debug_bounds("mobile-port-row").expect("port recovery before enabling");
+    cx.simulate_click(retry_port.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| {
+        assert!(pane.read(cx).mobile.port_input.read(cx).focus_handle(cx).is_focused(window));
+        pane.update(cx, |pane, cx| {
+            let input = pane.mobile.port_input.clone();
+            input.update(cx, |input, cx| input.set_value("65536", window, cx));
+            pane.mobile_enable(window, cx);
+            assert_eq!(pane.mobile.failure, Some(Failure::Invalid));
+            assert!(!pane.mobile.operation);
+            input.update(cx, |input, cx| input.set_value("43821", window, cx));
+            assert_eq!(pane.mobile.port_value(cx), Ok(43821));
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            assert_eq!(pane.mobile.port_value(cx), Ok(0));
+        });
+    });
+
+    cx.update(|_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.mobile.failure = None;
             pane.mobile.display_snapshot(fixture(true, false));
             cx.notify();
         })
