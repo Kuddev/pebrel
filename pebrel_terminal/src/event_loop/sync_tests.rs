@@ -272,11 +272,15 @@ fn alternate_screen_entered_mid_preview_returns_to_last_pty_size() {
     wait_for_frame(&sender, &listener, false);
     let primary_preview = geometry();
 
-    child.write_all(b"\x1b[?1049h\x1b[5n").unwrap();
+    child.write_all(b"\x1b[?1049h\x1b[6;15HS\x1b[1;5r\x1b[5n").unwrap();
     wait_for_frame(&sender, &listener, true);
+    let first_frame = geometry();
     sender.send(Msg::ResizeGrid(WindowSize { num_cols: 22, ..original })).unwrap();
     wait_for_frame(&sender, &listener, false);
     let restored = geometry();
+    child.write_all(b"\x1b[5;1Hlog\x1bD\x1b[5n").unwrap();
+    wait_for_frame(&sender, &listener, true);
+    let status = terminal.lock().grid()[Line(5)][Column(14)].c;
 
     sender.send(Msg::Resize(original)).unwrap();
     wait_for_frame(&sender, &listener, false);
@@ -285,6 +289,8 @@ fn alternate_screen_entered_mid_preview_returns_to_last_pty_size() {
     sender.send(Msg::Shutdown).unwrap();
     worker.join().unwrap();
     assert_eq!(primary_preview, (20, 8));
+    assert_eq!(first_frame, (16, 6));
+    assert_eq!(status, 'S', "the first frame's scroll margin must survive the preview");
     assert_eq!(restored, (16, 6));
     assert_eq!(geometry(), (20, 8));
 }

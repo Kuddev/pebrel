@@ -108,8 +108,8 @@ struct PendingResize {
 
 /// Resolve a full PTY commit (`None` preview) or a grid-only preview under the
 /// terminal lock. The alternate screen crops cells and resets scroll margins;
-/// a cancelled drag gets no child redraw. Restore the committed geometry only
-/// if the application entered the alternate screen during a primary preview.
+/// a cancelled drag gets no child redraw. Apply the result with
+/// [`Term::resize_with_pty`] so a screen switch can end the preview immediately.
 pub fn grid_resize_target<T>(
     terminal: &Term<T>,
     pty_size: WindowSize,
@@ -911,7 +911,7 @@ where
                         let preview = (!notify_pty).then_some(window_size);
                         if let Some(size) = grid_resize_target(&terminal, committed, preview) {
                             trace_terminal_state("before-resize", &terminal);
-                            terminal.resize(size);
+                            terminal.resize_with_pty(size, committed);
                             trace_terminal_state(
                                 if notify_pty { "after-resize" } else { "after-resize-grid" },
                                 &terminal,
