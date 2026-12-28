@@ -195,10 +195,24 @@ impl NebulaWorkspace {
         for (index, tab) in self.tabs.iter().enumerate() {
             let WorkspaceTab::Terminal { panes, tree, zoomed, .. } = tab else { continue };
             let active = index == self.active && !self.settings_open && !hidden;
-            let primary = tab.primary_terminal_pane().map(|pane| pane.id);
+            let show_all = active && !*zoomed && !tree.is_leaf();
+            let primary = if active && !show_all {
+                tab.primary_terminal_pane().map(|pane| pane.id)
+            } else {
+                None
+            };
             for pane in panes {
-                let visible = active && (!*zoomed && !tree.is_leaf() || primary == Some(pane.id));
+                let visible = show_all || primary == Some(pane.id);
+                // Badge animation repaints the workspace even for a quiet PTY.
+                // Only a visibility transition needs a mutable terminal update.
+                if pane.view.read(cx).output_visible() == visible {
+                    continue;
+                }
                 pane.view.update(cx, |view, cx| view.set_output_visible(visible, cx));
+                #[cfg(all(test, feature = "gpui-test-support"))]
+                if let Some(count) = cx.try_global::<tests::VisibilityUpdates>() {
+                    count.0.set(count.0.get() + 1);
+                }
             }
         }
     }
@@ -722,6 +736,32 @@ mod tests {
     fn spinner_frames_reuse_single_terminal_snapshot(cx: &mut TestAppContext) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1], cx);
         assert_spinner_reuses_terminal_paint(&workspace, &terminals, &mut window);
+    }
+
+    pub(super) struct VisibilityUpdates(pub(super) Cell<usize>);
+    impl gpui::Global for VisibilityUpdates {}
+
+    #[gpui::test]
+    fn spinner_frames_skip_unchanged_pane_visibility(cx: &mut TestAppContext) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
+        window.update(|_, cx| cx.set_global(VisibilityUpdates(Cell::new(0))));
+        for _ in 0..4 {
+            assert_spinner_running(&workspace, &mut window);
+        }
+        window.update(|_, cx| assert_eq!(cx.global::<VisibilityUpdates>().0.get(), 0));
+
+        workspace.update(&mut window, |workspace, cx| {
+            workspace.active = 1;
+            cx.notify();
+        });
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        window.update(|_, cx| {
+            assert_eq!(cx.global::<VisibilityUpdates>().0.get(), 2);
+            for (index, terminal) in terminals.iter().enumerate() {
+                assert_eq!(terminal.read(cx).output_visible(), index == 1);
+            }
+        });
     }
 
     #[gpui::test]

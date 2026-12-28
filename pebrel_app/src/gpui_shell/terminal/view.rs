@@ -608,6 +608,10 @@ impl TerminalView {
         typography::startup_cell_metrics_at_scale(scale, cx)
     }
 
+    pub(in crate::gpui_shell) fn output_visible(&self) -> bool {
+        self.output_visible
+    }
+
     pub(super) fn effect_output_visible(&self) -> bool {
         self.output_visible && self.answer_reader.is_none()
     }
