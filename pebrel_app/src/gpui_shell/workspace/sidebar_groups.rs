@@ -584,7 +584,7 @@ impl NebulaWorkspace {
             gpui::deferred(
                 gpui::anchored()
                     .anchor(gpui::Anchor::TopLeft)
-                    .position(self.tabs_list_origin)
+                    .position(self.tabs_list_bounds.origin)
                     .snap_to_window_with_margin(px(8.0))
                     .child(open.panel.clone()),
             )

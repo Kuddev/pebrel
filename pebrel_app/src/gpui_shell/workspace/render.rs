@@ -82,6 +82,9 @@ impl Render for NebulaWorkspace {
         let reader_focus = self.reader_focus_active(cx);
         let sidebar_collapsed =
             self.settings_restore_sidebar_collapsed.unwrap_or(self.sidebar_collapsed);
+        if top_tabs || reader_focus || settings_active || sidebar_collapsed {
+            self.tabs_wheel.reset();
+        }
         let wallpaper_sidebar = (!top_tabs && !reader_focus && !sidebar_collapsed)
             .then(|| self.effective_sidebar_width(window));
         let workspace_strip = self

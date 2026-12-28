@@ -221,6 +221,7 @@ impl NebulaWorkspace {
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests {
     mod session_failure;
+    mod sidebar_wheel;
 
     use super::*;
     use crate::gpui_shell::prelude::IconName;
