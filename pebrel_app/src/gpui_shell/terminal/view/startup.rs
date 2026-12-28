@@ -31,7 +31,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::start(pane_id, spawn_grid, launch, None, window, cx)
+        Self::start(pane_id, spawn_grid, launch, None, &Default::default(), window, cx)
     }
 
     pub(in crate::gpui_shell) fn start(
@@ -39,8 +39,39 @@ impl TerminalView {
         spawn_grid: (u16, u16),
         launch: TerminalLaunch,
         scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        runtime_env: &crate::profile_environment::ProfileEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> Self {
+        Self::start_with_local_spawn(
+            pane_id,
+            spawn_grid,
+            launch,
+            scrollback,
+            runtime_env,
+            window,
+            cx,
+            session::spawn,
+        )
+    }
+
+    // Exercise the real view and launch options in pointer tests without opening
+    // a console and pipe workers just to reject a nonexistent shell on Windows.
+    pub(super) fn start_with_local_spawn(
+        pane_id: u64,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        runtime_env: &crate::profile_environment::ProfileEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        spawn_local: impl FnOnce(
+            WindowSize,
+            pebrel_terminal::term::Config,
+            pebrel_terminal::tty::Options,
+            Arc<std::sync::atomic::AtomicBool>,
+            Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        ) -> std::io::Result<session::SpawnedSession>,
     ) -> Self {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
@@ -211,13 +242,14 @@ impl TerminalView {
                     },
                 );
                 let global_env = cx.try_global::<Settings>().map(|settings| &settings.env);
-                let options = session::local_options(
+                let (options, exec_context) = session::local_options(
                     spawn_shell,
                     pane_id,
                     cwd,
                     global_env,
                     &profile_env,
                     literal_argv,
+                    runtime_env,
                 );
                 let session_launch = match saved_launch {
                     Some(crate::session::LaunchSession::Command { name, .. }) => {
@@ -239,18 +271,10 @@ impl TerminalView {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let exec_context = if literal_argv {
-                    crate::runtime_exec::PaneExecContext::from_literal_pty_options(&options)
-                } else {
-                    crate::runtime_exec::PaneExecContext::from_pty_options(&options)
-                };
-                let spawned = session::spawn(
-                    initial,
-                    term_config,
-                    options,
-                    automatic_command_views,
-                    scrollback,
-                );
+                // Only the child gets the overlay. local_options already captured
+                // the independent execution context before merging it.
+                let spawned =
+                    spawn_local(initial, term_config, options, automatic_command_views, scrollback);
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
@@ -358,9 +382,12 @@ impl TerminalView {
             },
         };
 
-        let (ghost_enabled, completion_style) = match cx.try_global::<Settings>() {
-            Some(settings) => (settings.ghost, settings.completion_style),
-            None => (true, Default::default()),
+        let (ghost_enabled, completion_style, inline_shell_tab) = match cx.try_global::<Settings>()
+        {
+            Some(settings) => {
+                (settings.ghost, settings.completion_style, settings.inline_shell_tab)
+            },
+            None => (true, Default::default(), false),
         };
 
         let focus_handle = cx.focus_handle();
@@ -370,8 +397,12 @@ impl TerminalView {
             cx.observe_window_activation(window, |view, window, cx| {
                 let active = window.is_window_active();
                 if !active {
+                    view.image_paste.clipboard_retry = None;
                     view.shell_pointer.invalidate();
                     view.cancel_pointer_gesture();
+                    // Blur is dispatched at paint time. A suspended window may
+                    // reactivate without ever drawing its inactive frame.
+                    view.marked_text = None;
                 }
                 if view.cursor_window_active != active {
                     view.cursor_window_active = active;
@@ -384,10 +415,18 @@ impl TerminalView {
                     view.restart_cursor_blink(cx);
                 }
             }),
+            // GPUI routes composition updates to the current text handler. A
+            // new owner (even a child search field) can receive the only end
+            // event, leaving this pane suppressing Esc indefinitely on return.
+            cx.on_blur(&focus_handle, window, |view, _, cx| {
+                if view.marked_text.take().is_some() {
+                    view.restart_cursor_blink(cx);
+                }
+            }),
             cx.on_focus_out(&focus_handle, window, |view, _event, _window, cx| {
+                view.image_paste.clipboard_retry = None;
                 view.shell_pointer.invalidate();
                 view.cancel_pointer_gesture();
-                view.path_drop.invalidate();
                 if view.cursor_pane_focused {
                     view.cursor_pane_focused = false;
                     view.restart_cursor_blink(cx);
@@ -517,6 +556,7 @@ impl TerminalView {
             structural_resize: false,
             resize_epoch: 0,
             scroll_px: 0.0,
+            wheel_zoom: Default::default(),
             selecting: false,
             selection_scroll_epoch: 0,
             selection_scroll_active: false,
@@ -559,9 +599,10 @@ impl TerminalView {
             completion_viewport: super::super::completion_viewport::CompletionViewport::default(),
             ghost_enabled,
             completion_style,
+            inline_shell_tab,
             awaiting_input: false,
             last_command_failed: false,
-            completed_at: None,
+            completion_badge: Default::default(),
             last_task_state: None,
             bell_flash: false,
             bell_flash_epoch: 0,

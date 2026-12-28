@@ -2807,9 +2807,7 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     *self.ctx.dirty = true;
                 },
                 EventType::Terminal(event) => match event {
-                    // OSC 9;4：程序自报任务进度。旧壳一个窗口只投一次，不像
-                    // GPUI 壳那样先判「这个 pane 是不是正被看着」——旧壳的多
-                    // pane 场景里最后一次更新赢，读数不完美但不会互相打断。
+                    // Legacy has a single taskbar indicator shared by all panes.
                     TerminalEvent::Progress { state, value } => {
                         let progress = crate::taskbar::TaskProgress::from_osc(state, value);
                         if let Some(hwnd) = self.ctx.display.window.native_window_handle_id() {
@@ -2817,16 +2815,8 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                         }
                     },
                     TerminalEvent::Title(title) => {
-                        // Nebula encodes cwd/branch in a `NEBULA|cwd|branch` title
-                        // for the glass powerline instead of the window title. A
-                        // remote `nebula ssh` shell appends a 4th `program` field
-                        // (`NEBULA|cwd|branch|program`): the local screen-scrape
-                        // that normally feeds `running_program` can't see through
-                        // the SSH pipe, so the remote reports the program identity
-                        // here instead — empty at the prompt, the command name
-                        // while one runs. A local shell sends only 3 fields, so
-                        // the 4th is absent and `running_program` is left to the
-                        // existing OSC-133;C/last_committed path untouched.
+                        // A remote shell's optional fourth field reports its foreground
+                        // program. A local title leaves OSC 133 in charge instead.
                         if let Some(rest) = pebrel_terminal::event::shell_title_payload(&title) {
                             let mut parts = rest.splitn(3, '|');
                             let cwd = parts.next().unwrap_or("").to_owned();
@@ -3033,7 +3023,16 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                             );
                         }
                     },
-                    TerminalEvent::AiHookEnvelope(_) | TerminalEvent::ProgramStatusChanged => (),
+                    TerminalEvent::ZmodemCancelled(_) => {
+                        let language = self.ctx.display.ui_language();
+                        let text = language.text(crate::i18n::Message::TerminalZmodemCancelled);
+                        self.ctx.display.push_toast(text, ToastKind::Warning);
+                        *self.ctx.dirty = true;
+                    },
+                    // Only the GPUI renderer manages weak graphics resources.
+                    TerminalEvent::KittyImage { .. }
+                    | TerminalEvent::AiHookEnvelope(_)
+                    | TerminalEvent::ProgramStatusChanged => (),
                     TerminalEvent::Bell => {
                         if self.ctx.nebula_state.agent_activity.hook_seen() {
                             return;

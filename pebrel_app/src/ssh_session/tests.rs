@@ -45,6 +45,130 @@ fn parses_resolved_ssh_config() {
     assert_eq!(destination.identity_files.len(), 1);
 }
 
+#[test]
+fn agent_forwarding_needs_explicit_system_agent_opt_in() {
+    assert!(!SshDestination::parse("alice@host").unwrap().forward_agent);
+    for (options, expected) in [
+        ("", false),
+        ("forwardagent no", false),
+        ("forwardagent YES", true),
+        ("forwardagent no\nforwardagent yes", false),
+        ("forwardagent /custom.sock", false),
+        ("identityagent none\nforwardagent yes", false),
+        ("forwardagent yes\nidentityagent /custom.sock", false),
+    ] {
+        let text = format!("hostname home.test\nuser alice\n{options}\n");
+        assert_eq!(
+            parse_resolved_config("home", &text).unwrap().forward_agent,
+            expected,
+            "{options}"
+        );
+    }
+    for selector in ["SSH_AUTH_SOCK", "$SSH_AUTH_SOCK"] {
+        use crate::platform::ssh_agent::{ENDPOINTS, Endpoint};
+        let text =
+            format!("user alice\nhostname home.test\nforwardagent yes\nidentityagent {selector}\n");
+        let environment_agent = ENDPOINTS.contains(&Endpoint::Environment);
+        assert_eq!(parse_resolved_config("home", &text).unwrap().forward_agent, environment_agent);
+        let fallback = resolve_from_ssh_config_text("home", &text);
+        if environment_agent {
+            assert!(fallback.unwrap().unwrap().forward_agent);
+        } else {
+            assert!(fallback.is_err());
+        }
+    }
+    let config = "User alice\nHost home !away\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n";
+    for (name, allowed) in [("home", true), ("away", false)] {
+        let dest = resolve_from_ssh_config_text(name, config).unwrap().unwrap();
+        assert_eq!(dest.forward_agent, allowed);
+    }
+    assert!(resolve_from_ssh_config_text("home", "Host home\nForwardAgent /custom.sock").is_err());
+}
+
+#[test]
+fn expanded_alias_preserves_address_family() {
+    use crate::platform::tcp::AddressFamily;
+
+    for (family, expected) in
+        [("inet", AddressFamily::Ipv4), ("inet6", AddressFamily::Ipv6), ("any", AddressFamily::Any)]
+    {
+        let text = format!("user deploy\nhostname mesh.test\naddressfamily {family}\n");
+        assert_eq!(parse_resolved_config("office", &text).unwrap().address_family, expected);
+    }
+    let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
+    assert_eq!(plain.address_family, AddressFamily::Any);
+    let invalid = "user deploy\nhostname mesh.test\naddressfamily broken\n";
+    assert!(parse_resolved_config("office", invalid).is_none());
+}
+
+#[test]
+fn bind_address_survives_expansion_and_respects_the_first_matching_host() {
+    for source in ["127.0.0.2", "::1", "localhost"] {
+        let text = format!(
+            "Host office\n User deploy\n HostName mesh.test\n IdentityFile none\n \
+             BindAddress={source}\nHost *\n BindAddress 127.0.0.3\n"
+        );
+        let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
+        let expanded = format!("user deploy\nhostname mesh.test\nbindaddress {source}\n");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(super::SourceBinding::Address(source.to_owned())));
+        assert_eq!(fallback, target);
+    }
+    let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
+    assert!(plain.source_binding.is_none());
+}
+
+#[test]
+fn bind_interface_keeps_alias_spaces_and_defers_to_an_explicit_address() {
+    use super::SourceBinding;
+    let config = "Host office\n User dev\n HostName mesh.test\n IdentityFile none\n BindInterface \"Work VPN\"\nHost *\n BindInterface other\n";
+    let expanded = "user dev\nhostname mesh.test\nbindinterface Work VPN\n";
+    let fallback = resolve_from_ssh_config_text("office", config).unwrap().unwrap();
+    assert_eq!(fallback, parse_resolved_config("office", expanded).unwrap());
+    assert_eq!(fallback.source_binding, Some(SourceBinding::Interface("Work VPN".into())));
+    for settings in
+        ["BindAddress 127.0.0.2\nBindInterface other", "BindInterface other\nBindAddress 127.0.0.2"]
+    {
+        let expanded = format!("user dev\nhostname mesh.test\n{settings}\nBindAddress 127.0.0.3");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(SourceBinding::Address("127.0.0.2".into())));
+    }
+}
+
+#[test]
+fn expanded_interface_and_identity_are_literals_not_another_config_line() {
+    use super::SourceBinding;
+    for alias in ["Team's VPN", "Work  Mesh", "Lab #3", "公司 VPN", "Work\tVPN"] {
+        let path = "C:/Users/Team's  Lab #3/test-key'";
+        let config = format!(
+            "Host office\n User dev\n HostName mesh.test\n BindInterface \"{alias}\" # note\n IdentityFile \"{path}\" # note\n"
+        );
+        let expanded = format!(
+            "user dev\r\nhostname mesh.test\r\nbindinterface {alias}\r\nidentityfile {path}\r\n"
+        );
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(SourceBinding::Interface(alias.into())));
+        assert_eq!(target.identity_files, [PathBuf::from(path)]);
+        assert_eq!(target, resolve_from_ssh_config_text("office", &config).unwrap().unwrap());
+    }
+    let custom =
+        "user dev\nhostname mesh.test\nforwardagent yes\nidentityagent /tmp/user's agent\n";
+    assert!(!parse_resolved_config("office", custom).unwrap().forward_agent);
+}
+
+#[test]
+fn fallback_alias_uses_the_first_matching_address_family() {
+    for family in ["inet", "inet6", "any"] {
+        let text = format!(
+            "Host office\n User deploy\n HostName mesh.test\n IdentityFile none\n \
+             AddressFamily={family}\nHost *\n AddressFamily inet6\n"
+        );
+        let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
+        let expanded = format!("user deploy\nhostname mesh.test\naddressfamily {family}\n");
+        assert_eq!(fallback, parse_resolved_config("office", &expanded).unwrap());
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
@@ -52,7 +176,7 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
     let config = directory.path().join("config");
     std::fs::write(
         &config,
-        "Host rain\n HostName 192.0.2.30\n User root\n IdentityFile \"D:\\keys\\key one.pem\"\n",
+        "Host rain\n HostName 192.0.2.30\n User root\n IdentityFile \"D:\\keys\\key one.pem\"\n IdentityFile \"D:\\Team's  Lab #3\\sample.pem\"\n",
     )
     .unwrap();
     let output = super::ssh_config_command("rain", Some(&config)).output().unwrap();
@@ -60,7 +184,10 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
     let target = parse_resolved_config("rain", &String::from_utf8_lossy(&output.stdout)).unwrap();
     assert_eq!(target.host, "192.0.2.30");
     assert_eq!(target.user, "root");
-    assert_eq!(target.identity_files, vec![PathBuf::from(r"D:\keys\key one.pem")]);
+    assert_eq!(
+        target.identity_files,
+        [PathBuf::from(r"D:\keys\key one.pem"), PathBuf::from(r"D:\Team's  Lab #3\sample.pem")]
+    );
 }
 
 #[test]
@@ -71,6 +198,7 @@ fn unknown_host_confirmation_rechecks_the_current_pin_before_accepting() {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let other = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let handler = super::ClientHandler {
+        agent_forward: None,
         host: "fixture.example".into(),
         port: 22,
         allow_prompt: true,
@@ -109,6 +237,7 @@ fn unknown_host_needs_explicit_trust_and_changed_keys_remain_rejected() {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let changed = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let mut handler = super::ClientHandler {
+        agent_forward: None,
         host: "fixture.example".into(),
         port: 2200,
         allow_prompt: false,
@@ -183,6 +312,7 @@ fn fallback_refuses_incomplete_routes_instead_of_connecting_directly() {
         "ProxyCommand nc proxy 22",
         "HostName %h.example",
         "Port broken",
+        "AddressFamily broken",
         "HostName \"unterminated",
     ] {
         let config = format!("Host rain\n User root\n {directive}\n");

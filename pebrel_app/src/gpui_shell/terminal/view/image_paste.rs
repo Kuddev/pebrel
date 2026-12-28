@@ -1,9 +1,14 @@
 //! Clipboard intake, image staging and paste confirmation share one user action.
 //! Image files belong to this pane; asynchronous results never broadcast paths.
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use pebrel_terminal::Term;
+use pebrel_terminal::sync::FairMutex;
+use pebrel_terminal::term::TermMode;
 
 use gpui::{ClipboardEntry, ClipboardItem, Context, ParentElement as _, SharedString, Window};
 use gpui_component::{Sizable as _, WindowExt as _, checkbox::Checkbox};
@@ -17,32 +22,150 @@ mod lifetime;
 use lifetime::{Attachment, Attachments, ImageOwner, Retire};
 
 const MAX_STAGED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_QUEUED_IMAGES: usize = 32;
+
+struct QueuedImagePaste {
+    bytes: Vec<u8>,
+    target: ImageTarget,
+    connection: Option<crate::ssh_session::PaneConnection>,
+    owner: PasteOwner,
+}
+
+// Bind the image when the user pastes, not when an earlier upload finishes.
+struct PasteOwner {
+    term: Weak<FairMutex<Term<super::session::EventProxy>>>,
+    generation: u64,
+    program: Option<String>,
+    agent: Option<crate::display::AiSessionIdentity>,
+    pid: Option<u32>,
+    started: Option<Instant>,
+}
+
+impl PasteOwner {
+    fn capture(view: &TerminalView) -> Self {
+        Self {
+            term: Arc::downgrade(&view.session.as_ref().unwrap().term),
+            generation: view.image_paste.generation,
+            program: view.running_program.clone(),
+            agent: view.ai_session.clone(),
+            pid: view.agent_activity.primary_pid(),
+            started: view.command_started,
+        }
+    }
+
+    fn current(&self, view: &TerminalView) -> bool {
+        view.exited.is_none()
+            && self.generation == view.image_paste.generation
+            && self.started == view.command_started
+            && self.program == view.running_program
+            && self.agent == view.ai_session
+            && self.pid == view.agent_activity.primary_pid()
+            && view
+                .session
+                .as_ref()
+                .is_some_and(|session| std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term)))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ImagePasteState {
+    pub(super) clipboard_retry: Option<gpui::Task<()>>,
     pending: bool,
+    pending_ssh: bool,
+    cancelling: bool,
     generation: u64,
+    queued: VecDeque<QueuedImagePaste>,
+    needs_separator: bool,
     attachments: Attachments,
     cleanup: Option<gpui::Task<()>>,
 }
 
 impl ImagePasteState {
+    pub(super) fn ssh_in_flight(&self) -> bool {
+        self.pending && self.pending_ssh
+    }
+
+    pub(super) fn ssh_cancelling(&self) -> bool {
+        self.cancelling
+    }
+
+    pub(super) fn queued_count(&self) -> usize {
+        self.queued.len()
+    }
+
+    pub(super) fn observe_command_start(&mut self) {
+        // A short command can start and finish between asynchronous reads,
+        // restoring the same idle timestamp. Expire text and staged images together.
+        self.cancel();
+        self.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.clipboard_retry = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.queued.clear();
+        self.needs_separator = false;
+        if self.pending {
+            self.cancelling = true;
+        }
+    }
+
     pub(super) fn observe_input(&mut self, bytes: &[u8]) {
-        if self.pending
+        self.needs_separator = false;
+        if (self.pending || !self.queued.is_empty())
             && !bytes.starts_with(b"\x1b[200~")
             && bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 3 | 26))
         {
-            self.generation = self.generation.wrapping_add(1);
+            self.cancel();
         }
     }
 
     pub(super) fn observe_key(&mut self, key: &gpui::Keystroke) {
-        if self.pending
+        if (self.pending || !self.queued.is_empty())
             && (key.key == "enter"
                 || key.modifiers.control && matches!(key.key.as_str(), "c" | "z"))
         {
-            self.generation = self.generation.wrapping_add(1);
+            self.cancel();
         }
+    }
+}
+
+/// A clipboard retry or a confirmation can outlive the originating editor.
+/// In particular, a bracketed block must not turn into ordinary shell input.
+#[derive(Clone)]
+struct TextTarget {
+    term: Weak<FairMutex<Term<super::session::EventProxy>>>,
+    epoch: u64,
+    paste_generation: u64,
+    started: Option<Instant>,
+    mode: TermMode,
+}
+
+impl TextTarget {
+    fn capture(view: &TerminalView) -> Option<Self> {
+        let term = &view.session.as_ref()?.term;
+        Some(Self {
+            term: Arc::downgrade(term),
+            epoch: view.prompt_input_epoch,
+            paste_generation: view.image_paste.generation,
+            started: view.command_started,
+            mode: *term.lock().mode() & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN),
+        })
+    }
+
+    fn current(&self, view: &TerminalView) -> bool {
+        view.exited.is_none()
+            && !view.ssh_failed()
+            && view.marked_text.is_none()
+            && self.epoch == view.prompt_input_epoch
+            && self.paste_generation == view.image_paste.generation
+            && self.started == view.command_started
+            && view.session.as_ref().is_some_and(|session| {
+                std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term))
+                    && self.mode
+                        == *session.term.lock().mode()
+                            & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN)
+            })
     }
 }
 
@@ -96,7 +219,103 @@ enum StageError {
 
 impl TerminalView {
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(payload) = cx.read_from_clipboard().and_then(clipboard_payload) else { return };
+        self.paste_with(window, cx, crate::platform::clipboard_text_sequence, |cx| {
+            cx.read_from_clipboard()
+        });
+    }
+
+    // A clipboard listener can still hold OpenClipboard when a speech tool sends
+    // Ctrl+V. Do not sleep on the UI thread or consume the next clipboard instead.
+    pub(super) fn paste_with(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
+        self.image_paste.clipboard_retry = None;
+        let generation = sequence();
+        let started = cx.background_executor().now();
+        if let Some(item) = read(cx) {
+            if let Some(payload) = clipboard_payload(item) {
+                self.apply_paste(payload, window, cx);
+            }
+            return;
+        }
+        let Some(generation) = generation else { return };
+        self.retry_busy_text(window, cx, started, generation, sequence, read);
+    }
+
+    // Start the budget at the original read, even if the foreground task
+    // starts late. Only a known generation can reach this path.
+    pub(super) fn retry_busy_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        started: Instant,
+        generation: u32,
+        sequence: impl Fn() -> Option<u32> + 'static,
+        mut read: impl FnMut(&mut gpui::App) -> Option<ClipboardItem> + 'static,
+    ) {
+        let Some(target) = TextTarget::capture(self) else { return };
+        if !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+            || !target.current(self)
+        {
+            return;
+        }
+        // Focus may visit a child input and return between two reads. The
+        // parent's focus-out handler does not fire for that transition.
+        let blur = cx.on_blur(&self.focus_handle, window, |view, _, _| {
+            view.image_paste.clipboard_retry = None;
+        });
+        let executor = cx.background_executor().clone();
+        let deadline = started + Duration::from_millis(150);
+        self.image_paste.clipboard_retry = Some(cx.spawn_in(window, async move |this, cx| {
+            let _blur = blur;
+            // Target the original time slots, not intervals after a possibly
+            // delayed read. A late wake consumes every slot it has passed.
+            let mut last_read = Duration::ZERO;
+            for offset in [10, 35, 90, 135].map(Duration::from_millis) {
+                if offset <= last_read {
+                    continue;
+                }
+                let due = started + offset;
+                executor.timer(due.saturating_duration_since(executor.now())).await;
+                let retry = this.update_in(cx, |view, window, cx| {
+                    if executor.now() > deadline
+                        || !target.current(view)
+                        || !window.is_window_active()
+                        || !view.focus_handle.is_focused(window)
+                        || sequence() != Some(generation)
+                    {
+                        return false;
+                    }
+                    let Some(item) = read(cx) else { return true };
+                    // A delayed read never initiates a file or image transfer.
+                    if executor.now() <= deadline
+                        && sequence() == Some(generation)
+                        && let Some(payload @ ClipboardPayload::Text(_)) = clipboard_payload(item)
+                        && target.current(view)
+                    {
+                        view.apply_paste(payload, window, cx);
+                    }
+                    false
+                });
+                if !matches!(retry, Ok(true)) {
+                    break;
+                }
+                last_read = executor.now().saturating_duration_since(started);
+            }
+        }));
+    }
+
+    fn apply_paste(
+        &mut self,
+        payload: ClipboardPayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match payload {
             ClipboardPayload::Text(text) => {
                 if self.try_native_clipboard_paste(&text, true, cx) {
@@ -130,13 +349,13 @@ impl TerminalView {
         self.image_paste.attachments.forget_disconnected_files();
         let issue = if self.session.is_none() || self.exited.is_some() {
             Some(Message::CommonImagePasteExpired)
-        } else if self.image_paste.pending {
-            Some(Message::CommonImagePasteBusy)
         } else if self.image_paste.attachments.remaining() == 0 {
             log::warn!("Pasted images reached the 128 MiB limit for pane {}", self.pane_id);
             Some(Message::CommonImagePasteLimit)
         } else if self.ssh_destination.is_some() && self.ready_ssh_destination().is_none() {
             Some(Message::CommonImagePasteDisconnected)
+        } else if self.image_paste.pending && self.image_paste.queued.len() >= MAX_QUEUED_IMAGES {
+            Some(Message::CommonImagePasteBusy)
         } else {
             None
         };
@@ -159,17 +378,45 @@ impl TerminalView {
             );
             return;
         }
+        let paste =
+            QueuedImagePaste { bytes, target, connection, owner: PasteOwner::capture(self) };
+        if self.image_paste.pending {
+            self.image_paste.queued.push_back(paste);
+            cx.notify();
+            return;
+        }
+        self.begin_image_paste(paste, false, window, cx);
+    }
+
+    fn start_next_queued_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.image_paste.pending {
+            return;
+        }
+        while let Some(next) = self.image_paste.queued.pop_front() {
+            if !next.owner.current(self) || next.target != self.image_target() {
+                continue;
+            }
+            self.begin_image_paste(next, true, window, cx);
+            return;
+        }
+    }
+
+    fn begin_image_paste(
+        &mut self,
+        paste: QueuedImagePaste,
+        from_queue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let QueuedImagePaste { bytes, target, connection, owner } = paste;
         let staged_target = target.clone();
-        let term = Arc::downgrade(&self.session.as_ref().unwrap().term);
-        let owner = (
-            self.running_program.clone(),
-            self.ai_session.clone(),
-            self.agent_activity.primary_pid(),
-            self.command_started,
-        );
-        let generation = self.image_paste.generation;
         let remaining = self.image_paste.attachments.remaining();
         self.image_paste.pending = true;
+        self.image_paste.pending_ssh = matches!(target, ImageTarget::Ssh(_));
+        self.image_paste.cancelling = false;
+        if self.image_paste.pending_ssh {
+            cx.notify();
+        }
         let work = cx.background_executor().spawn(async move {
             let png =
                 super::super::inline_image::clipboard_png(&bytes).map_err(StageError::Failed)?;
@@ -181,22 +428,20 @@ impl TerminalView {
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |view, window, cx| {
+                let was_ssh = view.image_paste.pending_ssh;
                 view.image_paste.pending = false;
-                let same_term = view.session.as_ref().is_some_and(|session| {
-                    term.upgrade().is_some_and(|term| Arc::ptr_eq(&term, &session.term))
-                });
-                let current_owner = (
-                    view.running_program.clone(),
-                    view.ai_session.clone(),
-                    view.agent_activity.primary_pid(),
-                    view.command_started,
-                );
-                if !same_term
-                    || view.exited.is_some()
-                    || generation != view.image_paste.generation
-                    || owner != current_owner
-                    || target != view.image_target()
-                {
+                view.image_paste.pending_ssh = false;
+                view.image_paste.cancelling = false;
+                if was_ssh {
+                    cx.notify();
+                }
+                if !owner.current(view) || target != view.image_target() {
+                    // Later pastes may belong to a new prompt. Validate each
+                    // independently rather than clearing the entire queue.
+                    view.start_next_queued_image(window, cx);
+                    if owner.generation != view.image_paste.generation {
+                        return;
+                    }
                     toast::toast(
                         window,
                         cx,
@@ -212,6 +457,7 @@ impl TerminalView {
                             .as_ref()
                             .and_then(|session| session.remote_connection.lock().ok()?.clone());
                         if !staged.attachment.belongs_to(current_connection.as_ref()) {
+                            view.image_paste.queued.clear();
                             toast::toast(
                                 window,
                                 cx,
@@ -234,7 +480,13 @@ impl TerminalView {
                         };
                         view.image_paste.attachments.push(staged.attachment, owner);
                         // A staged path is valid for this endpoint only.
-                        view.paste_now_impl(&staged.path, false, cx);
+                        let text = if from_queue && view.image_paste.needs_separator {
+                            format!(" {}", staged.path)
+                        } else {
+                            staged.path
+                        };
+                        view.paste_now_impl(&text, false, cx);
+                        view.image_paste.needs_separator = true;
                     },
                     Err(StageError::Budget) => {
                         log::warn!(
@@ -259,13 +511,10 @@ impl TerminalView {
                         );
                     },
                 }
+                view.start_next_queued_image(window, cx);
             });
         })
         .detach();
-    }
-
-    pub(super) fn assign_pasted_images_to_command(&mut self) {
-        self.image_paste.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
     }
 
     pub(super) fn retire_command_images(&mut self, cx: &mut Context<Self>) {
@@ -328,10 +577,9 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use pebrel_terminal::term::TermMode;
-
+        let Some(target) = TextTarget::capture(self) else { return };
         let language = ui_language();
-        let runs_line_by_line = !self.term_mode().contains(TermMode::BRACKETED_PASTE);
+        let runs_line_by_line = !target.mode.contains(TermMode::BRACKETED_PASTE);
         let title: SharedString =
             language.format(Message::CommonPasteLines, &[("lines", &lines.to_string())]).into();
         let body: SharedString = if runs_line_by_line {
@@ -355,6 +603,7 @@ impl TerminalView {
         window.open_dialog(cx, move |dialog, window, _cx| {
             let text = text.clone();
             let view = view.clone();
+            let target = target.clone();
             let checked = never_ask_again.load(std::sync::atomic::Ordering::Relaxed);
             let checkbox_state = never_ask_again.clone();
             let persist_state = never_ask_again.clone();
@@ -378,13 +627,18 @@ impl TerminalView {
                     }),
             )
             .on_ok(move |_, _window, cx| {
-                if persist_state.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = pebrel_settings::persist_keys(&[(
-                        "multiline_paste_confirm",
-                        "0".to_owned(),
-                    )]);
-                }
-                let _ = view.update(cx, |this, cx| this.paste_now(&text, cx));
+                let _ = view.update(cx, |this, cx| {
+                    if !target.current(this) {
+                        return;
+                    }
+                    if persist_state.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = pebrel_settings::persist_keys(&[(
+                            "multiline_paste_confirm",
+                            "0".to_owned(),
+                        )]);
+                    }
+                    this.paste_now(&text, cx);
+                });
                 true
             })
         });
@@ -480,6 +734,44 @@ fn parse_wsl_image_path(bytes: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn delayed_text_target_expires_on_mode_command_and_session_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::startup_tests::{feed, open};
+        let (view, window, _) = open(cx);
+        view.update(window, |view, cx| {
+            let idle = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            let running = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            assert!(running.current(view), "the same command was reported twice");
+            view.finish_foreground_command(Some(0), cx);
+            assert!(!idle.current(view), "a later idle prompt cannot inherit a confirmation");
+
+            feed(view, b"\x1b[?2004h");
+            let target = TextTarget::capture(view).unwrap();
+            assert!(target.current(view));
+            feed(view, b"\x1b[?1003h");
+            assert!(target.current(view), "unrelated mouse mode does not change the editor");
+            feed(view, b"\x1b[?2004l");
+            assert!(!target.current(view), "a bracketed block must not become ordinary input");
+            let target = TextTarget::capture(view).unwrap();
+            feed(view, b"\x1b[?1049h");
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            view.command_started = Some(Instant::now());
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            view.write_input(b"x".to_vec(), cx);
+            assert!(!target.current(view));
+            let target = TextTarget::capture(view).unwrap();
+            let _replacement = view.install_completion_test_session();
+            assert!(!target.current(view));
+        });
+    }
+
     #[test]
     fn image_only_clipboard_is_preserved_and_text_keeps_priority() {
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
@@ -511,6 +803,15 @@ mod tests {
                 matches!(clipboard_payload(ClipboardItem::new_string(text.into())), Some(ClipboardPayload::Text(value)) if value == text)
             );
         }
+    }
+
+    #[test]
+    fn command_boundary_invalidates_a_pending_image_even_without_a_local_key() {
+        let mut state = ImagePasteState { pending: true, ..Default::default() };
+        let generation = state.generation;
+        state.observe_command_start();
+        assert_ne!(state.generation, generation);
+        assert!(state.cancelling);
     }
 
     #[test]

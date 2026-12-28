@@ -7,12 +7,19 @@ application at startup.
 
 ## Linux Preview
 
-The 1.6.0 release provides three Linux x64 Preview packages.
+Choose a Linux x86_64 Preview package from the release assets. The available
+formats depend on the release version.
 
 - Debian/Ubuntu: install
   `Pebrel-v<version>-linux-x64-preview.deb` with
   `sudo apt install ./Pebrel-v<version>-linux-x64-preview.deb`.
   Remove it with `sudo apt remove pebrel`.
+- Fedora: when the release includes `Pebrel-v<version>-linux-x64-preview.rpm`,
+  verify the downloaded file against `SHA256SUMS`, then run
+  `sudo dnf install ./Pebrel-v<version>-linux-x64-preview.rpm` from the download
+  directory. Replace `<version>` with the release number. Install a newer local
+  RPM the same way. This is a download, not a DNF repository subscription.
+  Remove it with `sudo dnf remove pebrel`.
 - AppImage: make
   `Pebrel-v<version>-linux-x64-preview.AppImage` executable and
   run it directly. It does not register itself with the system package manager.
@@ -83,6 +90,27 @@ Earlier CI Preview archives may contain `-preview.<id>` and use `x86_64` /
 `aarch64` filenames; those older builds use the Debian package name
 `pebrel-preview` and the macOS bundle name **Pebrel Preview**. The 1.6.0 platform
 Preview packages use `pebrel` and **Pebrel**, as described above.
+
+## Optional SSH agent forwarding
+
+The built-in SSH client can forward the desktop's system agent for a trusted
+host. In the OpenSSH configuration read by **the desktop application**, set
+`ForwardAgent yes` in that host's `Host` block and open a new pane. A config
+inside WSL is separate from the Windows desktop configuration. Put specific
+host rules before wildcard defaults. Omit this option or set it to `no` to
+keep forwarding off. Using an agent to log in does not turn forwarding on.
+
+Only enable this for hosts you trust: while the shell is open the remote host
+can request public identities and signatures. Private keys stay with the local
+agent, whose own policy determines whether approval is required. Forwarding
+uses the OpenSSH pipe on Windows or `SSH_AUTH_SOCK` on Unix. On Unix both
+`IdentityAgent SSH_AUTH_SOCK` and `IdentityAgent $SSH_AUTH_SOCK` name the system
+endpoint. On Windows omit `IdentityAgent`: the named pipe is not selected by
+that environment variable. Custom paths, Pageant, agent management and extensions
+are not forwarded.
+The server must allow agent forwarding. Forwarded shells use dedicated
+connections; other saved hosts, jumps and standalone file transfers do not
+inherit the grant.
 
 ## Windows installer (recommended)
 

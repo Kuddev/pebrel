@@ -94,7 +94,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         F1,         ~BindingMode::VI, ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES; Action::Esc("\x1bOP".into());
         F3,         ~BindingMode::VI, ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES; Action::Esc("\x1bOR".into());
         F4,         ~BindingMode::VI, ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES; Action::Esc("\x1bOS".into());
-        Tab,       ModifiersState::SHIFT,   ~BindingMode::VI,   ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES; Action::Esc("\x1b[Z".into());
+        Tab,       ModifiersState::SHIFT,   ~BindingMode::VI,   ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES, ~BindingMode::WIN32_SHELL_TAB; Action::Esc("\x1b[Z".into());
         Tab,       ModifiersState::SHIFT | ModifiersState::ALT, ~BindingMode::VI, ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC, ~BindingMode::DISAMBIGUATE_ESC_CODES; Action::Esc("\x1b\x1b[Z".into());
         Backspace, ~BindingMode::VI, ~BindingMode::SEARCH, ~BindingMode::REPORT_ALL_KEYS_AS_ESC; Action::Esc("\x7f".into());
         // Ctrl+Backspace 删除前一段/词。这里发送 Ctrl+W，避免依赖各平台
@@ -282,6 +282,19 @@ pub fn nebula_key_bindings() -> Vec<KeyBinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_back_tab_yields_to_win32_without_changing_vt_or_tab_navigation() {
+        let bindings = default_key_bindings();
+        let tab =
+            BindingKey::Keycode { key: Key::Named(NamedKey::Tab), location: KeyLocation::Standard };
+        let bound =
+            |mode, mods| bindings.iter().any(|binding| binding.is_triggered_by(mode, mods, &tab));
+        assert!(bound(BindingMode::empty(), ModifiersState::SHIFT));
+        assert!(!bound(BindingMode::WIN32_SHELL_TAB, ModifiersState::SHIFT));
+        assert!(!bound(BindingMode::WIN32_SHELL_TAB, ModifiersState::empty()));
+        assert!(bound(BindingMode::WIN32_SHELL_TAB, ModifiersState::CONTROL));
+    }
 
     #[test]
     fn standard_and_numpad_enter_share_the_normal_keyboard_path() {

@@ -50,11 +50,14 @@ impl TerminalView {
         if event.button == MouseButton::Left {
             term.selection = None;
         }
+        // As with wheel reports, keep PTY mode changes ordered after enqueue.
+        if !self.ssh_failed() {
+            session.notifier.notify_mouse_report(bytes, term.mouse_input_generation(), 1);
+        }
         drop(term);
         self.selecting = false;
         self.stop_selection_scroll();
         self.last_report_point = Some(point);
-        self.write_bytes(bytes);
         cx.notify();
     }
 
@@ -143,13 +146,19 @@ impl TerminalView {
             },
             None => return,
         };
+        if !self.ssh_failed() {
+            if drag {
+                session.notifier.notify_mouse_motion(bytes, gesture.generation, true);
+            } else {
+                session.notifier.notify_mouse_report(bytes, gesture.generation, 1);
+            }
+        }
         drop(term);
         if let Some(gesture) = self.application_mouse.as_mut() {
             gesture.point = point;
             gesture.modifiers = modifiers;
         }
         self.last_report_point = Some(point);
-        self.write_bytes(bytes);
     }
 
     pub(super) fn cancel_pointer_gesture(&mut self) {

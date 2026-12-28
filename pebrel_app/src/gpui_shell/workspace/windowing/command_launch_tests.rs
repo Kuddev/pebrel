@@ -43,6 +43,7 @@ impl LaunchFixture {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             if let Ok(bytes) = std::fs::read(&self.output) {
+                std::fs::remove_file(&self.output).unwrap();
                 return Some(serde_json::from_slice(&bytes).unwrap());
             }
             if std::time::Instant::now() >= deadline {
@@ -68,7 +69,12 @@ fn native_argv_fixture() {
         return;
     }
     let root = crate::platform::profile_test_isolation::root();
-    let data = json!({ "cwd": std::env::current_dir().unwrap(), "argv": argv });
+    let data = json!({
+        "cwd": std::env::current_dir().unwrap(),
+        "argv": argv,
+        // Record only the comparison, never an inherited environment value.
+        "received_overlay": std::env::var("RUNTIME_TAB_TEST_TOKEN").as_deref() == Ok("runtime-secret-fixture"),
+    });
     let pending = root.join("launch-argv.tmp");
     std::fs::write(&pending, serde_json::to_vec(&data).unwrap()).unwrap();
     std::fs::rename(pending, root.join("launch-argv.json")).unwrap();

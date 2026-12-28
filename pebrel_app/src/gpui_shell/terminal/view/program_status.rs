@@ -10,6 +10,7 @@ use crate::taskbar::TaskProgress;
 pub(super) struct ProgramStatus {
     state: State,
     progress: Option<u8>,
+    done_generation: Option<u64>,
     pub app: Option<String>,
 }
 
@@ -31,6 +32,11 @@ impl ProgramStatus {
             app: records.app_for(record).map(str::to_owned),
             state: record.state,
             progress: record.progress,
+            done_generation: if record.state == State::Done {
+                records.latest_done_generation()
+            } else {
+                None
+            },
         })
     }
 
@@ -55,7 +61,7 @@ impl ProgramStatus {
         }
     }
 
-    fn is_result(&self) -> bool {
+    pub(super) fn is_result(&self) -> bool {
         matches!(self.state, State::Done | State::Error)
     }
 }
@@ -82,8 +88,16 @@ impl TerminalView {
         if self.program_status_seen == seen && self.program_status == status {
             return;
         }
+        // A whole turn can pass between mailbox reads and leave the task Finished.
+        // Clearing a newer record can reveal an older completion that was already seen.
+        if status.as_ref().and_then(|new| new.done_generation)
+            > self.program_status.as_ref().and_then(|old| old.done_generation)
+        {
+            self.completion_badge = Default::default();
+        }
         self.program_status_seen = seen;
         self.program_status = status;
+        self.observe_completion();
         // A reset must clear the old projection even after releasing ownership.
         self.apply_program_progress(cx);
         // State badges and Runtime API read the same projection. Free text is

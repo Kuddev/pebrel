@@ -6,6 +6,7 @@
 //! transport workers only validate, wait, and serialize.
 
 mod agent_api;
+pub(crate) mod capture;
 mod cli;
 mod command;
 pub(crate) mod conversation;
@@ -34,8 +35,8 @@ use command::{
     validate_agent_name, validate_agent_selector, wait_matches,
 };
 pub(crate) use command::{
-    capture_process_tree, validate_chat_message, validate_command_line, validate_paste_text,
-    validate_prompt,
+    capture_process_tree, format_tab_color, validate_chat_message, validate_command_line,
+    validate_paste_text, validate_prompt,
 };
 #[cfg(feature = "legacy-shell")]
 pub use server::dispatch_prompt;
@@ -111,7 +112,7 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_AGENT_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ApiRequest {
     pub protocol: String,
@@ -121,6 +122,16 @@ pub struct ApiRequest {
     pub method: String,
     #[serde(default = "empty_object")]
     pub params: Value,
+}
+
+// The raw envelope contains both the bearer token and unvalidated parameters.
+impl fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiRequest")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ApiRequest {
@@ -460,6 +471,8 @@ pub struct RuntimeTab {
     pub index: usize,
     pub active: bool,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub kind: String,
     pub bell: bool,
     pub focused_pane_id: Option<u64>,
@@ -1003,15 +1016,18 @@ impl RuntimeHub {
     }
 
     fn record_pane_lifecycle(&self, window_id: u64, pane_id: u64, event: RuntimePaneLifecycleKind) {
-        let republish = {
-            let mut state = self.lock();
-            record_pane_lifecycle_locked(&mut state, window_id, pane_id, event)
-                .then(|| state.current.clone())
-                .flatten()
-        };
-        if let Some(snapshot) = republish {
-            self.publish(snapshot);
+        let mut state = self.lock();
+        if !record_pane_lifecycle_locked(&mut state, window_id, pane_id, event) {
+            return;
         }
+        // A terminal event changes only the lifecycle history. Replaying the last
+        // topology would consume pending moves before the next aggregate snapshot.
+        let Some(mut snapshot) = state.current.take() else { return };
+        snapshot.pane_lifecycles = state.pane_lifecycles.iter().cloned().collect();
+        snapshot.revision = snapshot.revision.saturating_add(1);
+        delegation_identity::reconcile(&mut state, &snapshot);
+        notify_snapshot_subscribers(&mut state, &snapshot);
+        state.current = Some(snapshot);
     }
 
     fn pane_lifecycle_error(&self, window_id: Option<u64>, pane_id: u64) -> Option<ApiError> {

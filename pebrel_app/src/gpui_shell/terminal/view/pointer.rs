@@ -303,21 +303,26 @@ impl TerminalView {
         !mods.shift && self.term_mode().intersects(TermMode::MOUSE_MODE)
     }
 
-    /// 把一次鼠标事件按当前协议（SGR/normal/UTF-8）编码上报给应用。
-    pub(super) fn send_mouse_report(
-        &mut self,
-        position: Point<Pixels>,
-        button: u8,
-        pressed: bool,
-        mods: &gpui::Modifiers,
-    ) {
-        let (point, _) = self.grid_point(position);
-        self.last_report_point = Some(point);
-        let mode = self.term_mode();
+    /// Only unbuttoned motion reaches this path. The PTY can change tracking
+    /// or switch screens while the view maps the pointer to a grid cell.
+    fn send_hover_report(&mut self, point: TermPoint, generation: u64, mods: &gpui::Modifiers) {
+        let Some(session) = self.session.as_ref() else { return };
+        let term = session.term.lock();
+        if self.exited.is_some()
+            || term.mouse_input_generation() != generation
+            || !term.mode().contains(TermMode::MOUSE_MOTION)
+        {
+            return;
+        }
         let mods =
             mouse_protocol::ReportMods { shift: mods.shift, alt: mods.alt, control: mods.control };
-        if let Some(bytes) = mouse_protocol::report(&mode, point, button, pressed, mods) {
-            self.write_bytes(bytes);
+        if let Some(bytes) =
+            mouse_protocol::report(term.mode(), point, mouse_protocol::MOTION_ONLY, true, mods)
+        {
+            if !self.ssh_failed() {
+                session.notifier.notify_mouse_motion(bytes, generation, false);
+            }
+            self.last_report_point = Some(point);
         }
     }
 
@@ -693,20 +698,18 @@ impl TerminalView {
             self.clear_link_hover(cx);
             // Held buttons are handled by their gesture owner in capture phase.
             // Hover reports require all-motion tracking; unchanged cells are skipped.
-            let mode = self.term_mode();
-            if !mode.contains(TermMode::MOUSE_MOTION) {
-                return;
-            }
+            let Some(session) = self.session.as_ref() else { return };
+            let generation = {
+                let term = session.term.lock();
+                if !term.mode().contains(TermMode::MOUSE_MOTION) {
+                    return;
+                }
+                term.mouse_input_generation()
+            };
             let (point, _) = self.grid_point(event.position);
-            if self.last_report_point == Some(point) {
-                return;
+            if self.last_report_point != Some(point) {
+                self.send_hover_report(point, generation, &event.modifiers);
             }
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::MOTION_ONLY,
-                true,
-                &event.modifiers,
-            );
             return;
         }
         self.update_link_hover(event.position, &event.modifiers, cx);
@@ -867,6 +870,13 @@ impl TerminalView {
             return true;
         }
         let position = window.mouse_position();
+        // A diagonal drag into the sidebar or a neighbouring split is not a
+        // request to scroll beyond this terminal's top or bottom edge.
+        if position.x < self.origin.x
+            || position.x >= self.origin.x + self.cell_width * self.cols as f32
+        {
+            return true;
+        }
         let lines = self.selection_scroll_lines_at(position.y.as_f32());
         if lines == 0 {
             return true;
@@ -979,6 +989,13 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Only physical events own the gesture. Runtime scroll requests go
+        // straight to on_scroll_target and cannot suppress a user's next zoom.
+        let ctrl = event.modifiers.control && !event.modifiers.alt;
+        if self.wheel_zoom.suppress_tail(event.touch_phase, ctrl, std::time::Instant::now()) {
+            cx.stop_propagation();
+            return;
+        }
         self.on_scroll_target(event, false, window, cx);
     }
 
@@ -1048,9 +1065,12 @@ impl TerminalView {
             };
             if let Some(bytes) = mouse_protocol::report(&mode, point, code, true, mods) {
                 // Preserve every report, but wake the transport once per wheel event.
-                session.notifier.notify(bytes.repeat(lines.unsigned_abs() as usize));
+                session.notifier.notify_mouse_report(
+                    bytes,
+                    term.mouse_input_generation(),
+                    lines.unsigned_abs() as usize,
+                );
             }
-            cx.notify();
             return;
         }
         if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
@@ -1077,7 +1097,6 @@ impl TerminalView {
                     mode,
                 );
                 session.notifier.notify(bytes);
-                cx.notify();
                 return;
             }
             // 备用屏（less/vim）：滚轮翻译成方向键。
@@ -1106,8 +1125,10 @@ impl TerminalView {
             if !self.native_results.scroll_to(target, &mut term) {
                 term.scroll_display(Scroll::Delta(lines));
             }
+            // Forwarded reports and keys leave the viewport unchanged. PTY output
+            // schedules their redraw, while local scrolling needs one immediately.
+            cx.notify();
         }
-        cx.notify();
     }
 }
 

@@ -5,6 +5,7 @@ use gpui_component::{Root, WindowExt as _};
 use pebrel_terminal::event_loop::StreamProcessor;
 use std::sync::mpsc::Receiver;
 
+mod log_repeats;
 mod output_hover;
 mod raw_selection;
 
@@ -1282,6 +1283,53 @@ fn native_result_unsupported_diff_preserves_raw_output(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn hidden_command_results_drop_expired_copies_without_a_frame(cx: &mut TestAppContext) {
+    use pebrel_terminal::index::{Column, Line};
+    use pebrel_terminal::inline_content::Status;
+
+    let (view, mut cx, _, proxy) = open_with_cache(cx, true);
+    let mut stream = StreamProcessor::default();
+    // Single-row automatic git status results. Keep one registry across all writes.
+    let output = b"\x1b]1337;SetUserVar=pebrel_shell=cHdzaDox\x07\x1b]1337;SetUserVar=pebrel_command=cHdzaDoxCmdpdCBzdGF0dXM=\x07\x1b]133;C\x07changed\r\n\x1b]133;D;0\x07";
+    let term = view.update(&mut cx, |view, cx| {
+        let term = Arc::clone(&view.session.as_ref().unwrap().term);
+        stream.feed(&mut term.lock(), &proxy, &output.repeat(3));
+        cx.notify();
+        term
+    });
+    draw(&mut cx);
+    view.update(&mut cx, |view, cx| {
+        let [first, second, third] = [0, 1, 2].map(|line| {
+            let term = term.lock();
+            let marker = term.grid()[Line(line)][Column(0)].inline_marker().unwrap();
+            Arc::downgrade(&marker.surface)
+        });
+        let id = third.upgrade().unwrap().id;
+        let identity = view.native_results.entities[&id].entity_id();
+        assert_eq!(view.native_results.len(), 3);
+
+        // Hide between a visible wakeup and the next draw.
+        stream.feed(&mut term.lock(), &proxy, b"\x1b[1;1HX");
+        assert!(first.upgrade().is_none());
+        view.process_event(TermEvent::Wakeup, cx);
+        view.set_output_visible(false, cx);
+        assert_eq!(view.native_results.len(), 2);
+
+        stream.feed(&mut term.lock(), &proxy, b"\x1b[2;1HX\x1b[4;1H");
+        assert!(second.upgrade().is_none());
+        view.process_event(TermEvent::Wakeup, cx);
+        assert_eq!(view.native_results.len(), 1);
+        assert_eq!(view.native_results.entities[&id].entity_id(), identity);
+
+        // The third marker is still in scrollback, but no longer owns any chunks.
+        stream.feed(&mut term.lock(), &proxy, &output.repeat(32));
+        assert_eq!(third.upgrade().unwrap().update_since(0).status, Status::Evicted);
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(view.native_results.is_empty());
+    });
+}
+
+#[gpui::test]
 fn native_result_eviction_releases_offscreen_parsed_state(cx: &mut TestAppContext) {
     use pebrel_terminal::inline_content::Packet;
     let (view, mut cx, _, proxy) = open(cx);
@@ -1446,6 +1494,70 @@ fn reading_overlay_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn inactive_window_drops_late_preedit_before_escape_without_an_intermediate_draw(
+    cx: &mut TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.simulate_keystrokes("left right");
+    assert_eq!(input(&receiver), b"\x1b[D\x1b[C");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("zh"));
+        });
+    });
+    cx.deactivate_window();
+    cx.update(|window, cx| {
+        assert!(!window.is_window_active());
+        view.update(cx, |view, cx| {
+            assert!(view.focus_handle.is_focused(window), "logical selection is unchanged");
+            assert!(view.marked_text.is_none());
+            view.replace_and_mark_text_in_range(None, "late", None, window, cx);
+            assert!(view.marked_text.is_none());
+        });
+        window.activate_window();
+    });
+    draw(&mut cx);
+    assert!(input(&receiver).is_empty());
+    cx.simulate_keystrokes("escape escape");
+    assert_eq!(input(&receiver), b"\x1b\x1b");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("xin"));
+            view.replace_text_in_range(None, "新", window, cx);
+        });
+    });
+    assert_eq!(input(&receiver), "新".as_bytes());
+}
+
+#[gpui::test]
+fn search_taking_text_ownership_does_not_leave_escape_stuck_after_refocus(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+            assert_eq!(view.marked_text.as_deref(), Some("zh"));
+            view.open_reading(false, window, cx);
+        });
+    });
+    draw(&mut cx);
+    // The old handler receives no explicit IME commit or unmark.
+    let input_focus = view.read_with(&cx, |view, cx| {
+        view.reading.panel.as_ref().unwrap().input.read(cx).focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| input_focus.is_focused(window)));
+    assert!(view.read_with(&cx, |view, _| view.marked_text.is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(input(&receiver).is_empty());
+    cx.simulate_keystrokes("left right escape escape");
+    assert_eq!(input(&receiver), b"\x1b[D\x1b[C\x1b\x1b");
+}
+
+#[gpui::test]
 fn search_tab_traverses_controls_without_sending_terminal_tab(cx: &mut TestAppContext) {
     let (view, mut cx, receiver, _) = open(cx);
     cx.update(|window, cx| {
@@ -1467,6 +1579,45 @@ fn search_tab_traverses_controls_without_sending_terminal_tab(cx: &mut TestAppCo
     draw(&mut cx);
     cx.simulate_keystrokes("tab");
     assert_eq!(input(&receiver), b"\t");
+}
+
+#[gpui::test]
+fn search_focus_round_trip_cancels_a_delayed_paste(cx: &mut TestAppContext) {
+    let (view, mut cx, receiver, _) = open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let mut first = true;
+            view.paste_with(
+                window,
+                cx,
+                || Some(1),
+                move |_| {
+                    if std::mem::take(&mut first) {
+                        None
+                    } else {
+                        Some(ClipboardItem::new_string("stale".into()))
+                    }
+                },
+            );
+            assert!(view.image_paste.clipboard_retry.is_some());
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_reading(false, window, cx));
+    });
+    draw(&mut cx);
+    let search = view.read_with(&cx, |view, cx| {
+        view.reading.panel.as_ref().unwrap().input.read(cx).focus_handle(cx)
+    });
+    assert!(cx.update(|window, _| search.is_focused(window)));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(cx.update(|window, cx| view.read(cx).focus_handle.is_focused(window)));
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+    assert!(input(&receiver).is_empty());
+    assert!(view.read_with(&cx, |view, _| view.image_paste.clipboard_retry.is_none()));
 }
 
 #[gpui::test]

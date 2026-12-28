@@ -8,6 +8,11 @@ on:
         type: string
         default: ""
   workflow_call:
+    inputs:
+      release_validation:
+        description: Run the complete release matrix including Intel macOS
+        type: boolean
+        required: true
   schedule:
     - cron: "23 19 * * *"
   push:
@@ -77,11 +82,12 @@ jobs:
         run: |
           python scripts/ci_plan.py \
             --event-name "$GITHUB_EVENT_NAME" \
+            --release-validation "${{ inputs.release_validation || false }}" \
             --event-path "$GITHUB_EVENT_PATH" \
             --output "$GITHUB_OUTPUT"
 
   # The required lint job validates the matrix before heavy runners are
-  # requested. Main, scheduled and release/manual callers retain the full matrix.
+  # requested. Only release callers request the Intel macOS runner.
   native-tests:
     needs: lint
     if: ${{ inputs.windows_diagnostics_run == '' && needs.lint.outputs.native_matrix != '[]' }}
@@ -260,8 +266,8 @@ jobs:
           if scheduled == "true":
               message = "Executed successfully in this run's native matrix."
           else:
-              message = ("Not run: this PR's paths do not require this platform. "
-                         "Full validation remains enabled on main, daily and manual runs.")
+              message = ("Not run: excluded by this event's development platform or path policy. "
+                         "Intel macOS native validation is reserved for release runs.")
           print(message)
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
               summary.write("## " + os.environ["CHECK_NAME"] + "\n\n" + message + "\n")

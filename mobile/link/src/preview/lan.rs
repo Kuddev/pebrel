@@ -27,6 +27,9 @@ use tokio_util::sync::CancellationToken;
 pub struct LanCredentials {
     pub address: IpAddr,
     pub port: u16,
+    // The saved port is the last endpoint. Only the current preferences can allow fallback.
+    #[serde(skip)]
+    pub(crate) automatic_port: bool,
     device: String,
     token: String,
     key: String,
@@ -42,6 +45,7 @@ impl LanCredentials {
         Ok(Self {
             address,
             port,
+            automatic_port: port == 0,
             device: Secret::generate().map_err(io::Error::other)?.hash(),
             token: Secret::generate().map_err(io::Error::other)?.expose_encoded().to_string(),
             key: signing_key.serialize_pem(),
@@ -69,7 +73,8 @@ impl LanCredentials {
             self.address = address;
         }
         // 自动端口重启时仍优先沿用上次端口，避免每次恢复都改变手机保存的端点。
-        if port != 0 {
+        self.automatic_port = port == 0;
+        if !self.automatic_port {
             self.port = port;
         }
         Ok(())

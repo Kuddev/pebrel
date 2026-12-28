@@ -20,19 +20,26 @@ from typing import Any, Sequence
 @dataclass(frozen=True)
 class Platform:
     runner: str
-    release_check: bool = False
+    macos_arch: str | None = None
+    release_only: bool = False
+
+    @property
+    def release_check(self) -> bool:
+        return self.macos_arch is not None
 
 
 # 平台目录也是必需检查名称的来源；草稿和 Ready 使用相同的风险策略。
 PLATFORMS = (
     Platform("ubuntu-24.04"),
     Platform("windows-2022"),
-    Platform("macos-26", release_check=True),
+    Platform("macos-26", macos_arch="aarch64"),
     Platform("windows-11-arm"),
-    Platform("macos-26-intel", release_check=True),
+    Platform("macos-26-intel", macos_arch="x86_64", release_only=True),
 )
 
-FULL_EVENTS = frozenset(
+DEVELOPMENT_RUNNERS = frozenset(p.runner for p in PLATFORMS if not p.release_only)
+DEVELOPMENT_MACS = frozenset(p.runner for p in PLATFORMS if p.macos_arch and not p.release_only)
+NON_PR_EVENTS = frozenset(
     {"push", "merge_group", "workflow_dispatch", "workflow_call", "schedule"}
 )
 
@@ -41,7 +48,19 @@ class PlanError(ValueError):
     """An event cannot be converted into a safe CI plan."""
 
 
-def _matrices(selected: set[str] | None = None) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def preview_macos_matrix(event_name: str) -> list[dict[str, str]]:
+    """A manual Preview builds the complete release set, including Intel."""
+    if event_name not in {"push", "workflow_dispatch"}:
+        raise PlanError(f"unsupported Preview event {event_name!r}")
+    return [
+        {"runner": p.runner, "architecture": p.macos_arch,
+         "native_architecture": "arm64" if p.macos_arch == "aarch64" else p.macos_arch}
+        for p in PLATFORMS
+        if p.macos_arch and (not p.release_only or event_name == "workflow_dispatch")
+    ]
+
+
+def _matrices(selected: set[str] | frozenset[str] | None = None) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     platforms = [p for p in PLATFORMS if selected is None or p.runner in selected]
     return (
         [{"os": platform.runner} for platform in platforms],
@@ -92,7 +111,7 @@ def _pr_changes(pull_request: dict[str, Any]) -> tuple[list[str], set[str]]:
 
 def _source_platforms(source: str) -> set[str]:
     if re.search(r"\btarget_arch\s*=", source):
-        return {p.runner for p in PLATFORMS}
+        return set(DEVELOPMENT_RUNNERS)
     conditions = " ".join(re.findall(
         r"(?:#\s*\[\s*cfg(?:_attr)?\s*\([^]]*|\bcfg!\s*\([^)]*)", source,
     ))
@@ -100,7 +119,7 @@ def _source_platforms(source: str) -> set[str]:
     if re.search(r"\bwindows\b", conditions) or re.search(r"\b(?:windows_sys|windows_core|std::os::windows)::", source):
         selected.update(("windows-2022", "windows-11-arm"))
     if re.search(r"\b(?:macos|unix)\b", conditions) or re.search(r"\b(?:objc2|core_foundation)::", source):
-        selected.update(("macos-26", "macos-26-intel"))
+        selected.update(DEVELOPMENT_MACS)
     return selected
 
 
@@ -112,7 +131,7 @@ def select_pr_platforms(paths: Sequence[str]) -> set[str]:
             raise PlanError(f"invalid repository path {path!r}")
         parts = re.split(r"[/_.-]+", path.lower())
         name = path.rsplit("/", 1)[-1].lower()
-        # 工具链、依赖和平台入口会改变所有宿主的编译图，必须走完整矩阵。
+        # 工具链、依赖和平台入口影响所有宿主，使用完整开发矩阵。
         if (path.startswith((".github/", ".cargo/", "packaging/", "docs/release-notes/"))
                 or name in {"cargo.toml", "cargo.lock", "build.rs", "rust-toolchain", "rust-toolchain.toml"}
                 or (path.startswith("architecture/") and not path.startswith("architecture/notes/"))
@@ -121,19 +140,19 @@ def select_pr_platforms(paths: Sequence[str]) -> set[str]:
                 or name.endswith((".asm", ".s", ".wgsl"))
                 or any(part in {"simd", "sse2", "avx", "neon", "x86", "aarch64"} for part in parts)
                 or path in {"pebrel_app/src/main.rs", "pebrel_app/src/gpui_shell/mod.rs"}):
-            return {p.runner for p in PLATFORMS}
+            return set(DEVELOPMENT_RUNNERS)
         if name.endswith((".md", ".rst")) or path.startswith("docs/"):
             continue
         selected.add("ubuntu-24.04")
         if any(part.startswith(("windows", "win32", "wsl")) for part in parts) or name.endswith(".ps1"):
             selected.update(("windows-2022", "windows-11-arm"))
         elif any(part.startswith(("macos", "darwin", "appkit", "cocoa")) or part == "unix" for part in parts) or name.endswith((".m", ".mm", ".metal")):
-            selected.update(("macos-26", "macos-26-intel"))
+            selected.update(DEVELOPMENT_MACS)
         elif "platform" in parts or "tty" in parts:
-            return {p.runner for p in PLATFORMS}
+            return set(DEVELOPMENT_RUNNERS)
         elif not path.startswith(("pebrel_", "scripts/", "mobile/", "assets/", "locales/", "extra/", "tools/")):
             # 新的顶层代码区域没有经过分类时扩大验证，不默认为安全。
-            return {p.runner for p in PLATFORMS}
+            return set(DEVELOPMENT_RUNNERS)
     return selected
 
 
@@ -161,8 +180,17 @@ def plan_matrices(
     event_name: str,
     payload: dict[str, Any],
     changed_paths: Sequence[str] | None = None,
+    *,
+    release_validation: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Return native and release matrices for one validated event."""
+
+    # A reusable job sees the original caller's event (tag/batch push or
+    # manual dispatch). Only the release caller requests the full catalog.
+    if release_validation:
+        if event_name not in {"workflow_call", "push", "workflow_dispatch"}:
+            raise PlanError(f"invalid release validation event {event_name!r}")
+        return _matrices()
 
     if event_name == "pull_request":
         pull_request = payload.get("pull_request")
@@ -174,10 +202,10 @@ def plan_matrices(
         paths, platforms = _pr_changes(pull_request) if changed_paths is None else (changed_paths, set())
         return _matrices(select_pr_platforms(paths) | platforms)
 
-    if event_name in FULL_EVENTS:
-        return _matrices()
+    if event_name in NON_PR_EVENTS:
+        return _matrices(DEVELOPMENT_RUNNERS)
 
-    supported = sorted(FULL_EVENTS | {"pull_request"})
+    supported = sorted(NON_PR_EVENTS | {"pull_request"})
     raise PlanError(f"unsupported event name {event_name!r}; expected one of {', '.join(supported)}")
 
 
@@ -214,6 +242,7 @@ def write_outputs(path: Path, native_matrix: list[dict[str, str]], release_matri
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-name", required=True)
+    parser.add_argument("--release-validation", choices=("true", "false"), default="false")
     parser.add_argument("--event-path", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     return parser.parse_args(argv)
@@ -223,7 +252,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _arguments(argv)
     try:
         payload = _read_event(arguments.event_path)
-        native_matrix, release_matrix = plan_matrices(arguments.event_name, payload)
+        native_matrix, release_matrix = plan_matrices(
+            arguments.event_name, payload, release_validation=arguments.release_validation == "true",
+        )
         write_outputs(arguments.output, native_matrix, release_matrix)
     except PlanError as exc:
         print(f"ci_plan: {exc}", file=sys.stderr)

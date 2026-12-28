@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Snapshot,
+    CaptureWindow(capture::Request),
     Conversation {
         window_id: u64,
         pane_id: u64,
@@ -30,6 +31,7 @@ pub enum RuntimeCommand {
     },
     NewTab {
         window_id: Option<u64>,
+        window_target: Option<WindowTarget>,
         cwd: Option<PathBuf>,
         /// Caller-resolved native interpretation of an ambiguous Windows path.
         host_cwd: Option<PathBuf>,
@@ -37,6 +39,7 @@ pub enum RuntimeCommand {
         shell_id: Option<String>,
         /// Literal PTY command; mutually exclusive with an explicit shell id.
         command: Option<crate::config::ui_config::Program>,
+        env: crate::profile_environment::ProfileEnvironment,
     },
     CloseTab {
         window_id: Option<u64>,
@@ -46,6 +49,11 @@ pub enum RuntimeCommand {
         window_id: Option<u64>,
         tab_index: usize,
         name: String,
+    },
+    SetTabColor {
+        window_id: Option<u64>,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
     },
     MoveTab {
         window_id: Option<u64>,
@@ -212,14 +220,63 @@ struct WindowParams {
     shell: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowTarget {
+    FocusedExisting,
+}
+
+// Bound the map before profile validation (which checks case-insensitive duplicates).
+// Never include serde's rendering of a malformed value in a Runtime error.
+fn tab_environment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::profile_environment::ProfileEnvironment, D::Error> {
+    use serde::de::Error as _;
+    let values = std::collections::BTreeMap::<String, String>::deserialize(deserializer)
+        .map_err(|_| D::Error::custom("env must be an object with string values"))?;
+    if values.len() > 64 || values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > 16 * 1024
+    {
+        return Err(D::Error::custom("env exceeds 64 entries or 16384 UTF-8 bytes"));
+    }
+    // Runtime overlays must not replace metadata or its legacy aliases. Keep
+    // existing profile files readable even when they contain one of these keys.
+    let reserved = [
+        "PREDICTION_ENDPOINT",
+        "PREDICTION_TOKEN",
+        "NATIVE_RESULTS",
+        "PANE_REMOTE",
+        "BASH_LOGIN_INIT",
+        "CONFIG_FILE",
+        "GPUI_CONFIG",
+    ];
+    for name in values.keys() {
+        let canonical = if crate::platform::environment::names_case_insensitive() {
+            name.to_ascii_uppercase()
+        } else {
+            name.clone()
+        };
+        if canonical == "WSLENV"
+            || canonical.split_once('_').is_some_and(|(prefix, suffix)| {
+                matches!(prefix, "PEBREL" | "NEBULA") && reserved.contains(&suffix)
+            })
+        {
+            return Err(D::Error::custom("env contains a reserved Pebrel variable"));
+        }
+    }
+    crate::profile_environment::ProfileEnvironment::from_pairs(values).map_err(D::Error::custom)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewTabParams {
     window_id: Option<u64>,
+    window_target: Option<WindowTarget>,
     cwd: Option<PathBuf>,
     host_cwd: Option<PathBuf>,
     shell: Option<String>,
     argv: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "tab_environment")]
+    env: crate::profile_environment::ProfileEnvironment,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +301,23 @@ struct RenameTabParams {
     window_id: Option<u64>,
     tab_index: usize,
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetTabColorParams {
+    #[serde(default)]
+    window_id: Option<u64>,
+    tab_index: usize,
+    #[serde(deserialize_with = "deserialize_required_tab_color")]
+    color: Option<String>,
+}
+
+fn deserialize_required_tab_color<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 #[derive(Debug, Deserialize)]
@@ -468,6 +542,7 @@ impl RuntimeCommand {
     pub(super) fn from_request(request: &ApiRequest) -> Result<Self, ApiError> {
         match request.method.as_str() {
             "runtime.snapshot" => Ok(Self::Snapshot),
+            "window.capture" => capture::Request::parse(&request.params).map(Self::CaptureWindow),
             "conversation.read"
             | "conversation.send"
             | "conversation.choose"
@@ -488,6 +563,16 @@ impl RuntimeCommand {
             },
             "tab.new" => {
                 let params: NewTabParams = parse_params(&request.params)?;
+                if params.window_id.is_some() && params.window_target.is_some() {
+                    return Err(ApiError::invalid_params(
+                        "window_id and window_target are mutually exclusive",
+                    ));
+                }
+                if params.window_target.is_some() && params.host_cwd.is_some() {
+                    return Err(ApiError::invalid_params(
+                        "host_cwd cannot be combined with window_target",
+                    ));
+                }
                 for (name, directory) in
                     [("cwd", params.cwd.as_ref()), ("host_cwd", params.host_cwd.as_ref())]
                 {
@@ -529,10 +614,12 @@ impl RuntimeCommand {
                     .transpose()?;
                 Ok(Self::NewTab {
                     window_id: params.window_id,
+                    window_target: params.window_target,
                     cwd: params.cwd,
                     host_cwd: params.host_cwd,
                     shell_id: params.shell,
                     command,
+                    env: params.env,
                 })
             },
             "tab.close" => {
@@ -546,6 +633,15 @@ impl RuntimeCommand {
                     window_id: params.window_id,
                     tab_index: params.tab_index,
                     name: params.name,
+                })
+            },
+            "tab.color" => {
+                let params: SetTabColorParams = parse_params(&request.params)?;
+                let color = parse_tab_color(params.color.as_deref())?;
+                Ok(Self::SetTabColor {
+                    window_id: params.window_id,
+                    tab_index: params.tab_index,
+                    color,
                 })
             },
             "tab.move" => {
@@ -797,6 +893,27 @@ fn validate_tab_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Parse a Runtime API / CLI tab color value (`#rrggbb` / `#rgb`, `"none"`, or JSON `null`).
+fn parse_tab_color(color: Option<&str>) -> Result<Option<crate::display::color::Rgb>, ApiError> {
+    let Some(raw) = color else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let Some([r, g, b]) = pebrel_settings::parse_hex_rgb(trimmed) else {
+        return Err(ApiError::invalid_params(
+            "tab color must be a hex RGB value like #rrggbb or \"none\"",
+        ));
+    };
+    Ok(Some(crate::display::color::Rgb::new(r, g, b)))
+}
+
+pub(crate) fn format_tab_color(color: crate::display::color::Rgb) -> String {
+    pebrel_settings::format_hex_rgb([color.r, color.g, color.b])
+}
+
 pub(crate) fn validate_prompt(text: &str) -> Result<(), ApiError> {
     if text.is_empty() {
         return Err(ApiError::invalid_params("prompt text must not be empty"));
@@ -934,5 +1051,67 @@ pub(super) fn wait_state_matches(actual: RuntimeTaskState, expected: RuntimeWait
         RuntimeWaitState::Finished => actual == RuntimeTaskState::Finished,
         RuntimeWaitState::Failed => actual == RuntimeTaskState::Failed,
         RuntimeWaitState::Settled => actual != RuntimeTaskState::Running,
+    }
+}
+
+#[cfg(test)]
+mod tab_color_tests {
+    use super::*;
+
+    fn parse(params: Value) -> Result<RuntimeCommand, ApiError> {
+        let request = ApiRequest::new("token".into(), "tab.color", params);
+        RuntimeCommand::from_request(&request)
+    }
+
+    #[test]
+    fn tab_color_parses_hex_and_none_and_rejects_invalid_values() {
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "#ff5500" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0xff, 0x55, 0x00)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "ff5500" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0xff, 0x55, 0x00)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "#0af" })),
+            Ok(RuntimeCommand::SetTabColor {
+                window_id: Some(7),
+                tab_index: 2,
+                color: Some(color),
+            }) if color == crate::display::color::Rgb::new(0x00, 0xaa, 0xff)
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "none" })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": "NONE" })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+        assert!(matches!(
+            parse(json!({ "window_id": 7, "tab_index": 2, "color": null })),
+            Ok(RuntimeCommand::SetTabColor { window_id: Some(7), tab_index: 2, color: None })
+        ));
+
+        for invalid in [
+            json!({ "tab_index": 0 }),
+            json!({ "tab_index": 0, "color": "" }),
+            json!({ "tab_index": 0, "color": "red" }),
+            json!({ "tab_index": 0, "color": "#12345" }),
+            json!({ "tab_index": 0, "color": "#gggggg" }),
+            json!({ "tab_index": 0, "color": "0xffffff" }),
+            json!({ "tab_index": 0, "color": "+ffffff" }),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
     }
 }

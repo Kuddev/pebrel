@@ -10,7 +10,8 @@ use pebrel_terminal::index::{Column, Line, Point};
 use pebrel_terminal::term::Term;
 use pebrel_terminal::term::cell::{Cell, Flags};
 
-use super::{NebulaPaneState, SuggestEnv, nebula_debug_log};
+use super::{NebulaPaneState, SuggestEnv};
+use crate::logging::debug_log_lazy;
 
 const NEBULA_PROMPT_ARROW: char = '\u{276F}';
 
@@ -87,7 +88,7 @@ pub(crate) fn nebula_input_char(state: &mut NebulaPaneState, c: char) {
     state.line_buf.push(c);
     state.touched = true;
     state.clear_completion_hints();
-    nebula_debug_log(format!("input_char c={c:?} line_buf={:?}", state.line_buf));
+    debug_log_lazy(|| format!("input_char c={c:?} line_buf={:?}", state.line_buf));
 }
 
 pub(crate) fn nebula_input_backspace(state: &mut NebulaPaneState) {
@@ -95,7 +96,7 @@ pub(crate) fn nebula_input_backspace(state: &mut NebulaPaneState) {
     state.line_buf.pop();
     state.touched = true;
     state.clear_completion_hints();
-    nebula_debug_log(format!("input_backspace line_buf={:?}", state.line_buf));
+    debug_log_lazy(|| format!("input_backspace line_buf={:?}", state.line_buf));
 }
 
 pub(crate) fn nebula_input_delete_word(state: &mut NebulaPaneState) {
@@ -103,7 +104,7 @@ pub(crate) fn nebula_input_delete_word(state: &mut NebulaPaneState) {
     state.touched = true;
     delete_last_word(&mut state.line_buf);
     state.clear_completion_hints();
-    nebula_debug_log(format!("input_delete_word line_buf={:?}", state.line_buf));
+    debug_log_lazy(|| format!("input_delete_word line_buf={:?}", state.line_buf));
 }
 
 fn delete_last_word(line: &mut String) {
@@ -119,7 +120,7 @@ fn delete_last_word(line: &mut String) {
 /// that can execute commands or move the cursor invalidates the mirror.
 pub(crate) fn nebula_input_text(state: &mut NebulaPaneState, text: &str) {
     if text.contains(['\r', '\n']) || text.chars().any(|c| c.is_control() && c != '\t') {
-        nebula_debug_log(format!("input_text_clear text={text:?}"));
+        debug_log_lazy(|| format!("input_text_clear text={text:?}"));
         nebula_clear_line(state);
         return;
     }
@@ -128,15 +129,14 @@ pub(crate) fn nebula_input_text(state: &mut NebulaPaneState, text: &str) {
     state.line_buf.push_str(text);
     state.touched = true;
     state.clear_completion_hints();
-    nebula_debug_log(format!("input_text text={text:?} line_buf={:?}", state.line_buf));
+    debug_log_lazy(|| format!("input_text text={text:?} line_buf={:?}", state.line_buf));
 }
 
 pub(crate) fn nebula_clear_line(state: &mut NebulaPaneState) {
     if !state.line_buf.is_empty() || !state.suggestion.is_empty() {
-        nebula_debug_log(format!(
-            "input_clear line_buf={:?} suggestion={:?}",
-            state.line_buf, state.suggestion
-        ));
+        debug_log_lazy(|| {
+            format!("input_clear line_buf={:?} suggestion={:?}", state.line_buf, state.suggestion)
+        });
     }
     state.line_buf.clear();
     state.screen_line.clear();

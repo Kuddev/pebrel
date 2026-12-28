@@ -1,17 +1,9 @@
 //! Codex legacy notify installation, chaining and reversible removal.
 use super::{announce, helper_path, write_atomic};
 use crate::ai_hook::installation::{desired_codex_notify, stripped_codex_notify};
-use std::path::PathBuf;
+pub(super) use crate::platform::dirs::codex_home as codex_config_dir;
 
 // ─── codex notify (config.toml) ─────────────────────────────────────────
-
-/// Codex home: `$CODEX_HOME`, else `~/.codex`.
-pub(super) fn codex_config_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return Some(PathBuf::from(home));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".codex"))
-}
 
 /// Wire codex's `notify` to nebula-hook. Codex has a SINGLE notify slot
 /// which may already be taken (e.g. OpenAI's own computer-use notifier),
@@ -143,6 +135,46 @@ mod codex_notify_tests {
         assert_eq!(
             desired_codex_notify(&current, HELPER),
             Some(argv(&[HELPER, "codex", "--chain", "C:/cua/cua.exe"]))
+        );
+    }
+
+    #[test]
+    fn equivalent_windows_notify_spellings_do_not_trigger_reinstallation() {
+        for path in [
+            r"C:\Program Files\Pebrel\runtime\pebrel-hook.exe",
+            r"c:\Program Files/Pebrel\runtime\pebrel-hook.exe",
+        ] {
+            let current = argv(&[path, "codex", "--chain", "user-notifier", "keep"]);
+            assert!(desired_codex_notify(&current, HELPER).is_none());
+            assert_eq!(stripped_codex_notify(&current), Some(argv(&["user-notifier", "keep"])));
+        }
+        let unc = argv(&[r"\\server\share\pebrel-hook.exe", "codex"]);
+        assert!(desired_codex_notify(&unc, "//server/share/pebrel-hook.exe").is_none());
+        for (old, new) in [
+            (r"D:\Program Files\Pebrel\runtime\pebrel-hook.exe", HELPER),
+            (r"C:\Program Files\PEBREL\runtime\pebrel-hook.exe", HELPER),
+            (r"/home/test\runtime/pebrel-hook", "/home/test/runtime/pebrel-hook"),
+            (r"C:\tools\nebula-hook.exe", "C:/tools/pebrel-hook.exe"),
+        ] {
+            assert_eq!(
+                desired_codex_notify(&argv(&[old, "codex"]), new),
+                Some(argv(&[new, "codex"]))
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_wrapped_notify_keeps_equivalent_windows_path_json_verbatim() {
+        let nested = r#"[ "C:\\Program Files\\Pebrel\\runtime\\pebrel-hook.exe", "codex" ]"#;
+        let current = argv(&["desktop.exe", "--previous-notify", nested, "keep"]);
+        assert!(desired_codex_notify(&current, HELPER).is_none());
+        assert!(stripped_codex_notify(&current).is_some());
+        let moved = desired_codex_notify(&current, "D:/new/pebrel-hook.exe").unwrap();
+        assert_eq!(moved[..2], current[..2]);
+        assert_eq!(moved[3], "keep");
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&moved[2]).unwrap(),
+            argv(&["D:/new/pebrel-hook.exe", "codex"])
         );
     }
 

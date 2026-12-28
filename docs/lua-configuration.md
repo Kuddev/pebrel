@@ -101,6 +101,29 @@ For Luau entries, customized `font`, `colors`, and `mouse` sections also reach t
 native presentation adapter. Window dimensions keep their existing startup-only
 semantics. The typed parser and `config check` are shared with other formats.
 
+### Inline predictions with shell Tab completion
+
+To keep inline history predictions but let the current shell complete filenames,
+merge these fields into `config.ui` and restart Pebrel:
+
+```lua
+config.ui = {
+    ghost = true,
+    completion_style = 'inline',
+    inline_shell_tab = true,
+}
+```
+
+Right Arrow accepts the full visible suggestion without submitting it. Tab and
+Shift+Tab go to the shell without opening a Pebrel list, even when no suggestion
+is visible. The shell decides how to complete, cycle or display matches.
+List and Hybrid ignore this option. It defaults to `false`.
+
+For a saved override (also supported by the legacy shell), set `ghost=1`,
+`completion_style=inline` and `inline_shell_tab=1` on separate lines in
+`pebrel_settings.txt`. Set `inline_shell_tab=0` to restore Inline's Tab acceptance.
+The old `accept=right` value does not enable this behavior.
+
 ## Shader Configuration
 
 Background and terminal effects use `config.shaders` from the same entry:

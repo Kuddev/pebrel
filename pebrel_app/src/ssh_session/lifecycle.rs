@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use pebrel_terminal::event::{Event as TerminalEvent, WindowSize};
-use pebrel_terminal::event_loop::{Msg, StreamProcessor};
+use pebrel_terminal::event_loop::{Msg, StreamProcessor, grid_resize_target};
 use pebrel_terminal::sync::FairMutex;
 use pebrel_terminal::term::Term;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
@@ -198,8 +198,10 @@ pub(super) async fn run<H: SshEventHost>(
             &event_proxy,
         )
         .await?;
-        let (_pane_connection_scope, connection) =
-            super::pane_connection::PaneConnectionScope::new(&acquired.session);
+        let (_pane_connection_scope, connection) = super::pane_connection::PaneConnectionScope::new(
+            &acquired.session,
+            channel.allows_auxiliary_channels,
+        );
         event_proxy.ssh_pane_connection(Some(connection));
         super::report_stage(Some(&event_proxy), SshStage::Ready);
         let identity = channel.identity.clone();
@@ -275,6 +277,8 @@ pub(super) struct ShellChannel {
     reader: ChannelReadHalf,
     pending: VecDeque<ChannelMsg>,
     pending_bytes: usize,
+    // The shell, not an SFTP client or another owner of the transport, grants access.
+    agent_lease: Option<watch::Sender<()>>,
     allows_auxiliary_channels: bool,
     identity: Arc<std::sync::Mutex<Option<resume::PtyIdentity>>>,
     identity_input: Option<resume::IdentityInput>,
@@ -289,6 +293,7 @@ pub(super) fn own_channel(channel: Channel<client::Msg>) -> ShellChannel {
         reader,
         pending: VecDeque::new(),
         pending_bytes: 0,
+        agent_lease: None,
         allows_auxiliary_channels: false,
         identity: Default::default(),
         identity_input: None,
@@ -320,7 +325,21 @@ impl ShellChannel {
         }
     }
 
+    async fn request_agent(
+        &mut self,
+        acquired: &super::AcquiredSession,
+    ) -> Result<(), SessionError> {
+        if let Some(gate) = &acquired.agent_forward {
+            // OpenSSH sends this optional request without a reply. In particular,
+            // never consume a shell/exec acknowledgement as a forwarding response.
+            self.agent_forward(false).await?;
+            self.agent_lease = Some(gate.enable());
+        }
+        Ok(())
+    }
+
     pub(super) async fn finish(&mut self) -> Result<(), SessionError> {
+        self.agent_lease.take();
         if let Some(channel) = &self.channel {
             // Retain ownership across await: cancellation still runs close-on-drop.
             network("channel close", channel.close()).await?;
@@ -355,10 +374,25 @@ async fn connect_shell<H: SshEventHost>(
     progress: &H,
 ) -> Result<(super::AcquiredSession, ShellChannel, String), SessionError> {
     let key = route.pool_key();
-    let fresh = || super::fresh_route(route, Some(progress), false, true, key.clone());
-    let first = match super::pool::cached_for_shell(&key).await {
-        Some(cached) => cached,
-        None => fresh().await?,
+    // Agent channels carry no originating PTY id. Only this interactive path
+    // creates a gate; give each new transport its own, including retries.
+    let dedicated = route.destination.forward_agent;
+    let fresh = || {
+        super::fresh_route(
+            route,
+            Some(progress),
+            false,
+            true,
+            key.clone(),
+            dedicated.then(super::agent_forward::Gate::default),
+        )
+    };
+    let first = if dedicated {
+        fresh().await?
+    } else if let Some(cached) = super::pool::cached_for_shell(&key).await {
+        cached
+    } else {
+        fresh().await?
     };
     let (mut acquired, channel, token) =
         match open_shell(&first, size, remote_cwd, target, progress).await {
@@ -386,7 +420,7 @@ async fn connect_shell<H: SshEventHost>(
                 (replacement, channel, token)
             },
         };
-    if !acquired.reused && channel.allows_auxiliary_channels {
+    if !dedicated && !acquired.reused && channel.allows_auxiliary_channels {
         // An already open shell keeps its own transport if another pane won publication.
         super::pool::publish_for_shell(&mut acquired, &route.destination.original).await;
     }
@@ -419,7 +453,7 @@ async fn open_shell_with_budget<H: SshEventHost>(
     let result = network_with_budget(
         "shell channel",
         budget,
-        open_shell_channel(&acquired.session, acquired.reused, size, remote_cwd, target, probe),
+        open_shell_channel(acquired, size, remote_cwd, target, probe),
     )
     .await;
     if result.is_ok() {
@@ -429,13 +463,13 @@ async fn open_shell_with_budget<H: SshEventHost>(
 }
 
 async fn open_shell_channel(
-    session: &SharedSession,
-    reused: bool,
+    acquired: &super::AcquiredSession,
     size: WindowSize,
     remote_cwd: Option<&str>,
     target: Option<&ResumeTarget>,
     probe: bool,
 ) -> Result<(ShellChannel, String), SessionError> {
+    let session = &acquired.session;
     let hook_token = super::remote_hook_token()?;
     // Gateways which grant only one session must give it to the user's shell.
     let mut channel = open_pty(session, size).await?;
@@ -447,7 +481,7 @@ async fn open_shell_channel(
     // A reused pooled transport already proved multi-channel support; a ChannelOpenFailure
     // here means the server hit MaxSessions, so spill onto a fresh transport instead of
     // silently downgrading the new pane to SingleChannel (#1287).
-    if reused && capability == resume::ShellCapability::SingleChannel {
+    if acquired.reused && capability == resume::ShellCapability::SingleChannel {
         let _ = channel.finish().await;
         super::pool::mark_saturated(session).await;
         return Err(io::Error::new(
@@ -466,6 +500,7 @@ async fn open_shell_channel(
             target,
             remote_cwd,
         );
+        channel.request_agent(acquired).await?;
         match super::integration::start(&mut channel, &command).await {
             Ok(()) => {
                 channel.allows_auxiliary_channels = true;
@@ -486,6 +521,7 @@ async fn open_shell_channel(
         channel.set_env(false, "NEBULA_REMOTE_HOOK_TOKEN", hook_token.clone()).await?;
         let _ = channel.set_env(false, "NEBULA_PANE_REMOTE", "1").await;
     }
+    channel.request_agent(acquired).await?;
     channel.request_shell(true).await?;
     wait_request_success(&mut channel, "shell").await?;
     if let Some(command) = super::initial_remote_cd_command(remote_cwd) {
@@ -559,7 +595,8 @@ async fn pump<H: SshEventHost>(
     let mut stream = StreamProcessor::default();
     stream.resize(initial_size);
     stream.set_remote_hook_token(hook_token);
-    let result = pump_stream(channel, &mut stream, terminal, event_proxy, input).await;
+    let result =
+        pump_stream(channel, &mut stream, initial_size, terminal, event_proxy, input).await;
     if let Some(filter) = &mut channel.identity_input {
         let trailing = filter.finish();
         if !trailing.is_empty() {
@@ -576,9 +613,27 @@ async fn pump<H: SshEventHost>(
     result
 }
 
+fn resize_grid<H: SshEventHost>(
+    terminal: &FairMutex<Term<H>>,
+    stream: &mut StreamProcessor,
+    event_proxy: &H,
+    pty_size: WindowSize,
+    preview: Option<WindowSize>,
+) {
+    let mut term = terminal.lock();
+    let Some(size) = grid_resize_target(&term, pty_size, preview) else { return };
+    term.resize_with_pty(size, pty_size);
+    drop(term);
+    if preview.is_none() {
+        stream.resize(pty_size);
+    }
+    event_proxy.send_event(TerminalEvent::Wakeup);
+}
+
 async fn pump_stream<H: SshEventHost>(
     channel: &mut ShellChannel,
     stream: &mut StreamProcessor,
+    mut pty_size: WindowSize,
     terminal: &FairMutex<Term<H>>,
     event_proxy: &H,
     input: &mut mpsc::UnboundedReceiver<Msg>,
@@ -597,6 +652,13 @@ async fn pump_stream<H: SshEventHost>(
     let mut writing: Option<Pin<Box<dyn Future<Output = Result<(), SessionError>> + Send>>> = None;
     loop {
         let sync_deadline = stream.next_sync_timeout();
+        // Check before selecting so continuously ready traffic cannot defer an expired watchdog.
+        if let Some(deadline) = sync_deadline
+            && deadline <= tokio::time::Instant::now().into_std()
+        {
+            handle_sync_deadline(channel, stream, terminal, event_proxy, deadline);
+            continue;
+        }
         tokio::select! {
             result = async { writing.as_mut().expect("pending write").await }, if writing.is_some() => {
                 result?;
@@ -610,13 +672,8 @@ async fn pump_stream<H: SshEventHost>(
                     }));
                 },
                 Some(Msg::Resize(size)) => {
-                    // SSH has no local EventLoop to apply the grid half of a
-                    // resize. Keep the terminal model in lockstep with the
-                    // stream and the remote PTY, just as the local event loop
-                    // does before calling ResizePseudoConsole.
-                    terminal.lock().resize(size);
-                    stream.resize(size);
-                    event_proxy.send_event(TerminalEvent::Wakeup);
+                    pty_size = size;
+                    resize_grid(terminal, stream, event_proxy, pty_size, None);
                     let writer = writer.clone();
                     writing = Some(Box::pin(async move {
                         network("channel resize", writer.window_change(
@@ -627,9 +684,7 @@ async fn pump_stream<H: SshEventHost>(
                     }));
                 },
                 Some(Msg::ResizeGrid(size)) => {
-                    terminal.lock().resize(size);
-                    stream.resize(size);
-                    event_proxy.send_event(TerminalEvent::Wakeup);
+                    resize_grid(terminal, stream, event_proxy, pty_size, Some(size));
                 },
                 Some(Msg::CellMetrics(size)) => stream.resize(size),
                 Some(Msg::Shutdown) | None => return Ok(()),
@@ -645,10 +700,7 @@ async fn pump_stream<H: SshEventHost>(
                 },
                 _ => {},
             },
-            _ = wait_for_sync(sync_deadline), if sync_deadline.is_some() => {
-                stream.stop_sync(&mut *terminal.lock());
-                event_proxy.send_event(TerminalEvent::Wakeup);
-            },
+            _ = wait_for_sync(sync_deadline), if sync_deadline.is_some() => continue,
             _ = async { tokio::time::sleep_until(eof_deadline.expect("EOF deadline exists")).await }, if eof_deadline.is_some() => {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "SSH connection ended without an exit status").into());
             },
@@ -656,36 +708,65 @@ async fn pump_stream<H: SshEventHost>(
     }
 }
 
-/// Match the local PTY's bounded reads: consume queued output under one grid
-/// lock and publish once. A packet boundary is not a terminal frame boundary.
+fn handle_sync_deadline<H: SshEventHost>(
+    channel: &mut ShellChannel,
+    stream: &mut StreamProcessor,
+    terminal: &FairMutex<Term<H>>,
+    event_proxy: &H,
+    deadline: std::time::Instant,
+) {
+    if stream.next_sync_timeout() != Some(deadline) {
+        return;
+    }
+    // A queued end marker may finish the frame and start another in the same bounded batch.
+    let committed = match channel.ready_message() {
+        Some(message @ (ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. })) => {
+            feed_ready_output(channel, message, stream, terminal, event_proxy)
+        },
+        Some(control) => {
+            channel.pending.push_front(control);
+            false
+        },
+        None => false,
+    };
+    // A repeated begin marker can renew VTE's deadline without committing
+    // the expired frame. Only an actual commit earns a new watchdog period.
+    if !committed && stream.next_sync_timeout().is_some() {
+        stream.stop_sync(&mut *terminal.lock());
+        event_proxy.send_event(TerminalEvent::Wakeup);
+    }
+}
+
+/// Drain ready output under one grid lock and wake at most once per batch.
 fn feed_ready_output<H: SshEventHost>(
     channel: &mut ShellChannel,
     mut message: ChannelMsg,
     stream: &mut StreamProcessor,
     terminal: &FairMutex<Term<H>>,
     event_proxy: &H,
-) {
+) -> bool {
     const MAX_BYTES: usize = 64 * 1024;
     const MAX_MESSAGES: usize = 128;
-    let mut bytes = 0;
+    let mut wire_bytes = 0;
+    let mut parser_input_bytes = 0;
     let mut messages = 0;
     {
         let mut terminal = terminal.lock();
         loop {
             match message {
                 ChannelMsg::Data { data } => {
-                    bytes += data.len();
+                    wire_bytes += data.len();
                     messages += 1;
                     let filtered = match &mut channel.identity_input {
                         Some(filter) => filter.feed(data.as_ref()),
                         None => std::borrow::Cow::Borrowed(data.as_ref()),
                     };
-                    stream.feed(&mut terminal, event_proxy, &filtered);
+                    parser_input_bytes += stream.feed(&mut terminal, event_proxy, &filtered);
                 },
                 ChannelMsg::ExtendedData { data, .. } => {
-                    bytes += data.len();
+                    wire_bytes += data.len();
                     messages += 1;
-                    stream.feed(&mut terminal, event_proxy, data.as_ref());
+                    parser_input_bytes += stream.feed(&mut terminal, event_proxy, data.as_ref());
                 },
                 // Preserve EOF, exit status and other control messages in order.
                 control => {
@@ -693,14 +774,20 @@ fn feed_ready_output<H: SshEventHost>(
                     break;
                 },
             }
-            if bytes >= MAX_BYTES || messages >= MAX_MESSAGES {
+            if wire_bytes >= MAX_BYTES || messages >= MAX_MESSAGES {
                 break;
             }
             let Some(next) = channel.ready_message() else { break };
             message = next;
         }
     }
-    event_proxy.send_event(TerminalEvent::Wakeup);
+    // As on the local PTY, compare the held DEC 2026 tail with the actual
+    // parser input after identity filtering and image marker insertion.
+    let committed = stream.sync_bytes_count() < parser_input_bytes;
+    if committed {
+        event_proxy.send_event(TerminalEvent::Wakeup);
+    }
+    committed
 }
 
 async fn wait_for_sync(deadline: Option<std::time::Instant>) {

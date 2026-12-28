@@ -7,11 +7,18 @@ use russh::ChannelMsg;
 pub(crate) struct Connection {
     session: SharedSession,
     id: u64,
+    owner: Option<PaneConnection>,
 }
 
 impl Connection {
-    pub(crate) fn key(&self) -> u64 {
-        self.id
+    pub(crate) fn from_pane(pane: &PaneConnection) -> Option<Self> {
+        let session = pane.auxiliary_session()?;
+        Some(Self { session, id: pane.generation(), owner: Some(pane.clone()) })
+    }
+
+    pub(crate) fn key(&self) -> (&'static str, u64) {
+        // Pane and pool generations have independent counters.
+        (if self.owner.is_some() { "pane" } else { "pool" }, self.id)
     }
 }
 
@@ -24,7 +31,7 @@ pub(crate) async fn capture(destination: &str) -> Result<Connection, SessionErro
     if matches.next().is_some() {
         return Err("completion_connection_ambiguous".into());
     }
-    Ok(Connection { session: entry.session.clone(), id: entry.id })
+    Ok(Connection { session: entry.session.clone(), id: entry.id, owner: None })
 }
 
 #[cfg(test)]
@@ -130,5 +137,53 @@ pub(crate) async fn read_connection(
         }
         Ok(output)
     };
-    tokio::time::timeout(budget, query).await.map_err(|_| "completion_query_timeout")?
+    run_query(connection.owner.as_ref(), budget, query).await
+}
+
+async fn run_query(
+    owner: Option<&PaneConnection>,
+    budget: Duration,
+    query: impl Future<Output = Result<Vec<u8>, SessionError>>,
+) -> Result<Vec<u8>, SessionError> {
+    let query = tokio::time::timeout(budget, query);
+    let result = if let Some(owner) = owner {
+        // Revoke the whole operation, including channel open, exec and stdin submission.
+        tokio::select! {
+            biased;
+            _ = owner.closed() => return Err("completion_cancelled".into()),
+            result = query => result,
+        }
+    } else {
+        query.await
+    };
+    result.map_err(|_| "completion_query_timeout")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_queries_follow_the_pane_lifetime_without_affecting_pool_queries() {
+        let (owner, pane) = PaneConnection::detached_for_test();
+        let (_other, replacement) = PaneConnection::detached_for_test();
+        assert_eq!(pane.generation(), pane.clone().generation());
+        assert_ne!(pane.generation(), replacement.generation());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let budget = Duration::from_secs(1);
+            let probe = || async { Ok(vec![42]) };
+            assert_eq!(run_query(Some(&pane), budget, probe()).await.unwrap(), [42]);
+            let pending = async {
+                drop(owner);
+                std::future::pending().await
+            };
+            let error = run_query(Some(&pane), budget, pending).await.unwrap_err();
+            assert_eq!(error.to_string(), "completion_cancelled");
+            let never_start = async { panic!("closed pane started a query") };
+            assert!(run_query(Some(&pane), budget, never_start).await.is_err());
+            assert_eq!(run_query(Some(&replacement), budget, probe()).await.unwrap(), [42]);
+            assert_eq!(run_query(None, budget, probe()).await.unwrap(), [42]);
+        });
+    }
 }

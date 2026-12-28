@@ -721,10 +721,12 @@ fn execute_step(
         // 与 `tab.new` 的 `shell` 参数是两件事（要接的话得同时扩 schema 与文档）。
         OrchestrateStep::NewTab { window_id, cwd, .. } => RuntimeCommand::NewTab {
             window_id: *window_id,
+            window_target: None,
             cwd: cwd.clone(),
             host_cwd: None,
             shell_id: None,
             command: None,
+            env: Default::default(),
         },
         OrchestrateStep::Focus { id, target } => {
             let (window_id, pane_id) = resolve_target(id, target, actions)?;

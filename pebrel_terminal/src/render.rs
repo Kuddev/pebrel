@@ -308,13 +308,9 @@ impl RenderSnapshot {
     ) -> Self {
         let rows = cfg.rows as usize;
         let cols = cfg.cols as usize;
-        let mut content = term.renderable_content_with_viewport(rows, cols);
-        if let Some(top) = top {
-            content.viewport_origin = top;
-            content.display_iter = term.grid().display_iter_from(top, rows, cols);
-        }
+        let content = term.renderable_content_with_viewport(rows, cols);
         let display_offset = content.display_offset;
-        let viewport_origin = content.viewport_origin;
+        let viewport_origin = top.unwrap_or(content.viewport_origin);
         let selection_range = content.selection;
         let cursor_vp = point_to_viewport_from(viewport_origin, content.cursor.point);
         let cursor_shape = content.cursor.shape;
@@ -360,13 +356,16 @@ impl RenderSnapshot {
             }
         };
 
-        for indexed in content.display_iter {
-            let Some(vp) = point_to_viewport_from(viewport_origin, indexed.point) else { continue };
-            let (row, col) = (vp.line, vp.column.0);
-            if row >= rows || col >= cols || !include(row) {
-                continue;
-            }
-            let (row, col) = (row as u16, col as u16);
+        // Exclude rows before indexing cells: indexing even once can expand a
+        // packed history row. The predicate describes a row, not each column.
+        let visible = (0..rows)
+            .take_while(|&row| viewport_origin + row <= term.bottommost_line())
+            .filter(|&row| include(row));
+        for indexed in
+            visible.flat_map(|row| term.grid().display_iter_from(viewport_origin + row, 1, cols))
+        {
+            let row = (indexed.point.line - viewport_origin).0 as u16;
+            let col = indexed.point.column.0 as u16;
             if IMAGES && let Some(tile) = indexed.cell.image() {
                 push_image_run(&mut snap.image_runs, row, col, tile);
             }
@@ -583,6 +582,20 @@ mod tests {
 
     fn cfg(rows: u16, cols: u16) -> SnapshotConfig {
         SnapshotConfig { rows, cols }
+    }
+
+    #[test]
+    fn capture_filters_each_physical_row_once_before_visiting_cells() {
+        let term = term_with(&["first", "hidden", "last"]);
+        let visited = std::cell::RefCell::new(Vec::new());
+        let snap = RenderSnapshot::capture_rows(&term, &cfg(3, 8), |row| {
+            visited.borrow_mut().push(row);
+            row != 1
+        });
+        assert_eq!(*visited.borrow(), vec![0, 1, 2]);
+        assert!(snap.segments.iter().any(|seg| seg.row == 0));
+        assert!(snap.segments.iter().all(|seg| seg.row != 1));
+        assert!(snap.segments.iter().any(|seg| seg.row == 2));
     }
 
     #[test]

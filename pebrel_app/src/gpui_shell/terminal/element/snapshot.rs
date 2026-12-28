@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct FrameSnapshot {
     pub snap: RenderSnapshot,
     pub art_source: Option<(i64, RenderSnapshot)>,
+    pub prompt_chips: Vec<prompt_chip::Chip>,
     pub prompt_line: Option<String>,
     pub history: usize,
     pub dashed: super::super::osc_links::LinkCells,
@@ -48,6 +49,11 @@ impl TerminalElement {
             &SnapshotConfig { rows: source_rows as u16, cols: cols as u16 },
             |row| !projection.covers(row),
         );
+        let prompt_chips = prompt_chip::capture(
+            &term,
+            &snapshot,
+            session.automatic_command_views_enabled() && view.reading.panel.is_none(),
+        );
         let history = term.history_size();
         let dashed = super::super::osc_links::dashed_cells_where(
             &term,
@@ -89,6 +95,7 @@ impl TerminalElement {
         Some(FrameSnapshot {
             snap: snapshot,
             art_source,
+            prompt_chips,
             prompt_line,
             history,
             dashed,

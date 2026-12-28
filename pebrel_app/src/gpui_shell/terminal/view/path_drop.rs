@@ -1,5 +1,6 @@
 //! Local file intake preserves shell spelling; SSH uploads before inserting remote paths.
 mod ssh_upload;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,11 +17,13 @@ pub(super) struct PathDropState {
     generation: u64,
     pending: bool,
     upload: Option<crate::ssh_sftp::intake::FileIntake>,
+    queued: VecDeque<ssh_upload::QueuedUpload>,
 }
 
 impl PathDropState {
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.queued.clear();
         if let Some(upload) = &self.upload {
             upload.cancel();
         }
@@ -28,9 +31,17 @@ impl PathDropState {
     pub(super) fn observe_input(&mut self, bytes: &[u8]) {
         // Let users type a description while a file uploads. Submission or an
         // interrupt changes the input owner and cancels the pending insertion.
-        if self.upload.is_none()
+        if (self.upload.is_none() && self.queued.is_empty())
             || !bytes.starts_with(b"\x1b[200~")
                 && bytes.iter().any(|b| matches!(b, b'\r' | b'\n' | 3 | 26))
+        {
+            self.invalidate();
+        }
+    }
+    pub(super) fn observe_key(&mut self, key: &gpui::Keystroke) {
+        if (self.pending || !self.queued.is_empty())
+            && (key.key == "enter"
+                || key.modifiers.control && matches!(key.key.as_str(), "c" | "z"))
         {
             self.invalidate();
         }
@@ -68,13 +79,25 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_dropped_paths(paths, true, window, cx);
+    }
+
+    pub(super) fn insert_dropped_paths(
+        &mut self,
+        paths: &[String],
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.session.is_none() || self.exited.is_some() {
             return;
         }
         if let Some(text) = drop_text_for_paths(paths, self.path_quote()) {
             // A file path belongs to this pane, including bracketed-paste framing.
             self.paste_now_impl(&text, false, cx);
-            window.focus(&self.focus_handle, cx);
+            if focus {
+                window.focus(&self.focus_handle, cx);
+            }
         } else {
             toast::toast(
                 window,
@@ -143,10 +166,7 @@ impl TerminalView {
                 let same_session = this.session.as_ref().is_some_and(|session| {
                     term.upgrade().is_some_and(|term| Arc::ptr_eq(&term, &session.term))
                 });
-                if !same_session
-                    || this.exited.is_some()
-                    || generation != this.path_drop.generation
-                    || !this.focus_handle.is_focused(window)
+                if !same_session || this.exited.is_some() || generation != this.path_drop.generation
                 {
                     toast::toast(
                         window,
@@ -157,7 +177,7 @@ impl TerminalView {
                     return;
                 }
                 match result {
-                    Ok(paths) => this.paste_dropped_paths(&paths, window, cx),
+                    Ok(paths) => this.insert_dropped_paths(&paths, false, window, cx),
                     Err(error) => {
                         log::warn!("external path translation failed: {error}");
                         toast::toast(

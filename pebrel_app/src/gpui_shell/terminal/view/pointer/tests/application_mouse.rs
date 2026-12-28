@@ -14,6 +14,95 @@ fn input(receiver: &std::sync::mpsc::Receiver<Msg>) -> Vec<Vec<u8>> {
 }
 
 #[gpui::test]
+fn forwarded_wheel_waits_for_output_but_local_history_redraws_immediately(cx: &mut TestAppContext) {
+    use super::super::super::startup_tests::feed;
+
+    let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
+    let position = cell(&view, &window, 2);
+    let height = view.read_with(&window, |view, _| view.line_height);
+    window.simulate_mouse_move(position, None, Modifiers::default());
+    window.run_until_parked();
+    let notifications = Rc::new(Cell::new(0));
+    let _subscription = window.update(|_, cx| {
+        let count = notifications.clone();
+        cx.observe(&view, move |_, _| count.set(count.get() + 1))
+    });
+    let wheel = || ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), height)),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    };
+
+    window.simulate_event(wheel());
+    assert_eq!(input_bytes(&receiver), b"\x1b[<64;3;1M");
+    assert_eq!(notifications.get(), 0, "mouse reporting leaves the grid unchanged");
+
+    view.update(&mut window, |view, _| feed(view, b"\x1b[?1002l\x1b[?1007h"));
+    for (program, expected) in [("codex", b"\x1b[A".as_slice()), ("pi", b"\x1b[5~")] {
+        view.update(&mut window, |view, _| {
+            view.running_program = Some(program.into());
+            view.command_running_disproved = false;
+        });
+        window.simulate_event(wheel());
+        assert_eq!(input_bytes(&receiver), expected);
+        assert_eq!(notifications.get(), 0, "sending a key must not redraw the old grid");
+    }
+
+    view.update(&mut window, |view, cx| {
+        feed(view, b"updated");
+        view.process_event(TermEvent::Wakeup, cx);
+    });
+    assert_eq!(notifications.replace(0), 1, "PTY output still invalidates the view");
+
+    view.update(&mut window, |view, _| {
+        feed(view, b"\x1b[?1049l");
+        feed(view, &b"line\r\n".repeat(100));
+    });
+    window.simulate_event(wheel());
+    assert_eq!(view.read_with(&window, |view, _| view.scroll_state().0), 1);
+    assert_eq!(notifications.replace(0), 1, "local scrollback does not wait for PTY output");
+    assert!(input(&receiver).is_empty());
+
+    // Reporting on the main screen: the top row belongs to scrollback,
+    // the row just below it maps to the application's first row.
+    view.update(&mut window, |view, _| feed(view, b"\x1b[?1002h\x1b[?1006h"));
+    window.simulate_event(wheel());
+    assert!(input(&receiver).is_empty());
+    let mut live = wheel();
+    live.position.y += height;
+    window.simulate_event(live);
+    assert_eq!(input_bytes(&receiver), b"\x1b[<64;3;1M");
+    assert_eq!(view.read_with(&window, |view, _| view.scroll_state().0), 1);
+    assert_eq!(notifications.get(), 0);
+}
+
+#[gpui::test]
+fn hover_rechecks_tracking_and_generation_before_enqueue(cx: &mut TestAppContext) {
+    let (view, mut window, receiver) = link_fixture(cx, b"\x1b[?1003h\x1b[?1006h");
+    let position = cell(&view, &window, 2);
+    for transition in [
+        b"\x1b[?1003l".as_slice(),
+        b"\x1b[?1002h", // Drag-only tracking keeps the generation but disallows hover.
+        b"\x1b[?1003l\x1b[?1003h",
+        b"\x1b[?1006l\x1b[?1006h",
+    ] {
+        view.update(&mut window, |view, _| {
+            let generation = view.session.as_ref().unwrap().term.lock().mouse_input_generation();
+            let (point, _) = view.grid_point(position);
+            // Deterministically interleave PTY output with the in-flight move.
+            super::super::super::startup_tests::feed(view, transition);
+            view.send_hover_report(point, generation, &Modifiers::default());
+            assert!(input(&receiver).is_empty(), "stale hover survived {transition:?}");
+            super::super::super::startup_tests::feed(view, b"\x1b[?1003h");
+        });
+    }
+    // Dropping a stale event must not consume the first real move in that cell.
+    window.simulate_mouse_move(position, None, Modifiers::default());
+    assert_eq!(input(&receiver), vec![b"\x1b[<35;3;1M".to_vec()]);
+}
+
+#[gpui::test]
 fn application_drag_releases_outside_the_pane(cx: &mut TestAppContext) {
     let (view, mut window, receiver) = link_fixture(cx, FULLSCREEN);
     let start = cell(&view, &window, 1);

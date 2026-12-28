@@ -30,6 +30,7 @@ use super::view::cursor::CursorGeometry;
 #[cfg(test)]
 #[path = "element/color_tests.rs"]
 mod color_tests;
+mod prompt_chip;
 mod reading;
 mod snapshot;
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -278,6 +279,7 @@ impl Element for TerminalElement {
         let Some(snapshot::FrameSnapshot {
             mut snap,
             mut art_source,
+            prompt_chips,
             prompt_line,
             history,
             mut dashed,
@@ -513,6 +515,21 @@ impl Element for TerminalElement {
                 }
             }
             paint(run.start, run.end, run.color);
+        }
+        for chip in prompt_chips {
+            let row = chip.row;
+            let y = vertical.row(row as f32);
+            if (0..chip.end).any(|col| {
+                math_frame.covers(row, col)
+                    || math_frame.project_cell(row, col, layout.cols) != Some(col)
+                    || art.cell(row, col, y) != (y, 1.0)
+            }) {
+                continue;
+            }
+            chip.tint(&mut snap.segments);
+            window.paint_quad(
+                fill(cell_rect(row, 0, chip.end), gpui::rgb(0x214d78)).corner_radii(px(3.0)),
+            );
         }
         let selection_fill = if is_default_selection(&theme) {
             let alpha = if theme_is_light {

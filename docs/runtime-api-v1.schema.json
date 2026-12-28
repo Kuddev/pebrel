@@ -70,10 +70,12 @@
             "agent.wait",
             "window.create",
             "window.close",
+            "window.capture",
             "window.focus",
             "tab.new",
             "tab.close",
             "tab.rename",
+            "tab.color",
             "tab.move",
             "pane.split",
             "pane.close",
@@ -326,6 +328,10 @@
           }
         },
         {
+          "if": {"properties": {"method": {"const": "window.capture"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/window_capture_params"}}}
+        },
+        {
           "if": {
             "properties": {
               "method": {
@@ -392,6 +398,22 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/tab_rename_params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "tab.color"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/tab_color_params"
               }
             }
           }
@@ -828,6 +850,17 @@
         "null"
       ],
       "minimum": 0
+    },
+    "window_capture_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_id": {"type": ["integer", "null"], "minimum": 1},
+        "promo": {"type": "boolean"},
+        "changes": {"type": "boolean"},
+        "highlight": {"type": ["integer", "null"], "minimum": 1},
+        "english": {"type": "boolean"}
+      }
     },
     "window_params": {
       "type": "object",
@@ -1522,6 +1555,18 @@
         "window_id": {
           "$ref": "#/$defs/nullable_window_id"
         },
+        "window_target": {
+          "type": ["string", "null"],
+          "enum": ["focused_existing", null],
+          "description": "Selects only the active regular window. If none is active, Runtime returns no_window. Mutually exclusive with window_id and host_cwd."
+        },
+        "env": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {"minLength": 1, "pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"type": "string", "pattern": "^[^\\u0000]*$"},
+          "description": "Transient environment overlay for this PTY process only. Names and values cannot contain NUL, Pebrel-owned names are reserved, and combined UTF-8 name/value bytes are limited to 16384."
+        },
         "cwd": {
           "type": [
             "string",
@@ -1551,7 +1596,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Direct PTY program argv, mutually exclusive with shell. No shell expansion; server validates a non-empty program, rejects NUL and enforces a 32768-byte aggregate limit."
+          "description": "Direct PTY program argv, mutually exclusive with shell. No implicit shell. An explicitly invoked shell interprets its own command text. The server validates a non-empty program, rejects NUL and enforces a 32768-byte aggregate limit."
         }
       },
       "additionalProperties": false,
@@ -1572,6 +1617,18 @@
       "allOf": [
         {
           "if": {
+            "required": ["window_target"],
+            "properties": {"window_target": {"type": "string"}}
+          },
+          "then": {
+            "properties": {
+              "window_id": {"type": "null"},
+              "host_cwd": {"type": "null"}
+            }
+          }
+        },
+        {
+          "if": {
             "required": [
               "host_cwd"
             ],
@@ -1586,7 +1643,14 @@
               "cwd"
             ],
             "properties": {
-              "cwd": {
+              "env": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {"minLength": 1, "pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"type": "string", "pattern": "^[^\\u0000]*$"},
+          "description": "Transient environment overlay for this PTY process only. Names and values cannot contain NUL, Pebrel-owned names are reserved, and combined UTF-8 name/value bytes are limited to 16384."
+        },
+        "cwd": {
                 "type": "string",
                 "minLength": 1,
                 "pattern": "^/([^/]|$)"
@@ -1631,6 +1695,35 @@
           "maxLength": 256,
           "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
           "description": "The server additionally enforces a 256-byte UTF-8 limit. Empty restores the generated title."
+        }
+      },
+      "additionalProperties": false
+    },
+    "tab_color_params": {
+      "type": "object",
+      "required": [
+        "tab_index",
+        "color"
+      ],
+      "properties": {
+        "window_id": {
+          "$ref": "#/$defs/nullable_window_id"
+        },
+        "tab_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "color": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})|[Nn][Oo][Nn][Ee])$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Hex RGB color (#rrggbb or #rgb). Pass \"none\" or null to clear the color back to the theme default."
         }
       },
       "additionalProperties": false
@@ -2387,6 +2480,11 @@
         },
         "label": {
           "type": "string"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$",
+          "description": "Optional custom tab color in #rrggbb format. Omitted when using the theme default."
         },
         "kind": {
           "enum": [

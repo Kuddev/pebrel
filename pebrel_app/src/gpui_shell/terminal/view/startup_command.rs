@@ -523,6 +523,49 @@ impl TerminalView {
 
 #[cfg(all(test, feature = "gpui-test-support"))]
 #[gpui::test]
+fn isolated_codex_restore_waits_for_the_shell_and_never_guesses_a_thread(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::startup_tests::{feed, open};
+    use pebrel_terminal::event_loop::Msg;
+    let id = "0199a213-c2a4-7cf5-8f6b-d746fbb6e86c";
+    for known in [true, false] {
+        let (view, window, _) = open(cx);
+        let snapshot = view.update(window, |view, cx| {
+            view.suggest.line_buf = "codex --no-daemon resume --last".into();
+            view.commit_line(cx);
+            assert_eq!(view.running_program.as_deref(), Some("codex"));
+            if known {
+                view.seed_ai_session("codex".into(), id.into(), cx);
+            }
+            serde_json::to_vec(&view.session_agent().unwrap()).unwrap()
+        });
+        let (next, window, receiver) = open(cx);
+        next.update(window, |next, cx| {
+            next.restore_agent(serde_json::from_slice(&snapshot).unwrap(), cx);
+            assert!(receiver.try_iter().all(|msg| !matches!(msg, Msg::Input(_))));
+            feed(next, b"\x1b]133;A\x07user@host:~$ ");
+            next.flush_pending_shell_command(cx);
+            let expected = if known {
+                format!("codex --no-daemon resume {id}")
+            } else {
+                "codex --no-daemon resume".into()
+            };
+            let input: Vec<_> = receiver
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Input(bytes) => Some(bytes.into_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(input, [expected.into_bytes()]);
+            assert!(next.recovery_pending());
+        });
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
 fn local_omp_recovery_queues_only_a_matching_session_file(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("project session.jsonl");

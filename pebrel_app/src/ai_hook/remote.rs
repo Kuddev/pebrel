@@ -301,14 +301,16 @@ impl Snapshot {
         {
             return Err("edited remote Codex notify preserved".into());
         }
-        if let Some(desired) =
+        let mut raw = if let Some(desired) =
             installation::desired_codex_notify(current.as_deref().unwrap_or_default(), helper)
         {
             let original = manifest.notify.take().map(|owned| owned.original).unwrap_or(current);
             set_notify(&mut config, Some(&desired));
             manifest.notify = Some(Notify { original, installed: desired });
-        }
-        let mut raw = config.to_string();
+            config.to_string()
+        } else {
+            raw.to_owned()
+        };
         if let Some(mode) = installation::codex_mode(&self.codex_version, &self.codex_features)
             && let Some((enabled, introduced)) = installation::enable_codex_feature(&raw)?
         {
@@ -328,11 +330,9 @@ impl Snapshot {
     fn remove(&self, manifest: &mut Manifest, edits: &mut Vec<Edit>) -> Result<(), String> {
         let mut codex_hooks_remain = false;
         for (provider, groups) in &manifest.groups {
-            let (content, _) = installation::merge_groups(
-                self.raw(provider)?,
-                Some(&groups.to_string()),
-                &json!({}),
-            )?;
+            let Some(raw) = self.raw(provider)? else { continue };
+            let (content, _) =
+                installation::merge_groups(Some(raw), Some(&groups.to_string()), &json!({}))?;
             if provider == "codex" {
                 let root: Value = serde_json::from_str(&content).unwrap();
                 codex_hooks_remain =

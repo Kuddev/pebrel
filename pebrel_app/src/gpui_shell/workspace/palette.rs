@@ -1,6 +1,7 @@
 use super::*;
 use crate::gpui_shell::theme::selected_glass;
 
+mod row;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
 
@@ -193,10 +194,12 @@ impl NebulaWorkspace {
                             item, language,
                         )
                         .to_owned(),
+                        subtitle: None,
                         hint: item.hint.to_owned(),
                         hint_style: WorkspacePaletteHintStyle::Shortcut,
                         search: item.search.to_owned(),
                         action: WorkspacePaletteAction::Shared(item.action.clone()),
+                        hover_actions: Vec::new(),
                         icon: None,
                     }
                 })
@@ -213,9 +216,11 @@ impl NebulaWorkspace {
                         group: language.text(crate::i18n::Message::TerminalReadingOpen).to_owned(),
                         search: format!("{label} terminal search find copy output shell"),
                         label,
+                        subtitle: None,
                         hint: String::new(),
                         hint_style: WorkspacePaletteHintStyle::Metadata,
                         action: WorkspacePaletteAction::TerminalReading { commands },
+                        hover_actions: Vec::new(),
                         icon: None,
                     });
                 }
@@ -298,10 +303,12 @@ impl NebulaWorkspace {
                 crate::i18n::Message::HostsAddAndConnect,
                 &[("destination", destination.as_str())],
             ),
+            subtitle: None,
             hint: "SSH".to_owned(),
             hint_style: WorkspacePaletteHintStyle::Metadata,
             search: format!("{destination} ssh host add remote 远程 连接 添加").to_lowercase(),
             action: WorkspacePaletteAction::AddSshHostAndConnect(destination),
+            hover_actions: Vec::new(),
             icon: Some(PaletteIcon::Host(crate::display::ui::os_icons::resolve(None))),
         })
     }
@@ -324,6 +331,17 @@ impl NebulaWorkspace {
         let foreground = theme.foreground;
         let muted = theme.muted_foreground;
         let overlay = theme.overlay;
+        let is_dark = theme.is_dark();
+        let row_colors = row::PaletteRowColors {
+            foreground,
+            muted,
+            accent,
+            border,
+            surface_bg,
+            hover_bg,
+            selected_bg,
+            dark: is_dark,
+        };
         let mono_family = theme.mono_font_family.clone();
         let language = crate::gpui_shell::config::ui_language(cx);
         let palette_filters = if self.shell_picker_open {
@@ -360,10 +378,14 @@ impl NebulaWorkspace {
             }
         }
         let content_node_count = item_count + group_count;
+        let rows_height: f32 = items
+            .iter()
+            .map(|item| item.row_height(PALETTE_ROW_HEIGHT, PALETTE_TWO_LINE_ROW_HEIGHT))
+            .sum();
         let content_height = if item_count == 0 {
             0.0
         } else {
-            item_count as f32 * PALETTE_ROW_HEIGHT
+            rows_height
                 + group_count as f32 * PALETTE_GROUP_HEADER_HEIGHT
                 + content_node_count.saturating_sub(1) as f32 * PALETTE_ROW_GAP
                 + 8.0
@@ -407,20 +429,10 @@ impl NebulaWorkspace {
                 );
             }
 
-            let icon_content = item.icon.as_ref().map(|icon| match icon {
-                PaletteIcon::Shell(shell) => {
-                    shell.element(PALETTE_ICON_PX, Some(foreground)).into_any_element()
-                },
-                PaletteIcon::Host(host) => {
-                    crate::gpui_shell::widgets::host_icon(host, PALETTE_ICON_PX, foreground)
-                        .into_any_element()
-                },
-                PaletteIcon::Symbol(path) => Icon::default()
-                    .path(path.clone())
-                    .small()
-                    .text_color(foreground)
-                    .into_any_element(),
-            });
+            let icon_content = item
+                .icon
+                .as_ref()
+                .map(|icon| row::palette_icon_element(self, icon, foreground, row_colors.dark));
             let icon_slot = has_icon_rail.then(|| {
                 let slot = div()
                     .size(px(PALETTE_ICON_PX))
@@ -434,7 +446,18 @@ impl NebulaWorkspace {
                 }
             });
 
-            let hint = if item.hint.is_empty() {
+            let hover_group = SharedString::from(format!("command-palette-row-hover-{ix}"));
+            let row_height = item.row_height(PALETTE_ROW_HEIGHT, PALETTE_TWO_LINE_ROW_HEIGHT);
+            let hint = if !item.hover_actions.is_empty() {
+                Some(row::palette_hover_actions_slot(
+                    ix,
+                    item.hint.clone(),
+                    item.hover_actions,
+                    hover_group.clone(),
+                    &row_colors,
+                    cx,
+                ))
+            } else if item.hint.is_empty() {
                 None
             } else {
                 match item.hint_style {
@@ -486,12 +509,11 @@ impl NebulaWorkspace {
                 .flatten();
             let row_tooltip = item.label.clone();
             let selected = ix == self.command_palette_selected;
-            let hover_group = SharedString::from(format!("command-palette-row-hover-{ix}"));
             let row_content = h_flex()
                 .id(SharedString::from(format!("command-palette-row-{ix}")))
                 .debug_selector(move || format!("command-palette-row-{ix}"))
                 .group(hover_group.clone())
-                .h(px(PALETTE_ROW_HEIGHT))
+                .h(px(row_height))
                 .flex_shrink_0()
                 .w_full()
                 .px_2()
@@ -506,16 +528,7 @@ impl NebulaWorkspace {
                 .when(selected, |row| selected_glass(row.bg(selected_bg), cx))
                 .when(!selected, |row| row.group_hover(hover_group.clone(), |row| row.bg(hover_bg)))
                 .when_some(icon_slot, |row, icon| row.child(icon))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .line_height(relative(1.0))
-                        .text_color(foreground)
-                        .child(item.label),
-                )
+                .child(row::palette_row_text(item.label, item.subtitle, foreground, muted))
                 .when_some(hint, |row, hint| row.child(hint))
                 .when_some(context_target, |row, target| {
                     row.on_mouse_down(

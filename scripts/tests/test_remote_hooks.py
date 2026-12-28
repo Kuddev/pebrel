@@ -206,6 +206,76 @@ class RemoteHooksTests(unittest.TestCase):
                 self.assertEqual(json.loads(body)["hook_event_name"], "SessionEnd")
                 self.assertIn(b"response=empty", output)
 
+    @unittest.skipUnless(sys.platform == "linux", "relies on the Linux TTY write lock")
+    def test_routed_frame_is_not_split_by_another_terminal_writer(self):
+        import pty
+        import threading
+        import tty
+
+        bridge = module("remote_bridge")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        tty.setraw(slave)
+        path = os.ttyname(slave)
+        route = {"tty": path, "device": os.stat(path).st_rdev}
+        # Stands in for the multiplexer server, which repaints the same PTY.
+        repaint = subprocess.Popen(
+            [sys.executable, "-c",
+             ("import os, sys\n"
+              "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)\n"
+              "while True:\n"
+              "    try:\n"
+              "        os.write(fd, b'\\x1b[m')\n"
+              "    except BlockingIOError:\n"
+              "        pass\n"),
+             path])
+        self.addCleanup(repaint.wait)
+        self.addCleanup(repaint.kill)
+        output = bytearray()
+        stop = threading.Event()
+
+        def drain():
+            while not stop.is_set():
+                if select.select([master], [], [], 0.05)[0]:
+                    output.extend(os.read(master, 4096))
+                    time.sleep(0.001)
+
+        reader = threading.Thread(target=drain)
+        reader.start()
+        self.addCleanup(reader.join)
+        self.addCleanup(stop.set)
+        deadline = time.monotonic() + 2
+        while b"\x1b[m" not in output:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        frame = b"\x1b]777;nebula-hook;" + b"A" * 60000 + b"\x07"
+        for _ in range(5):
+            bridge.write_terminal(frame, "claude", route)
+        deadline = time.monotonic() + 2
+        while output.count(b"\x07") < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(output.count(frame), 5)
+
+    @unittest.skipUnless(os.name == "posix", "needs a POSIX PTY")
+    def test_routed_frame_to_a_stalled_terminal_still_times_out(self):
+        import pty
+        import signal
+
+        bridge = module("remote_bridge")
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        path = os.ttyname(slave)
+        route = {"tty": path, "device": os.stat(path).st_rdev}
+        previous = signal.getsignal(signal.SIGALRM)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            bridge.write_terminal(b"A" * (1024 * 1024), "claude", route)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+
     def test_claude_partial_terminal_frame_is_cancelled_without_stdout_retry(self):
         bridge = module("remote_bridge")
         writes = []

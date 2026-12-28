@@ -17,6 +17,44 @@ impl WorkspaceTab {
 }
 
 impl NebulaWorkspace {
+    /// 创建一个 pane 实体（分配 id、spawn 会话、挂宿主订阅）；调用方决定
+    /// 它进新 tab 还是接进某棵分屏树。
+    pub(super) fn new_pane(
+        &mut self,
+        grid: (u16, u16),
+        launch: crate::gpui_shell::terminal::view::TerminalLaunch,
+        command: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalPane {
+        self.new_pane_with_env(grid, launch, command, &Default::default(), window, cx)
+    }
+
+    pub(super) fn new_pane_with_env(
+        &mut self,
+        grid: (u16, u16),
+        launch: crate::gpui_shell::terminal::view::TerminalLaunch,
+        command: Option<String>,
+        env: &crate::profile_environment::ProfileEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalPane {
+        let pane_id = self.next_pane_id;
+        self.next_pane_id = self.next_pane_id.saturating_add(1);
+        let view = cx.new(|cx| TerminalView::start(pane_id, grid, launch, None, env, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::on_terminal_event);
+        if let Some(command) = command {
+            view.update(cx, |view, cx| view.run_command(command, cx));
+        }
+        TerminalPane {
+            id: pane_id,
+            custom_name: None,
+            name_history: Vec::new(),
+            view,
+            _subscription: subscription,
+        }
+    }
+
     pub(super) fn add_terminal_with_hold(
         &mut self,
         launch: crate::session::LaunchSession,
@@ -183,11 +221,11 @@ impl NebulaWorkspace {
         // A hidden native window may never get another frame. On reveal, render
         // chooses the final tab and panes after the caller has restored focus.
         if hidden {
-            self.sync_terminal_activity(cx);
+            self.sync_terminal_activity(false, cx);
         }
     }
 
-    pub(super) fn sync_terminal_activity(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_terminal_activity(&self, foreground_frame: bool, cx: &mut Context<Self>) {
         let hidden = match self.window_role {
             windowing::WindowRole::Regular => self.window_hidden,
             windowing::WindowRole::QuickTerminal => windowing::quick_terminal_hidden(self, cx),
@@ -195,10 +233,32 @@ impl NebulaWorkspace {
         for (index, tab) in self.tabs.iter().enumerate() {
             let WorkspaceTab::Terminal { panes, tree, zoomed, .. } = tab else { continue };
             let active = index == self.active && !self.settings_open && !hidden;
-            let primary = tab.primary_terminal_pane().map(|pane| pane.id);
+            let show_all = active && !*zoomed && !tree.is_leaf();
+            let primary = if active && !show_all {
+                tab.primary_terminal_pane().map(|pane| pane.id)
+            } else {
+                None
+            };
             for pane in panes {
-                let visible = active && (!*zoomed && !tree.is_leaf() || primary == Some(pane.id));
-                pane.view.update(cx, |view, cx| view.set_output_visible(visible, cx));
+                let visible = show_all || primary == Some(pane.id);
+                let view = pane.view.read(cx);
+                let changed = view.output_visible() != visible;
+                let read = foreground_frame && visible && view.has_unread_completion();
+                if !changed && !read {
+                    continue;
+                }
+                pane.view.update(cx, |view, cx| {
+                    if changed {
+                        view.set_output_visible(visible, cx);
+                    }
+                    if read {
+                        view.mark_completion_seen();
+                    }
+                });
+                #[cfg(all(test, feature = "gpui-test-support"))]
+                if changed && let Some(count) = cx.try_global::<tests::VisibilityUpdates>() {
+                    count.0.set(count.0.get() + 1);
+                }
             }
         }
     }
@@ -207,6 +267,7 @@ impl NebulaWorkspace {
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests {
     mod session_failure;
+    mod sidebar_wheel;
 
     use super::*;
     use crate::gpui_shell::prelude::IconName;
@@ -343,7 +404,8 @@ mod tests {
             workspace.spinner_phase
         });
         for _ in 0..8 {
-            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
+            cx.run_until_parked();
             cx.update(|window, cx| {
                 assert!(window.simulate_next_frame(cx) > 0);
             });
@@ -362,7 +424,8 @@ mod tests {
     }
 
     fn spinner_tick(cx: &mut VisualTestContext) -> usize {
-        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
+        cx.run_until_parked();
         let callbacks = cx.update(|window, cx| window.simulate_next_frame(cx));
         draw(cx);
         callbacks
@@ -530,6 +593,89 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_away_does_not_restore_a_viewed_completion(cx: &mut TestAppContext) {
+        use crate::runtime_api::RuntimeTaskState;
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        let finish = |window: &mut VisualTestContext, sequence: u64| {
+            terminals[0].update(window, |view, cx| {
+                for (name, seq) in [("UserPromptSubmit", sequence), ("Stop", sequence + 1)] {
+                    let payload = serde_json::json!({
+                        "hook_event_name": name,
+                        "bridge_sequence": seq,
+                    });
+                    let wire = format!("pebrel-hook/1 source=claude process=badge:1347\n{payload}");
+                    view.remote_files_test_event(Event::AiHookEnvelope(wire.into_bytes()), cx);
+                }
+                assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+            });
+        };
+        let select = |window: &mut VisualTestContext, ix: usize| {
+            let id = if ix == 0 { "sidebar-tab-0" } else { "sidebar-tab-1" };
+            let row = window.debug_bounds(id).unwrap().center();
+            window.simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_up(row, MouseButton::Left, Modifiers::default());
+            draw(window);
+            assert_eq!(workspace.read_with(window, |workspace, _| workspace.active), ix);
+        };
+        let badge = |window: &VisualTestContext| {
+            workspace.read_with(window, |workspace, cx| {
+                workspace.tab_presentation(0, cx, false).activity
+            })
+        };
+
+        finish(&mut window, 1);
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+
+        finish(&mut window, 3);
+        draw(&mut window);
+        assert!(matches!(badge(&window), SidebarActivity::Done | SidebarActivity::Completed));
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_some());
+        select(&mut window, 0);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+        assert_eq!(
+            terminals[0].read_with(&window, |view, _| view.runtime_task_state()),
+            RuntimeTaskState::Finished
+        );
+
+        // The selected tab in a background window is still unattended.
+        select(&mut window, 0);
+        window.deactivate_window();
+        draw(&mut window);
+        finish(&mut window, 5);
+        draw(&mut window);
+        assert!(matches!(
+            terminals[0].read_with(&window, |view, _| view.sidebar_activity()),
+            SidebarActivity::Done | SidebarActivity::Completed
+        ));
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+
+        // An independent notification on the same tab is not a duplicate
+        // completion. Reading the result must not acknowledge that bell.
+        select(&mut window, 0);
+        finish(&mut window, 7);
+        workspace.update(&mut window, |ws, cx| {
+            ws.tab_meta[0].has_bell = true;
+            cx.notify();
+        });
+        draw(&mut window);
+        assert!(workspace.read_with(&window, |ws, _| ws.tab_meta[0].has_bell));
+        assert_eq!(
+            terminals[0].read_with(&window, |view, _| view.sidebar_activity()),
+            SidebarActivity::Idle
+        );
+    }
+
+    #[gpui::test]
     fn sidebar_activity_shares_the_center_of_the_hover_close_button(cx: &mut TestAppContext) {
         let (_, _, _receivers, mut window) = open_painted_workspace(&[1], cx);
         let row = window.debug_bounds("sidebar-tab-0").unwrap();
@@ -592,9 +738,160 @@ mod tests {
     }
 
     #[gpui::test]
+    fn losing_activation_cancels_tab_capture_without_committing_a_late_release(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        let start = window.debug_bounds("sidebar-tab-0").unwrap().center();
+        let end = window.debug_bounds("sidebar-tab-1").unwrap().center();
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        window.simulate_mouse_down(start, MouseButton::Left, alt);
+        // The first motion starts GPUI's cross-window payload and is consumed
+        // by the row. A subsequent motion arms the local reorder overlay.
+        window.simulate_mouse_move(start + point(px(0.0), px(10.0)), Some(MouseButton::Left), alt);
+        window.update(|_, cx| assert!(cx.has_active_drag()));
+        window.simulate_mouse_move(end, Some(MouseButton::Left), alt);
+        draw(&mut window);
+        workspace.read_with(&window, |workspace, _| {
+            let drag = workspace.tab_drag.as_ref().unwrap();
+            assert!(drag.active && drag.force_tear_out);
+        });
+        window.deactivate_window();
+        draw(&mut window);
+        assert!(!workspace.read_with(&window, |workspace, _| workspace.pointer_drag_active()));
+        window.update(|_, cx| assert!(!cx.has_active_drag()));
+        window.update(|window, _| window.activate_window());
+        draw(&mut window);
+        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        workspace.read_with(&window, |workspace, _| {
+            assert_eq!(workspace.tabs.len(), 2);
+            assert_eq!(workspace.tabs[0].focused_view().unwrap(), &terminals[0]);
+            assert_eq!(workspace.tabs[1].focused_view().unwrap(), &terminals[1]);
+        });
+        // A new click must get through the old full-window drag overlay.
+        window.simulate_mouse_down(end, MouseButton::Left, Modifiers::default());
+        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        draw(&mut window);
+        assert_eq!(workspace.read_with(&window, |workspace, _| workspace.active), 1);
+        window.simulate_keystrokes("ctrl-a");
+        assert!(
+            receivers[1].try_iter().any(|m| matches!(m, Msg::Input(b) if b.as_ref() == b"\x01"))
+        );
+    }
+
+    #[gpui::test]
+    fn stale_divider_release_cannot_close_a_different_pane_or_steal_the_next_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, receivers, mut window) = open_painted_workspace(&[2], cx);
+        let ids = |window: &VisualTestContext| {
+            workspace.read_with(window, |ws, _| {
+                let WorkspaceTab::Terminal { tree, .. } = &ws.tabs[0] else { panic!("lost tab") };
+                tree.leaves()
+            })
+        };
+        let original = ids(&window);
+        for action in ["escape", "new-press", "swap"] {
+            let divider = window.debug_bounds("split-divider-0-[]").unwrap().center();
+            let edge = point(px(1278.0), divider.y);
+            window.simulate_mouse_down(divider, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_move(edge, Some(MouseButton::Left), Modifiers::default());
+            draw(&mut window);
+            assert!(workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            match action {
+                "escape" => window.simulate_keystrokes("escape"),
+                "new-press" => {
+                    let first = painted(&terminals[0], &mut window);
+                    let inside = first.origin + point(px(16.0), px(8.0));
+                    window.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+                },
+                _ => window.update(|window, cx| {
+                    workspace.update(cx, |ws, cx| {
+                        ws.swap_pane(pebrel_split::SplitNav::Right, window, cx)
+                    });
+                }),
+            }
+            window.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+            draw(&mut window);
+            assert!(!workspace.read_with(&window, |ws, _| ws.split_drag.is_some()));
+            let mut expected = original.clone();
+            if action == "swap" {
+                expected.reverse();
+            }
+            assert_eq!(ids(&window), expected, "{action}");
+            assert!(window.debug_bounds("split-drag-preview-line").is_none());
+            assert!(window.debug_bounds("confirm-dialog-ok").is_none());
+            for receiver in &receivers {
+                assert!(!receiver.try_iter().any(|msg| matches!(msg, Msg::Shutdown)));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn tab_scroll_capture_ends_on_blur_escape_and_outside_release(cx: &mut TestAppContext) {
+        let (workspace, _, _, mut window) = open_painted_workspace(&[1; 12], cx);
+        window.simulate_resize(size(px(900.0), px(360.0)));
+        draw(&mut window);
+        for action in ["blur", "escape", "outside"] {
+            let row = window.debug_bounds("sidebar-tab-0").unwrap().center();
+            window.simulate_mouse_move(row, None, Modifiers::default());
+            draw(&mut window);
+            let thumb = window.debug_bounds("sidebar-tabs-scroll-thumb").unwrap().center();
+            window.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::default());
+            draw(&mut window);
+            assert!(workspace.read_with(&window, |w, _| w.tabs_scroll_grab.is_some()));
+            match action {
+                "blur" => window.deactivate_window(),
+                "escape" => window.simulate_keystrokes("escape"),
+                _ => window.simulate_mouse_up(
+                    point(px(-10.0), px(-10.0)),
+                    MouseButton::Left,
+                    Modifiers::default(),
+                ),
+            }
+            draw(&mut window);
+            assert!(!workspace.read_with(&window, |w, _| w.pointer_drag_active()), "{action}");
+            if action == "blur" {
+                window.update(|window, _| window.activate_window());
+            }
+            if action != "outside" {
+                window.simulate_mouse_up(thumb, MouseButton::Left, Modifiers::default());
+            }
+            draw(&mut window);
+        }
+    }
+
+    #[gpui::test]
     fn spinner_frames_reuse_single_terminal_snapshot(cx: &mut TestAppContext) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1], cx);
         assert_spinner_reuses_terminal_paint(&workspace, &terminals, &mut window);
+    }
+
+    pub(super) struct VisibilityUpdates(pub(super) Cell<usize>);
+    impl gpui::Global for VisibilityUpdates {}
+
+    #[gpui::test]
+    fn spinner_frames_skip_unchanged_pane_visibility(cx: &mut TestAppContext) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
+        window.update(|_, cx| cx.set_global(VisibilityUpdates(Cell::new(0))));
+        for _ in 0..4 {
+            assert_spinner_running(&workspace, &mut window);
+        }
+        window.update(|_, cx| assert_eq!(cx.global::<VisibilityUpdates>().0.get(), 0));
+
+        workspace.update(&mut window, |workspace, cx| {
+            workspace.active = 1;
+            cx.notify();
+        });
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        window.update(|_, cx| {
+            assert_eq!(cx.global::<VisibilityUpdates>().0.get(), 2);
+            for (index, terminal) in terminals.iter().enumerate() {
+                assert_eq!(terminal.read(cx).output_visible(), index == 1);
+            }
+        });
     }
 
     #[gpui::test]
@@ -626,6 +923,75 @@ mod tests {
         window.deactivate_window();
         draw(&mut window);
         assert!(!workspace.read_with(&window, |workspace, _| workspace.spinner_window_active));
+        assert_spinner_running(&workspace, &mut window);
+    }
+
+    #[gpui::test]
+    fn busy_tab_tooltips_resolve_only_on_demand_and_follow_the_original_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        workspace.update(&mut window, |workspace, _| {
+            workspace.tab_meta[0].custom_name = Some("Preview".into());
+            workspace.tab_meta[1].custom_name = Some("Other".into());
+        });
+        for terminal in &terminals {
+            terminal.update(&mut window, |view, cx| {
+                view.cwd = "/work/initial".into();
+                view.running_program = Some("yarn".into());
+                cx.notify();
+            });
+        }
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        let hints = workspace.read_with(&window, |workspace, cx| {
+            [workspace.tab_presentation(0, cx, false), workspace.top_tab_presentation(0, cx, false)]
+                .map(|row| row.tooltip.unwrap())
+        });
+        terminals[0].update(&mut window, |view, _| view.cwd = "/work/shop".into());
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.move_tab(0, 1, window, cx));
+            for hint in hints {
+                assert_eq!(&*hint.text(cx), "Preview\n/work/shop\nyarn");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn busy_tabs_share_one_deadline_and_stop_before_a_hidden_frame(cx: &mut TestAppContext) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 4], cx);
+        for terminal in terminals {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = Some("yarn".into());
+                cx.notify();
+            });
+        }
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        let advance = |window: &mut VisualTestContext, ms| {
+            window.executor().advance_clock(Duration::from_millis(ms));
+            window.run_until_parked();
+            window.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        let phase = workspace.read_with(&window, |w, _| w.spinner_phase);
+        // Several unrelated paints in the first 12ms must not request vsync.
+        for _ in 0..3 {
+            workspace.update(&mut window, |_, cx| cx.notify());
+            draw(&mut window);
+            assert_eq!(advance(&mut window, 4), 0);
+        }
+        assert_eq!(workspace.read_with(&window, |w, _| w.spinner_phase), phase);
+        assert_eq!(advance(&mut window, 5), 1);
+        draw(&mut window);
+        let phase = workspace.read_with(&window, |w, _| w.spinner_phase);
+        workspace.update(&mut window, |workspace, _| workspace.window_hidden = true);
+        assert_eq!(advance(&mut window, 500), 0);
+        assert_eq!(workspace.read_with(&window, |w, _| w.spinner_phase), phase);
+        workspace.update(&mut window, |workspace, cx| {
+            workspace.window_hidden = false;
+            cx.notify();
+        });
+        draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
     }
 

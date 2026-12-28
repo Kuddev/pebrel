@@ -8,6 +8,53 @@ use pebrel_terminal::index::{Column, Line, Point as TermPoint};
 use pebrel_terminal::term::TermMode;
 
 use super::{SidebarActivity, TerminalView, TerminalViewEvent};
+use crate::runtime_api::RuntimeTaskState;
+
+/// One receipt per pane, shared by the checkmark and its settled dot.
+#[derive(Default)]
+pub(super) enum CompletionBadge {
+    #[default]
+    Inactive,
+    Unread,
+    Flash(std::time::Instant),
+    Seen,
+}
+
+impl CompletionBadge {
+    fn observe(&mut self, state: RuntimeTaskState) {
+        if state != RuntimeTaskState::Finished {
+            *self = Self::Inactive;
+        } else if matches!(self, Self::Inactive) {
+            *self = Self::Unread;
+        }
+    }
+
+    fn mark_seen(&mut self) -> bool {
+        if matches!(self, Self::Unread | Self::Flash(_)) {
+            *self = Self::Seen;
+            return true;
+        }
+        false
+    }
+
+    fn tick(&mut self, state: RuntimeTaskState, changed: bool) -> bool {
+        self.observe(state);
+        match self {
+            Self::Unread if changed => *self = Self::Flash(std::time::Instant::now()),
+            Self::Flash(at) if at.elapsed() >= super::COMPLETION_FLASH => *self = Self::Unread,
+            _ => return false,
+        }
+        true
+    }
+
+    fn activity(&self) -> SidebarActivity {
+        match self {
+            Self::Seen => SidebarActivity::Idle,
+            Self::Flash(_) => SidebarActivity::Completed,
+            _ => SidebarActivity::Done,
+        }
+    }
+}
 
 /// OSC 9;4 是程序对自身状态的明确声明，比 BEL/标题/进程树推断可靠；但 Agent
 /// hook 对 Claude/Codex 回合有更完整的语义，不能被遗留的进度码覆盖。
@@ -43,14 +90,11 @@ impl TerminalView {
             return None;
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
+        let foreground = self.running_program.as_deref();
         let child = (session.shell_pid != 0)
-            .then(|| crate::process_tree::busy_child(session.shell_pid))
+            .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();
-        crate::process_tree::close_warning_process(
-            remote,
-            self.running_program.as_deref(),
-            child.as_deref(),
-        )
+        crate::process_tree::close_warning_process(remote, foreground, child.as_deref())
     }
 
     pub(super) fn local_omp_foreground(&self) -> bool {
@@ -152,6 +196,7 @@ impl TerminalView {
         self.ssh_connect_last_step = std::time::Instant::now();
         if matches!(stage, crate::ssh_session::SshStage::Failed(_)) {
             self.path_drop.invalidate();
+            self.image_paste.cancel();
             self.port_forward_task = None;
             self.port_forwards.clear();
             self.pending_runtime_submit = None;
@@ -246,7 +291,6 @@ impl TerminalView {
 
     pub fn runtime_task_state(&self) -> crate::runtime_api::RuntimeTaskState {
         use crate::ai_agents::AgentStatus;
-        use crate::runtime_api::RuntimeTaskState;
         if self.error.is_some()
             || matches!(self.ssh_stage.as_ref(), Some(crate::ssh_session::SshStage::Failed(_)))
         {
@@ -413,13 +457,7 @@ impl TerminalView {
             crate::runtime_api::RuntimeTaskState::WaitingInput => SidebarActivity::WaitingInput,
             crate::runtime_api::RuntimeTaskState::Attention => SidebarActivity::Attention,
             // 刚完成的那一小会儿画对勾，之后沉降为圆点。
-            crate::runtime_api::RuntimeTaskState::Finished => {
-                if self.completed_at.is_some() {
-                    SidebarActivity::Completed
-                } else {
-                    SidebarActivity::Done
-                }
-            },
+            crate::runtime_api::RuntimeTaskState::Finished => self.completion_badge.activity(),
             crate::runtime_api::RuntimeTaskState::Failed => unreachable!("handled above"),
             crate::runtime_api::RuntimeTaskState::Idle => SidebarActivity::Idle,
         }
@@ -469,6 +507,21 @@ impl TerminalView {
             crate::ssh::ssh_destination(&self.suggest.last_committed).is_some();
     }
 
+    // A whole turn can fit between watchdog ticks. Observe accepted reports
+    // immediately, after applying the normal OSC/Hook precedence.
+    pub(super) fn observe_completion(&mut self) {
+        self.completion_badge.observe(self.runtime_task_state());
+    }
+
+    pub(in crate::gpui_shell) fn has_unread_completion(&self) -> bool {
+        matches!(self.completion_badge, CompletionBadge::Unread | CompletionBadge::Flash(_))
+            && !self.is_reading_answer()
+    }
+
+    pub(in crate::gpui_shell) fn mark_completion_seen(&mut self) -> bool {
+        self.effect_output_visible() && self.completion_badge.mark_seen()
+    }
+
     /// 认出「刚刚进入完成」这个边沿，并让对勾在闪现窗口结束后自己沉降为圆点。
     ///
     /// 由 1Hz 的 agent 看门狗调用（`workspace::agents::start_agent_screen_watchdog`）：
@@ -477,15 +530,8 @@ impl TerminalView {
     /// 这个精度，换来的是零新增定时器。
     pub(crate) fn sync_activity_badges(&mut self, cx: &mut Context<Self>) {
         let state = self.runtime_task_state();
-        if self.last_task_state != Some(state) {
-            self.last_task_state = Some(state);
-            self.completed_at = (state == crate::runtime_api::RuntimeTaskState::Finished)
-                .then(std::time::Instant::now);
-            cx.notify();
-            return;
-        }
-        if self.completed_at.is_some_and(|at| at.elapsed() >= super::COMPLETION_FLASH) {
-            self.completed_at = None;
+        let changed = self.last_task_state.replace(state) != Some(state);
+        if self.completion_badge.tick(state, changed) || changed {
             cx.notify();
         }
     }
@@ -752,10 +798,28 @@ impl TerminalView {
         if submit {
             self.capture_runtime_prompt();
         }
+        let mode = self.term_mode();
+        let prompt_agent = self
+            .effective_program_status()
+            .filter(|status| !status.is_result())
+            .and_then(|status| status.app.as_deref())
+            .map_or_else(
+                || {
+                    runtime_chat_agent_kind(
+                        self.running_program.as_deref(),
+                        self.command_running_disproved,
+                    )
+                },
+                crate::ai_agents::AgentKind::parse,
+            );
         let mut bytes = if codex_submit {
-            crate::input::terminal_input::build_runtime_codex_submission(&text, self.term_mode())
+            crate::input::terminal_input::build_runtime_codex_submission(&text, mode)
         } else {
-            crate::input::terminal_input::build_runtime_text_sequence(&text, self.term_mode())
+            crate::input::terminal_input::build_runtime_prompt_sequence(
+                prompt_agent.map(crate::ai_agents::AgentKind::slug),
+                &text,
+                mode,
+            )
         };
         if submit && !codex_submit {
             // Non-Codex input keeps the echo barrier. Enter must still follow
@@ -1145,7 +1209,7 @@ impl TerminalView {
     pub(super) fn mark_command_running(&mut self) {
         self.consume_native_prompt();
         if !self.command_running {
-            self.assign_pasted_images_to_command();
+            self.image_paste.observe_command_start();
             self.prompt_process_probe = None;
             self.last_prompt_process_probe = None;
             self.command_started = Some(std::time::Instant::now());
@@ -1156,7 +1220,7 @@ impl TerminalView {
         self.command_running = true;
         self.command_running_disproved = false;
         self.last_command_failed = false;
-        self.completed_at = None;
+        self.completion_badge = CompletionBadge::Inactive;
     }
 
     /// 进程树对账：补 agent 身份、给 `command_running` 做反证。
@@ -1444,6 +1508,29 @@ mod tests {
         InputOrigin, SidebarActivity, activity_probe_still_current, local_context_refusal,
         probe_result_is_current, progress_sidebar_activity, runtime_chat_agent_kind,
     };
+
+    #[test]
+    fn viewing_a_completion_consumes_both_badge_phases_until_the_next_turn() {
+        use super::CompletionBadge;
+        use crate::runtime_api::RuntimeTaskState::{Finished, Running};
+
+        let mut badge = CompletionBadge::default();
+        badge.mark_seen();
+        badge.observe(Finished);
+        assert_eq!(badge.activity(), SidebarActivity::Done);
+        badge.mark_seen();
+        badge.tick(Finished, true);
+        assert_eq!(badge.activity(), SidebarActivity::Idle);
+
+        badge.observe(Running);
+        badge.observe(Finished);
+        assert_eq!(badge.activity(), SidebarActivity::Done);
+        badge.tick(Finished, true);
+        assert_eq!(badge.activity(), SidebarActivity::Completed);
+        badge.mark_seen();
+        badge.tick(Finished, false);
+        assert_eq!(badge.activity(), SidebarActivity::Idle);
+    }
 
     /// 看门狗探测改后台后的采纳判定：命令身份与 shell pid 都没变才采纳。
     /// 晚到批次一旦被采纳，会把新命令立刻判完（Fleet 移植评估强调的回归

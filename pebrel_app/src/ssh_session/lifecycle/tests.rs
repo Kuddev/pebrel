@@ -349,6 +349,15 @@ impl server::Handler for Loopback {
         Ok(())
     }
 
+    async fn agent_request(
+        &mut self,
+        _channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        self.data.send(b"agent-forward".to_vec()).unwrap();
+        Ok(true)
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,
@@ -740,6 +749,84 @@ impl Fixture {
 }
 
 #[test]
+fn opted_in_host_has_no_forwarding_gate_on_fresh_or_reused_auxiliary_routes() {
+    check(async {
+        let mut fixture = Fixture::new(Mode::Open).await;
+        fixture.route.destination.forward_agent = true;
+        let fresh = fixture.connect().await;
+        let cached = fixture.connect().await;
+        assert!(!fresh.reused && cached.reused);
+        assert!(Arc::ptr_eq(&fresh.session, &cached.session));
+        assert!(fresh.agent_forward.is_none());
+        assert!(cached.agent_forward.is_none());
+        assert!(fixture.data.try_recv().is_err());
+        fixture.forget(&fresh.session).await;
+    });
+}
+
+#[test]
+fn agent_forwarding_is_dedicated_to_the_opted_in_shell_not_the_pool() {
+    check(async {
+        let mut fixture = Fixture::new(Mode::Open).await;
+        let events = Events::default();
+        let ordinary = fixture.connect().await;
+        fixture.route.destination.forward_agent = true;
+        let (first, mut first_shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"agent-forward");
+        assert!(!first.reused);
+        assert!(!Arc::ptr_eq(&ordinary.session, &first.session));
+        let (second, mut second_shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert_eq!(fixture.data.recv().await.unwrap(), b"agent-forward");
+        assert!(!Arc::ptr_eq(&first.session, &second.session));
+        first_shell.finish().await.unwrap();
+        second_shell.finish().await.unwrap();
+        fixture.route.destination.forward_agent = false;
+        let (again, mut shell, _) =
+            connect_shell(&fixture.route, size(), None, None, &events).await.unwrap();
+        assert!(again.reused);
+        assert!(Arc::ptr_eq(&ordinary.session, &again.session));
+        assert!(fixture.data.try_recv().is_err());
+        shell.finish().await.unwrap();
+        fixture.forget(&ordinary.session).await;
+    });
+}
+
+#[test]
+fn forwarded_agent_is_requested_only_for_the_final_exec_and_its_shell_fallback() {
+    check(async {
+        for mode in [Mode::Integration, Mode::RejectIntegration] {
+            let mut fixture = Fixture::new(mode).await;
+            fixture.route.destination.forward_agent = true;
+            let (acquired, mut shell, _) =
+                connect_shell(&fixture.route, size(), None, None, &Events::default())
+                    .await
+                    .unwrap();
+            // Setup is optional when hooks are disabled. Neither probes nor a
+            // setup exec can get an agent. Shell confirmation orders these events.
+            let mut observed = Vec::new();
+            while let Ok(event) = fixture.data.try_recv() {
+                observed.push(event);
+            }
+            let mut expected = Vec::new();
+            if observed.first().is_some_and(|event| event == b"snapshot") {
+                expected.extend([b"snapshot".to_vec(), b"apply".to_vec()]);
+            }
+            expected.extend([b"agent-forward".to_vec(), b"bootstrap".to_vec()]);
+            if mode == Mode::RejectIntegration {
+                expected.push(b"agent-forward".to_vec());
+            }
+            assert_eq!(observed, expected);
+            assert!(super::super::pool::cached(&acquired.key).await.is_none());
+            assert!(shell.agent_lease.is_some());
+            shell.finish().await.unwrap();
+            assert!(shell.agent_lease.is_none());
+        }
+    });
+}
+
+#[test]
 fn integration_exec_routes_only_the_current_channel_token_without_accept_env() {
     check(async {
         let mut fixture = Fixture::new(Mode::Integration).await;
@@ -901,6 +988,91 @@ fn shell_confirmation_preserves_early_output_and_remote_directory() {
 }
 
 #[test]
+fn ssh_grid_previews_preserve_alternate_screen_until_pty_resize() {
+    use pebrel_terminal::index::{Column, Line};
+
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+    stream.resize(size());
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h\x1b[24;79HS\x1b[1;23r");
+
+    // A preview does not send window-change. Output still uses the old PTY
+    // coordinates, and returning to the original viewport gets no redraw.
+    resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[23;1Hlog\x1bD");
+    resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+    assert_eq!(terminal.lock().grid()[Line(21)][Column(0)].c, 'l');
+    assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[S");
+    assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+
+    resize_grid(&terminal, &mut stream, &events, narrow, None);
+    resize_grid(&terminal, &mut stream, &events, narrow, Some(size()));
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (40, 12));
+}
+
+#[test]
+fn ssh_primary_preview_can_return_to_pty_size_after_entering_alternate_screen() {
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let preview = WindowSize { num_cols: 100, num_lines: 30, ..size() };
+    resize_grid(&terminal, &mut stream, &events, size(), Some(preview));
+    assert_eq!(terminal.lock().columns(), 100);
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h");
+    resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (80, 24));
+}
+
+#[test]
+fn ssh_alternate_first_frame_uses_pty_coordinates_during_primary_preview() {
+    use pebrel_terminal::index::{Column, Line};
+
+    let frame = b"\x1b[?1049h\x1b[24;79HS\x1b[1;23r\x1b[23;1Hlog\x1bD";
+    for chunk_size in [1, 7, frame.len()] {
+        let events = Events::default();
+        let terminal = terminal(&events);
+        let mut stream = StreamProcessor::default();
+        stream.resize(size());
+        let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+        resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+        assert_eq!(terminal.lock().columns(), 40);
+
+        // The first repaint can follow DECSET 1049 in the same SSH packet.
+        for chunk in frame.chunks(chunk_size) {
+            stream.feed(&mut terminal.lock(), &events, chunk);
+        }
+        {
+            let term = terminal.lock();
+            assert_eq!((term.columns(), term.screen_lines()), (80, 24));
+            assert_eq!(term.grid()[Line(21)][Column(0)].c, 'l');
+            assert_eq!(term.grid()[Line(23)][Column(78)].c, 'S');
+        }
+
+        resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+        stream.feed(&mut terminal.lock(), &events, b"\x1b[S");
+        assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+    }
+}
+
+#[test]
+fn ssh_committed_preview_is_not_undone_on_alternate_entry() {
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+    resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+    resize_grid(&terminal, &mut stream, &events, narrow, None);
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h");
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (40, 12));
+}
+
+#[test]
 fn ssh_resize_updates_grid_and_remote_pty() {
     check(async {
         let mut fixture = Fixture::new(Mode::Open).await;
@@ -955,13 +1127,25 @@ fn ssh_resize_updates_grid_and_remote_pty() {
     });
 }
 
+fn first_row(terminal: &FairMutex<Term<Events>>) -> String {
+    use pebrel_terminal::index::{Column, Line};
+    let terminal = terminal.lock();
+    (0..terminal.columns())
+        .map(|column| terminal.grid()[Line(0)][Column(column)].c)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
 #[test]
 fn ssh_delayed_synchronized_redraw_keeps_the_complete_screen_visible() {
     check(async {
         let mut fixture = Fixture::new(Mode::EchoOutput).await;
         let acquired = fixture.connect().await;
         let (wake_tx, mut wakes) = mpsc::unbounded_channel();
-        let events = Events { wakeups: Some(wake_tx), ..Default::default() };
+        let (reply_tx, mut replies) = mpsc::unbounded_channel();
+        let events =
+            Events { wakeups: Some(wake_tx), replies: Some(reply_tx), ..Default::default() };
         let terminal = terminal(&events);
         let (mut channel, token) =
             open_shell(&acquired, size(), None, None, &events).await.unwrap();
@@ -973,45 +1157,103 @@ fn ssh_delayed_synchronized_redraw_keeps_the_complete_screen_visible() {
         });
         wakes.recv().await.unwrap(); // Initial shell output.
 
-        for bytes in [b"\x1b[2J\x1b[HCOMPLETE".as_slice(), b"\x1b[?2026h\x1b[HEARLY HISTORY"] {
-            input_tx.send(Msg::Input(bytes.to_vec().into())).unwrap();
-            assert_eq!(fixture.data.recv().await.unwrap(), bytes);
-            wakes.recv().await.unwrap();
-        }
-        // Longer than the parser's local-PTY default, but a realistic network gap.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let first_row = || {
-            use pebrel_terminal::index::{Column, Line};
-            let terminal = terminal.lock();
-            (0..terminal.columns())
-                .map(|column| terminal.grid()[Line(0)][Column(column)].c)
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
+        // CSI 16 t is answered during feed even when VTE holds the frame. On this
+        // single-thread runtime the batch finishes before the test can read the reply.
+        let mut echo = async |bytes: &[u8]| {
+            let packet = [bytes, b"\x1b[16t"].concat();
+            input_tx.send(Msg::Input(packet.clone().into())).unwrap();
+            assert_eq!(fixture.data.recv().await.unwrap(), packet);
+            assert!(matches!(
+                replies.recv().await,
+                Some(Msg::Input(reply)) if reply.as_ref() == b"\x1b[6;16;8t"
+            ));
         };
-        assert_eq!(first_row(), "COMPLETE", "an incomplete remote redraw became visible");
+        echo(b"\x1b[2J\x1b[HCOMPLETE\x1b[?2026h").await;
+        wakes.try_recv().expect("visible prefix");
+        assert_eq!(first_row(&terminal), "COMPLETE");
+        echo(b"\x1b[HEARLY HISTORY").await;
+        // Exercise a gap longer than VTE's default with no SSH I/O outstanding.
+        tokio::time::pause();
+        assert!(tokio::time::timeout(Duration::from_millis(300), wakes.recv()).await.is_err());
+        tokio::time::resume();
+        assert_eq!(first_row(&terminal), "COMPLETE", "an incomplete remote redraw became visible");
 
         // Holding a display frame must not hold keyboard input behind it.
-        input_tx.send(Msg::Input(b"key".to_vec().into())).unwrap();
-        assert_eq!(fixture.data.recv().await.unwrap(), b"key");
-        wakes.recv().await.unwrap();
-        assert_eq!(first_row(), "COMPLETE");
+        echo(b"key").await;
+        assert!(wakes.is_empty());
+        assert_eq!(first_row(&terminal), "COMPLETE");
 
-        let final_frame = b"\x1b[2J\x1b[HLATEST\x1b[?2026l";
-        input_tx.send(Msg::Input(final_frame.to_vec().into())).unwrap();
-        assert_eq!(fixture.data.recv().await.unwrap(), final_frame);
-        wakes.recv().await.unwrap();
-        assert_eq!(first_row(), "LATEST");
-
-        input_tx.send(Msg::Input(b"\x1b[?2026h\x1b[2J\x1b[HRECOVERED".to_vec().into())).unwrap();
-        fixture.data.recv().await.unwrap();
-        wakes.recv().await.unwrap();
-        assert_eq!(first_row(), "LATEST");
+        echo(b"\x1b[2J\x1b[HLATEST\x1b[?2026l\x1b[?2026h").await;
+        wakes.try_recv().expect("completed frame before the next synchronized update");
+        assert_eq!(first_row(&terminal), "LATEST");
+        echo(b"\x1b[2J\x1b[HRECOVERED").await;
+        assert!(wakes.is_empty());
+        assert_eq!(first_row(&terminal), "LATEST");
         // A silent peer that omits the end marker cannot freeze the pane.
+        tokio::time::pause();
         tokio::time::timeout(Duration::from_secs(2), wakes.recv()).await.unwrap().unwrap();
-        assert_eq!(first_row(), "RECOVERED");
+        tokio::time::resume();
+        assert_eq!(first_row(&terminal), "RECOVERED");
         input_tx.send(Msg::Shutdown).unwrap();
         assert!(running.await.unwrap().is_ok());
+        fixture.forget(&acquired.session).await;
+    });
+}
+
+#[test]
+fn ssh_sync_deadline_drains_one_ready_batch_before_expiring_the_frame() {
+    use pebrel_terminal::index::{Column, Line};
+
+    check(async {
+        let fixture = Fixture::new(Mode::Open).await;
+        let acquired = fixture.connect().await;
+        let mut channel = open_pty(&acquired.session, size()).await.unwrap();
+        let (wake_tx, wakes) = mpsc::unbounded_channel();
+        let events = Events { wakeups: Some(wake_tx), ..Default::default() };
+        let terminal = terminal(&events);
+        let mut stream = StreamProcessor::default();
+        stream.feed(&mut terminal.lock(), &events, b"OLD\x1b[?2026h\rPART");
+        let deadline = stream.next_sync_timeout().unwrap();
+
+        // Deliver the watchdog directly with a split end marker and a new frame already queued.
+        channel.pending.extend([
+            ChannelMsg::Data { data: b"\rDONE\x1b[?20".as_slice().into() },
+            ChannelMsg::ExtendedData { data: b"26l\x1b[?2026h\rNEXT".as_slice().into(), ext: 1 },
+            ChannelMsg::Eof,
+            ChannelMsg::ExitStatus { exit_status: 0 },
+        ]);
+        handle_sync_deadline(&mut channel, &mut stream, &terminal, &events, deadline);
+        assert_eq!(wakes.len(), 1, "the watchdog published the partial redraw");
+        assert_eq!(terminal.lock().grid()[Line(0)][Column(0)].c, 'D');
+        let next = stream.next_sync_timeout().expect("the next frame must stay buffered");
+
+        // A control at the head must stay there, without deferring the next timeout.
+        handle_sync_deadline(&mut channel, &mut stream, &terminal, &events, next);
+        assert_eq!(terminal.lock().grid()[Line(0)][Column(0)].c, 'N');
+        assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::Eof)));
+        assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::ExitStatus { .. })));
+
+        // A begin without an end renews VTE's timer but does not replace the frame.
+        stream.feed(&mut terminal.lock(), &events, b"\x1b[?2026h\rFIRST");
+        let deadline = stream.next_sync_timeout().unwrap();
+        channel.pending.extend([
+            ChannelMsg::Data { data: b"\x1b[?2026h\rRENEW".as_slice().into() },
+            ChannelMsg::Eof,
+        ]);
+        handle_sync_deadline(&mut channel, &mut stream, &terminal, &events, deadline);
+        assert!(stream.next_sync_timeout().is_none());
+        assert_eq!(first_row(&terminal), "RENEW");
+        assert!(matches!(channel.pending.pop_front(), Some(ChannelMsg::Eof)));
+
+        stream.feed(&mut terminal.lock(), &events, b"\x1b[?2026h\rBUSY");
+        let deadline = stream.next_sync_timeout().unwrap();
+        channel
+            .pending
+            .extend((0..129).map(|_| ChannelMsg::Data { data: b"\r".as_slice().into() }));
+        handle_sync_deadline(&mut channel, &mut stream, &terminal, &events, deadline);
+        assert_eq!(channel.pending.len(), 1, "the watchdog drained more than one batch");
+        assert!(stream.next_sync_timeout().is_none());
+        assert_eq!(terminal.lock().grid()[Line(0)][Column(0)].c, 'B');
         fixture.forget(&acquired.session).await;
     });
 }
@@ -1034,25 +1276,111 @@ fn ssh_unfinished_synchronized_output_is_preserved_on_exit_disconnect_and_shutdo
                 pump(&mut channel, token, size(), &pump_terminal, &pump_events, &mut input).await
             });
             wakes.recv().await.unwrap();
-            input_tx
-                .send(Msg::Input(b"\x1b[?2026h\x1b[2J\x1b[HFINAL OUTPUT".to_vec().into()))
-                .unwrap();
-            fixture.data.recv().await.unwrap();
-            wakes.recv().await.unwrap();
+            let frame = b"\x1b[2J\x1b[HBEFORE\x1b[?2026h\x1b[2J\x1b[HFINAL OUTPUT";
+            input_tx.send(Msg::Input(frame.to_vec().into())).unwrap();
+            assert_eq!(fixture.data.recv().await.unwrap(), frame);
+            wakes.recv().await.expect("visible prefix before the unfinished frame");
+            assert_eq!(first_row(&terminal), "BEFORE");
             input_tx
                 .send(ending.map_or(Msg::Shutdown, |byte| Msg::Input(vec![byte].into())))
                 .unwrap();
             let result = running.await.unwrap();
             assert_eq!(result.is_ok(), ending != Some(b'\x03'));
-            let terminal = terminal.lock();
-            use pebrel_terminal::index::{Column, Line};
-            let row: String = (0..terminal.columns())
-                .map(|column| terminal.grid()[Line(0)][Column(column)].c)
-                .collect();
-            assert_eq!(row.trim_end(), "FINAL OUTPUT");
-            drop(terminal);
+            assert_eq!(wakes.len(), 1, "flush the unfinished frame once on {ending:?}");
+            assert_eq!(first_row(&terminal), "FINAL OUTPUT");
             fixture.forget(&acquired.session).await;
         }
+    });
+}
+
+#[test]
+fn ssh_repeated_mid_frame_packets_do_not_wake_until_commit() {
+    check(async {
+        let fixture = Fixture::new(Mode::Open).await;
+        let acquired = fixture.connect().await;
+        let (wake_tx, mut wakes) = mpsc::unbounded_channel();
+        let events = Events { wakeups: Some(wake_tx), ..Default::default() };
+        let terminal = terminal(&events);
+        let (mut channel, token) =
+            open_shell(&acquired, size(), None, None, &events).await.unwrap();
+        channel.identity_input = Some(resume::IdentityInput::new(&token, channel.identity.clone()));
+        // Keep each call a distinct batch, independent of socket scheduling.
+        channel.pending = VecDeque::from([ChannelMsg::Eof]);
+        let mut stream = StreamProcessor::default();
+        let mut feed = |message| {
+            feed_ready_output(&mut channel, message, &mut stream, &terminal, &events);
+            (stream.sync_bytes_count(), stream.next_sync_timeout())
+        };
+        let (held, deadline) = feed(ChannelMsg::Data { data: b"A\x1b[?2026h".as_slice().into() });
+        assert_eq!(held, 0);
+        assert!(deadline.is_some());
+        wakes.try_recv().expect("visible A");
+
+        // The split startup identity is stripped before VTE sees the single held byte.
+        let prefix = format!("\x1ePEBREL_PTY_{token}=");
+        assert_eq!(feed(ChannelMsg::Data { data: prefix.into_bytes().into() }), (0, deadline));
+        let suffix = ChannelMsg::Data { data: b"/dev/pts/7:42\x1fB".as_slice().into() };
+        assert_eq!(feed(suffix), (1, deadline));
+        for i in 0..32 {
+            let message = if i % 2 == 0 {
+                ChannelMsg::Data { data: b"x".as_slice().into() }
+            } else {
+                ChannelMsg::ExtendedData { data: b"y".as_slice().into(), ext: 1 }
+            };
+            assert_eq!(feed(message), (i + 2, deadline));
+            assert_eq!(first_row(&terminal), "A");
+        }
+        assert_eq!(wakes.len(), 0, "filtered identity and 32 mid-frame packets");
+
+        let end = ChannelMsg::ExtendedData { data: b"\x1b[?2026l".as_slice().into(), ext: 1 };
+        assert_eq!(feed(end), (0, None));
+        assert_eq!(wakes.len(), 1);
+        assert_eq!(first_row(&terminal), format!("AB{}", "xy".repeat(16)));
+        assert!(matches!(channel.pending.front(), Some(ChannelMsg::Eof)));
+        fixture.forget(&acquired.session).await;
+    });
+}
+
+#[test]
+fn ssh_committed_output_wakes_once_before_a_held_image_in_the_same_batch() {
+    use pebrel_terminal::index::{Column, Line};
+
+    check(async {
+        let fixture = Fixture::new(Mode::Open).await;
+        let acquired = fixture.connect().await;
+        let (wake_tx, mut wakes) = mpsc::unbounded_channel();
+        let events = Events { wakeups: Some(wake_tx), ..Default::default() };
+        let terminal = terminal(&events);
+        let (mut channel, _) = open_shell(&acquired, size(), None, None, &events).await.unwrap();
+        let mut stream = StreamProcessor::default();
+        stream.resize(size());
+        let image_at = |row| terminal.lock().grid()[Line(row)][Column(0)].image().is_some();
+        let mut batch = |first, tail| {
+            channel.pending = VecDeque::from([tail, ChannelMsg::Eof]);
+            feed_ready_output(&mut channel, first, &mut stream, &terminal, &events);
+            wakes.try_recv().expect("committed bytes before the held SIXEL image");
+            assert!(wakes.is_empty());
+        };
+
+        // The injected image marker makes the held tail larger than the wire batch.
+        batch(
+            ChannelMsg::Data { data: b"A\x1b[?2026h".as_slice().into() },
+            ChannelMsg::ExtendedData { data: b"\x1b[2;1H\x1bPq~\x1b\\".as_slice().into(), ext: 1 },
+        );
+        assert_eq!(first_row(&terminal), "A");
+        assert!(!image_at(1));
+        batch(
+            ChannelMsg::ExtendedData { data: b"\x1b[?2026l\x1b[?2026h".as_slice().into(), ext: 1 },
+            ChannelMsg::Data { data: b"\x1b[5;1H\x1bPq~\x1b\\".as_slice().into() },
+        );
+        assert!(image_at(1));
+        assert!(!image_at(4));
+
+        let end = ChannelMsg::Data { data: b"\x1b[?2026l".as_slice().into() };
+        feed_ready_output(&mut channel, end, &mut stream, &terminal, &events);
+        assert_eq!(wakes.len(), 1);
+        assert!(image_at(4));
+        fixture.forget(&acquired.session).await;
     });
 }
 
@@ -1086,13 +1414,8 @@ fn ssh_queued_unmarked_redraw_publishes_once_and_preserves_split_text() {
             wakeups += 1;
         }
         assert_eq!(wakeups, 1, "one queued redraw produced {wakeups} display updates");
-        use pebrel_terminal::index::{Column, Line};
-        let terminal = terminal.lock();
-        let row: String = (0..terminal.columns())
-            .map(|column| terminal.grid()[Line(0)][Column(column)].c)
-            .collect();
+        let row = first_row(&terminal);
         assert!(row.starts_with("LATEST 中 文"), "{row:?}");
-        drop(terminal);
         fixture.forget(&acquired.session).await;
     });
 }
@@ -1467,6 +1790,14 @@ fn shell_only_gateways_receive_terminal_input_on_their_first_channel() {
                     .unwrap();
             assert!(shell.identity_input.is_none());
             assert!(!shell.allows_auxiliary_channels);
+            let (_scope, pane) = super::super::pane_connection::PaneConnectionScope::new(
+                &acquired.session,
+                shell.allows_auxiliary_channels,
+            );
+            assert!(!pane.allows_auxiliary_channels());
+            assert!(super::super::completion::Connection::from_pane(&pane).is_none());
+            assert!(pane.open_sftp().await.is_err());
+            assert!(pane.capture(b"must not execute").await.is_err());
             assert!(super::super::pool::cached(&acquired.key).await.is_none());
             if mode == Mode::DisconnectOnExec {
                 assert_eq!(fixture.data.recv().await.unwrap(), b"forbidden-exec");

@@ -45,6 +45,7 @@ mod pty_startup;
 pub mod reading;
 mod redraw_anchor;
 mod renderable;
+mod screen;
 pub mod search;
 mod text;
 mod title;
@@ -196,6 +197,7 @@ pub struct Term<T> {
     /// Opposite of the active grid. While the alternate screen buffer is active, this will be the
     /// primary grid. Otherwise it is the alternate screen buffer.
     inactive_grid: Grid<Cell>,
+    preview_pty_size: Option<crate::event::WindowSize>,
 
     /// Tabstops.
     tabs: TabStops,
@@ -398,6 +400,7 @@ impl<T> Term<T> {
             input_cluster: None,
             input_end: None,
             inactive_grid,
+            preview_pty_size: None,
             scroll_region,
             event_proxy,
             damage,
@@ -597,6 +600,7 @@ impl<T> Term<T> {
 
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
+        self.preview_pty_size = None;
         self.presentation_origin = None;
         self.cancel_redraw_anchor();
         let old_cols = self.columns();
@@ -675,34 +679,6 @@ impl<T> Term<T> {
     #[inline]
     pub fn mode(&self) -> &TermMode {
         &self.mode
-    }
-
-    /// Swap primary and alternate screen buffer.
-    pub fn swap_alt(&mut self) {
-        self.invalidate_mouse_input();
-        self.reset_input_cluster();
-        self.reading.invalidate();
-        self.cancel_redraw_anchor();
-        if !self.mode.contains(TermMode::ALT_SCREEN) {
-            // Set alt screen cursor to the current primary screen cursor.
-            self.inactive_grid.copy_cursor_from(&self.grid);
-
-            // Drop information about the primary screens saved cursor.
-            self.grid.saved_cursor = self.grid.cursor.clone();
-
-            // Reset alternate screen contents.
-            self.inactive_grid.reset_region(..);
-        }
-
-        mem::swap(&mut self.keyboard_mode_stack, &mut self.inactive_keyboard_mode_stack);
-        let keyboard_mode =
-            self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
-        self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
-
-        mem::swap(&mut self.grid, &mut self.inactive_grid);
-        self.mode ^= TermMode::ALT_SCREEN;
-        self.selection = None;
-        self.mark_fully_damaged();
     }
 
     /// Scroll screen down.
@@ -1151,18 +1127,16 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_up(&mut self, lines: usize) {
         trace!("Moving up: {lines}");
 
-        let line = self.cursor_address_line() - lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let point = self.grid.cursor.point;
+        self.set_relative_cursor_position(point.line - lines, point.column);
     }
 
     #[inline]
     fn move_down(&mut self, lines: usize) {
         trace!("Moving down: {lines}");
 
-        let line = self.cursor_address_line() + lines;
-        let column = self.grid.cursor.point.column;
-        self.goto(line.0, column.0)
+        let point = self.grid.cursor.point;
+        self.set_relative_cursor_position(point.line + lines, point.column);
     }
 
     #[inline]
@@ -1281,16 +1255,14 @@ impl<T: EventListener> Handler for Term<T> {
     fn move_down_and_cr(&mut self, lines: usize) {
         trace!("Moving down and cr: {lines}");
 
-        let line = self.cursor_address_line() + lines;
-        self.goto(line.0, 0)
+        self.set_relative_cursor_position(self.grid.cursor.point.line + lines, Column(0));
     }
 
     #[inline]
     fn move_up_and_cr(&mut self, lines: usize) {
         trace!("Moving up and cr: {lines}");
 
-        let line = self.cursor_address_line() - lines;
-        self.goto(line.0, 0)
+        self.set_relative_cursor_position(self.grid.cursor.point.line - lines, Column(0));
     }
 
     /// Insert tab at cursor position.
@@ -1357,6 +1329,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn linefeed(&mut self) {
         self.reset_input_cluster();
+        self.grid.cursor.input_needs_wrap = false;
         trace!("Linefeed");
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
@@ -1464,6 +1437,7 @@ impl<T: EventListener> Handler for Term<T> {
         // Cleared cells have current background color set.
         let bg = self.grid.cursor.template.bg;
         let line = cursor.point.line;
+        self.invalidate_erased_cells(line, start, end);
         self.damage.damage_line(line.0 as usize, start.0, end.0);
         let row = &mut self.grid[line];
         for cell in &mut row[start..end] {
@@ -1546,19 +1520,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn save_cursor_position(&mut self) {
-        trace!("Saving cursor position");
-
-        self.grid.saved_cursor = self.grid.cursor.clone();
+        self.save_cursor_state();
     }
 
     #[inline]
     fn restore_cursor_position(&mut self) {
-        self.reset_input_cluster();
-        trace!("Restoring cursor position");
-
-        self.damage_cursor();
-        self.grid.cursor = self.grid.saved_cursor.clone();
-        self.damage_cursor();
+        self.restore_cursor_state();
     }
 
     #[inline]
@@ -1577,15 +1544,13 @@ impl<T: EventListener> Handler for Term<T> {
             ansi::LineClearMode::All => (Column(0), Column(self.columns())),
         };
 
+        self.invalidate_erased_cells(point.line, left, right);
         self.damage.damage_line(point.line.0 as usize, left.0, right.0 - 1);
 
         let row = &mut self.grid[point.line];
         for cell in &mut row[left..right] {
             *cell = bg.into();
         }
-
-        let range = self.grid.cursor.point.line..=self.grid.cursor.point.line;
-        self.selection = self.selection.take().filter(|s| !s.intersects_range(range));
     }
 
     /// Set the indexed color value.
@@ -1734,6 +1699,7 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn reverse_index(&mut self) {
         self.reset_input_cluster();
+        self.grid.cursor.input_needs_wrap = false;
         trace!("Reversing index");
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {

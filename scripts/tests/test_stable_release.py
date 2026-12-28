@@ -10,6 +10,7 @@ from scripts.stable_release import (
     STABLE_SHA256_PLACEHOLDER,
     StableReleaseError,
     expected_asset_names,
+    mark_platform_previews,
     render_notes,
     validate_assets,
     validate_changelog,
@@ -38,6 +39,8 @@ def write_fake_asset(path: Path) -> None:
         header = b"\x7fELF\x02\x01\x01\0"
     elif path.suffix == ".deb":
         header = b"!<arch>\n"
+    elif path.suffix == ".rpm":
+        header = b"\xed\xab\xee\xdb\x03\x00\x00\x00"
     elif path.name.endswith(".tar.gz"):
         header = b"\x1f\x8b\x08\0\0\0\0\0"
     elif path.suffix == ".dmg":
@@ -104,6 +107,7 @@ class StableReleaseTests(unittest.TestCase):
         native = workflow.split("\n  native-tests:\n", 1)[1].split("\n  prepare:\n", 1)[0]
         self.assertIn("if: ${{ !inputs.windows_only }}", native)
         self.assertIn("uses: ./.github/workflows/linux-lua.yml", native)
+        self.assertIn("with:\n      release_validation: true", native)
         self.assertIn("actions: read", native)
         self.assertNotIn("continue-on-error", native)
         publish = workflow.split("\n  publish:\n", 1)[1]
@@ -122,9 +126,12 @@ class StableReleaseTests(unittest.TestCase):
         for output in ("native_matrix", "check_matrix"):
             self.assertIn(f"fromJSON(needs.lint.outputs.{output})", shared)
         self.assertIn("runs-on: ${{ matrix.os }}", shared)
-        for event in ("push", "merge_group", "workflow_call", "workflow_dispatch"):
+        self.assertIn('release_validation:', shared)
+        self.assertIn('--release-validation "${{ inputs.release_validation || false }}"', shared)
+        self.assertIn('- runner: macos-26-intel', workflow)
+        for event in ("push", "workflow_call", "workflow_dispatch"):
             with self.subTest(event=event):
-                native, release = plan_matrices(event, {})
+                native, release = plan_matrices(event, {}, release_validation=True)
                 self.assertCountEqual(
                     [row["os"] for row in native],
                     ["ubuntu-24.04", "windows-2022", "windows-11-arm", "macos-26", "macos-26-intel"],
@@ -157,6 +164,7 @@ class StableReleaseTests(unittest.TestCase):
         mutations = (
             ("needs: [prepare, native-tests, aggregate]", "needs: [prepare, aggregate]"),
             ("uses: ./.github/workflows/linux-lua.yml", "uses: ./unrelated.yml"),
+            ("release_validation: true", "release_validation: false"),
             ("  native-tests:\n    if: ${{ !inputs.windows_only }}", "  native-tests:\n    if: false"),
             ("  native-tests:\n", "  native-tests:\n    continue-on-error: true\n"),
         )
@@ -326,6 +334,44 @@ class StableReleaseTests(unittest.TestCase):
                 path.write_text(source + f"\n- `{unexpected}`: `PENDING FINAL BUILD`\n", encoding="utf-8")
                 with self.assertRaisesRegex(StableReleaseError, "SHA256 asset names differ"):
                     validate_notes(path, version)
+
+    def test_272_accepts_published_manifest_and_rejects_extra_rpm(self) -> None:
+        version = "2.7.2"
+        repo = Path(__file__).resolve().parents[2]
+        validate_notes(repo / "docs/release-notes/v2.7.2.md", version)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in expected_asset_names(version):
+                write_fake_asset(root / name)
+            self.assertEqual(len(validate_assets(root, version)), 11)
+            rpm = root / "Pebrel-v2.7.2-linux-x64-preview.rpm"
+            write_fake_asset(rpm)
+            with self.assertRaisesRegex(StableReleaseError, "unexpected: " + re.escape(rpm.name)):
+                validate_assets(root, version)
+
+    def test_273_and_later_require_linux_preview_rpm(self) -> None:
+        for version in ("2.7.3", "2.7.10", "2.8.0"):
+            with self.subTest(version=version):
+                expected = [name.replace("2.7.2", version) for name in expected_asset_names("2.7.2")]
+                expected.append(f"Pebrel-v{version}-linux-x64-preview.rpm")
+                self.assertCountEqual(expected_asset_names(version), expected)
+
+    def test_273_marks_and_validates_linux_rpm(self) -> None:
+        version = "2.7.3"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rpm = root / "Pebrel-v2.7.3-linux-x64-preview.rpm"
+            for name in expected_asset_names(version):
+                if name != rpm.name:
+                    write_fake_asset(root / name)
+            with self.assertRaisesRegex(StableReleaseError, "missing: " + re.escape(rpm.name)):
+                validate_assets(root, version)
+            write_fake_asset(root / "Pebrel-v2.7.3-linux-x64.rpm")
+            mark_platform_previews(root, version)
+            self.assertIn(rpm, validate_assets(root, version))
+            rpm.write_bytes(b"!<arch>\n" + b"\0" * MIN_ASSET_SIZE)
+            with self.assertRaisesRegex(StableReleaseError, "RPM.*" + re.escape(rpm.name)):
+                validate_assets(root, version)
 
     def test_post_191_requires_native_windows_arm64_installer(self) -> None:
         for version in ("1.9.0", "1.9.1"):

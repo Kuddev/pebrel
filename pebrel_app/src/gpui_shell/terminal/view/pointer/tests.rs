@@ -48,8 +48,9 @@ fn open(cx: &mut TestAppContext) -> (Entity<Probe>, VisualTestContext) {
     });
     let mut output = None;
     let (_, window) = cx.add_window_view(|window, cx| {
+        let mut attempted = false;
         let terminal = cx.new(|cx| {
-            TerminalView::new(
+            TerminalView::start_with_local_spawn(
                 1,
                 (80, 24),
                 super::super::TerminalLaunch::Local {
@@ -61,10 +62,18 @@ fn open(cx: &mut TestAppContext) -> (Entity<Probe>, VisualTestContext) {
                     )),
                     shell_name: None,
                 },
+                None,
+                &Default::default(),
                 window,
                 cx,
+                |_, _, _, _, _| {
+                    attempted = true;
+                    Err(std::io::ErrorKind::NotFound.into())
+                },
             )
         });
+        assert!(attempted, "pointer tests must use the injected local launch");
+        assert!(terminal.read(cx).session.is_none());
         let input = cx.new(|cx| InputState::new(window, cx));
         input.read(cx).focus_handle(cx).focus(window, cx);
         let view = cx.new(|cx| {
@@ -742,6 +751,44 @@ fn pi_wheel_pages_remote_fullscreen_without_mouse_reporting(cx: &mut TestAppCont
     });
     wheel_over_terminal(&mut cx, height, false);
     assert!(!receiver.try_iter().any(|message| matches!(message, Msg::Input(_))));
+}
+
+#[gpui::test]
+fn pressing_ctrl_after_scrolling_drops_momentum_without_changing_font(cx: &mut TestAppContext) {
+    use crate::gpui_shell::settings_fixture::{SettingsBytesGuard, lock_theme_studio};
+    use gpui::TouchPhase;
+
+    let _fixture_guard = lock_theme_studio();
+    let _guard = SettingsBytesGuard::capture();
+    let (terminal, mut cx) = terminal_with_history(cx);
+    cx.update(|_, cx| {
+        let settings = cx.global_mut::<Settings>();
+        settings.font_size_px = 15.0;
+        settings.ctrl_wheel_font_zoom = true;
+    });
+    let position = cx.debug_bounds("mouse-terminal").unwrap().center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let wheel = |cx: &mut VisualTestContext, phase, delta, control| {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+            modifiers: Modifiers { control, ..Modifiers::default() },
+            touch_phase: phase,
+        });
+    };
+    wheel(&mut cx, TouchPhase::Moved, 60.0, false);
+    let state = |cx: &VisualTestContext| {
+        terminal.read_with(cx, |view, _| (view.font_size, view.scroll_state().0))
+    };
+    let before = state(&cx);
+    assert!(before.1 > 0);
+    wheel(&mut cx, TouchPhase::Ended, 0.0, false);
+    for delta in [14.0, 8.0, 3.0, 0.5, -0.25] {
+        wheel(&mut cx, TouchPhase::Moved, delta, true);
+        assert_eq!(state(&cx), before);
+    }
+    wheel(&mut cx, TouchPhase::Started, 60.0, true);
+    assert_eq!(state(&cx).0, px(16.0));
 }
 
 #[gpui::test]
