@@ -57,6 +57,13 @@ impl ImagePasteState {
         self.queued.len()
     }
 
+    pub(super) fn observe_command_start(&mut self) {
+        // A short command can start and finish between asynchronous reads,
+        // restoring the same idle timestamp. Expire text and staged images together.
+        self.cancel();
+        self.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
+    }
+
     pub(super) fn cancel(&mut self) {
         self.clipboard_retry = None;
         self.generation = self.generation.wrapping_add(1);
@@ -93,6 +100,7 @@ impl ImagePasteState {
 struct TextTarget {
     term: Weak<FairMutex<Term<super::session::EventProxy>>>,
     epoch: u64,
+    paste_generation: u64,
     started: Option<Instant>,
     mode: TermMode,
 }
@@ -103,6 +111,7 @@ impl TextTarget {
         Some(Self {
             term: Arc::downgrade(term),
             epoch: view.prompt_input_epoch,
+            paste_generation: view.image_paste.generation,
             started: view.command_started,
             mode: *term.lock().mode() & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN),
         })
@@ -113,6 +122,7 @@ impl TextTarget {
             && !view.ssh_failed()
             && view.marked_text.is_none()
             && self.epoch == view.prompt_input_epoch
+            && self.paste_generation == view.image_paste.generation
             && self.started == view.command_started
             && view.session.as_ref().is_some_and(|session| {
                 std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term))
@@ -497,10 +507,6 @@ impl TerminalView {
         .detach();
     }
 
-    pub(super) fn assign_pasted_images_to_command(&mut self) {
-        self.image_paste.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
-    }
-
     pub(super) fn retire_command_images(&mut self, cx: &mut Context<Self>) {
         self.retire_pasted_images(Retire::Command, cx);
     }
@@ -726,6 +732,14 @@ mod tests {
         use super::super::startup_tests::{feed, open};
         let (view, window, _) = open(cx);
         view.update(window, |view, cx| {
+            let idle = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            let running = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            assert!(running.current(view), "the same command was reported twice");
+            view.finish_foreground_command(Some(0), cx);
+            assert!(!idle.current(view), "a later idle prompt cannot inherit a confirmation");
+
             feed(view, b"\x1b[?2004h");
             let target = TextTarget::capture(view).unwrap();
             assert!(target.current(view));
@@ -779,6 +793,15 @@ mod tests {
                 matches!(clipboard_payload(ClipboardItem::new_string(text.into())), Some(ClipboardPayload::Text(value)) if value == text)
             );
         }
+    }
+
+    #[test]
+    fn command_boundary_invalidates_a_pending_image_even_without_a_local_key() {
+        let mut state = ImagePasteState { pending: true, ..Default::default() };
+        let generation = state.generation;
+        state.observe_command_start();
+        assert_ne!(state.generation, generation);
+        assert!(state.cancelling);
     }
 
     #[test]

@@ -46,6 +46,7 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
     window.run_until_parked();
     let text = "语音输入 / voice ".repeat(128);
     for case in [
+        "completed-command",
         "available",
         "busy",
         "late-release",
@@ -92,6 +93,16 @@ fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) 
                     "bracketed" => feed(view, b"\x1b[?2004h"),
                     "alternate" => feed(view, b"\x1b[?1049h"),
                     "replaced" => sequence.set(2),
+                    "completed-command" => {
+                        assert!(view.command_started.is_none());
+                        view.process_event(TermEvent::CommandStart, cx);
+                        assert!(view.command_started.is_some());
+                        view.process_event(
+                            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+                            cx,
+                        );
+                        assert!(view.command_started.is_none());
+                    },
                     "new-command" => view.command_started = Some(std::time::Instant::now()),
                     "cancelled-preedit" => {
                         use gpui::EntityInputHandler as _;

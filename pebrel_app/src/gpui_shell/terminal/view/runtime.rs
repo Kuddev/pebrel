@@ -1160,7 +1160,7 @@ impl TerminalView {
     pub(super) fn mark_command_running(&mut self) {
         self.consume_native_prompt();
         if !self.command_running {
-            self.assign_pasted_images_to_command();
+            self.image_paste.observe_command_start();
             self.prompt_process_probe = None;
             self.last_prompt_process_probe = None;
             self.command_started = Some(std::time::Instant::now());
