@@ -113,11 +113,11 @@ IOS_BUILD_REFERENCES = {
         re.compile(r'^\s*verify_apple_slices\(prefix / "lib/ghostty-vt\.xcframework"\)'),
     ),
     "mobile/ios/project.yml": (
-        re.compile(r'^\s*- framework: \.\./\.\./tmp/ios-vt/apple/lib/ghostty-vt\.xcframework(?=\s|;|$)'),
+        re.compile(r'^\s*- framework: \.\./\.\./tmp/ios-vt/apple/lib/ghostty-vt\.xcframework\s*$'),
     ),
     ".github/workflows/ios.yml": (
-        re.compile(r'^\s*tmp/ios-vt/apple/lib/ghostty-vt\.xcframework(?=\s|;|$)'),
-        re.compile(r"(?<=hashFiles\()'mobile/android/ghostty/UPSTREAM\.json'"),
+        re.compile(r'^\s*tmp/ios-vt/apple/lib/ghostty-vt\.xcframework\s*$'),
+        re.compile(r"^\s*key:\s+vt-\$\{\{\s*hashFiles\('mobile/android/ghostty/UPSTREAM\.json'(?=\s*[,\)])"),
     ),
     "mobile/ios/tools/assets.py": (
         re.compile(r'^\s*shutil\.copytree\(ROOT/"tmp/ios-vt/licenses", licenses/"Ghostty",'),
@@ -126,7 +126,7 @@ IOS_BUILD_REFERENCES = {
         re.compile(r'^\s*for component in \("Ghostty", "SSH", "Fonts"\):'),
     ),
     "mobile/ios/tools/test_audit_ipa.py": (
-        re.compile(r'"Licenses/Ghostty/LICENSE"'),
+        re.compile(r'^\s*"Licenses/Ghostty/LICENSE",\s*"Licenses/SSH/LICENSE"\):\s*$'),
     ),
 }
 

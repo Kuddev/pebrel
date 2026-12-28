@@ -20,6 +20,11 @@ On base `29b8e504b`, `python3 scripts/check_prohibited_names.py range --base
 argument in #1317. The same range also reports prose and a local cache filename;
 neither is a required interface. Eight positive examples fail against this base.
 
+The initial proposal also accepted a framework path followed by `;backup` or
+` copy`, a cache hash inside a step name and an attribution path in a print
+statement. The revised fixtures reject all four forms. Only a complete path,
+the cache-key expression or the expected license tuple can match there.
+
 ## Decision
 
 Propose matching the existing header include in the shared bridge and a small
