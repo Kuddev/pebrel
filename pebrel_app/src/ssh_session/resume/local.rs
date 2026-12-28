@@ -118,7 +118,9 @@ pub(crate) fn parse_local_probe_outcome(output: &str) -> LocalProbeOutcome {
             default_rows.push_str(row);
             default_rows.push('\n');
         } else if let Some(rest) = line.strip_prefix("PEBREL_ENDPOINT\t") {
-            if let Some(endpoint) = Endpoint::parse(rest).into_iter().next() {
+            if let Some(endpoint) =
+                Endpoint::parse(rest).into_iter().next().filter(Endpoint::is_valid_tmux_executable)
+            {
                 endpoints.push((endpoint, String::new()));
             }
         } else if let Some(row) = line.strip_prefix("PEBREL_CLIENT\t")
@@ -200,7 +202,7 @@ PEBREL_LOCAL_TTY\t/dev/pts/4\n\
 PEBREL_ENDPOINT\t/tmp/evil.sh\t/tmp/tmux-1000/a\n\
 PEBREL_CLIENT\t/dev/pts/4\t$1\t100:200\t@1\t%1\n";
         let endpoint = Endpoint { executable: "/tmp/evil.sh".into(), socket: "/tmp/sock".into() };
-        assert!(!endpoint.is_valid());
+        assert!(!endpoint.is_valid_tmux_executable());
         assert_eq!(parse_local_probe_outcome(untrusted_exec), LocalProbeOutcome::Inconclusive);
     }
 }

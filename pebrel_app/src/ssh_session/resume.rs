@@ -34,9 +34,13 @@ impl Default for Endpoint {
 
 impl Endpoint {
     fn is_valid(&self) -> bool {
-        let valid_executable = self.executable == "tmux"
-            || (valid_path(&self.executable) && self.executable.rsplit('/').next() == Some("tmux"));
-        valid_executable && (self.socket.is_empty() || valid_path(&self.socket))
+        (self.executable == "tmux" || valid_path(&self.executable))
+            && (self.socket.is_empty() || valid_path(&self.socket))
+    }
+
+    fn is_valid_tmux_executable(&self) -> bool {
+        self.executable == "tmux"
+            || (valid_path(&self.executable) && self.executable.rsplit('/').next() == Some("tmux"))
     }
 
     fn command(&self) -> String {
@@ -53,7 +57,7 @@ impl Endpoint {
             let Some((executable, socket)) = line.split_once('\t') else { continue };
             if valid_path(executable) && valid_path(socket) {
                 let endpoint = Self { executable: executable.into(), socket: socket.into() };
-                if endpoint.is_valid() && !endpoints.contains(&endpoint) {
+                if !endpoints.contains(&endpoint) {
                     endpoints.push(endpoint);
                 }
             }
@@ -86,6 +90,12 @@ impl ResumeTarget {
             && id(&self.pane, '%')
     }
 
+    /// Stricter validation for persisted targets restored from disk: requires
+    /// the executable basename to be `tmux`.
+    pub(crate) fn is_valid_persisted(&self) -> bool {
+        self.is_valid() && self.endpoint.is_valid_tmux_executable()
+    }
+
     fn parse(output: &str, tty: &str, endpoint: &Endpoint) -> Option<Self> {
         let mut matching = output.lines().filter_map(|line| {
             let fields: Vec<_> = line.trim_end_matches('\r').split('\t').collect();
@@ -114,24 +124,28 @@ impl ResumeTarget {
     }
 
     pub(crate) fn attach_command(&self) -> Option<String> {
-        if !self.is_valid() {
+        if !self.is_valid_persisted() {
             return None;
         }
+        Some(self.build_attach_command())
+    }
+
+    fn build_attach_command(&self) -> String {
         let command = self.endpoint.command();
         let session = quote(&self.session);
         let window = quote(&format!("{}:{}", self.session, self.window));
         let pane = quote(&format!("{}:{}.{}", self.session, self.window, self.pane));
-        Some(format!(
+        format!(
             "if [ \"$({command} display-message -p -t {session} '#{{session_created}}:#{{pid}}' 2>/dev/null)\" = {} ] && \
              {command} select-window -t {window} 2>/dev/null && \
              {command} select-pane -t {pane} 2>/dev/null; then \
              {command} attach-session -t {session}; fi",
             quote(&self.identity)
-        ))
+        )
     }
 
     fn attach(&self) -> String {
-        self.attach_command().map(|cmd| format!("{cmd}; ")).unwrap_or_default()
+        format!("{}; ", self.build_attach_command())
     }
 }
 

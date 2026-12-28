@@ -189,7 +189,7 @@ impl NebulaWorkspace {
                 } else {
                     crate::session::valid_dir(cwd)
                 };
-            let valid_tmux = tmux.as_ref().filter(|target| target.is_valid()).cloned();
+            let valid_tmux = tmux.as_ref().filter(|target| target.is_valid_persisted()).cloned();
             let is_ssh = matches!(launch_session, LaunchSession::Ssh { .. });
             let launch = match &launch_session {
                 LaunchSession::Ssh { host } => {
