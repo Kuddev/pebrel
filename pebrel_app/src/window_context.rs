@@ -1539,7 +1539,7 @@ impl WindowContext {
     /// 恢复命令经 PTY 输入队列发往已经确认是普通 shell 的窗格。Profile
     /// 命令可以接管所有分屏的输入，SSH 首窗格则可能仍在等待认证。
     fn resume_agent_sessions(
-        &mut self,
+        &self,
         launch: &session::LaunchSession,
         seed: PaneId,
         targets: session_snapshot::RestoredPanes<'_>,
@@ -1547,10 +1547,10 @@ impl WindowContext {
         if !self.display.nebula_resume_ai {
             return;
         }
-        for (pane_id, agent) in targets.into_agents(launch, seed) {
+        let restored = &self.tabs[self.active_tab].launch;
+        for (pane_id, agent) in targets.into_agents(launch, restored, seed) {
             let Some(command) = agent.resume_command() else { continue };
-            let Some(i) = self.pane_index(pane_id) else { continue };
-            let pane = &mut self.panes[i];
+            let Some(pane) = self.pane(pane_id) else { continue };
             pane.notifier.notify(command.into_bytes());
             pane.notifier.notify(vec![b'\r']);
         }
@@ -1596,9 +1596,9 @@ impl WindowContext {
         spawn: &mut impl FnMut(&str) -> Option<PaneId>,
     ) -> Option<Layout> {
         match node {
-            session::LayoutSession::Pane { cwd, agent, .. } => {
+            session::LayoutSession::Pane { cwd, agent, launch, .. } => {
                 let id = spawn(cwd);
-                targets.record(id, agent.as_ref());
+                targets.record(id, agent.as_ref(), launch.as_ref());
                 id.map(Layout::Leaf)
             },
             session::LayoutSession::Split { axis, ratio_permille, first, second } => {

@@ -6,34 +6,57 @@ use super::*;
 /// A collapsed split must not renumber either saved focus or conversation ownership.
 #[derive(Default)]
 pub(super) struct RestoredPanes<'a> {
-    slots: Vec<(Option<PaneId>, Option<&'a session::AgentSession>)>,
+    slots: Vec<RestoredPane<'a>>,
+}
+
+struct RestoredPane<'a> {
+    id: Option<PaneId>,
+    agent: Option<&'a session::AgentSession>,
+    launch: Option<&'a session::LaunchSession>,
 }
 
 impl<'a> RestoredPanes<'a> {
-    pub(super) fn record(&mut self, id: Option<PaneId>, agent: Option<&'a session::AgentSession>) {
-        self.slots.push((id, agent));
+    pub(super) fn record(
+        &mut self,
+        id: Option<PaneId>,
+        agent: Option<&'a session::AgentSession>,
+        launch: Option<&'a session::LaunchSession>,
+    ) {
+        self.slots.push(RestoredPane { id, agent, launch });
     }
 
     fn focused(&self, index: usize, fallback: PaneId) -> PaneId {
-        self.slots.get(index).and_then(|(id, _)| *id).unwrap_or(fallback)
+        self.slots.get(index).and_then(|slot| slot.id).unwrap_or(fallback)
     }
 
     pub(super) fn into_agents(
         self,
-        launch: &session::LaunchSession,
+        saved_tab: &session::LaunchSession,
+        restored: &TabLaunch,
         seed: PaneId,
     ) -> impl Iterator<Item = (PaneId, &'a session::AgentSession)> {
         use session::LaunchSession;
 
-        // spawn_pane_for_profile inherits the profile command on every split.
-        // For SSH only the seed is remote; subsequent leaves are local shells.
-        self.slots.into_iter().filter_map(move |(id, agent)| {
-            let pair = id.zip(agent)?;
-            match launch {
-                LaunchSession::Default | LaunchSession::Shell { .. } => Some(pair),
-                LaunchSession::Ssh { .. } if pair.0 != seed => Some(pair),
-                _ => None,
-            }
+        self.slots.into_iter().filter_map(move |slot| {
+            let (id, agent) = slot.id.zip(slot.agent)?;
+            let default_shell = matches!(slot.launch, None | Some(LaunchSession::Default));
+            let compatible = match (id == seed, restored) {
+                // spawn_pane_for_profile uses a default shell for these secondary panes.
+                (false, TabLaunch::Default | TabLaunch::Shell { .. } | TabLaunch::Ssh(_)) => {
+                    default_shell
+                },
+                // A failed profile or explicit shell leaves the seed in a different environment.
+                (true, TabLaunch::Default) => {
+                    matches!(saved_tab, LaunchSession::Default) && default_shell
+                },
+                (true, TabLaunch::Shell { shell, .. }) => matches!(
+                    slot.launch.unwrap_or(saved_tab),
+                    LaunchSession::Shell { program, args, .. }
+                        if shell.program() == program.as_str() && shell.args() == args.as_slice()
+                ),
+                _ => false,
+            };
+            compatible.then_some((id, agent))
         })
     }
 }
@@ -256,24 +279,49 @@ impl WindowContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use session::LaunchSession;
+
+    fn codex(id: Option<&str>) -> session::AgentSession {
+        session::AgentSession {
+            source: "codex".into(),
+            session_id: id.map(str::to_owned),
+            session_file: None,
+            launch_options: None,
+            codex_profile: None,
+            permission_mode: None,
+        }
+    }
+
+    fn split(
+        first: session::LayoutSession,
+        second: session::LayoutSession,
+    ) -> session::LayoutSession {
+        session::LayoutSession::Split {
+            axis: session::SplitAxis::LeftRight,
+            ratio_permille: 500,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
 
     #[test]
     fn focus_slots_do_not_depend_on_agent_presence_or_successful_siblings() {
         let mut targets = RestoredPanes::default();
-        targets.record(Some(10), None);
-        targets.record(None, None);
-        targets.record(Some(30), None);
-        targets.record(Some(40), None);
+        targets.record(Some(10), None, None);
+        targets.record(None, None, None);
+        targets.record(Some(30), None, None);
+        targets.record(Some(40), None, None);
         assert_eq!(targets.focused(1, 10), 10);
         assert_eq!(targets.focused(2, 10), 30);
         assert_eq!(targets.focused(3, 10), 40);
-        assert_eq!(targets.into_agents(&session::LaunchSession::Default, 10).count(), 0);
+        assert_eq!(
+            targets.into_agents(&LaunchSession::Default, &TabLaunch::Default, 10).count(),
+            0
+        );
     }
 
     #[test]
-    fn inherited_profile_commands_never_receive_resume_input_on_any_split() {
-        use session::LaunchSession;
-
+    fn only_default_secondary_shells_can_resume_after_profile_fallback() {
         let profile = LaunchSession::Profile {
             name: "fixture".into(),
             command: "not-a-shell".into(),
@@ -283,23 +331,80 @@ mod tests {
             profile_id: None,
             env_snapshot: None,
         };
-        let agent = session::AgentSession {
-            source: "codex".into(),
-            session_id: Some("fixture".into()),
-            session_file: None,
-            launch_options: None,
-            codex_profile: None,
-            permission_mode: None,
-        };
-        let recipients = |launch: &LaunchSession| {
+        let agent = codex(Some("fixture"));
+        let recipients = |launch: &LaunchSession, restored: &TabLaunch| {
             let mut targets = RestoredPanes::default();
-            targets.record(Some(10), Some(&agent));
-            targets.record(Some(20), Some(&agent));
-            targets.into_agents(launch, 10).map(|(id, _)| id).collect::<Vec<_>>()
+            targets.record(Some(10), Some(&agent), None);
+            targets.record(Some(20), Some(&agent), None);
+            targets.record(Some(30), Some(&agent), Some(&LaunchSession::Default));
+            targets.record(Some(40), Some(&agent), Some(&profile));
+            targets.into_agents(launch, restored, 10).map(|(id, _)| id).collect::<Vec<_>>()
         };
-        assert!(recipients(&profile).is_empty());
-        assert_eq!(recipients(&LaunchSession::Default), [10, 20]);
-        assert_eq!(recipients(&LaunchSession::Ssh { host: "fixture.invalid".into() }), [20]);
+        let inherited = TabLaunch::Profile(crate::profile_launch::resolve(&profile).unwrap());
+        assert!(recipients(&profile, &inherited).is_empty());
+        assert_eq!(recipients(&profile, &TabLaunch::Default), [20, 30]);
+        assert_eq!(recipients(&LaunchSession::Default, &TabLaunch::Default), [10, 20, 30]);
+        let host = "fixture.invalid".to_owned();
+        assert_eq!(
+            recipients(&LaunchSession::Ssh { host: host.clone() }, &TabLaunch::Ssh(host)),
+            [20, 30]
+        );
+    }
+
+    #[test]
+    fn failed_split_cannot_route_an_incompatible_launch_to_a_local_shell() {
+        let leaf = |agent, launch| session::LayoutSession::Pane {
+            cwd: "/shared".into(),
+            custom_name: None,
+            agent,
+            launch,
+        };
+        for launch in [
+            LaunchSession::Ssh { host: "fixture.invalid".into() },
+            LaunchSession::Serial { destination: "serial:COM3".into() },
+            LaunchSession::Command { name: "tool".into(), program: "tool".into(), args: vec![] },
+        ] {
+            let saved = split(
+                leaf(Some(codex(Some("local"))), Some(LaunchSession::Default)),
+                split(leaf(None, None), leaf(Some(codex(Some("other"))), Some(launch))),
+            );
+            let mut spawns = [Some(10), None, Some(30)].into_iter();
+            let mut targets = RestoredPanes::default();
+            WindowContext::rebuild_layout(&saved, &mut targets, &mut |_| spawns.next().unwrap())
+                .unwrap();
+            assert_eq!(targets.focused(2, 10), 30);
+            let commands: Vec<_> = targets
+                .into_agents(&LaunchSession::Default, &TabLaunch::Default, 10)
+                .map(|(pane, agent)| (pane, agent.resume_command()))
+                .collect();
+            assert_eq!(commands, [(10, Some("codex resume local".into()))]);
+        }
+    }
+
+    #[test]
+    fn explicit_shell_requires_the_saved_program_and_arguments_on_the_seed() {
+        let shell = |program: &str, distro: &str| LaunchSession::Shell {
+            name: "WSL".into(),
+            program: program.into(),
+            args: vec!["-d".into(), distro.into()],
+        };
+        let saved = shell("wsl.exe", "Debian");
+        let restored = TabLaunch::Shell {
+            name: "WSL".into(),
+            shell: tty::Shell::new("wsl.exe".into(), vec!["-d".into(), "Debian".into()]),
+        };
+        let agent = codex(Some("fixture"));
+        let recipients = |leaf: &LaunchSession, actual: &TabLaunch| {
+            let mut targets = RestoredPanes::default();
+            targets.record(Some(10), Some(&agent), Some(leaf));
+            targets.record(Some(20), Some(&agent), Some(leaf));
+            targets.into_agents(&saved, actual, 10).map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(recipients(&saved, &restored), [10]);
+        assert_eq!(recipients(&LaunchSession::Default, &restored), [20]);
+        assert!(recipients(&shell("wsl.exe", "Ubuntu"), &restored).is_empty());
+        assert!(recipients(&shell("other.exe", "Debian"), &restored).is_empty());
+        assert!(recipients(&saved, &TabLaunch::Default).is_empty());
     }
 
     #[test]
@@ -308,20 +413,7 @@ mod tests {
             cwd: "/shared".into(),
             custom_name: None,
             launch: None,
-            agent: Some(session::AgentSession {
-                source: "codex".into(),
-                session_id: id.map(str::to_owned),
-                session_file: None,
-                launch_options: None,
-                codex_profile: None,
-                permission_mode: None,
-            }),
-        };
-        let split = |first, second| session::LayoutSession::Split {
-            axis: session::SplitAxis::LeftRight,
-            ratio_permille: 500,
-            first: Box::new(first),
-            second: Box::new(second),
+            agent: Some(codex(id)),
         };
         for last in [None, Some("third")] {
             let saved = split(leaf(Some("first")), split(leaf(Some("failed")), leaf(last)));
@@ -338,7 +430,7 @@ mod tests {
             assert_eq!(targets.focused(1, 10), 10);
             assert_eq!(targets.focused(3, 10), 10);
             let commands: Vec<_> = targets
-                .into_agents(&session::LaunchSession::Default, 10)
+                .into_agents(&LaunchSession::Default, &TabLaunch::Default, 10)
                 .map(|(pane, agent)| (pane, agent.resume_command()))
                 .collect();
             let third = last.map(|_| "codex resume third".to_owned());
