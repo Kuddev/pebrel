@@ -868,6 +868,15 @@ where
                             },
                             Ok(_) if child_ready => continue,
                             Ok(_) => break None,
+                            // The slave can close between a PTY commit and
+                            // its queued preview. Wait for the normal exit
+                            // event, just like the ordinary readable path.
+                            #[cfg(target_os = "linux")]
+                            Err(err) if err.raw_os_error() == Some(libc::EIO) => {
+                                state.pending_resize = None;
+                                resume_mouse = false;
+                                break None;
+                            },
                             Err(err) => {
                                 error!("PTY read before resize failed: {err}");
                                 failure = Some(format!("PTY read before resize failed: {err}"));

@@ -44,7 +44,12 @@ impl tty::EventedPty for Pty {
     }
 }
 impl OnResize for Pty {
-    fn on_resize(&mut self, _: WindowSize) {}
+    fn on_resize(&mut self, size: WindowSize) {
+        use rustix_openpty::rustix::termios::{Winsize, tcsetwinsize};
+        let win =
+            Winsize { ws_row: size.num_lines, ws_col: size.num_cols, ws_xpixel: 0, ws_ypixel: 0 };
+        tcsetwinsize(&self.0, win).unwrap();
+    }
 }
 fn image() -> &'static str {
     "\x1b]1337;File=inline=1;width=1;height=1:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==\x07"
@@ -254,6 +259,30 @@ fn grid_previews_preserve_alternate_screen_cells_and_scroll_region() {
     assert_eq!(controller.terminal.lock().grid()[Line(7)][Column(18)].c, 'S');
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_preview_on_slave_hangup_does_not_report_a_resize_failure() {
+    let (mut controller, _, listener, child) = setup();
+    let (attempt, reads) = mpsc::channel();
+    controller.pty.2 = Some(attempt);
+    let sender = controller.channel();
+    drop(child);
+    sender
+        .send(Msg::ResizeGrid(WindowSize {
+            num_cols: 10,
+            num_lines: 4,
+            cell_width: 8,
+            cell_height: 16,
+        }))
+        .unwrap();
+    let worker = controller.spawn();
+    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    let _ = sender.send(Msg::Shutdown);
+    let (_, state) = worker.join().unwrap();
+    assert!(state.pending_resize.is_none());
+    assert!(!listener.0.lock().unwrap().iter().any(|e| matches!(e, Event::PtyFailure(_))));
+}
+
 #[test]
 fn queued_preview_does_not_replace_a_full_resize_or_change_alternate_coordinates() {
     let (controller, state, listener, mut child) = setup();
@@ -272,11 +301,13 @@ fn queued_preview_does_not_replace_a_full_resize_or_change_alternate_coordinates
         std::thread::sleep(Duration::from_millis(2));
     }
     let preview_columns = terminal.lock().columns();
+    let child_size = rustix_openpty::rustix::termios::tcgetwinsize(&child).unwrap();
     child.write_all(b"\x1b[?1049h\x1b[6;15HS\x1b[5n").unwrap();
     wait_for_frame(&sender, &listener, true);
     sender.send(Msg::Shutdown).unwrap();
     let (_, state) = worker.join().unwrap();
     assert_eq!(preview_columns, 10);
+    assert_eq!((child_size.ws_col, child_size.ws_row), (16, 6));
     assert_eq!(state.stream.window_size.unwrap().num_cols, 16);
     let term = terminal.lock();
     assert_eq!((term.columns(), term.screen_lines()), (16, 6));
