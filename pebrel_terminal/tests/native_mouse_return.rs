@@ -63,11 +63,11 @@ public static class MouseInputFixture {{
                     let output = String::from_utf8_lossy(&wire);
                     if !cursor_replied && output.contains("\x1b[6n") {
                         cursor_replied = true;
-                        pty.writer().write_all(b"\x1b[1;1R").unwrap();
+                        write_before(pty.writer(), b"\x1b[1;1R", deadline).unwrap();
                     }
                     if !sent && output.contains("MOUSE_INPUT_READY") {
                         sent = true;
-                        pty.writer().write_all(&input()).unwrap();
+                        write_before(pty.writer(), &input(), deadline).unwrap();
                     }
                     if output.contains("MOUSE_INPUT_PRESERVED")
                         || output.contains("MOUSE_INPUT_FAILED")
@@ -86,6 +86,57 @@ public static class MouseInputFixture {{
             "{executable}: {output:?}"
         );
     }
+}
+
+// ConPTY's UnblockedWriter reports a pending write as Ok(0). Like the
+// production event loop, keep only the unwritten suffix and bound the wait.
+fn write_before(
+    writer: &mut impl Write,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    while !bytes.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match writer.write(bytes) {
+            Ok(0) => std::thread::sleep(Duration::from_millis(1)),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(1))
+            },
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_conpty_input_is_not_replayed_after_a_pending_write() {
+    #[derive(Default)]
+    struct Partial(Vec<u8>, usize);
+    impl Write for Partial {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            match self.1 {
+                1 => self.0.write(&bytes[..3]),
+                2 => Ok(0),
+                3 => Err(std::io::ErrorKind::WouldBlock.into()),
+                _ => self.0.write(bytes),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = Partial::default();
+    write_before(&mut writer, &input(), Instant::now() + Duration::from_secs(2)).unwrap();
+    assert_eq!(writer.0, input());
+    let error = write_before(&mut writer, b"x", Instant::now()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(writer.0, input());
 }
 
 fn input() -> Vec<u8> {
