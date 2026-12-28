@@ -307,6 +307,49 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
             )?;
             print_response(&response, options.pretty)
         },
+        CliCommand::Request(source) => {
+            let bytes = source.read(MAX_REQUEST_BYTES + 1)?;
+            if bytes.len() > MAX_REQUEST_BYTES {
+                return Err(
+                    CliError::new("request_too_large", "request body exceeds 128 KiB").into()
+                );
+            }
+            let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
+                .map_err(|_| CliError::new("invalid_params", "expected one JSON object"))?;
+            let (Some(Value::String(method)), Some(params @ Value::Object(_))) =
+                (body.remove("method"), body.remove("params"))
+            else {
+                return Err(
+                    CliError::new("invalid_params", "expected method and object params").into()
+                );
+            };
+            if !body.is_empty() || method.trim().is_empty() || method == "events.subscribe" {
+                return Err(
+                    CliError::new("invalid_params", "expected a single-response request").into()
+                );
+            }
+            let endpoint = read_endpoint().ok_or_else(|| {
+                CliError::new("runtime_unavailable", "no resident Pebrel runtime found")
+            })?;
+            let request = ApiRequest::new(endpoint.token.clone(), &method, params);
+            let mut frame = serde_json::to_vec(&request)?;
+            frame.push(b'\n');
+            if frame.len() > MAX_REQUEST_BYTES {
+                return Err(
+                    CliError::new("request_too_large", "request frame exceeds 128 KiB").into()
+                );
+            }
+            let response = exchange_line(
+                &endpoint,
+                &frame,
+                timeout,
+                capture::MAX_REPLY as usize - 1,
+                "runtime response exceeds 72 MiB",
+            )
+            .and_then(|bytes| decode_plugin_response(&request, &bytes))
+            .map_err(|error| input_transport_error(&method, error))?;
+            print_response(&response, options.pretty)
+        },
         CliCommand::Agents { window } => {
             let response = request_once("agents.list", json!({ "window_id": window }), timeout)?;
             print_response(&response, options.pretty)

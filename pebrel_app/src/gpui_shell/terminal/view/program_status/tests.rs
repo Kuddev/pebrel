@@ -176,6 +176,83 @@ fn osc7501_message_only_updates_do_not_refresh_workspace_status(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn osc7501_rearms_a_seen_completion_even_when_one_read_contains_the_whole_turn(
+    cx: &mut TestAppContext,
+) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let mut wire = Wire::install(view);
+        wire.feed(view, cx, b"\x1b]7501;state=done:app=codex\x07");
+        view.sync_activity_badges(cx);
+        for coalesced in [true, false] {
+            assert!(view.mark_completion_seen());
+            assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+            assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+            view.set_output_visible(false, cx);
+
+            if coalesced {
+                wire.feed(
+                    view,
+                    cx,
+                    b"\x1b]7501;state=working:app=codex\x07\x1b]7501;state=done:app=codex\x07",
+                );
+            } else {
+                wire.feed(view, cx, b"\x1b]7501;state=working:app=codex\x07");
+                assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
+                wire.feed(view, cx, b"\x1b]7501;state=done:app=codex\x07");
+            }
+            assert_eq!(view.sidebar_activity(), SidebarActivity::Done);
+            assert!(!view.mark_completion_seen());
+            view.sync_activity_badges(cx);
+            assert_eq!(view.sidebar_activity(), SidebarActivity::Done);
+            assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+            assert_eq!(
+                view.runtime_agent().unwrap().state_source,
+                RuntimeAgentStateSource::Osc7501
+            );
+            view.set_output_visible(true, cx);
+        }
+        assert!(view.mark_completion_seen());
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+    });
+}
+
+#[gpui::test]
+fn osc7501_repeated_done_and_metadata_updates_keep_a_completion_seen(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let mut wire = Wire::install(view);
+        let done = b"\x1b]7501;state=done:id=task:app=codex\x07";
+        wire.feed(view, cx, done);
+        assert!(view.mark_completion_seen());
+        wire.feed(view, cx, done);
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(view, cx, b"\x1b]7501;state=done:id=task:app=codex:msg=VGVzdA==\x07");
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(view, cx, b"\x1b]7501;state=done:id=task:app=cargo\x07");
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        assert!(view.runtime_agent().is_none());
+        wire.feed(view, cx, done);
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(
+            view,
+            cx,
+            b"\x1b]7501;state=done:id=task/child\x07\x1b]7501;state=clear:id=task/child\x07",
+        );
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(view, cx, b"\x1b]7501;state=done:id=other:app=codex\x07");
+        assert!(view.mark_completion_seen(), "a different id completed");
+        wire.feed(view, cx, done);
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(view, cx, b"\x1b]7501;state=clear:id=other\x07");
+        view.sync_activity_badges(cx);
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        assert!(!view.mark_completion_seen());
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+    });
+}
+
+#[gpui::test]
 fn osc7501_drives_agent_state_child_priority_and_progress_without_notifications(
     cx: &mut TestAppContext,
 ) {

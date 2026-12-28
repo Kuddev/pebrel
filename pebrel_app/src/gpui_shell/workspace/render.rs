@@ -7,7 +7,8 @@ impl Render for NebulaWorkspace {
         self.spinner_visible.set(false);
         let theme_transition = self.theme_transition.render(window, cx);
         crate::gpui_shell::theme::sync_component_focus_ring(window, cx);
-        if window.is_window_active() {
+        let foreground_frame = window.is_window_active();
+        if foreground_frame {
             windowing::mark_active(self.runtime_window_id, window, cx);
         }
         if !cx.has_active_drag() {
@@ -32,7 +33,7 @@ impl Render for NebulaWorkspace {
         // record tied to a different entity before deriving layout booleans.
         self.clear_stale_reader_focus(cx);
         self.sync_document_activity(window, cx);
-        self.sync_terminal_activity(cx);
+        self.sync_terminal_activity(foreground_frame, cx);
         self.sync_automatic_tab_sleep(window, cx);
         self.sync_document_details(cx);
         if !self.sidebar_collapsed {
@@ -82,6 +83,9 @@ impl Render for NebulaWorkspace {
         let reader_focus = self.reader_focus_active(cx);
         let sidebar_collapsed =
             self.settings_restore_sidebar_collapsed.unwrap_or(self.sidebar_collapsed);
+        if top_tabs || reader_focus || settings_active || sidebar_collapsed {
+            self.tabs_wheel.reset();
+        }
         let wallpaper_sidebar = (!top_tabs && !reader_focus && !sidebar_collapsed)
             .then(|| self.effective_sidebar_width(window));
         let workspace_strip = self
