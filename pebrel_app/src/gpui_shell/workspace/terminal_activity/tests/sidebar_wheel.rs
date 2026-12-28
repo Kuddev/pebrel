@@ -9,7 +9,7 @@ fn main_scroll_cannot_take_the_left_tab_list_with_it(cx: &mut TestAppContext) {
     let terminal = &terminals[0];
     terminal.update(&mut window, |view, cx| {
         feed(view, &b"history\r\n".repeat(180));
-        view.process_event(Event::Wakeup, cx);
+        view.remote_files_test_event(Event::Wakeup, cx);
     });
     workspace.update(&mut window, |ws, cx| {
         ws.tabs_scroll = 2;
