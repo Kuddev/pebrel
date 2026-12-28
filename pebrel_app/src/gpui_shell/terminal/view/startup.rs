@@ -31,7 +31,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::start(pane_id, spawn_grid, launch, None, window, cx)
+        Self::start(pane_id, spawn_grid, launch, None, &Default::default(), window, cx)
     }
 
     pub(in crate::gpui_shell) fn start(
@@ -39,8 +39,39 @@ impl TerminalView {
         spawn_grid: (u16, u16),
         launch: TerminalLaunch,
         scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        runtime_env: &crate::profile_environment::ProfileEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> Self {
+        Self::start_with_local_spawn(
+            pane_id,
+            spawn_grid,
+            launch,
+            scrollback,
+            runtime_env,
+            window,
+            cx,
+            session::spawn,
+        )
+    }
+
+    // Exercise the real view and launch options in pointer tests without opening
+    // a console and pipe workers just to reject a nonexistent shell on Windows.
+    pub(super) fn start_with_local_spawn(
+        pane_id: u64,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        runtime_env: &crate::profile_environment::ProfileEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        spawn_local: impl FnOnce(
+            WindowSize,
+            pebrel_terminal::term::Config,
+            pebrel_terminal::tty::Options,
+            Arc<std::sync::atomic::AtomicBool>,
+            Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        ) -> std::io::Result<session::SpawnedSession>,
     ) -> Self {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
@@ -205,13 +236,14 @@ impl TerminalView {
                     },
                 );
                 let global_env = cx.try_global::<Settings>().map(|settings| &settings.env);
-                let options = session::local_options(
+                let (options, exec_context) = session::local_options(
                     spawn_shell,
                     pane_id,
                     cwd,
                     global_env,
                     &profile_env,
                     literal_argv,
+                    runtime_env,
                 );
                 let session_launch = match saved_launch {
                     Some(crate::session::LaunchSession::Command { name, .. }) => {
@@ -233,18 +265,10 @@ impl TerminalView {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let exec_context = if literal_argv {
-                    crate::runtime_exec::PaneExecContext::from_literal_pty_options(&options)
-                } else {
-                    crate::runtime_exec::PaneExecContext::from_pty_options(&options)
-                };
-                let spawned = session::spawn(
-                    initial,
-                    term_config,
-                    options,
-                    automatic_command_views,
-                    scrollback,
-                );
+                // Only the child gets the overlay. local_options already captured
+                // the independent execution context before merging it.
+                let spawned =
+                    spawn_local(initial, term_config, options, automatic_command_views, scrollback);
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
@@ -569,7 +593,7 @@ impl TerminalView {
             inline_shell_tab,
             awaiting_input: false,
             last_command_failed: false,
-            completed_at: None,
+            completion_badge: Default::default(),
             last_task_state: None,
             bell_flash: false,
             bell_flash_epoch: 0,

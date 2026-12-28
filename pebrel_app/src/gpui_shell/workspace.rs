@@ -531,10 +531,9 @@ pub struct NebulaWorkspace {
     sidebar_fold_armed: bool,
     /// 旧壳 `nebula_tabs_scroll`：TABS 溢出时的整行窗口起点。
     tabs_scroll: usize,
-    /// 列表视口（逻辑 px），由 canvas 回写；0 表示尚未量到。
-    tabs_viewport_h: f32,
-    tabs_list_width: f32,
-    tabs_list_origin: gpui::Point<gpui::Pixels>,
+    /// 侧栏列表在当前窗口中的命中范围及手势状态。
+    tabs_list_bounds: Bounds<Pixels>,
+    tabs_wheel: Rc<tab_scroll::TabWheel>,
     tabs_scroll_grab: Option<f32>,
     tabs_list_hot: bool,
     /// 顶栏 tab 的水平滚动；ScrollHandle 负责内容边界钳制。
@@ -732,6 +731,7 @@ impl NebulaWorkspace {
             cx.observe_window_activation(window, |workspace, window, cx| {
                 let active = window.is_window_active();
                 if !active {
+                    workspace.tabs_wheel.reset();
                     workspace.cancel_pointer_drag(window, cx);
                 }
                 if workspace.spinner_window_active != active {
@@ -805,9 +805,8 @@ impl NebulaWorkspace {
             sidebar_width,
             sidebar_fold_armed: false,
             tabs_scroll: 0,
-            tabs_viewport_h: 0.0,
-            tabs_list_width: 0.0,
-            tabs_list_origin: gpui::point(px(0.0), px(0.0)),
+            tabs_list_bounds: Bounds::default(),
+            tabs_wheel: Rc::default(),
             tabs_scroll_grab: None,
             tabs_list_hot: false,
             top_tabs_scroll: gpui::ScrollHandle::new(),
@@ -913,6 +912,9 @@ impl NebulaWorkspace {
             windowing::WorkspaceStartup::LaunchTerminal { cwd, launch, hold } => {
                 this.add_terminal_with_hold(launch, cwd, hold, window, cx);
             },
+            windowing::WorkspaceStartup::RuntimeTab { cwd, launch, env } => {
+                this.add_terminal_with_env(launch, cwd, None, &env, window, cx);
+            },
             windowing::WorkspaceStartup::Empty => {},
         }
         if let Some(ai_events) = ai_events {
@@ -975,32 +977,6 @@ impl NebulaWorkspace {
         shell_launch::configured_directory()
     }
 
-    /// 创建一个 pane 实体（分配 id、spawn 会话、挂宿主订阅）；调用方决定
-    /// 它进新 tab 还是接进某棵分屏树。
-    fn new_pane(
-        &mut self,
-        grid: (u16, u16),
-        launch: crate::gpui_shell::terminal::view::TerminalLaunch,
-        command: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> TerminalPane {
-        let pane_id = self.next_pane_id;
-        self.next_pane_id = self.next_pane_id.saturating_add(1);
-        let view = cx.new(|cx| TerminalView::new(pane_id, grid, launch, window, cx));
-        let subscription = cx.subscribe_in(&view, window, Self::on_terminal_event);
-        if let Some(command) = command {
-            view.update(cx, |view, cx| view.run_command(command, cx));
-        }
-        TerminalPane {
-            id: pane_id,
-            custom_name: None,
-            name_history: Vec::new(),
-            view,
-            _subscription: subscription,
-        }
-    }
-
     /// 现网格（聚焦终端）或开窗反推的目标网格：让新 pane 的 PTY 出生即
     /// 接近最终几何，启动接近零 resize。
     fn inherited_grid(&self, cx: &App) -> (u16, u16) {
@@ -1039,13 +1015,26 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
+        self.add_terminal_with_env(launch_session, cwd, command, &Default::default(), window, cx)
+    }
+
+    // The overlay travels only to the new PTY, never to TabMeta or LaunchSession.
+    fn add_terminal_with_env(
+        &mut self,
+        launch_session: crate::session::LaunchSession,
+        cwd: Option<std::path::PathBuf>,
+        command: Option<String>,
+        env: &crate::profile_environment::ProfileEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         if self.settings_open {
             self.leave_settings(window, cx);
         }
         let shell_tag = Self::launch_shell_tag(&launch_session);
         let grid = self.inherited_grid(cx);
         let launch = Self::terminal_launch_from_session(&launch_session, cwd);
-        let pane = self.new_pane(grid, launch, command, window, cx);
+        let pane = self.new_pane_with_env(grid, launch, command, env, window, cx);
         let focused = pane.id;
         let tab = WorkspaceTab::Terminal {
             tree: SplitTree::leaf(pane.id),

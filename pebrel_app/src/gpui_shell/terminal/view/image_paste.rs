@@ -28,7 +28,43 @@ struct QueuedImagePaste {
     bytes: Vec<u8>,
     target: ImageTarget,
     connection: Option<crate::ssh_session::PaneConnection>,
+    owner: PasteOwner,
+}
+
+// Bind the image when the user pastes, not when an earlier upload finishes.
+struct PasteOwner {
+    term: Weak<FairMutex<Term<super::session::EventProxy>>>,
     generation: u64,
+    program: Option<String>,
+    agent: Option<crate::display::AiSessionIdentity>,
+    pid: Option<u32>,
+    started: Option<Instant>,
+}
+
+impl PasteOwner {
+    fn capture(view: &TerminalView) -> Self {
+        Self {
+            term: Arc::downgrade(&view.session.as_ref().unwrap().term),
+            generation: view.image_paste.generation,
+            program: view.running_program.clone(),
+            agent: view.ai_session.clone(),
+            pid: view.agent_activity.primary_pid(),
+            started: view.command_started,
+        }
+    }
+
+    fn current(&self, view: &TerminalView) -> bool {
+        view.exited.is_none()
+            && self.generation == view.image_paste.generation
+            && self.started == view.command_started
+            && self.program == view.running_program
+            && self.agent == view.ai_session
+            && self.pid == view.agent_activity.primary_pid()
+            && view
+                .session
+                .as_ref()
+                .is_some_and(|session| std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term)))
+    }
 }
 
 #[derive(Default)]
@@ -55,6 +91,13 @@ impl ImagePasteState {
 
     pub(super) fn queued_count(&self) -> usize {
         self.queued.len()
+    }
+
+    pub(super) fn observe_command_start(&mut self) {
+        // A short command can start and finish between asynchronous reads,
+        // restoring the same idle timestamp. Expire text and staged images together.
+        self.cancel();
+        self.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
     }
 
     pub(super) fn cancel(&mut self) {
@@ -93,6 +136,7 @@ impl ImagePasteState {
 struct TextTarget {
     term: Weak<FairMutex<Term<super::session::EventProxy>>>,
     epoch: u64,
+    paste_generation: u64,
     started: Option<Instant>,
     mode: TermMode,
 }
@@ -103,6 +147,7 @@ impl TextTarget {
         Some(Self {
             term: Arc::downgrade(term),
             epoch: view.prompt_input_epoch,
+            paste_generation: view.image_paste.generation,
             started: view.command_started,
             mode: *term.lock().mode() & (TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN),
         })
@@ -113,6 +158,7 @@ impl TextTarget {
             && !view.ssh_failed()
             && view.marked_text.is_none()
             && self.epoch == view.prompt_input_epoch
+            && self.paste_generation == view.image_paste.generation
             && self.started == view.command_started
             && view.session.as_ref().is_some_and(|session| {
                 std::ptr::eq(self.term.as_ptr(), Arc::as_ptr(&session.term))
@@ -332,17 +378,14 @@ impl TerminalView {
             );
             return;
         }
+        let paste =
+            QueuedImagePaste { bytes, target, connection, owner: PasteOwner::capture(self) };
         if self.image_paste.pending {
-            self.image_paste.queued.push_back(QueuedImagePaste {
-                bytes,
-                target,
-                connection,
-                generation: self.image_paste.generation,
-            });
+            self.image_paste.queued.push_back(paste);
             cx.notify();
             return;
         }
-        self.begin_image_paste(bytes, target, connection, false, window, cx);
+        self.begin_image_paste(paste, false, window, cx);
     }
 
     fn start_next_queued_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,37 +393,23 @@ impl TerminalView {
             return;
         }
         while let Some(next) = self.image_paste.queued.pop_front() {
-            if next.generation != self.image_paste.generation
-                || self.session.is_none()
-                || self.exited.is_some()
-                || next.target != self.image_target()
-            {
-                self.image_paste.queued.clear();
-                return;
+            if !next.owner.current(self) || next.target != self.image_target() {
+                continue;
             }
-            self.begin_image_paste(next.bytes, next.target, next.connection, true, window, cx);
+            self.begin_image_paste(next, true, window, cx);
             return;
         }
     }
 
     fn begin_image_paste(
         &mut self,
-        bytes: Vec<u8>,
-        target: ImageTarget,
-        connection: Option<crate::ssh_session::PaneConnection>,
+        paste: QueuedImagePaste,
         from_queue: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let QueuedImagePaste { bytes, target, connection, owner } = paste;
         let staged_target = target.clone();
-        let term = Arc::downgrade(&self.session.as_ref().unwrap().term);
-        let owner = (
-            self.running_program.clone(),
-            self.ai_session.clone(),
-            self.agent_activity.primary_pid(),
-            self.command_started,
-        );
-        let generation = self.image_paste.generation;
         let remaining = self.image_paste.attachments.remaining();
         self.image_paste.pending = true;
         self.image_paste.pending_ssh = matches!(target, ImageTarget::Ssh(_));
@@ -406,22 +435,13 @@ impl TerminalView {
                 if was_ssh {
                     cx.notify();
                 }
-                let same_term = view.session.as_ref().is_some_and(|session| {
-                    term.upgrade().is_some_and(|term| Arc::ptr_eq(&term, &session.term))
-                });
-                let current_owner = (
-                    view.running_program.clone(),
-                    view.ai_session.clone(),
-                    view.agent_activity.primary_pid(),
-                    view.command_started,
-                );
-                if !same_term
-                    || view.exited.is_some()
-                    || generation != view.image_paste.generation
-                    || owner != current_owner
-                    || target != view.image_target()
-                {
-                    view.image_paste.queued.clear();
+                if !owner.current(view) || target != view.image_target() {
+                    // Later pastes may belong to a new prompt. Validate each
+                    // independently rather than clearing the entire queue.
+                    view.start_next_queued_image(window, cx);
+                    if owner.generation != view.image_paste.generation {
+                        return;
+                    }
                     toast::toast(
                         window,
                         cx,
@@ -495,10 +515,6 @@ impl TerminalView {
             });
         })
         .detach();
-    }
-
-    pub(super) fn assign_pasted_images_to_command(&mut self) {
-        self.image_paste.attachments.assign(ImageOwner::Draft, ImageOwner::Shell);
     }
 
     pub(super) fn retire_command_images(&mut self, cx: &mut Context<Self>) {
@@ -726,6 +742,14 @@ mod tests {
         use super::super::startup_tests::{feed, open};
         let (view, window, _) = open(cx);
         view.update(window, |view, cx| {
+            let idle = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            let running = TextTarget::capture(view).unwrap();
+            view.mark_command_running();
+            assert!(running.current(view), "the same command was reported twice");
+            view.finish_foreground_command(Some(0), cx);
+            assert!(!idle.current(view), "a later idle prompt cannot inherit a confirmation");
+
             feed(view, b"\x1b[?2004h");
             let target = TextTarget::capture(view).unwrap();
             assert!(target.current(view));
@@ -779,6 +803,15 @@ mod tests {
                 matches!(clipboard_payload(ClipboardItem::new_string(text.into())), Some(ClipboardPayload::Text(value)) if value == text)
             );
         }
+    }
+
+    #[test]
+    fn command_boundary_invalidates_a_pending_image_even_without_a_local_key() {
+        let mut state = ImagePasteState { pending: true, ..Default::default() };
+        let generation = state.generation;
+        state.observe_command_start();
+        assert_ne!(state.generation, generation);
+        assert!(state.cancelling);
     }
 
     #[test]

@@ -45,6 +45,7 @@ mod pty_startup;
 pub mod reading;
 mod redraw_anchor;
 mod renderable;
+mod screen;
 pub mod search;
 mod text;
 mod title;
@@ -196,6 +197,7 @@ pub struct Term<T> {
     /// Opposite of the active grid. While the alternate screen buffer is active, this will be the
     /// primary grid. Otherwise it is the alternate screen buffer.
     inactive_grid: Grid<Cell>,
+    preview_pty_size: Option<crate::event::WindowSize>,
 
     /// Tabstops.
     tabs: TabStops,
@@ -398,6 +400,7 @@ impl<T> Term<T> {
             input_cluster: None,
             input_end: None,
             inactive_grid,
+            preview_pty_size: None,
             scroll_region,
             event_proxy,
             damage,
@@ -597,6 +600,7 @@ impl<T> Term<T> {
 
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
+        self.preview_pty_size = None;
         self.presentation_origin = None;
         self.cancel_redraw_anchor();
         let old_cols = self.columns();
@@ -675,36 +679,6 @@ impl<T> Term<T> {
     #[inline]
     pub fn mode(&self) -> &TermMode {
         &self.mode
-    }
-
-    /// Swap primary and alternate screen buffer.
-    pub fn swap_alt(&mut self) {
-        self.invalidate_mouse_input();
-        self.reset_input_cluster();
-        self.reading.invalidate();
-        self.cancel_redraw_anchor();
-        if !self.mode.contains(TermMode::ALT_SCREEN) {
-            // Set alt screen cursor to the current primary screen cursor.
-            self.inactive_grid.copy_cursor_from(&self.grid);
-
-            self.save_cursor_state();
-
-            // Reset alternate screen contents.
-            self.inactive_grid.reset_region(..);
-        }
-
-        mem::swap(&mut self.keyboard_mode_stack, &mut self.inactive_keyboard_mode_stack);
-        let keyboard_mode =
-            self.keyboard_mode_stack.last().copied().unwrap_or(KeyboardModes::NO_MODE).into();
-        self.set_keyboard_mode(keyboard_mode, KeyboardModesApplyBehavior::Replace);
-
-        mem::swap(&mut self.grid, &mut self.inactive_grid);
-        self.mode ^= TermMode::ALT_SCREEN;
-        if !self.mode.contains(TermMode::ALT_SCREEN) {
-            self.restore_cursor_origin();
-        }
-        self.selection = None;
-        self.mark_fully_damaged();
     }
 
     /// Scroll screen down.

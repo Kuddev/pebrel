@@ -145,6 +145,38 @@ pub(crate) type LayoutResolver =
     Arc<dyn Fn(Arc<str>, f32, f32, bool) -> Option<Arc<MathLayout>> + Send + Sync>;
 
 impl TerminalMathState {
+    /// Renderers without an existing cell list only need rows touched by visible
+    /// candidates. Keep whole rows: inline reflow also checks ANSI backgrounds
+    /// after the source. Context rows have no renderer coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scan_visible_with_cells<T>(
+        &mut self,
+        terminal: &Term<T>,
+        size: &SizeInfo,
+        render_cells: impl FnOnce(&[bool]) -> Vec<RenderableCell>,
+        filter_reasoning_style: bool,
+        cursor: Option<Point<usize>>,
+        default_foreground: Rgb,
+        include: impl Fn(usize) -> bool,
+    ) -> Vec<FormulaOverlay> {
+        let (grid, overlays) = scan_candidates(self, terminal, size, cursor, include);
+        if overlays.is_empty() {
+            return overlays;
+        }
+        let mut rows = vec![false; grid.viewport.len()];
+        for overlay in &overlays {
+            for span in &overlay.spans {
+                if let Ok(row) = usize::try_from(span.row)
+                    && let Some(needed) = rows.get_mut(row)
+                {
+                    *needed = true;
+                }
+            }
+        }
+        let cells = render_cells(&rows);
+        style_overlays(&grid, overlays, &cells, filter_reasoning_style, default_foreground)
+    }
+
     pub(crate) fn set_layout_resolver(&mut self, resolver: LayoutResolver) {
         self.layout_resolver = Some(resolver);
     }

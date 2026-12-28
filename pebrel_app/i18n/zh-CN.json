@@ -24,6 +24,8 @@
     "diff_limit": "此差异超过显示限额，可查看完整保留的原文。",
     "fold_expand": "已省略 {count} 行 · 展开",
     "fold_collapse": "收起中间 {count} 行",
+    "repeat_expand": "展开 {count} 条重复日志",
+    "repeat_collapse": "收起 {count} 条重复日志",
     "view": "视图",
     "raw": "原文",
     "no_output": "没有输出",

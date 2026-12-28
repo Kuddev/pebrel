@@ -126,6 +126,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn elevated_handover_rejects_runtime_environment_overlays() {
+        let wire = serde_json::json!({
+            "cwd": null, "command": null, "shell_id": null, "env": {"TOKEN": "fixture"}
+        });
+        assert!(serde_json::from_value::<Request>(wire).is_err());
+    }
+
+    #[test]
     fn hold_survives_handover_and_older_requests_default_to_closing() {
         let old = serde_json::json!({"cwd": null, "command": null, "shell_id": null});
         let mut request: Request = serde_json::from_value(old.clone()).unwrap();

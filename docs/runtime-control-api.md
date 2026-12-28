@@ -116,6 +116,40 @@ pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 返回 `runtime_unavailable`。成功响应确认标签已创建，并提供 `window_id`、`pane_id`
 和快照，不表示程序已完成；启动错误沿用终端的失败状态与诊断保留机制。
 
+外部启动器可用 `pebrel ctl request --stdin` 一次提交 `tab.new`，让当前活动的普通窗口
+直接运行程序。CLI 从标准输入读取一个 UTF-8 JSON 对象（`method` 和 `params`），
+读到 EOF 后补上请求 ID 和本机认证信息，经 loopback 发送。也可用 `--file <path>`，
+二者必须且只能选一个。正文和最终协议帧各自受 128 KiB 限制。含密钥时请通过管道
+写入标准输入，避免把正文放入命令行、命令历史或临时文件。此入口只处理单次响应，
+不支持 `events.subscribe`；等待型请求请将 CLI 的 `--timeout-ms` 设得长于服务端等待时间。
+
+```json
+{
+  "method": "tab.new",
+  "params": {
+    "window_target": "focused_existing",
+    "cwd": "C:/work/project",
+    "argv": ["provider-launcher", "--resume"],
+    "env": {"PROVIDER_TOKEN": "<supplied through stdin>"}
+  }
+}
+```
+
+成功时 `action` 标明新标签所在的窗口和窗格，`snapshot` 如下简写。返回值不包含请求中的环境覆盖。
+
+```json
+{
+  "protocol": "nebula.runtime",
+  "version": 1,
+  "id": "request-1",
+  "ok": true,
+  "result": {
+    "action": {"window_id": 12, "pane_id": 48},
+    "snapshot": {}
+  }
+}
+```
+
 `pane` 与 `agent` 分成两个资源不只是为了好读——它们走的是**不同**的协议方法。Agent 路径带
 generation 绑定（Codex 退出重开后不会把任务投给新会话），pane 路径没有这层保护。用两个资源名把
 这条边界摆在命令行上，比塞进一个参数再靠前缀区分要难错得多：pane 用 `pebrel pane list` 给出的
@@ -213,7 +247,7 @@ Pane ID 当前在 Window 内稳定，而不是进程内全局唯一。存在多�
 | `window.close` | 关闭空闲窗口；忙碌 Pane 返回显式确认错误 | `window_id?` |
 | `window.capture` | 读取一个 GPUI 窗口的真实 PNG，可附带当前版本更新条目 | `window_id?`, `promo?`, `changes?`, `highlight?`, `english?` |
 | `window.focus` | 聚焦窗口或 Pane | `window_id?`, `pane_id?` |
-| `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `cwd?`, `host_cwd?`, `shell?`, `argv?` |
+| `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `window_target?`, `cwd?`, `host_cwd?`, `shell?`, `argv?`, `env?` |
 | `tab.close` | 按窗口内零基索引关闭空闲 Tab | `window_id?`, `tab_index` |
 | `tab.rename` | 设置或清除 Tab 自定义名称 | `window_id?`, `tab_index`, `name` |
 | `tab.color` | 实时设置 Tab 自定义颜色（`#rrggbb`），传 `none` 或 `null` 恢复主题默认 | `window_id?`, `tab_index`, `color` |
@@ -257,6 +291,48 @@ id 解析不出来时请求以 `invalid_shell` 失败，**不会**回落到默�
 会拒绝带 `argv` 的请求。客户端不会把失败请求改为默认 Shell 或自动重发启动。
 
 `host_cwd` 是 CLI 为 Windows 歧义路径捕获的绝对宿主路径，提供时须同时有非空 `cwd`。驻留端先解析实际默认 Shell、导入 profile 或直接程序：WSL 使用 `cwd`，其他程序使用 `host_cwd`。旧 Runtime 会拒绝这个附加字段；没有该字段的请求保持原行为。
+
+`window_target: "focused_existing"` 与 `window_id`、`host_cwd` 均互斥。Runtime 在分发请求时
+只匹配 GPUI 当前活动的普通窗口，即使设置了 `use_new` 也直接在该窗口选中新标签。
+没有匹配时返回 `no_window`，包括仅有后台普通窗口、活动窗口是快速终端的情况。
+不会按最近使用顺序回退，也不会创建窗口。需要指定后台窗口时可用 `window_id`。
+
+`env` 是仅用于本次本机 PTY 启动的字符串映射，最多 64 项，键和值合计最多 16,384 个
+UTF-8 字节。名称不得为空或含 `=`、NUL，值允许空字符串但不得含 NUL。Windows 按
+ASCII 大小写折叠检查重名。覆盖在 profile 环境之后应用，Pebrel 保留身份、端点、
+集成变量及其兼容别名，并在最后注入窗格身份。复制、恢复、独立的 `pane.exec` 与 Git
+命令不继承这层覆盖。管理员启动交接协议不接受 `env`。`WSLENV` 和登录 Shell
+集成路径由 Pebrel 保留。传给 Windows 进程的变量不会因此自动加入 WSL 来宾转发列表。
+
+Pebrel 不把覆盖值写入启动身份、会话、快照、回执或诊断日志。子进程及其后代仍可能
+读取或输出这些值，本机有权限的进程也能检查环境。`argv` 会作为启动身份保存，切勿
+把密钥放入其中，也不要在命令文本中展开密钥。
+
+先通过 `runtime.describe.features` 探测 `tab.new.window_target.focused_existing` 和
+`tab.new.env`。旧 Runtime 会拒绝未知字段。对 `no_window` 或 `runtime_unavailable`，
+客户端可自行决定是否启动独立实例。超时或断线时请求可能已执行，直接重发可能重复启动。
+
+**Windows 批处理。** 显式启动 `cmd.exe /d /s /c` 时，若三个开关后只有一个命令文本参数，
+Pebrel 将其原样交给 cmd 解析。cmd 会在双引号内展开 `%NAME%`。路径可能包含成对的
+百分号时，可将带引号的可信命令放在一个专用环境变量中，最后一个参数只写变量引用，
+不再加引号。下例让文件名里的 `%BATCH_EXPANSION%` 保持字面含义。
+
+```json
+{
+  "method": "tab.new",
+  "params": {
+    "window_target": "focused_existing",
+    "cwd": "C:/work tree",
+    "argv": ["cmd.exe", "/d", "/s", "/c", "%PROVIDER_COMMAND%"],
+    "env": {
+      "PROVIDER_COMMAND": "\"C:\\work tree\\provider %BATCH_EXPANSION% 启动.cmd\" \"two words\""
+    }
+  }
+}
+```
+
+此方式仍使用 cmd 语法，不能把任意外部输入直接拼成命令。需要字面参数时优先直接
+启动可执行文件。批处理的环境变量不会随标签恢复，不能依靠复制标签重放这次启动。
 
 `pane.paste` 专用于确实需要保留换行的输入：只接受 UTF-8，限制 32 KiB，拒绝 ESC、NUL
 与危险控制字符，并要求目标终端已启用 bracketed-paste。SSH Pane 明确拒绝本地文件/文本

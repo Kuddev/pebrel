@@ -444,7 +444,7 @@ pub struct TerminalView {
     scrollbar_hovered: bool,
     scrollbar_visibility: pebrel_settings::ScrollbarVisibility,
     origin: Point<Pixels>,
-    cell_width: Pixels,
+    pub(super) cell_width: Pixels,
     pub(super) line_height: Pixels,
     cols: usize,
     rows: usize,
@@ -548,9 +548,8 @@ pub struct TerminalView {
     /// （`mark_command_running`）——徽章说的是「最近那条失败了」，不是「这个
     /// pane 坏了」，后者是 `SidebarActivity::Failed`。
     last_command_failed: bool,
-    /// 进入 `Finished` 的时刻。`COMPLETION_FLASH` 之内画对勾，之后沉降为圆点
-    /// 两段式反馈先确认「刚成功」，再退化成「有结果没看」。
-    completed_at: Option<std::time::Instant>,
+    /// Presentation only: reading a completion does not consume the Agent or OSC result.
+    completion_badge: runtime::CompletionBadge,
     /// 上一次看门狗观察到的任务状态，用来认出「刚刚进入完成」这个边沿。
     last_task_state: Option<crate::runtime_api::RuntimeTaskState>,
     /// BEL 视觉闪烁：整 pane 盖一层前景 12%，约 150ms。
@@ -606,6 +605,10 @@ impl TerminalView {
         cx: &App,
     ) -> (Pixels, Pixels) {
         typography::startup_cell_metrics_at_scale(scale, cx)
+    }
+
+    pub(in crate::gpui_shell) fn output_visible(&self) -> bool {
+        self.output_visible
     }
 
     pub(super) fn effect_output_visible(&self) -> bool {

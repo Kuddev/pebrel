@@ -24,6 +24,8 @@
     "diff_limit": "This diff exceeds the display limit. Full retained source remains available.",
     "fold_expand": "{count} lines omitted · Expand",
     "fold_collapse": "Collapse the middle {count} lines",
+    "repeat_expand": "Expand {count} log entries",
+    "repeat_collapse": "Collapse {count} log entries",
     "view": "View",
     "raw": "Raw",
     "no_output": "No output",

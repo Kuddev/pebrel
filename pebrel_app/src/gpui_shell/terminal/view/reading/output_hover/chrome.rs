@@ -40,6 +40,11 @@ impl TerminalView {
         // 容器与终端root同原点；不能作为网格后的普通流式子项，否则按钮会落到屏外。
         let mut overlays = div().absolute().inset_0();
         for (target, geometry) in geometries {
+            let badge_overlap = self.native_results.badges().iter().any(|&(_, row, _, _)| {
+                let y = px(8.0) + self.line_height * row;
+                y < geometry.top + px(32.0) && y + self.line_height > geometry.top
+            });
+            let right = if badge_overlap { px(72.0) } else { px(12.0) };
             let is_feedback = state.feedback_target == Some(target);
             let pending =
                 is_feedback && state.feedback.as_ref().is_some_and(|f| f.read(cx).is_pending());
@@ -68,8 +73,8 @@ impl TerminalView {
                 .debug_selector(move || format!("terminal-output-copy-{}", target.id))
                 .absolute()
                 .top(geometry.top)
-                .right(px(12.0))
-                .max_w(geometry.region.size.width)
+                .right(right)
+                .max_w((geometry.region.size.width - right).max(px(0.0)))
                 .occlude()
                 .rounded_md()
                 .bg(cx.theme().popover)
