@@ -263,29 +263,35 @@ fn repeated_image_pastes_deliver_readable_png_paths_to_one_pane(cx: &mut TestApp
 #[gpui::test]
 fn expired_upload_cannot_discard_the_next_prompts_queued_image(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
-    let mut encoded = std::io::Cursor::new(Vec::new());
-    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([21, 47, 89, 255]));
-    image::DynamicImage::ImageRgba8(pixels.clone())
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .unwrap();
-    let clip = gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded.into_inner());
+    let paste =
+        |color, view: &mut TerminalView, window: &mut Window, cx: &mut Context<TerminalView>| {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba(color));
+            image::DynamicImage::ImageRgba8(pixels)
+                .write_to(&mut encoded, image::ImageFormat::Png)
+                .unwrap();
+            let clip = gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded.into_inner());
+            cx.write_to_clipboard(ClipboardItem::new_image(&clip));
+            view.paste(window, cx);
+        };
+    let current = [21, 47, 89, 255];
     window.update(|window, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_image(&clip));
         view.update(cx, |view, cx| {
             feed(view, b"\x1b[?2004l");
-            view.paste(window, cx);
+            paste([1, 2, 3, 255], view, window, cx);
             view.process_event(TermEvent::CommandStart, cx);
+            paste([4, 5, 6, 255], view, window, cx);
             view.process_event(
                 TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
                 cx,
             );
-            view.paste(window, cx);
-            assert_eq!(view.image_paste.queued_count(), 1);
+            paste(current, view, window, cx);
+            assert_eq!(view.image_paste.queued_count(), 2);
         });
     });
     window.run_until_parked();
     let path = String::from_utf8(input(&receiver)).unwrap();
-    assert_eq!(image::open(path).unwrap().to_rgba8(), pixels);
+    assert_eq!(image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0, current);
     view.read_with(window, |view, _| assert_eq!(view.image_paste.queued_count(), 0));
 }
 
