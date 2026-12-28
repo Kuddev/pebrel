@@ -108,9 +108,168 @@ pub(super) fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::Cell, net::TcpListener};
 
     fn address(value: &str) -> LanAddress {
         LanAddress { address: value.parse().unwrap(), name: "fixture".into(), preferred: true }
+    }
+
+    fn loopback_lan(
+        configuration: &mut Configuration,
+        host: &Arc<Mutex<HostState>>,
+    ) -> Result<Candidate, Failure> {
+        let address = configuration.preferences.address.unwrap();
+        assert!(address.is_loopback());
+        prepare_lan(configuration, address, host.clone(), Arc::new(|_| Ok(())))
+    }
+
+    fn active_lan() -> (Mutex<Manager>, Arc<Mutex<HostState>>) {
+        let host = Arc::new(Mutex::new(HostState::generate().unwrap()));
+        let mut configuration = Configuration::default();
+        configuration.preferences.enabled = true;
+        configuration.preferences.address = Some("127.0.0.1".parse().unwrap());
+        let candidate = loopback_lan(&mut configuration, &host).unwrap();
+        let mut state = Manager::default();
+        state.publish(configuration, vec![(Mode::Lan, candidate)], true);
+        (Mutex::new(state), host)
+    }
+
+    fn credentials(configuration: &Configuration) -> LanCredentials {
+        LanCredentials::parse(configuration.lan.as_ref().unwrap().as_bytes()).unwrap()
+    }
+
+    fn occupy_after_shutdown(status: &Mutex<Status>, original: &LanCredentials) -> TcpListener {
+        runtime().unwrap().block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while *status.lock().unwrap() != Status::Stopped {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        TcpListener::bind((original.address, original.port)).unwrap()
+    }
+
+    #[test]
+    fn failed_fixed_port_edit_saves_the_actual_automatic_rollback_endpoint() {
+        let (manager, host) = active_lan();
+        let previous = manager.lock().unwrap().configuration.clone();
+        let original = credentials(&previous);
+        let status = manager.lock().unwrap().lan.as_ref().unwrap().handle.status.clone();
+        let mut edit = previous.clone();
+        edit.preferences.port = original.port;
+        let mut occupied = None;
+        let mut saved = Vec::new();
+        let result = transact(
+            &manager,
+            edit,
+            Some(Mode::Lan),
+            true,
+            || Ok(()),
+            |mode, configuration| {
+                assert_eq!(mode, Mode::Lan);
+                if occupied.is_none() {
+                    // Take the port between displacement and the attempted fixed bind.
+                    occupied = Some(occupy_after_shutdown(&status, &original));
+                }
+                loopback_lan(configuration, &host)
+            },
+            |configuration| {
+                assert!(manager.lock().unwrap().lan.is_none());
+                saved.push(serde_json::to_vec(configuration).unwrap());
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Failure::Port));
+        assert_eq!(saved.len(), 1);
+        let persisted: Configuration = serde_json::from_slice(&saved[0]).unwrap();
+        let mut restored = credentials(&persisted);
+        assert_eq!(persisted.preferences, previous.preferences);
+        assert_eq!(persisted.preferences.port, 0);
+        assert_ne!(restored.port, original.port);
+        assert_ne!(restored.port, 0);
+        let state = manager.lock().unwrap();
+        assert!(serde_json::to_vec(&state.configuration).unwrap() == saved[0]);
+        let active = state.lan.as_ref().unwrap();
+        assert!(active.enabled.load(Ordering::Acquire));
+        assert_eq!(
+            active.handle.address(),
+            format!("wss://{}:{}", original.address, restored.port)
+        );
+        restored.port = original.port;
+        assert!(restored.encode().unwrap() == original.encode().unwrap());
+    }
+
+    #[test]
+    fn failed_writes_drop_unsaved_lan_candidates_and_keep_the_saved_configuration() {
+        let (manager, host) = active_lan();
+        let previous = manager.lock().unwrap().configuration.clone();
+        let original = credentials(&previous);
+        let handle = manager.lock().unwrap().lan.as_ref().unwrap().handle.clone();
+        handle.shutdown.cancel();
+        let _occupied = occupy_after_shutdown(&handle.status, &original);
+        let mut edit = previous.clone();
+        edit.preferences.default_input = true;
+        let mut writes = 0;
+        let result = transact(
+            &manager,
+            edit,
+            Some(Mode::Lan),
+            true,
+            || Ok(()),
+            |_, configuration| loopback_lan(configuration, &host),
+            |configuration| {
+                assert_eq!(configuration.preferences.default_input, writes == 0);
+                assert_ne!(credentials(configuration).port, original.port);
+                writes += 1;
+                assert!(manager.lock().unwrap().lan.is_none());
+                Err(Failure::Credentials)
+            },
+        );
+        assert_eq!(result, Err(Failure::Credentials));
+        assert_eq!(writes, 2);
+        let state = manager.lock().unwrap();
+        assert!(state.lan.is_none());
+        assert!(state.configuration.lan == previous.lan);
+        assert_eq!(state.configuration.preferences, previous.preferences);
+    }
+
+    #[test]
+    fn cancelled_pause_with_failed_rollback_write_respects_the_persisted_pause() {
+        let (manager, _host) = active_lan();
+        let mut paused = manager.lock().unwrap().configuration.clone();
+        paused.preferences.enabled = false;
+        let saved = Cell::new(false);
+        let result = transact(
+            &manager,
+            paused.clone(),
+            None,
+            false,
+            || if saved.get() { Err(Failure::Cancelled) } else { Ok(()) },
+            |_, _| panic!("pausing should not start a route"),
+            |configuration| {
+                if saved.replace(true) {
+                    assert!(configuration.preferences.enabled);
+                    return Err(Failure::Credentials);
+                }
+                assert!(!configuration.preferences.enabled);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Failure::Credentials));
+        let state = manager.lock().unwrap();
+        assert!(state.lan.is_none());
+        assert_eq!(state.configuration.preferences, paused.preferences);
+    }
+
+    #[test]
+    fn denied_lan_port_is_distinct_from_credential_and_address_failures() {
+        use io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+        assert_eq!(classify_lan_start(PermissionDenied.into()), Failure::Port);
+        assert_eq!(classify_lan_start(AddrInUse.into()), Failure::Port);
+        assert_eq!(classify_lan_start(AddrNotAvailable.into()), Failure::Address);
+        assert_eq!(classify(PermissionDenied.into()), Failure::Credentials);
     }
 
     #[test]
