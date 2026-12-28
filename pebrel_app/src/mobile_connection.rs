@@ -18,6 +18,7 @@ mod preferences;
 mod recovery;
 pub(crate) use endpoint::runtime::Status;
 pub(crate) use endpoint::{DeviceSummary, PairingRequest, Route as Mode};
+use preferences::Configuration;
 pub(crate) use preferences::Preferences;
 pub(crate) use preview::network::{LanAddress, addresses};
 pub(crate) use recovery::available_address;
@@ -30,6 +31,13 @@ pub(crate) enum Failure {
     Credentials,
     Connection,
     Cancelled,
+}
+
+fn classify_lan_start(error: io::Error) -> Failure {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Failure::Port,
+        _ => classify(error),
+    }
 }
 
 fn classify(error: io::Error) -> Failure {
@@ -74,6 +82,11 @@ struct Active {
     enabled: Arc<AtomicBool>,
 }
 
+struct Candidate {
+    activate: Box<dyn FnOnce() -> endpoint::Handle>,
+    enabled: Arc<AtomicBool>,
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         self.enabled.store(false, Ordering::Release);
@@ -84,9 +97,46 @@ impl Drop for Active {
 #[derive(Default)]
 struct Manager {
     initialized: bool,
-    configuration: preferences::Configuration,
+    configuration: Configuration,
     lan: Option<Active>,
     relay: Option<Active>,
+}
+
+impl Manager {
+    fn slot(&mut self, mode: Mode) -> &mut Option<Active> {
+        match mode {
+            Mode::Lan => &mut self.lan,
+            Mode::Relay => &mut self.relay,
+        }
+    }
+
+    fn publish(
+        &mut self,
+        configuration: Configuration,
+        candidates: Vec<(Mode, Candidate)>,
+        lan_available: bool,
+    ) {
+        for mode in [Mode::Lan, Mode::Relay] {
+            let slot = self.slot(mode);
+            if !route_enabled(&configuration.preferences, mode)
+                || (mode == Mode::Lan && !lan_available)
+                || slot.as_ref().is_some_and(|a| a.identity != route_identity(&configuration, mode))
+            {
+                slot.take();
+            }
+        }
+        NOTIFICATIONS.store(configuration.preferences.notifications, Ordering::Release);
+        self.configuration = configuration;
+        for (mode, candidate) in candidates {
+            let active = Active {
+                handle: Arc::new((candidate.activate)()),
+                identity: route_identity(&self.configuration, mode),
+                enabled: candidate.enabled,
+            };
+            active.enabled.store(true, Ordering::Release);
+            *self.slot(mode) = Some(active);
+        }
+    }
 }
 
 fn manager() -> &'static Mutex<Manager> {
@@ -144,7 +194,7 @@ fn initialize() -> Result<(), Failure> {
     if manager().lock().map_err(|_| Failure::Connection)?.initialized {
         return Ok(());
     }
-    let configuration = preferences::Configuration::load()?;
+    let configuration = Configuration::load()?;
     let mut manager = manager().lock().map_err(|_| Failure::Connection)?;
     if !manager.initialized {
         NOTIFICATIONS.store(configuration.preferences.notifications, Ordering::Release);
@@ -258,7 +308,7 @@ fn route_enabled(preferences: &Preferences, mode: Mode) -> bool {
         }
 }
 
-fn route_identity(configuration: &preferences::Configuration, mode: Mode) -> String {
+fn route_identity(configuration: &Configuration, mode: Mode) -> String {
     match mode {
         Mode::Lan => {
             format!("{:?}:{}", configuration.preferences.address, configuration.preferences.port)
@@ -273,69 +323,62 @@ fn route_identity(configuration: &preferences::Configuration, mode: Mode) -> Str
     }
 }
 
-fn start_route(
-    mode: Mode,
-    configuration: &mut preferences::Configuration,
-) -> Result<Active, Failure> {
+fn prepare_lan(
+    configuration: &mut Configuration,
+    address: IpAddr,
+    host: Arc<Mutex<HostState>>,
+    persist: endpoint::PersistHost,
+) -> Result<Candidate, Failure> {
     let preferences = &configuration.preferences;
-    let host = host()?;
-    let scope = Arc::new(AtomicBool::new(false));
-    let runtime = runtime()?;
-    let handle = match mode {
-        Mode::Lan => {
-            let address = preferences
-                .address
-                .filter(|v| preview::network::usable(*v))
-                .ok_or(Failure::Address)?;
-            let stored = configuration
-                .lan
-                .as_ref()
-                .map(|bytes| {
-                    LanCredentials::parse(bytes.as_bytes()).map_err(|_| Failure::Credentials)
-                })
-                .transpose()?;
-            let mut credentials = match stored {
-                Some(mut credentials) => {
-                    credentials.relocate(address, preferences.port).map_err(classify)?;
-                    credentials
-                },
-                None => LanCredentials::generate(address, preferences.port).map_err(classify)?,
-            };
-            let handle = runtime
-                .block_on(endpoint::start_lan(
-                    &mut credentials,
-                    host,
-                    persist_host(),
-                    "Pebrel",
-                    preferences.default_input,
-                    factory(scope.clone()),
-                ))
-                .map_err(classify)?;
-            configuration.lan = Some(
-                String::from_utf8(credentials.encode().map_err(|_| Failure::Credentials)?.to_vec())
-                    .map_err(|_| Failure::Credentials)?,
-            );
-            handle
+    let mut credentials = match &configuration.lan {
+        Some(bytes) => {
+            let mut credentials =
+                LanCredentials::parse(bytes.as_bytes()).map_err(|_| Failure::Credentials)?;
+            credentials.relocate(address, preferences.port).map_err(classify)?;
+            credentials
         },
-        Mode::Relay => runtime
-            .block_on(endpoint::start_relay(
-                RelayAccess::parse(
-                    configuration.relay.as_deref().ok_or(Failure::Invalid)?.as_bytes(),
-                )
-                .map_err(|_| Failure::Invalid)?,
-                host,
-                persist_host(),
-                "Pebrel",
-                preferences.default_input,
-                factory(scope.clone()),
-            ))
-            .map_err(classify)?,
+        None => LanCredentials::generate(address, preferences.port).map_err(classify)?,
     };
-    Ok(Active {
-        handle: Arc::new(handle),
-        identity: route_identity(configuration, mode),
-        enabled: scope,
-    })
+    let enabled = Arc::new(AtomicBool::new(false));
+    let activate = runtime()?
+        .block_on(endpoint::Handle::prepare_lan(
+            &mut credentials,
+            host,
+            persist,
+            "Pebrel",
+            preferences.default_input,
+            factory(enabled.clone()),
+        ))
+        .map_err(classify_lan_start)?;
+    configuration.lan = Some(
+        String::from_utf8(credentials.encode().map_err(|_| Failure::Credentials)?.to_vec())
+            .map_err(|_| Failure::Credentials)?,
+    );
+    Ok(Candidate { activate: Box::new(activate), enabled })
+}
+
+fn prepare_route(mode: Mode, configuration: &mut Configuration) -> Result<Candidate, Failure> {
+    if mode == Mode::Lan {
+        let address = configuration
+            .preferences
+            .address
+            .filter(|v| preview::network::usable(*v))
+            .ok_or(Failure::Address)?;
+        return prepare_lan(configuration, address, host()?, persist_host());
+    }
+    let enabled = Arc::new(AtomicBool::new(false));
+    let handle = runtime()?
+        .block_on(endpoint::start_relay(
+            RelayAccess::parse(configuration.relay.as_deref().ok_or(Failure::Invalid)?.as_bytes())
+                .map_err(|_| Failure::Invalid)?,
+            host()?,
+            persist_host(),
+            "Pebrel",
+            configuration.preferences.default_input,
+            factory(enabled.clone()),
+        ))
+        .map_err(classify)?;
+    Ok(Candidate { activate: Box::new(move || handle), enabled })
 }
 
 /// 串行后台事务；失败/取消恢复旧配置，只重建确实更换过的传输。
@@ -366,8 +409,8 @@ fn apply_locked(
     } else {
         false
     };
-    let previous = manager().lock().map_err(|_| Failure::Connection)?.configuration.clone();
-    let mut configuration = previous.clone();
+    let mut configuration =
+        manager().lock().map_err(|_| Failure::Connection)?.configuration.clone();
     configuration.preferences = preferences;
     if let Some(relay) = relay_json {
         RelayAccess::parse(relay.as_bytes()).map_err(|_| Failure::Invalid)?;
@@ -377,6 +420,27 @@ fn apply_locked(
         RelayAccess::parse(configuration.relay.as_deref().ok_or(Failure::Invalid)?.as_bytes())
             .map_err(|_| Failure::Invalid)?;
     }
+    transact(
+        manager(),
+        configuration,
+        route,
+        lan_available,
+        || current(generation),
+        prepare_route,
+        Configuration::store,
+    )?;
+    snapshot()
+}
+
+fn transact(
+    manager: &Mutex<Manager>,
+    mut configuration: Configuration,
+    route: Option<Mode>,
+    lan_available: bool,
+    check_current: impl Fn() -> Result<(), Failure>,
+    mut prepare: impl FnMut(Mode, &mut Configuration) -> Result<Candidate, Failure>,
+    mut store: impl FnMut(&Configuration) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     let mut replaced = Vec::new();
     let mut written = false;
     let result = (|| {
@@ -394,11 +458,8 @@ fn apply_locked(
             }
             let identity = route_identity(&configuration, mode);
             let reuse = {
-                let mut manager = manager().lock().map_err(|_| Failure::Connection)?;
-                let active = match mode {
-                    Mode::Lan => &mut manager.lan,
-                    Mode::Relay => &mut manager.relay,
-                };
+                let mut manager = manager.lock().map_err(|_| Failure::Connection)?;
+                let active = manager.slot(mode);
                 let reuse = active.as_ref().is_some_and(|a| {
                     a.identity == identity
                         && !matches!(
@@ -412,53 +473,55 @@ fn apply_locked(
                 reuse
             };
             if !reuse {
-                current(generation)?;
-                candidates.push((mode, start_route(mode, &mut configuration)?));
+                check_current()?;
+                candidates.push((mode, prepare(mode, &mut configuration)?));
             }
         }
-        current(generation)?;
-        configuration.store()?;
+        check_current()?;
+        store(&configuration)?;
         written = true;
-        let mut manager = manager().lock().map_err(|_| Failure::Connection)?;
-        current(generation)?;
-        for (mode, active) in candidates {
-            active.enabled.store(true, Ordering::Release);
-            *match mode {
-                Mode::Lan => &mut manager.lan,
-                Mode::Relay => &mut manager.relay,
-            } = Some(active);
-        }
-        if !route_enabled(&configuration.preferences, Mode::Lan) || !lan_available {
-            manager.lan.take();
-        }
-        if !route_enabled(&configuration.preferences, Mode::Relay) {
-            manager.relay.take();
-        }
-        NOTIFICATIONS.store(configuration.preferences.notifications, Ordering::Release);
-        manager.configuration = configuration;
-        Ok(())
+        let manager = manager.lock().map_err(|_| Failure::Connection)?;
+        check_current()?;
+        Ok((manager, candidates))
     })();
-    if let Err(error) = result {
-        if written {
-            previous.store()?;
-        }
-        let mut previous = previous;
+    let error = match result {
+        Ok((mut manager, candidates)) => {
+            manager.publish(configuration, candidates, lan_available);
+            return Ok(());
+        },
+        Err(error) => error,
+    };
+    if written || !replaced.is_empty() {
+        // The failed candidates have released their sockets. A displaced automatic
+        // listener can now bind a different port even if the first write failed.
+        let previous = manager.lock().map_err(|_| Failure::Connection)?.configuration.clone();
+        let mut restored = previous.clone();
+        let mut candidates = Vec::new();
         for mode in replaced {
-            match start_route(mode, &mut previous) {
-                Ok(active) => {
-                    active.enabled.store(true, Ordering::Release);
-                    let mut manager = manager().lock().map_err(|_| Failure::Connection)?;
-                    *match mode {
-                        Mode::Lan => &mut manager.lan,
-                        Mode::Relay => &mut manager.relay,
-                    } = Some(active);
-                },
+            match prepare(mode, &mut restored) {
+                Ok(candidate) => candidates.push((mode, candidate)),
                 Err(failure) => log::warn!("mobile route restoration: {failure:?}"),
             }
         }
-        return Err(error);
+        let changed = restored.lan != previous.lan;
+        if (written || changed)
+            && let Err(failure) = store(&restored)
+        {
+            // If cancellation followed a successful write, try the original bytes
+            // before falling back to the last durable configuration, without
+            // activating either the cancelled or the unsaved candidates.
+            if written && (!changed || store(&previous).is_err()) {
+                manager.lock().map_err(|_| Failure::Connection)?.publish(
+                    configuration,
+                    Vec::new(),
+                    lan_available,
+                );
+            }
+            return Err(failure);
+        }
+        manager.lock().map_err(|_| Failure::Connection)?.publish(restored, candidates, true);
     }
-    snapshot()
+    Err(error)
 }
 
 pub(crate) fn refresh_invitation(mode: Mode) -> Result<Snapshot, Failure> {

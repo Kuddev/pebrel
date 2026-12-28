@@ -183,6 +183,85 @@ async fn wrong_server_pin_and_route_credential_are_rejected() {
 
 #[cfg(feature = "preview")]
 #[tokio::test]
+async fn lan_rejects_a_busy_fixed_port_without_switching_ports() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = occupied.local_addr().unwrap();
+    let mut credentials = crate::preview::LanCredentials::generate(address.ip(), 0).unwrap();
+    credentials.relocate(address.ip(), address.port()).unwrap();
+    let result = start_lan(
+        &mut credentials,
+        Arc::new(Mutex::new(HostState::generate().unwrap())),
+        Arc::new(|_| Ok(())),
+        "PC",
+        false,
+        runtime(Arc::new(AtomicUsize::new(0)), false),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(e) if matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied))
+    );
+    assert_eq!(credentials.port, address.port());
+}
+
+#[cfg(feature = "preview")]
+#[tokio::test]
+async fn lan_recovers_a_busy_automatic_port_without_changing_identity() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = occupied.local_addr().unwrap();
+    let saved = crate::preview::LanCredentials::generate(address.ip(), address.port())
+        .unwrap()
+        .encode()
+        .unwrap();
+    let mut credentials = crate::preview::LanCredentials::parse(&saved).unwrap();
+    credentials.relocate(address.ip(), 0).unwrap();
+    let host = Arc::new(Mutex::new(HostState::generate().unwrap()));
+    let handle = start_lan(
+        &mut credentials,
+        host.clone(),
+        Arc::new(|_| Ok(())),
+        "PC",
+        false,
+        runtime(Arc::new(AtomicUsize::new(0)), false),
+    )
+    .await
+    .unwrap();
+    assert_ne!(credentials.port, 0);
+    assert_ne!(credentials.port, address.port());
+    let replacement = credentials.encode().unwrap();
+    let url = format!("wss://{}:{}", address.ip(), credentials.port);
+    assert_eq!(handle.address(), url);
+    let invitation: Value = serde_json::from_str(&handle.invitation().unwrap()).unwrap();
+    assert_eq!(invitation["url"], url);
+    credentials.port = address.port();
+    assert!(credentials.encode().unwrap() == saved, "only the port should change");
+
+    let status = handle.status.clone();
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while *status.lock().unwrap() != runtime::Status::Stopped {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut restored = crate::preview::LanCredentials::parse(&replacement).unwrap();
+    restored.relocate(address.ip(), 0).unwrap();
+    let restarted = start_lan(
+        &mut restored,
+        host,
+        Arc::new(|_| Ok(())),
+        "PC",
+        false,
+        runtime(Arc::new(AtomicUsize::new(0)), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restarted.address(), url);
+    assert!(restored.encode().unwrap() == replacement);
+}
+
+#[cfg(feature = "preview")]
+#[tokio::test]
 async fn lan_pairing_waits_for_approval_refreshes_and_pauses_without_losing_devices() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let host = Arc::new(Mutex::new(HostState::generate().unwrap()));
