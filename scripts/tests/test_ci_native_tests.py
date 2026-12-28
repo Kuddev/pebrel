@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 import json
 import os
 import subprocess
 import re
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -13,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.ci_native_tests import main, native_commands
+from scripts.stable_release import expected_asset_names
 
 
 class NativeSuiteTests(unittest.TestCase):
@@ -87,6 +90,68 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"^  ([a-z_]+):", stable_events, re.M)),
                          {"push", "workflow_dispatch", "workflow_call"})
         self.assertIn('tags: ["v*.*.*"]', stable_events)
+
+    def test_stable_rpm_is_installed_in_disposable_fedora_before_release_upload(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        prepare, rest = workflow.split("\n  prepare:\n", 1)[1].split("\n  linux:\n", 1)
+        linux = rest.split("\n  macos:\n", 1)[0]
+        aggregate, publish = rest.split("\n  aggregate:\n", 1)[1].split("\n  publish:\n", 1)
+        self.assertIn('name for name in expected_asset_names(version) if name.endswith(".rpm")', prepare)
+        self.assertIn('output.write(f"rpm_asset={rpm_asset}', prepare)
+        self.assertIn("rpm_asset: ${{ steps.metadata.outputs.rpm_asset }}", prepare)
+        install = linux.split("sudo apt-get install", 1)[1].split("\n      - ", 1)[0]
+        for tool in ("rpm", "rpm2cpio", "cpio", "diffutils"):
+            self.assertIn(tool, install.split())
+        upload = linux.split("name: stable-package-linux-x64", 1)[1].split("if-no-files-found:", 1)[0]
+        self.assertIn("dist/*.rpm", upload)
+
+        smoke = aggregate.split("--mark-platform-previews", 1)[1].split("Upload complete stable release set", 1)[0]
+        self.assertIn("if: ${{ needs.prepare.outputs.rpm_asset != '' }}", smoke)
+        for job in (linux, smoke, publish):
+            self.assertIn("RPM_ASSET: ${{ needs.prepare.outputs.rpm_asset }}", job)
+        self.assertNotIn("continue-on-error", smoke)
+        self.assertIn("docker run --rm -i --env PACKAGE_VERSION", smoke)
+        self.assertIn("src=$PWD/release-dist/$RPM_ASSET,dst=/tmp/pebrel.rpm,readonly", smoke)
+        self.assertRegex(smoke, r"fedora:\d+ bash -euo pipefail <<'FEDORA'")
+        container = smoke.split("<<'FEDORA'\n", 1)[1].split("\n          FEDORA", 1)[0]
+        for command in ("dnf -y install /tmp/pebrel.rpm", "rpm -q", '"$PACKAGE_VERSION x86_64"',
+                        "rpm -V pebrel", "test -x /usr/bin/pebrel-hook", "/usr/bin/pebrel --version",
+                        'test "$version" = "$PACKAGE_VERSION"', "dnf -y remove pebrel",
+                        "test ! -e /usr/bin/pebrel", "test ! -e /usr/bin/pebrel-hook"):
+            self.assertIn(command, container)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "POSIX release shell")
+    def test_stable_build_and_release_commands_match_manifest_across_rpm_boundary(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        package = workflow.split("- name: Package stable Linux assets", 1)[1].split("\n      - ", 1)[0]
+        build = package.split("export SOURCE_DATE_EPOCH\n", 1)[1]
+        build = build.replace("bash scripts/package-linux.sh", r"printf '%s\n'")
+        publish = workflow.split("\n  publish:\n", 1)[1]
+        # Expand the workflow arrays offline, then match globs against the manifest in memory.
+        script = publish[publish.index("android_assets=()"):publish.index('--target "$GITHUB_SHA"')]
+        script = script.replace('gh release create "$tag"', r"printf '%s\n'")
+
+        def arguments(source, env):
+            return subprocess.run(
+                [shutil.which("bash"), "-efc", source], env=env,
+                capture_output=True, text=True, check=True,
+            ).stdout.splitlines()
+
+        for version in ("2.2.2", "2.7.2", "2.7.3", "2.7.10"):
+            with self.subTest(version=version):
+                names = expected_asset_names(version)
+                env = {"PATH": "", "PACKAGE_VERSION": version, "LINUXDEPLOY": "linuxdeploy",
+                       "INCLUDE_ANDROID": str(any(name.endswith(".apk") for name in names)).lower(),
+                       "RPM_ASSET": next((name for name in names if name.endswith(".rpm")), "")}
+                self.assertEqual(arguments(build, env).count("--with-rpm"), int(bool(env["RPM_ASSET"])))
+                expected = [f"release-dist/{name}" for name in (*names, "SHA256SUMS")]
+                available = [*expected, "release-dist/RELEASE_NOTES.md"]
+                actual = []
+                for pattern in arguments(script, env):
+                    actual.extend([name for name in available if fnmatchcase(name, pattern)] or [pattern])
+                self.assertCountEqual(actual, expected)
 
     def test_every_pr_and_merge_group_runs_without_path_exclusions(self):
         root = Path(__file__).resolve().parents[2]
