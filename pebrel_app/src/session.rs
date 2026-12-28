@@ -290,13 +290,104 @@ pub struct TabSession {
     /// v4: focused leaf as a depth-first index into `layout`.
     #[serde(default)]
     pub active_pane: usize,
+    /// Optional divider rendered after this tab in the ungrouped sidebar list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_divider: bool,
 }
 
 impl TabSession {
     /// A v3-shaped tab: one pane at `cwd`, default shell.
     pub fn single(cwd: String, custom_name: Option<String>, color: Option<Rgb>) -> Self {
-        Self { cwd, custom_name, color, launch: None, layout: None, active_pane: 0 }
+        Self {
+            cwd,
+            custom_name,
+            color,
+            launch: None,
+            layout: None,
+            active_pane: 0,
+            sidebar_divider: false,
+        }
     }
+}
+
+/// Persisted sidebar tab grouping mode.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGroupingSession {
+    #[default]
+    None,
+    Project,
+    Shell,
+}
+
+/// Persisted sidebar tab sort order.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarTabOrderSession {
+    #[default]
+    Created,
+    Recent,
+    Manual,
+}
+
+/// Persisted identifier for a collapsed sidebar tab group.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabGroupSession {
+    Directory {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distro: Option<String>,
+    },
+    Host {
+        name: String,
+    },
+    Shell {
+        name: String,
+    },
+    Agents,
+    Terminal,
+    Files,
+    Settings,
+}
+
+/// Persisted sidebar tab grouping, ordering, and collapsed state.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidebarTabLayoutSession {
+    #[serde(default)]
+    pub grouping: SidebarGroupingSession,
+    #[serde(default)]
+    pub order: SidebarTabOrderSession,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<TabGroupSession>,
+    /// Most-recent-first tab indices for `order == Recent`, keeping stored tab
+    /// order (and numbered tab identity) intact across restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_order: Vec<usize>,
+}
+
+impl SidebarTabLayoutSession {
+    pub fn is_default(&self) -> bool {
+        self.grouping == SidebarGroupingSession::None
+            && self.order == SidebarTabOrderSession::Created
+            && self.collapsed.is_empty()
+            && self.recent_order.is_empty()
+    }
+}
+
+/// Optional sidebar layout metadata must never prevent otherwise valid tabs
+/// from loading if a newer schema variant or corrupted value is encountered.
+pub(crate) fn deserialize_optional_sidebar_layout<'de, D>(
+    deserializer: D,
+) -> Result<Option<SidebarTabLayoutSession>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Last normal (non-maximized, non-fullscreen) inner size in logical pixels.
@@ -328,6 +419,12 @@ pub struct Session {
     /// Optional window boundaries over `tabs`; older readers retain the flat list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub window_layout: Vec<WindowLayout>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_sidebar_layout"
+    )]
+    pub sidebar_tab_layout: Option<SidebarTabLayoutSession>,
     /// 上一次退出有没有走完收尾。1 Hz 自动保存一律写 `false`，只有真正的
     /// 收尾路径（关窗、退出、detach 驻留）在最后一笔写 `true`——所以启动时
     /// 读到 `false` 就说明上次是崩溃、强杀或断电。
@@ -348,6 +445,7 @@ impl Session {
             tabs,
             window: None,
             window_layout: Vec::new(),
+            sidebar_tab_layout: None,
             clean_exit: false,
         }
     }
@@ -631,6 +729,53 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn sidebar_tab_layout_and_dividers_round_trip_on_v4() {
+        let mut first = TabSession::single("D:/work".into(), Some("Work".into()), None);
+        first.sidebar_divider = true;
+        let second = TabSession::single("D:/docs".into(), None, None);
+        let mut session = Session::new(1, vec![first, second]);
+        session.sidebar_tab_layout = Some(SidebarTabLayoutSession {
+            grouping: SidebarGroupingSession::Project,
+            order: SidebarTabOrderSession::Manual,
+            collapsed: vec![
+                TabGroupSession::Directory { path: "D:/docs".into(), distro: None },
+                TabGroupSession::Agents,
+            ],
+            recent_order: vec![1, 0],
+        });
+
+        let json = serde_json::to_string_pretty(&session).unwrap();
+        let restored = parse(&json).expect("v4 with sidebar_tab_layout must parse");
+        assert_eq!(restored, session);
+        assert!(restored.tabs[0].sidebar_divider);
+        assert!(!restored.tabs[1].sidebar_divider);
+    }
+
+    #[test]
+    fn corrupted_sidebar_layout_falls_back_to_none_without_dropping_tabs() {
+        let older_v4 = r#"{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{"cwd":"D:/w"}]}"#;
+        let parsed = parse(older_v4).expect("older v4 without sidebar fields must parse");
+        assert_eq!(parsed.tabs.len(), 1);
+        assert!(!parsed.tabs[0].sidebar_divider);
+        assert!(parsed.sidebar_tab_layout.is_none());
+
+        for bad in [
+            r#"{"grouping":"future_unknown","order":"created"}"#,
+            r#"{"grouping":"project","order":"recent","recent_order":"not-a-list"}"#,
+            r#""not-an-object""#,
+            r#"123"#,
+        ] {
+            let json = format!(
+                r#"{{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{{"cwd":"D:/w"}}],"sidebar_tab_layout":{bad}}}"#
+            );
+            let parsed = parse(&json).expect("bad optional sidebar_tab_layout must not drop tabs");
+            assert_eq!(parsed.tabs.len(), 1);
+            assert_eq!(parsed.tabs[0].cwd, "D:/w");
+            assert!(parsed.sidebar_tab_layout.is_none());
+        }
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，

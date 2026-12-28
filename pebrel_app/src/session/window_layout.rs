@@ -1,5 +1,5 @@
 //! Window boundaries share the same atomic document as the compatible flat tabs.
-use super::{Session, WindowState};
+use super::{Session, SidebarTabLayoutSession, WindowState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -8,6 +8,12 @@ pub struct WindowLayout {
     active_tab: usize,
     active: bool,
     window: Option<WindowState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::deserialize_optional_sidebar_layout"
+    )]
+    sidebar_tab_layout: Option<SidebarTabLayoutSession>,
 }
 
 pub(crate) fn combine_sessions(
@@ -18,12 +24,14 @@ pub(crate) fn combine_sessions(
         let combined = combined.get_or_insert_with(|| Session::new(0, Vec::new()));
         if active {
             combined.active_tab = combined.tabs.len().saturating_add(session.active_tab);
+            combined.sidebar_tab_layout = session.sidebar_tab_layout.clone();
         }
         combined.window_layout.push(WindowLayout {
             tab_count: session.tabs.len(),
             active_tab: session.active_tab,
             active,
             window: session.window,
+            sidebar_tab_layout: session.sidebar_tab_layout,
         });
         combined.boot_attempts = combined.boot_attempts.max(session.boot_attempts);
         combined.tabs.extend(session.tabs);
@@ -82,6 +90,7 @@ impl Session {
             window.boot_attempts = self.boot_attempts;
             window.clean_exit = self.clean_exit;
             window.window = layout.window;
+            window.sidebar_tab_layout = layout.sidebar_tab_layout;
             if layout.active {
                 active = Some(window);
             } else {
@@ -184,5 +193,47 @@ mod tests {
         let mut damaged = original;
         damaged.window_layout[0].active_tab = 1;
         assert!(damaged.into_update_windows().is_err());
+    }
+
+    #[test]
+    fn distinct_window_sidebar_layouts_survive_combine_and_split() {
+        use super::super::{
+            SidebarGroupingSession, SidebarTabLayoutSession, SidebarTabOrderSession,
+            TabGroupSession,
+        };
+
+        let mut first = window(&["/a", "/b"], 0);
+        first.sidebar_tab_layout = Some(SidebarTabLayoutSession {
+            grouping: SidebarGroupingSession::Project,
+            order: SidebarTabOrderSession::Manual,
+            collapsed: vec![TabGroupSession::Directory { path: "/b".into(), distro: None }],
+            recent_order: Vec::new(),
+        });
+
+        let mut second = window(&["/c", "/d", "/e"], 1);
+        second.sidebar_tab_layout = Some(SidebarTabLayoutSession {
+            grouping: SidebarGroupingSession::Shell,
+            order: SidebarTabOrderSession::Recent,
+            collapsed: vec![TabGroupSession::Shell { name: "BASH".into() }],
+            recent_order: vec![1, 0, 2],
+        });
+
+        let combined = combine_sessions([(false, first.clone()), (true, second.clone())]).unwrap();
+        let json = serde_json::to_string(&combined).unwrap();
+        let loaded = crate::session::parse(&json).unwrap();
+        assert_eq!(loaded.sidebar_tab_layout, second.sidebar_tab_layout);
+        let windows = loaded.into_update_windows().unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].sidebar_tab_layout, first.sidebar_tab_layout);
+        assert_eq!(windows[1].sidebar_tab_layout, second.sidebar_tab_layout);
+
+        let corrupted_window_json =
+            json.replace(r#""grouping":"project""#, r#""grouping":"unknown_future_variant""#);
+        let recovered = crate::session::parse(&corrupted_window_json)
+            .expect("corrupted window sidebar layout must not drop tabs");
+        let recovered_windows = recovered.into_update_windows().unwrap();
+        assert_eq!(recovered_windows[0].tabs.len(), 2);
+        assert!(recovered_windows[0].sidebar_tab_layout.is_none());
+        assert_eq!(recovered_windows[1].sidebar_tab_layout, second.sidebar_tab_layout);
     }
 }

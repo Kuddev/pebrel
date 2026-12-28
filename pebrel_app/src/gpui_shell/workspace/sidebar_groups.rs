@@ -74,6 +74,115 @@ pub(super) struct SidebarTabLayout {
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
+impl SidebarTabLayout {
+    pub(super) fn snapshot(
+        &self,
+        active_groups: &BTreeSet<TabGroup>,
+        recent_order: Vec<usize>,
+    ) -> Option<crate::session::SidebarTabLayoutSession> {
+        use crate::session::{
+            SidebarGroupingSession, SidebarTabLayoutSession, SidebarTabOrderSession,
+            TabGroupSession,
+        };
+
+        let grouping = match self.grouping {
+            SidebarGrouping::None => SidebarGroupingSession::None,
+            SidebarGrouping::Project => SidebarGroupingSession::Project,
+            SidebarGrouping::Shell => SidebarGroupingSession::Shell,
+        };
+        let order = match self.order {
+            SidebarTabOrder::Created => SidebarTabOrderSession::Created,
+            SidebarTabOrder::Recent => SidebarTabOrderSession::Recent,
+            SidebarTabOrder::Manual => SidebarTabOrderSession::Manual,
+        };
+        let collapsed = self
+            .collapsed
+            .iter()
+            .filter(|group| active_groups.contains(*group))
+            .map(|group| match group {
+                TabGroup::Directory { path, distro } => {
+                    TabGroupSession::Directory { path: path.clone(), distro: distro.clone() }
+                },
+                TabGroup::Host(name) => TabGroupSession::Host { name: name.clone() },
+                TabGroup::Shell(name) => TabGroupSession::Shell { name: name.clone() },
+                TabGroup::Agents => TabGroupSession::Agents,
+                TabGroup::Terminal => TabGroupSession::Terminal,
+                TabGroup::Files => TabGroupSession::Files,
+                TabGroup::Settings => TabGroupSession::Settings,
+            })
+            .collect();
+        let recent_order =
+            if self.order == SidebarTabOrder::Recent { recent_order } else { Vec::new() };
+        let saved = SidebarTabLayoutSession { grouping, order, collapsed, recent_order };
+        (!saved.is_default()).then_some(saved)
+    }
+
+    pub(super) fn restore_recent_order(
+        meta: &mut [TabMeta],
+        saved: Option<&crate::session::SidebarTabLayoutSession>,
+    ) {
+        let Some(saved) = saved else { return };
+        if saved.order != crate::session::SidebarTabOrderSession::Recent {
+            return;
+        }
+        let base = Instant::now();
+        let mut seen = BTreeSet::new();
+        for (rank, &ix) in saved.recent_order.iter().enumerate() {
+            if ix >= meta.len() || !seen.insert(ix) {
+                continue;
+            }
+            // Offset by at least 1 ms so the next user selection after restart
+            // always ranks ahead of restored timestamps.
+            meta[ix].sidebar_selected = base.checked_sub(Duration::from_millis((rank + 1) as u64));
+        }
+    }
+
+    pub(super) fn recent_order_indices(meta: &[TabMeta], source_indices: &[usize]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..source_indices.len()).collect();
+        order.sort_by_key(|&out_ix| {
+            let item = &meta[source_indices[out_ix]];
+            (std::cmp::Reverse(item.sidebar_selected), item.sidebar_created, out_ix)
+        });
+        order
+    }
+
+    pub(super) fn restore(&mut self, saved: Option<&crate::session::SidebarTabLayoutSession>) {
+        use crate::session::{SidebarGroupingSession, SidebarTabOrderSession, TabGroupSession};
+
+        let Some(saved) = saved else {
+            self.grouping = SidebarGrouping::None;
+            self.order = SidebarTabOrder::Created;
+            self.collapsed.clear();
+            return;
+        };
+        self.grouping = match saved.grouping {
+            SidebarGroupingSession::None => SidebarGrouping::None,
+            SidebarGroupingSession::Project => SidebarGrouping::Project,
+            SidebarGroupingSession::Shell => SidebarGrouping::Shell,
+        };
+        self.order = match saved.order {
+            SidebarTabOrderSession::Created => SidebarTabOrder::Created,
+            SidebarTabOrderSession::Recent => SidebarTabOrder::Recent,
+            SidebarTabOrderSession::Manual => SidebarTabOrder::Manual,
+        };
+        self.collapsed = saved
+            .collapsed
+            .iter()
+            .map(|group| match group {
+                TabGroupSession::Directory { path, distro } => {
+                    TabGroup::Directory { path: path.clone(), distro: distro.clone() }
+                },
+                TabGroupSession::Host { name } => TabGroup::Host(name.clone()),
+                TabGroupSession::Shell { name } => TabGroup::Shell(name.clone()),
+                TabGroupSession::Agents => TabGroup::Agents,
+                TabGroupSession::Terminal => TabGroup::Terminal,
+                TabGroupSession::Files => TabGroup::Files,
+                TabGroupSession::Settings => TabGroup::Settings,
+            })
+            .collect();
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuCommand {
     Group(SidebarGrouping),
@@ -368,7 +477,7 @@ impl NebulaWorkspace {
         cx.notify();
     }
 
-    fn sidebar_groups(&self, cx: &App) -> BTreeSet<TabGroup> {
+    pub(super) fn sidebar_groups(&self, cx: &App) -> BTreeSet<TabGroup> {
         if self.sidebar_tab_layout.grouping == SidebarGrouping::None {
             return BTreeSet::new();
         }
@@ -696,5 +805,93 @@ mod tests {
         let (_, group) = rows.group_span(0).unwrap();
         assert!(!group.contains(&rows.index_of(1).unwrap()));
         assert!(!group.contains(&rows.index_of(2).unwrap()));
+    }
+
+    #[test]
+    fn sidebar_tab_layout_snapshot_and_restore_preserve_grouping_order_and_collapsed() {
+        let mut layout = SidebarTabLayout::default();
+        assert!(layout.snapshot(&BTreeSet::new(), Vec::new()).is_none());
+
+        let host = TabGroup::Host("dev@example.com".to_owned());
+        let dir =
+            TabGroup::Directory { path: "/work/app".to_owned(), distro: Some("Debian".to_owned()) };
+        let closed = TabGroup::Directory { path: "/closed/repo".to_owned(), distro: None };
+        layout.grouping = SidebarGrouping::Project;
+        layout.order = SidebarTabOrder::Manual;
+        layout.collapsed.insert(host.clone());
+        layout.collapsed.insert(dir.clone());
+        layout.collapsed.insert(TabGroup::Agents);
+        layout.collapsed.insert(closed.clone());
+
+        let active_groups: BTreeSet<TabGroup> =
+            [host.clone(), dir.clone(), TabGroup::Agents].into_iter().collect();
+        let saved = layout
+            .snapshot(&active_groups, vec![2, 0, 1])
+            .expect("non-default layout must snapshot");
+        assert!(
+            saved.recent_order.is_empty(),
+            "recent_order is only persisted when order is Recent"
+        );
+        assert_eq!(saved.collapsed.len(), 3, "closed groups must not be persisted");
+
+        let mut restored = SidebarTabLayout::default();
+        restored.restore(Some(&saved));
+        assert_eq!(restored.grouping, SidebarGrouping::Project);
+        assert!(restored.order == SidebarTabOrder::Manual);
+        assert_eq!(restored.collapsed, active_groups);
+
+        restored.restore(None);
+        assert_eq!(restored.grouping, SidebarGrouping::None);
+        assert!(restored.order == SidebarTabOrder::Created);
+        assert!(restored.collapsed.is_empty());
+    }
+
+    #[test]
+    fn recent_order_restores_b_a_c_without_changing_storage_order() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(10);
+        let t2 = t0 + Duration::from_millis(20);
+        // Opened in order A (0), B (1), C (2); selected C -> A -> B.
+        let meta = [
+            TabMeta {
+                sidebar_created: Some(t0),
+                sidebar_selected: Some(t0 + Duration::from_millis(200)),
+                ..Default::default()
+            },
+            TabMeta {
+                sidebar_created: Some(t1),
+                sidebar_selected: Some(t0 + Duration::from_millis(300)),
+                ..Default::default()
+            },
+            TabMeta {
+                sidebar_created: Some(t2),
+                sidebar_selected: Some(t0 + Duration::from_millis(100)),
+                ..Default::default()
+            },
+        ];
+        let mut layout = SidebarTabLayout::default();
+        layout.order = SidebarTabOrder::Recent;
+        let recent_order = SidebarTabLayout::recent_order_indices(&meta, &[0, 1, 2]);
+        assert_eq!(recent_order, vec![1, 0, 2]);
+        let saved =
+            layout.snapshot(&BTreeSet::new(), recent_order).expect("Recent order must snapshot");
+
+        let mut restored_layout = SidebarTabLayout::default();
+        restored_layout.restore(Some(&saved));
+        let mut restored_meta = [
+            TabMeta { custom_name: Some("A".into()), ..Default::default() },
+            TabMeta { custom_name: Some("B".into()), ..Default::default() },
+            TabMeta { custom_name: Some("C".into()), ..Default::default() },
+        ];
+        SidebarTabLayout::restore_recent_order(&mut restored_meta, Some(&saved));
+
+        let mut displayed = [0, 1, 2];
+        restored_layout.order.sort(&mut displayed, &restored_meta);
+        assert_eq!(displayed, [1, 0, 2], "display order must be B/A/C");
+        assert_eq!(
+            restored_meta.iter().map(|m| m.custom_name.as_deref()).collect::<Vec<_>>(),
+            vec![Some("A"), Some("B"), Some("C")],
+            "stored tab order and numbered identity must stay A/B/C"
+        );
     }
 }
