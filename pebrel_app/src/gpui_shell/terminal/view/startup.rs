@@ -42,6 +42,34 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::start_with_local_spawn(
+            pane_id,
+            spawn_grid,
+            launch,
+            scrollback,
+            window,
+            cx,
+            session::spawn,
+        )
+    }
+
+    // Exercise the real view and launch options in pointer tests without opening
+    // a console and pipe workers just to reject a nonexistent shell on Windows.
+    pub(super) fn start_with_local_spawn(
+        pane_id: u64,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        spawn_local: impl FnOnce(
+            WindowSize,
+            pebrel_terminal::term::Config,
+            pebrel_terminal::tty::Options,
+            Arc<std::sync::atomic::AtomicBool>,
+            Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        ) -> std::io::Result<session::SpawnedSession>,
+    ) -> Self {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
         // nebula_settings.txt，bootstrap 时装载为全局 Settings）。
@@ -244,13 +272,8 @@ impl TerminalView {
                 } else {
                     crate::runtime_exec::PaneExecContext::from_pty_options(&options)
                 };
-                let spawned = session::spawn(
-                    initial,
-                    term_config,
-                    options,
-                    automatic_command_views,
-                    scrollback,
-                );
+                let spawned =
+                    spawn_local(initial, term_config, options, automatic_command_views, scrollback);
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
