@@ -5,6 +5,72 @@ Every release entry is provided in English and Simplified Chinese.
 每个版本条目均同时提供英文和简体中文说明。
 
 
+## 2.7.2 - 2026-12-28
+
+```text
+PENDING FINAL BUILD  Pebrel-v2.7.2-android-universal-preview.apk
+PENDING FINAL BUILD  Pebrel-v2.7.2-linux-x64-preview.AppImage
+PENDING FINAL BUILD  Pebrel-v2.7.2-linux-x64-preview.deb
+PENDING FINAL BUILD  Pebrel-v2.7.2-linux-x64-preview.tar.gz
+PENDING FINAL BUILD  Pebrel-v2.7.2-macos-arm64-preview.dmg
+PENDING FINAL BUILD  Pebrel-v2.7.2-macos-x64-preview.dmg
+PENDING FINAL BUILD  Pebrel-v2.7.2-relay-manual.tar.gz
+PENDING FINAL BUILD  Pebrel-v2.7.2-windows-arm64-setup.exe
+PENDING FINAL BUILD  Pebrel-v2.7.2-windows-arm64.zip
+PENDING FINAL BUILD  Pebrel-v2.7.2-windows-x64-setup.exe
+PENDING FINAL BUILD  Pebrel-v2.7.2-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Added
+
+- Added a blue background to recognized Hive and HBase prompts, leaving commands and the cursor in their original positions.
+- Added a right-aligned count for four or more consecutive matching `WARN` or `INFO` entries. Click `×12` to expand or collapse all twelve records. Search and copy still use the original text, including timestamps. Turn off automatic command views to keep plain output.
+
+#### Fixed
+
+- Fixed SSH briefly showing an incomplete redraw when a synchronized frame timed out with its ending already queued.
+- Fixed tmux status rows and scroll margins being misplaced when a full-screen program starts during a split resize. Addresses [#109](https://github.com/Kuddev/nebula/issues/109).
+- Fixed a temporary grid preview overwriting the terminal size sent to a local program during rapid resizing.
+- Fixed Windows system proxy exclusions treating an IP address as a domain suffix or missing an equivalent IPv6 spelling. Addresses [#185](https://github.com/Kuddev/nebula/issues/185).
+- Fixed a stale pane identifier allowing two Linux or WSL panes to claim the same foreground Codex conversation. Addresses [#633](https://github.com/Kuddev/nebula/issues/633).
+- Fixed a delayed clipboard retry or multiline paste confirmation sending text to the next prompt after a short command finished.
+- Fixed an expired image upload discarding images pasted at a newer prompt. Each queued image stays tied to the command and session that received it.
+
+#### Improved
+
+- Improved remote scrolling by skipping redundant redraws while SSH output is buffered or an application is handling the mouse wheel. Local scrollback still responds immediately.
+- Improved idle behavior for long-running commands by updating panes only when their visibility changes. Addresses [#1342](https://github.com/Kuddev/nebula/issues/1342).
+- Improved terminal scrolling by preparing fallback text only for rows with visible formulas. Checking nearby lines and saving a sleeping terminal no longer leave compressed history expanded.
+
+### 中文
+
+macOS、Linux 和 Android 下载包均为预览版。
+
+#### 新增
+
+- 新增 Hive 和 HBase 提示符蓝底高亮，只标出提示符，不改变命令和光标的位置。
+- 新增重复日志折叠。连续出现 4 条及以上相同的 `WARN` 或 `INFO` 记录时，右侧显示总数。点击 `×12` 可展开或收起全部 12 条记录。搜索和复制仍保留原文及每条时间戳。关闭自动命令视图可直接查看原始输出。
+
+#### 修复
+
+- 修复 SSH 同步重绘超时时，结束标记已到达却仍短暂显示半帧的问题。
+- 修复拖动分屏时启动 tmux 等全屏程序，首帧状态栏和滚动区域可能错位的问题。对应 [#109](https://github.com/Kuddev/nebula/issues/109)。
+- 修复快速调整窗口大小时，临时预览尺寸可能覆盖发给本地程序的实际终端尺寸的问题。
+- 修复 Windows 系统代理绕过列表将 IP 地址误当成域名后缀，或漏掉同一 IPv6 地址不同写法的问题。对应 [#185](https://github.com/Kuddev/nebula/issues/185)。
+- 修复 Linux 和 WSL 下旧窗格标识残留时，两个窗格可能认领同一前台 Codex 对话的问题。对应 [#633](https://github.com/Kuddev/nebula/issues/633)。
+- 修复等待剪贴板重试或多行粘贴确认期间，短命令开始并结束后，旧文本可能发到下一条提示符的问题。
+- 修复旧图片上传结束时，误丢弃新提示符中排队图片的问题。每张图片只会粘贴到发起操作的命令和会话。
+
+#### 改进
+
+- 改进远程滚动体验。SSH 仍在缓冲同步输出、或滚轮事件已转交应用时，减少对旧画面的重复绘制。本地回看历史仍立即响应。
+- 改进长时间运行命令时的空闲开销，仅在可见性变化时更新对应窗格。对应 [#1342](https://github.com/Kuddev/nebula/issues/1342)。
+- 改进终端滚动性能，仅为含可见公式的行准备回退文本。检查相邻行及保存休眠快照时，不再让已压缩的历史记录常驻展开。
+
 ## 2.7.1 - 2026-12-27
 
 ```text
