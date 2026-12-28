@@ -7,7 +7,8 @@ impl Render for NebulaWorkspace {
         self.spinner_visible.set(false);
         let theme_transition = self.theme_transition.render(window, cx);
         crate::gpui_shell::theme::sync_component_focus_ring(window, cx);
-        if window.is_window_active() {
+        let foreground_frame = window.is_window_active();
+        if foreground_frame {
             windowing::mark_active(self.runtime_window_id, window, cx);
         }
         if !cx.has_active_drag() {
@@ -32,7 +33,7 @@ impl Render for NebulaWorkspace {
         // record tied to a different entity before deriving layout booleans.
         self.clear_stale_reader_focus(cx);
         self.sync_document_activity(window, cx);
-        self.sync_terminal_activity(cx);
+        self.sync_terminal_activity(foreground_frame, cx);
         self.sync_automatic_tab_sleep(window, cx);
         self.sync_document_details(cx);
         if !self.sidebar_collapsed {

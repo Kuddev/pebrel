@@ -108,7 +108,17 @@ impl NebulaWorkspace {
         let source_view =
             panes.iter().find(|pane| pane.id == pane_id).map(|pane| pane.view.clone());
         let runtime = matches!(notification, Notification::Runtime { .. });
+        // The focused pane already owns this completion. A second, tab-wide
+        // bell would resurrect its dot after it was seen in a reactivated
+        // window. Never clear an independent BEL or a sibling's notification.
+        let completion = *focused == pane_id
+            && matches!(notification, Notification::AiTurn { attention: false, .. })
+            && source_view.as_ref().is_some_and(|source| {
+                source.read(cx).runtime_task_state()
+                    == crate::runtime_api::RuntimeTaskState::Finished
+            });
         if !runtime
+            && !completion
             && !visible
             && let Some(meta) = self.tab_meta.get_mut(tab_index)
         {
