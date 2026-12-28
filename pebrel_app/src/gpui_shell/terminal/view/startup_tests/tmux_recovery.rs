@@ -25,7 +25,7 @@ fn timed_out_probe_preserves_previously_verified_local_tmux_attachment(cx: &mut 
 fn live_conversation_remains_readable_while_tmux_is_active(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     view.update(window, |view, _| {
-        let transcript = if cfg!(windows) {
+        let transcript = if !crate::platform::CAPABILITIES.local_posix_probe {
             r"C:\sessions\claude-live.jsonl".to_owned()
         } else {
             "/home/user/.claude/projects/claude-live.jsonl".to_owned()
