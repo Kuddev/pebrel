@@ -425,9 +425,14 @@ impl TerminalView {
                     view.agent_activity.primary_pid(),
                     view.command_started,
                 );
+                if generation != view.image_paste.generation && same_term {
+                    // Cancellation already removed the old queue. A new paste
+                    // can arrive while the stale worker is still winding down.
+                    view.start_next_queued_image(window, cx);
+                    return;
+                }
                 if !same_term
                     || view.exited.is_some()
-                    || generation != view.image_paste.generation
                     || owner != current_owner
                     || target != view.image_target()
                 {
