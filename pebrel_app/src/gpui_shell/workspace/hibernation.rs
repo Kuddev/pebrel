@@ -47,11 +47,13 @@ impl SleepingTab {
                 agent: None,
                 launch: Some(self.launch.clone()),
                 custom_name: self.pane_name.clone(),
+                restored_label: None,
             }),
             cwd,
             custom_name: meta.custom_name,
             color: meta.color,
             launch: Some(self.launch.clone()),
+            sidebar_divider: meta.sidebar_divider,
             active_pane: 0,
         }
     }

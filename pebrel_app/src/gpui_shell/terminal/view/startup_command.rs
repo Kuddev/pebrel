@@ -178,6 +178,15 @@ impl TerminalView {
         self.process_event(TermEvent::CwdReport(cwd), cx);
     }
 
+    pub(crate) fn seed_restored_label(&mut self, label: String, cx: &mut Context<Self>) {
+        let trimmed = label.trim();
+        if !trimmed.is_empty() {
+            self.restored_tab_label = Some(trimmed.to_owned());
+            cx.emit(TerminalViewEvent::TitleChanged);
+            cx.notify();
+        }
+    }
+
     /// Keep a queued cold resume in the next snapshot without presenting it as
     /// a live foreground agent before the shell accepts the command.
     pub(crate) fn session_agent(&self) -> Option<crate::session::AgentSession> {

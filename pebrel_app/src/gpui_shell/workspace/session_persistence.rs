@@ -283,6 +283,7 @@ mod tests {
         tab.layout = Some(LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            restored_label: None,
             cwd: tab.cwd.clone(),
             agent: Some(AgentSession {
                 launch_options: None,

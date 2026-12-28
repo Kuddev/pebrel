@@ -224,6 +224,9 @@ pub enum LayoutSession {
         /// Frozen per-pane shell/WSL/SSH launch. Older snapshots use tab defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<LaunchSession>,
+        /// Last displayed non-custom tab label when this pane was focused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_label: Option<String>,
     },
     Split {
         axis: SplitAxis,
@@ -290,12 +293,83 @@ pub struct TabSession {
     /// v4: focused leaf as a depth-first index into `layout`.
     #[serde(default)]
     pub active_pane: usize,
+    /// Optional divider rendered after this tab in the ungrouped sidebar list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_divider: bool,
 }
 
 impl TabSession {
     /// A v3-shaped tab: one pane at `cwd`, default shell.
     pub fn single(cwd: String, custom_name: Option<String>, color: Option<Rgb>) -> Self {
-        Self { cwd, custom_name, color, launch: None, layout: None, active_pane: 0 }
+        Self {
+            cwd,
+            custom_name,
+            color,
+            launch: None,
+            layout: None,
+            active_pane: 0,
+            sidebar_divider: false,
+        }
+    }
+}
+
+/// Persisted sidebar tab grouping mode.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGroupingSession {
+    #[default]
+    None,
+    Project,
+    Shell,
+}
+
+/// Persisted sidebar tab sort order.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarTabOrderSession {
+    #[default]
+    Created,
+    Recent,
+    Manual,
+}
+
+/// Persisted identifier for a collapsed sidebar tab group.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TabGroupSession {
+    Directory {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distro: Option<String>,
+    },
+    Host {
+        name: String,
+    },
+    Shell {
+        name: String,
+    },
+    Agents,
+    Terminal,
+    Files,
+    Settings,
+}
+
+/// Persisted sidebar tab grouping, ordering, and collapsed state.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SidebarTabLayoutSession {
+    #[serde(default)]
+    pub grouping: SidebarGroupingSession,
+    #[serde(default)]
+    pub order: SidebarTabOrderSession,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed: Vec<TabGroupSession>,
+}
+
+impl SidebarTabLayoutSession {
+    pub fn is_default(&self) -> bool {
+        self.grouping == SidebarGroupingSession::None
+            && self.order == SidebarTabOrderSession::Created
+            && self.collapsed.is_empty()
     }
 }
 
@@ -328,6 +402,8 @@ pub struct Session {
     /// Optional window boundaries over `tabs`; older readers retain the flat list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub window_layout: Vec<WindowLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_tab_layout: Option<SidebarTabLayoutSession>,
     /// 上一次退出有没有走完收尾。1 Hz 自动保存一律写 `false`，只有真正的
     /// 收尾路径（关窗、退出、detach 驻留）在最后一笔写 `true`——所以启动时
     /// 读到 `false` 就说明上次是崩溃、强杀或断电。
@@ -348,6 +424,7 @@ impl Session {
             tabs,
             window: None,
             window_layout: Vec::new(),
+            sidebar_tab_layout: None,
             clean_exit: false,
         }
     }
@@ -564,6 +641,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: Some("前端".into()),
                 launch: None,
+                restored_label: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -580,12 +658,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: Some("后端".into()),
                     launch: None,
+                    restored_label: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: String::new(),
                     agent: None,
                 }),
@@ -611,6 +691,7 @@ mod tests {
             Some(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "D:/w".into(),
                 agent: None
             })
@@ -619,6 +700,7 @@ mod tests {
         let with_agent = LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            restored_label: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
                 launch_options: None,
@@ -631,6 +713,54 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn pane_restored_label_round_trips_on_v4() {
+        let json = r#"{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{"cwd":"D:/w","layout":{"kind":"pane","cwd":"D:/w"}}]}"#;
+        let session = parse(json).expect("v4 without restored_label must parse");
+        assert_eq!(
+            session.tabs[0].layout,
+            Some(LayoutSession::Pane {
+                custom_name: None,
+                launch: None,
+                restored_label: None,
+                cwd: "D:/w".into(),
+                agent: None,
+            })
+        );
+
+        let with_label = LayoutSession::Pane {
+            custom_name: None,
+            launch: None,
+            restored_label: Some("my-claude-task".into()),
+            cwd: "D:/w".into(),
+            agent: None,
+        };
+        let json = serde_json::to_string(&with_label).unwrap();
+        assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_label);
+    }
+
+    #[test]
+    fn sidebar_tab_layout_and_dividers_round_trip_on_v4() {
+        let mut first = TabSession::single("D:/work".into(), Some("Work".into()), None);
+        first.sidebar_divider = true;
+        let second = TabSession::single("D:/docs".into(), None, None);
+        let mut session = Session::new(1, vec![first, second]);
+        session.sidebar_tab_layout = Some(SidebarTabLayoutSession {
+            grouping: SidebarGroupingSession::Project,
+            order: SidebarTabOrderSession::Manual,
+            collapsed: vec![
+                TabGroupSession::Directory { path: "D:/docs".into(), distro: None },
+                TabGroupSession::Agents,
+            ],
+        });
+
+        let json = serde_json::to_string_pretty(&session).unwrap();
+        let restored = parse(&json).expect("v4 with sidebar_tab_layout must parse");
+        assert_eq!(restored, session);
+        assert!(restored.tabs[0].sidebar_divider);
+        assert!(!restored.tabs[1].sidebar_divider);
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，
@@ -686,6 +816,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "a".into(),
                 agent: None,
             }),
@@ -695,12 +826,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "c".into(),
                     agent: None,
                 }),
@@ -730,6 +863,7 @@ mod tests {
                 tab.layout = Some(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
                         launch_options: None,

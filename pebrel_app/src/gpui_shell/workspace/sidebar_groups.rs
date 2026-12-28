@@ -74,6 +74,79 @@ pub(super) struct SidebarTabLayout {
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
+impl SidebarTabLayout {
+    pub(super) fn snapshot(&self) -> Option<crate::session::SidebarTabLayoutSession> {
+        use crate::session::{
+            SidebarGroupingSession, SidebarTabLayoutSession, SidebarTabOrderSession,
+            TabGroupSession,
+        };
+
+        let grouping = match self.grouping {
+            SidebarGrouping::None => SidebarGroupingSession::None,
+            SidebarGrouping::Project => SidebarGroupingSession::Project,
+            SidebarGrouping::Shell => SidebarGroupingSession::Shell,
+        };
+        let order = match self.order {
+            SidebarTabOrder::Created => SidebarTabOrderSession::Created,
+            SidebarTabOrder::Recent => SidebarTabOrderSession::Recent,
+            SidebarTabOrder::Manual => SidebarTabOrderSession::Manual,
+        };
+        let collapsed = self
+            .collapsed
+            .iter()
+            .map(|group| match group {
+                TabGroup::Directory { path, distro } => {
+                    TabGroupSession::Directory { path: path.clone(), distro: distro.clone() }
+                },
+                TabGroup::Host(name) => TabGroupSession::Host { name: name.clone() },
+                TabGroup::Shell(name) => TabGroupSession::Shell { name: name.clone() },
+                TabGroup::Agents => TabGroupSession::Agents,
+                TabGroup::Terminal => TabGroupSession::Terminal,
+                TabGroup::Files => TabGroupSession::Files,
+                TabGroup::Settings => TabGroupSession::Settings,
+            })
+            .collect();
+        let saved = SidebarTabLayoutSession { grouping, order, collapsed };
+        (!saved.is_default()).then_some(saved)
+    }
+
+    pub(super) fn restore(&mut self, saved: Option<&crate::session::SidebarTabLayoutSession>) {
+        use crate::session::{SidebarGroupingSession, SidebarTabOrderSession, TabGroupSession};
+
+        let Some(saved) = saved else {
+            self.grouping = SidebarGrouping::None;
+            self.order = SidebarTabOrder::Created;
+            self.collapsed.clear();
+            return;
+        };
+        self.grouping = match saved.grouping {
+            SidebarGroupingSession::None => SidebarGrouping::None,
+            SidebarGroupingSession::Project => SidebarGrouping::Project,
+            SidebarGroupingSession::Shell => SidebarGrouping::Shell,
+        };
+        self.order = match saved.order {
+            SidebarTabOrderSession::Created => SidebarTabOrder::Created,
+            SidebarTabOrderSession::Recent => SidebarTabOrder::Recent,
+            SidebarTabOrderSession::Manual => SidebarTabOrder::Manual,
+        };
+        self.collapsed = saved
+            .collapsed
+            .iter()
+            .map(|group| match group {
+                TabGroupSession::Directory { path, distro } => {
+                    TabGroup::Directory { path: path.clone(), distro: distro.clone() }
+                },
+                TabGroupSession::Host { name } => TabGroup::Host(name.clone()),
+                TabGroupSession::Shell { name } => TabGroup::Shell(name.clone()),
+                TabGroupSession::Agents => TabGroup::Agents,
+                TabGroupSession::Terminal => TabGroup::Terminal,
+                TabGroupSession::Files => TabGroup::Files,
+                TabGroupSession::Settings => TabGroup::Settings,
+            })
+            .collect();
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuCommand {
     Group(SidebarGrouping),
@@ -696,5 +769,32 @@ mod tests {
         let (_, group) = rows.group_span(0).unwrap();
         assert!(!group.contains(&rows.index_of(1).unwrap()));
         assert!(!group.contains(&rows.index_of(2).unwrap()));
+    }
+
+    #[test]
+    fn sidebar_tab_layout_snapshot_and_restore_preserve_grouping_order_and_collapsed() {
+        let mut layout = SidebarTabLayout::default();
+        assert!(layout.snapshot().is_none());
+
+        layout.grouping = SidebarGrouping::Project;
+        layout.order = SidebarTabOrder::Manual;
+        layout.collapsed.insert(TabGroup::Host("dev@example.com".to_owned()));
+        layout.collapsed.insert(TabGroup::Directory {
+            path: "/work/app".to_owned(),
+            distro: Some("Debian".to_owned()),
+        });
+        layout.collapsed.insert(TabGroup::Agents);
+
+        let saved = layout.snapshot().expect("non-default layout must snapshot");
+        let mut restored = SidebarTabLayout::default();
+        restored.restore(Some(&saved));
+        assert_eq!(restored.grouping, SidebarGrouping::Project);
+        assert!(restored.order == SidebarTabOrder::Manual);
+        assert_eq!(restored.collapsed, layout.collapsed);
+
+        restored.restore(None);
+        assert_eq!(restored.grouping, SidebarGrouping::None);
+        assert!(restored.order == SidebarTabOrder::Created);
+        assert!(restored.collapsed.is_empty());
     }
 }

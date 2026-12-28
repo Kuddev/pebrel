@@ -22,7 +22,10 @@ pub(super) fn directory() -> PathBuf {
 
 fn clear_agents(layout: &mut LayoutSession) {
     match layout {
-        LayoutSession::Pane { agent, .. } => *agent = None,
+        LayoutSession::Pane { agent, restored_label, .. } => {
+            *agent = None;
+            *restored_label = None;
+        },
         LayoutSession::Split { first, second, .. } => {
             clear_agents(first);
             clear_agents(second);
@@ -152,6 +155,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "D:/api".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -165,6 +169,7 @@ mod tests {
             second: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "D:/web".into(),
                 agent: None,
             }),

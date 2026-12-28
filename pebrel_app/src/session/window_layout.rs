@@ -1,5 +1,5 @@
 //! Window boundaries share the same atomic document as the compatible flat tabs.
-use super::{Session, WindowState};
+use super::{Session, SidebarTabLayoutSession, WindowState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -8,6 +8,8 @@ pub struct WindowLayout {
     active_tab: usize,
     active: bool,
     window: Option<WindowState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_tab_layout: Option<SidebarTabLayoutSession>,
 }
 
 pub(crate) fn combine_sessions(
@@ -18,12 +20,14 @@ pub(crate) fn combine_sessions(
         let combined = combined.get_or_insert_with(|| Session::new(0, Vec::new()));
         if active {
             combined.active_tab = combined.tabs.len().saturating_add(session.active_tab);
+            combined.sidebar_tab_layout = session.sidebar_tab_layout.clone();
         }
         combined.window_layout.push(WindowLayout {
             tab_count: session.tabs.len(),
             active_tab: session.active_tab,
             active,
             window: session.window,
+            sidebar_tab_layout: session.sidebar_tab_layout,
         });
         combined.boot_attempts = combined.boot_attempts.max(session.boot_attempts);
         combined.tabs.extend(session.tabs);
@@ -82,6 +86,7 @@ impl Session {
             window.boot_attempts = self.boot_attempts;
             window.clean_exit = self.clean_exit;
             window.window = layout.window;
+            window.sidebar_tab_layout = layout.sidebar_tab_layout;
             if layout.active {
                 active = Some(window);
             } else {

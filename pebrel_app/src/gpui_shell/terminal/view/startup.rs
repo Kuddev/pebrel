@@ -526,6 +526,7 @@ impl TerminalView {
             active_launch_options: None,
             ai_session_probe_epoch: 0,
             last_ai_session_probe: None,
+            restored_tab_label: None,
             error,
             exited: None,
             retain_failed_session: false,

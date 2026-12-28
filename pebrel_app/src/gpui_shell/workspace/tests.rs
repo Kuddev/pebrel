@@ -989,8 +989,10 @@ mod boot_breaker_tests {
                 cwd: String::new(),
                 agent: Some(saved.clone()),
                 launch: Some(launch),
+                restored_label: None,
             }),
             active_pane: 0,
+            sidebar_divider: false,
         };
         // 第三次启动：磁盘上的计数已被 `mark_boot_attempt` 抬到 2。
         let mut session = crate::session::Session::new(0, vec![tab]);
