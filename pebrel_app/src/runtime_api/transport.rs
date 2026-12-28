@@ -109,7 +109,9 @@ pub(super) fn handle_connection(
 
     match request.method.as_str() {
         "runtime.describe" => {
-            write_response(&mut stream, &ApiResponse::success(request.id, runtime_description()))
+            let gpui = matches!(sink, EventSink::Callback(_)) && cfg!(feature = "gpui-shell");
+            let description = description_for_shell(gpui);
+            write_response(&mut stream, &ApiResponse::success(request.id, description))
         },
         "events.subscribe" => subscribe_connection(&mut stream, request, hub),
         "agents.list" => agent_api::agents_connection(&mut stream, request, hub),
@@ -145,7 +147,12 @@ pub(super) fn handle_legacy(
     }
 }
 
+#[cfg(test)]
 pub(super) fn runtime_description() -> Value {
+    description_for_shell(cfg!(feature = "gpui-shell"))
+}
+
+fn description_for_shell(gpui: bool) -> Value {
     let mut description = json!({
         "app_version": env!("VERSION"),
         "protocol": PROTOCOL_NAME,
@@ -231,7 +238,7 @@ pub(super) fn runtime_description() -> Value {
             "agent": ["list", "send", "delegate", "paste", "read", "wait"]
         }
     });
-    if cfg!(feature = "gpui-shell") {
+    if gpui {
         description["capabilities"].as_array_mut().expect("capabilities array").extend(
             [
                 "window.capture",
@@ -246,12 +253,11 @@ pub(super) fn runtime_description() -> Value {
             ]
             .map(|method| json!(method)),
         );
-        description["features"]
-            .as_array_mut()
-            .expect("features array")
-            .push(json!("tab.identity_and_read"));
-    }
-    if cfg!(feature = "gpui-shell") {
+        description["features"].as_array_mut().expect("features array").extend([
+            json!("tab.identity_and_read"),
+            json!("tab.new.window_target.focused_existing"),
+            json!("tab.new.env"),
+        ]);
         description["capabilities"].as_array_mut().unwrap().push(json!("pane.scroll"));
         description["features"].as_array_mut().unwrap().push(json!("pane.read.screen.viewport.v1"));
         description["features"].as_array_mut().unwrap().push(json!("pane.read.screen.history.v1"));

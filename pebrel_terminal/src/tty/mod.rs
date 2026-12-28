@@ -95,7 +95,8 @@ pub struct Options {
 
     /// Specifies whether the Windows shell arguments should be escaped.
     ///
-    /// - When `true`: Arguments will be escaped according to the standard C runtime rules.
+    /// - When `true`: Arguments follow the standard C runtime rules except for a
+    ///   single command string following `cmd.exe /d /s /c`, parsed by cmd itself.
     /// - When `false`: Arguments will be passed raw without additional escaping.
     #[cfg(target_os = "windows")]
     pub escape_args: bool,

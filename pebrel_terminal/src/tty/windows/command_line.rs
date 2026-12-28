@@ -50,9 +50,24 @@ pub(super) fn cmdline(config: &Options, shell: &Shell) -> String {
     let mut cmd = String::new();
     push_escaped_arg(&mut cmd, &shell.program);
 
-    for arg in &shell.args {
+    // `cmd.exe /c` reparses the raw command tail and does not consume a normal
+    // CRT argv vector. Escaping embedded quotes with backslashes corrupts the
+    // quoting cmd expects for paths containing spaces. Preserve the final
+    // command-text argument verbatim for the conventional /d /s /c form.
+    let cmd_command_text = config.escape_args
+        && shell.program.rsplit(['/', '\\']).next().is_some_and(|name| {
+            name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
+        })
+        && shell.args.len() == 4
+        && shell.args[0].eq_ignore_ascii_case("/d")
+        && shell.args[1].eq_ignore_ascii_case("/s")
+        && shell.args[2].eq_ignore_ascii_case("/c");
+
+    for (index, arg) in shell.args.iter().enumerate() {
         cmd.push(' ');
-        if config.escape_args || config.shell.is_none() {
+        if cmd_command_text && index == 3 {
+            cmd.push_str(arg);
+        } else if config.escape_args || config.shell.is_none() {
             push_escaped_arg(&mut cmd, arg);
         } else {
             cmd.push_str(arg)
@@ -137,5 +152,39 @@ mod tests {
 
         options.escape_args = true;
         assert_eq!(cmdline(&options, &resolve_launch_shell(&options)), "echo \"hello world\"");
+    }
+
+    #[test]
+    fn literal_cmd_c_command_text_is_preserved_for_cmds_own_reparser() {
+        let shell = Shell::new(
+            "cmd.exe".into(),
+            vec!["/d".into(), "/s".into(), "/c".into(), r#"""C:\work tree\100% 启动.cmd"""#.into()],
+        );
+        let options = Options { shell: Some(shell), escape_args: true, ..Default::default() };
+        assert_eq!(
+            cmdline(&options, &resolve_launch_shell(&options)),
+            r#"cmd.exe /d /s /c ""C:\work tree\100% 启动.cmd"""#
+        );
+    }
+
+    #[test]
+    fn cmd_tail_exception_requires_exact_switches_and_one_command_string() {
+        let encode = |program: &str, args: &[&str]| {
+            let shell =
+                Shell::new(program.into(), args.iter().map(|arg| arg.to_string()).collect());
+            let options = Options { shell: Some(shell), escape_args: true, ..Default::default() };
+            cmdline(&options, &resolve_launch_shell(&options))
+        };
+        let args = ["/D", "/S", "/C", "echo two words"];
+        assert_eq!(
+            encode(r"C:\Windows\CMD.EXE", &args),
+            r"C:\Windows\CMD.EXE /D /S /C echo two words"
+        );
+        assert_eq!(encode("other.exe", &args), r#"other.exe /D /S /C "echo two words""#);
+        assert_eq!(
+            encode("cmd", &["/d", "/s", "/c", "echo", "two words"]),
+            r#"cmd /d /s /c echo "two words""#
+        );
+        assert_eq!(encode("cmd", &["/d", "/s", "/k", "two words"]), r#"cmd /d /s /k "two words""#);
     }
 }

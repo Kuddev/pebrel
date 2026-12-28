@@ -17,6 +17,44 @@ impl WorkspaceTab {
 }
 
 impl NebulaWorkspace {
+    /// 创建一个 pane 实体（分配 id、spawn 会话、挂宿主订阅）；调用方决定
+    /// 它进新 tab 还是接进某棵分屏树。
+    pub(super) fn new_pane(
+        &mut self,
+        grid: (u16, u16),
+        launch: crate::gpui_shell::terminal::view::TerminalLaunch,
+        command: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalPane {
+        self.new_pane_with_env(grid, launch, command, &Default::default(), window, cx)
+    }
+
+    pub(super) fn new_pane_with_env(
+        &mut self,
+        grid: (u16, u16),
+        launch: crate::gpui_shell::terminal::view::TerminalLaunch,
+        command: Option<String>,
+        env: &crate::profile_environment::ProfileEnvironment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalPane {
+        let pane_id = self.next_pane_id;
+        self.next_pane_id = self.next_pane_id.saturating_add(1);
+        let view = cx.new(|cx| TerminalView::start(pane_id, grid, launch, None, env, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::on_terminal_event);
+        if let Some(command) = command {
+            view.update(cx, |view, cx| view.run_command(command, cx));
+        }
+        TerminalPane {
+            id: pane_id,
+            custom_name: None,
+            name_history: Vec::new(),
+            view,
+            _subscription: subscription,
+        }
+    }
+
     pub(super) fn add_terminal_with_hold(
         &mut self,
         launch: crate::session::LaunchSession,
