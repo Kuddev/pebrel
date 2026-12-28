@@ -989,6 +989,7 @@ mod boot_breaker_tests {
                 cwd: String::new(),
                 agent: Some(saved.clone()),
                 launch: Some(launch),
+                tmux: None,
             }),
             active_pane: 0,
         };

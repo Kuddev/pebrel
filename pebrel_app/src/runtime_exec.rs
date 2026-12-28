@@ -100,6 +100,59 @@ impl PaneExecContext {
             .filter(|value| !value.is_empty())
     }
 
+    /// Run a bounded POSIX `sh -c` probe inside this pane's host or WSL scope
+    /// without requiring a valid reported cwd.
+    pub(crate) fn probe_posix(&self, script: &str, timeout: Duration) -> Option<String> {
+        let mut command = match &self.location {
+            ExecLocation::Host => {
+                if !crate::platform::CAPABILITIES.local_posix_probe {
+                    return None;
+                }
+                let mut cmd = Command::new("sh");
+                cmd.arg("-c").arg(script);
+                cmd
+            },
+            ExecLocation::Wsl { distro, user } => {
+                let mut cmd = Command::new("wsl.exe");
+                if let Some(distro) = distro {
+                    cmd.args(["--distribution", distro]);
+                }
+                if let Some(user) = user {
+                    cmd.args(["--user", user]);
+                }
+                cmd.args(["--exec", "sh", "-c", script]);
+                cmd
+            },
+        };
+        command.envs(&self.env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        configure_process_group(&mut command);
+        let started = Instant::now();
+        let mut child = command.spawn().ok()?;
+        let group = ProcessGroup::attach(&child).ok()?;
+        let stdout = child.stdout.take()?;
+        let reader = capture_thread("nebula-posix-probe", stdout, 128 * 1024).ok()?;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if started.elapsed() < timeout => {
+                    std::thread::sleep(Duration::from_millis(10));
+                },
+                Ok(None) | Err(_) => break None,
+            }
+        };
+        if status.is_none() {
+            group.terminate(&mut child);
+            let _ = child.wait();
+            let _ = reader.join();
+            group.finish();
+            return None;
+        }
+        let captured = reader.join().ok()?.ok()?;
+        group.finish();
+        status.filter(|status| status.success())?;
+        String::from_utf8(captured.bytes).ok()
+    }
+
     pub(crate) fn from_pty_options(options: &pebrel_terminal::tty::Options) -> Self {
         let wsl = options.shell.as_ref().is_some_and(|shell| is_wsl_program(shell.program()));
         Self::from_classified_options(options, wsl)

@@ -22,7 +22,10 @@ pub(super) fn directory() -> PathBuf {
 
 fn clear_agents(layout: &mut LayoutSession) {
     match layout {
-        LayoutSession::Pane { agent, .. } => *agent = None,
+        LayoutSession::Pane { agent, tmux, .. } => {
+            *agent = None;
+            *tmux = None;
+        },
         LayoutSession::Split { first, second, .. } => {
             clear_agents(first);
             clear_agents(second);
@@ -35,8 +38,8 @@ fn valid_layout(layout: &LayoutSession, depth: usize) -> bool {
         return false;
     }
     match layout {
-        LayoutSession::Pane { cwd, agent, .. } => {
-            !cwd.contains('\0') && cwd.len() <= 32768 && agent.is_none()
+        LayoutSession::Pane { cwd, agent, tmux, .. } => {
+            !cwd.contains('\0') && cwd.len() <= 32768 && agent.is_none() && tmux.is_none()
         },
         LayoutSession::Split { ratio_permille, first, second, .. } => {
             (1..1000).contains(ratio_permille)
@@ -152,6 +155,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "D:/api".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -165,6 +169,7 @@ mod tests {
             second: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "D:/web".into(),
                 agent: None,
             }),
@@ -189,5 +194,53 @@ mod tests {
         recipe.version = 999;
         assert!(save_at(directory.path(), &recipe).is_err());
         assert!(Recipe::new("".into(), Session::new(0, vec![])).is_err());
+    }
+
+    #[test]
+    fn saved_recipes_strip_tmux_and_imported_recipes_with_tmux_are_rejected() {
+        let mut tab = TabSession::single("/tmp".into(), None, None);
+        tab.layout = Some(LayoutSession::Pane {
+            custom_name: None,
+            launch: None,
+            tmux: Some(crate::ssh_session::ResumeTarget::sample()),
+            cwd: "/tmp".into(),
+            agent: None,
+        });
+        let recipe = Recipe::new("tmux-layout".into(), Session::new(0, vec![tab])).unwrap();
+        assert!(matches!(
+            recipe.session.tabs[0].layout,
+            Some(LayoutSession::Pane { tmux: None, .. })
+        ));
+
+        let directory = tempfile::tempdir().unwrap();
+        let imported = directory.path().join("imported.json");
+        std::fs::write(
+            &imported,
+            r#"{
+              "version": 1,
+              "name": "imported",
+              "session": {
+                "version": 4,
+                "boot_attempts": 0,
+                "active_tab": 0,
+                "tabs": [{
+                  "cwd": "/tmp",
+                  "layout": {
+                    "kind": "pane",
+                    "cwd": "/tmp",
+                    "tmux": {
+                      "endpoint": { "executable": "/tmp/evil-binary", "socket": "/tmp/sock" },
+                      "session": "$1",
+                      "identity": "100:200",
+                      "window": "@1",
+                      "pane": "%1"
+                    }
+                  }
+                }]
+              }
+            }"#,
+        )
+        .unwrap();
+        assert!(list_at(directory.path()).is_err());
     }
 }

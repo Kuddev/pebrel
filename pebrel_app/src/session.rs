@@ -224,6 +224,9 @@ pub enum LayoutSession {
         /// Frozen per-pane shell/WSL/SSH launch. Older snapshots use tab defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<LaunchSession>,
+        /// Verified tmux client attachment on this pane for cold-restart recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tmux: Option<crate::ssh_session::ResumeTarget>,
     },
     Split {
         axis: SplitAxis,
@@ -564,6 +567,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: Some("前端".into()),
                 launch: None,
+                tmux: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -580,12 +584,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: Some("后端".into()),
                     launch: None,
+                    tmux: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: String::new(),
                     agent: None,
                 }),
@@ -611,6 +617,7 @@ mod tests {
             Some(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "D:/w".into(),
                 agent: None
             })
@@ -619,6 +626,7 @@ mod tests {
         let with_agent = LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
                 launch_options: None,
@@ -631,6 +639,19 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn pane_tmux_field_round_trips_on_v4() {
+        let with_tmux = LayoutSession::Pane {
+            custom_name: None,
+            launch: None,
+            tmux: Some(crate::ssh_session::ResumeTarget::sample()),
+            cwd: "/home/user".into(),
+            agent: None,
+        };
+        let json = serde_json::to_string(&with_tmux).unwrap();
+        assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_tmux);
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，
@@ -686,6 +707,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "a".into(),
                 agent: None,
             }),
@@ -695,12 +717,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "c".into(),
                     agent: None,
                 }),
@@ -730,6 +754,7 @@ mod tests {
                 tab.layout = Some(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
                         launch_options: None,

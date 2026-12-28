@@ -251,6 +251,7 @@ impl TerminalView {
         self.reconcile_shell_activity(cx);
         self.on_native_cmd_prompt(cx);
         self.probe_missing_ai_session(cx);
+        self.probe_local_tmux(cx);
         let Some(session) = &self.session else { return };
         let screen_allowed =
             self.effective_program_status().is_none() && self.agent_activity.allows_screen();

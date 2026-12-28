@@ -157,6 +157,7 @@ impl NebulaWorkspace {
         let layout = tab.layout.clone().unwrap_or(LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
             cwd: tab.cwd.clone(),
             agent: None,
         });
@@ -166,7 +167,9 @@ impl NebulaWorkspace {
         let grid = self.initial_grid;
         let mut panes: Vec<TerminalPane> = Vec::new();
         for (index, leaf) in layout.leaves().into_iter().enumerate() {
-            let LayoutSession::Pane { cwd, agent, launch, custom_name } = leaf else { continue };
+            let LayoutSession::Pane { cwd, agent, launch, custom_name, tmux } = leaf else {
+                continue;
+            };
             let mut launch_session = launch.clone().unwrap_or_else(|| {
                 if index == 0 {
                     saved_launch.clone()
@@ -186,12 +189,14 @@ impl NebulaWorkspace {
                 } else {
                     crate::session::valid_dir(cwd)
                 };
+            let valid_tmux = tmux.as_ref().filter(|target| target.is_valid()).cloned();
+            let is_ssh = matches!(launch_session, LaunchSession::Ssh { .. });
             let launch = match &launch_session {
                 LaunchSession::Ssh { host } => {
                     crate::gpui_shell::terminal::view::TerminalLaunch::Ssh {
                         destination: host.clone(),
                         cwd: (!cwd.is_empty()).then(|| cwd.clone()),
-                        resume_target: None,
+                        resume_target: valid_tmux.clone(),
                     }
                 },
                 _ => Self::terminal_launch_from_session(&launch_session, local_cwd),
@@ -213,7 +218,11 @@ impl NebulaWorkspace {
                     view.seed_restored_cwd(cwd.clone(), cx);
                 });
             }
-            if resume_ai
+            if let Some(tmux_target) = valid_tmux {
+                if !is_ssh && !command_owns_input {
+                    pane.view.update(cx, |view, cx| view.restore_local_tmux(tmux_target, cx));
+                }
+            } else if resume_ai
                 && !command_owns_input
                 && let Some(agent) = agent
             {
@@ -282,23 +291,27 @@ impl NebulaWorkspace {
             if ix == self.active {
                 active_out = tabs.len();
             }
-            let leaf_data = |id: u64| -> (
-                String,
-                Option<AgentSession>,
-                Option<LaunchSession>,
-                Option<String>,
-            ) {
+            let leaf_data = |id: u64| -> crate::gpui_shell::session_restore::PaneSnapshot {
                 let Some(pane) = panes.iter().find(|pane| pane.id == id) else {
-                    return (String::new(), None, None, None);
+                    return crate::gpui_shell::session_restore::PaneSnapshot {
+                        cwd: String::new(),
+                        agent: None,
+                        launch: None,
+                        custom_name: None,
+                        tmux: None,
+                    };
                 };
                 let view = pane.view.read(cx);
-                let agent = view.session_agent();
-                (
-                    view.cwd.clone(),
+                let tmux = view.session_tmux();
+                // Suppress the inner agent only when persisting so live transcript reads remain intact.
+                let agent = (!view.has_active_tmux()).then(|| view.session_agent()).flatten();
+                crate::gpui_shell::session_restore::PaneSnapshot {
+                    cwd: view.cwd.clone(),
                     agent,
-                    Some(view.session_launch.clone()),
-                    pane.custom_name.clone(),
-                )
+                    launch: Some(view.session_launch.clone()),
+                    custom_name: pane.custom_name.clone(),
+                    tmux,
+                }
             };
             let layout = crate::gpui_shell::session_restore::layout_from_tree(tree, &leaf_data);
             let cwd = panes
@@ -424,6 +437,7 @@ mod cold_start_tests {
                     cwd: String::new(),
                     agent: Some(agent),
                     launch: Some(launch),
+                    tmux: None,
                 }),
                 active_pane: 0,
             }
