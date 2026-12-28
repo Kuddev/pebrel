@@ -113,6 +113,14 @@ impl Processor {
             },
             RuntimeCommand::Snapshot => serde_json::to_value(self.publish_runtime_snapshot())
                 .map_err(|error| ApiError::new("serialization_failed", error.to_string())),
+            RuntimeCommand::NewTab { window_target, env, .. }
+                if window_target.is_some() || !env.is_empty() =>
+            {
+                Err(ApiError::new(
+                    "unsupported_operation",
+                    "tab.new window_target and env require the GPUI runtime",
+                ))
+            },
             RuntimeCommand::NewTab { command: Some(_), .. } => Err(ApiError::new(
                 "unsupported_operation",
                 "direct program launches in tab.new require the GPUI runtime",

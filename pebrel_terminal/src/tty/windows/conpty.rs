@@ -434,11 +434,7 @@ fn convert_custom_env(
         if previous_key.as_ref().is_some_and(|previous| {
             compare_environment_names(previous, &variable.key_wide) == Ordering::Equal
         }) {
-            warn!(
-                "Omitting environment variable pair with duplicate key: '{}={}'",
-                variable.key.to_string_lossy(),
-                variable.value.to_string_lossy()
-            );
+            warn!("Omitting duplicate environment key: '{}'", variable.key.to_string_lossy());
             continue;
         }
         add_windows_env_key_value_to_block(&mut converted_block, &variable.key, &variable.value);
