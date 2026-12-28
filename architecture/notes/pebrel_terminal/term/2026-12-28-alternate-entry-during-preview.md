@@ -15,7 +15,17 @@ With an 80×24 PTY and a 40×12 preview, the old screen switch copied the
 preview dimensions. A status write at row 24, column 79 was clamped to row 12,
 column 40. Restoring the dimensions later cannot recover the original address.
 
+A second path previously promoted a preview into a PTY resize. For example,
+queuing a real 25-column resize followed by a 30-column grid preview before
+an output burst drained sent 30 to the child. Returning to 25 then required no
+commit from the view, leaving the producer at the wrong width.
+
 ## Decision
+
+The local queue coalesces commits and previews separately. Apply the newest
+commit at the stream boundary and keep at most one newer preview for the
+next drain. The input-during-output test now asserts that the PTY receives 25,
+not the uncommitted 30. It still checks input order and old-coordinate writes.
 
 Both transports supply the committed size with the selected grid size.
 [`Term`](../../../../pebrel_terminal/src/term/screen.rs) retains it during a
@@ -36,6 +46,9 @@ path needs no mode check. SSH stream geometry follows PTY commits.
 
 [Synthetic SSH tests](../../../../pebrel_app/src/ssh_session/lifecycle/tests.rs)
 cover the first frame, incremental scrolling and a commit before entry.
+[Local PTY tests](../../../../pebrel_terminal/src/event_loop/sync_tests.rs)
+exercise prequeued resizes and verify the status row as well as movement of
+the scroll region immediately above it.
 
 ## Supersedes
 
