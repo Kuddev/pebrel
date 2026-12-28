@@ -142,6 +142,16 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(request)
+_arguments "${_arguments_options[@]}" : \
+'(--stdin)--file=[Read the request body from a UTF-8 JSON file]:FILE:_files' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'(--file)--stdin[Read a UTF-8 JSON object containing method and params through EOF]' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (agents)
 _arguments "${_arguments_options[@]}" : \
 '--window=[]:WINDOW:_default' \
@@ -534,6 +544,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (orchestrate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(request)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1559,6 +1573,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(request)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (agents)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -2141,6 +2159,7 @@ _pebrel__ctl_commands() {
 'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'shot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
+'request:Send one JSON Runtime request from stdin or a file. Prefer stdin for secrets' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
 'agent-fork:Create an isolated Git worktree, then start a named AI CLI in that checkout' \
@@ -2257,6 +2276,7 @@ _pebrel__ctl__help_commands() {
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
 'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
+'request:Send one JSON Runtime request from stdin or a file. Prefer stdin for secrets' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
 'agent-fork:Create an isolated Git worktree, then start a named AI CLI in that checkout' \
@@ -2421,6 +2441,11 @@ _pebrel__ctl__help__rename-tab_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl help rename-tab commands' commands "$@"
 }
+(( $+functions[_pebrel__ctl__help__request_commands] )) ||
+_pebrel__ctl__help__request_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl help request commands' commands "$@"
+}
 (( $+functions[_pebrel__ctl__help__resize-pane_commands] )) ||
 _pebrel__ctl__help__resize-pane_commands() {
     local commands; commands=()
@@ -2515,6 +2540,11 @@ _pebrel__ctl__read_commands() {
 _pebrel__ctl__rename-tab_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl rename-tab commands' commands "$@"
+}
+(( $+functions[_pebrel__ctl__request_commands] )) ||
+_pebrel__ctl__request_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl request commands' commands "$@"
 }
 (( $+functions[_pebrel__ctl__resize-pane_commands] )) ||
 _pebrel__ctl__resize-pane_commands() {
@@ -2656,6 +2686,7 @@ _pebrel__help__ctl_commands() {
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
 'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
+'request:Send one JSON Runtime request from stdin or a file. Prefer stdin for secrets' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
 'agent-fork:Create an isolated Git worktree, then start a named AI CLI in that checkout' \
@@ -2813,6 +2844,11 @@ _pebrel__help__ctl__read_commands() {
 _pebrel__help__ctl__rename-tab_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help ctl rename-tab commands' commands "$@"
+}
+(( $+functions[_pebrel__help__ctl__request_commands] )) ||
+_pebrel__help__ctl__request_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help ctl request commands' commands "$@"
 }
 (( $+functions[_pebrel__help__ctl__resize-pane_commands] )) ||
 _pebrel__help__ctl__resize-pane_commands() {

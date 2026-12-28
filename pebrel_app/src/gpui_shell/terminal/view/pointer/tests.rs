@@ -63,6 +63,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<Probe>, VisualTestContext) {
                     shell_name: None,
                 },
                 None,
+                &Default::default(),
                 window,
                 cx,
                 |_, _, _, _, _| {

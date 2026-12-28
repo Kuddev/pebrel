@@ -125,6 +125,34 @@ fn prompts_and_exit_retain_results_without_heartbeat_expiry() {
 }
 
 #[test]
+fn osc7501_done_generation_tracks_turns_across_read_and_reset_boundaries() {
+    use crate::Term;
+    use crate::event::VoidListener;
+    use crate::event_loop::StreamProcessor;
+    use crate::term::test::TermSize;
+
+    let mut term = Term::new(Default::default(), &TermSize::new(20, 4), VoidListener);
+    let mut stream = StreamProcessor::default();
+    let mut feed = |bytes: &[u8]| {
+        stream.feed(&mut term, &VoidListener, bytes);
+        term.program_statuses().latest_done_generation()
+    };
+    let first = feed(b"\x1b]7501;state=done\x07").unwrap();
+    assert_eq!(feed(b"\x1b]133;A\x07\x1b]7501;state=done:title=VGVzdA==\x07"), Some(first));
+    assert_eq!(feed(b"\x1b]133;C\x07\x1b]7501;state=done\x07"), Some(first + 1));
+    let mut generation = feed(b"\x1bc\x1b]7501;state=done\x07").unwrap();
+    assert_eq!(generation, first + 2);
+
+    let turn = b"\x1b]7501;state=working\x07\x1b]7501;state=done\x1b\\";
+    for split in 0..=turn.len() {
+        let _ = feed(&turn[..split]);
+        generation += 1;
+        assert_eq!(feed(&turn[split..]), Some(generation), "split at {split}");
+        assert_eq!(feed(b"\x1b]7501;state=done\x07"), Some(generation));
+    }
+}
+
+#[test]
 fn acknowledging_results_keeps_live_children_and_rearms_on_a_new_report() {
     let mut records = Records::default();
     apply(&mut records, "state=done:app=codex");

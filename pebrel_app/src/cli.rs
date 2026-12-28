@@ -16,6 +16,7 @@ use crate::config::ui_config::Program;
 use crate::config::window::{Class, Identity};
 use crate::logging::LOG_TARGET_IPC_CONFIG;
 
+mod request;
 mod tab;
 pub use tab::*;
 
@@ -970,6 +971,8 @@ pub enum ControlCommand {
         #[clap(long, value_hint = ValueHint::FilePath, conflicts_with = "spec")]
         file: Option<PathBuf>,
     },
+    /// Send one JSON Runtime request from stdin or a file. Prefer stdin for secrets.
+    Request(request::RequestSource),
     /// List only panes Pebrel recognizes as AI agents, with semantic state and session identity.
     Agents {
         #[clap(long)]

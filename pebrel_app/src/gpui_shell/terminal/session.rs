@@ -247,7 +247,8 @@ pub(super) fn local_options(
     global_env: Option<&std::collections::BTreeMap<String, String>>,
     profile_env: &crate::profile_environment::ProfileEnvironment,
     literal_argv: bool,
-) -> tty::Options {
+    runtime_env: &crate::profile_environment::ProfileEnvironment,
+) -> (tty::Options, crate::runtime_exec::PaneExecContext) {
     let mut options = tty::Options::default();
     options.shell = shell;
     options.working_directory = cwd;
@@ -267,6 +268,24 @@ pub(super) fn local_options(
         }
         crate::platform::environment::prepare_local_pty(&mut options);
     }
+    // Prepare integration exactly once, including WSL hook identity. Capture
+    // the independent pane.exec/Git context before touching one-shot values.
+    apply_local_identity(&mut options, pane_id, literal_argv);
+    crate::platform::wsl_hooks::prepare(&mut options);
+    let context = if literal_argv {
+        crate::runtime_exec::PaneExecContext::from_literal_pty_options(&options)
+    } else {
+        crate::runtime_exec::PaneExecContext::from_pty_options(&options)
+    };
+    if !runtime_env.is_empty() {
+        runtime_env.apply(&mut options.env);
+        // PATH is overridable, but the current CLI directory must remain first.
+        crate::agent_env::apply(&mut options.env, pane_id);
+    }
+    (options, context)
+}
+
+fn apply_local_identity(options: &mut tty::Options, pane_id: u64, literal_argv: bool) {
     options.env.insert("PEBREL_NATIVE_RESULTS".into(), "1".into());
     // WSL tab 的命令边界（OSC 133;D/A）与 cwd（OSC 7）：来宾登录 shell 默认
     // 不发，Agent 生命周期、目录树与 Git 视图都会失去来宾侧事实。只对
@@ -299,8 +318,6 @@ pub(super) fn local_options(
     // 身份契约必须最后写：它以环境表里 `WSLENV` 的现值为基准合并，才能同时
     // 保住上面那段的 cwd 上报条目。见 [`crate::agent_env`]。
     crate::agent_env::apply(&mut options.env, pane_id);
-    crate::platform::wsl_hooks::prepare(&mut options);
-    options
 }
 
 pub fn spawn(

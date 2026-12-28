@@ -195,7 +195,15 @@ impl NebulaWorkspace {
         let id = self.next_pane_id;
         self.next_pane_id = self.next_pane_id.saturating_add(1);
         let view = cx.new(|cx| {
-            TerminalView::start(id, saved.grid, launch, Some(&mut saved.history), window, cx)
+            TerminalView::start(
+                id,
+                saved.grid,
+                launch,
+                Some(&mut saved.history),
+                &Default::default(),
+                window,
+                cx,
+            )
         });
         if view.read(cx).session.is_none() {
             self.sleep_warning(Message::TabSleepWakeFailed, window, cx);
