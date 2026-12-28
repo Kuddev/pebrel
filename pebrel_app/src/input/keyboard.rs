@@ -1213,11 +1213,12 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         let build_key_sequence = Self::should_build_sequence(&key, text, mode, mods);
         let is_modifier_key = Self::is_modifier_key(&key);
 
-        let newline = key.logical_key == Key::Named(NamedKey::Enter)
+        let bytes = if key.logical_key == Key::Named(NamedKey::Enter)
             && mods == ModifiersState::SHIFT
-            && terminal_input::shift_enter_as_lf(self.ctx.nebula_running_program(), mode);
-        let bytes = if newline {
-            b"\n".to_vec()
+            && let Some(sequence) =
+                terminal_input::shift_enter_compatibility(self.ctx.nebula_running_program(), mode)
+        {
+            sequence.to_vec()
         } else if build_key_sequence {
             terminal_input::build_sequence(&terminal_input::KeyInput::from(&key), mods, mode)
         } else {
