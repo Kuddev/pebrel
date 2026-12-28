@@ -72,7 +72,11 @@ pub(crate) fn complete(
         let Some(request) = crate::remote_dirs::path_request(prefix, &cwd) else {
             return (Vec::new(), None);
         };
-        let Some(entries) = crate::remote_dirs::lookup(input.env, &request.dir) else {
+        let entries = match input.ssh_dirs {
+            Some((cache, generation)) => cache.lookup(generation, &request.dir),
+            None => crate::remote_dirs::lookup(input.env, &request.dir),
+        };
+        let Some(entries) = entries else {
             return (Vec::new(), Some(request.dir));
         };
         let candidates = crate::remote_dirs::candidates(&request, &entries)

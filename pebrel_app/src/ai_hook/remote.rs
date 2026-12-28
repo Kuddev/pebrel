@@ -330,11 +330,9 @@ impl Snapshot {
     fn remove(&self, manifest: &mut Manifest, edits: &mut Vec<Edit>) -> Result<(), String> {
         let mut codex_hooks_remain = false;
         for (provider, groups) in &manifest.groups {
-            let (content, _) = installation::merge_groups(
-                self.raw(provider)?,
-                Some(&groups.to_string()),
-                &json!({}),
-            )?;
+            let Some(raw) = self.raw(provider)? else { continue };
+            let (content, _) =
+                installation::merge_groups(Some(raw), Some(&groups.to_string()), &json!({}))?;
             if provider == "codex" {
                 let root: Value = serde_json::from_str(&content).unwrap();
                 codex_hooks_remain =

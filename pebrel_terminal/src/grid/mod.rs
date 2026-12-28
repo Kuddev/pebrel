@@ -125,6 +125,10 @@ pub struct Grid<T> {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub saved_cursor: Cursor<T>,
 
+    /// DECOM at the last cursor save, local to this screen like `saved_cursor`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) saved_origin: bool,
+
     /// Lines in the grid. Each row holds a list of cells corresponding to the
     /// columns in that row.
     raw: Storage<T>,
@@ -173,6 +177,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             max_scroll_limit,
             display_offset: 0,
             saved_cursor: Cursor::default(),
+            saved_origin: false,
             cursor: Cursor::default(),
             scrolled_out: 0,
             reflow_on_grow: true,
@@ -398,6 +403,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.clear_history();
 
         self.saved_cursor = Cursor::default();
+        self.saved_origin = false;
         self.cursor = Cursor::default();
         self.display_offset = 0;
 

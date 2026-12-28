@@ -972,6 +972,7 @@ fn ligature_changes_update_all_faces_without_replacing_the_open_session(cx: &mut
     });
 }
 
+mod inline_shell_tab;
 mod typed_ssh;
 
 #[gpui::test]

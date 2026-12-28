@@ -56,7 +56,7 @@ fn accepted_sftp_can_reopen_on_the_original_pane_transport() {
         let fixture = Fixture::new(Mode::AcceptSftp).await;
         let acquired = fixture.connect().await;
         let (scope, pane) =
-            super::super::super::pane_connection::PaneConnectionScope::new(&acquired.session);
+            super::super::super::pane_connection::PaneConnectionScope::new(&acquired.session, true);
         for _ in 0..3 {
             let sftp = pane.open_sftp().await.unwrap();
             sftp.close().await.unwrap();
@@ -74,7 +74,7 @@ fn clipboard_channel_retries_on_the_same_live_pane() {
         let fixture = Fixture::new(Mode::BusyFirstSftpChannel).await;
         let acquired = fixture.connect().await;
         let (_scope, pane) =
-            super::super::super::pane_connection::PaneConnectionScope::new(&acquired.session);
+            super::super::super::pane_connection::PaneConnectionScope::new(&acquired.session, true);
         pane.open_sftp().await.unwrap().close().await.unwrap();
         assert!(Arc::ptr_eq(&acquired.session, &fixture.connect().await.session));
         fixture.forget(&acquired.session).await;

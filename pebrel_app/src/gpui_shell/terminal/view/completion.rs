@@ -1,6 +1,7 @@
 //! Completion input capture and asynchronous directory requests for a pane.
 
 use super::{TerminalView, TerminalViewEvent, suggest};
+use crate::ssh_session::PaneConnection;
 use gpui::{AppContext as _, Context, EventEmitter as _};
 use pebrel_terminal::term::TermMode;
 
@@ -16,6 +17,10 @@ impl TerminalView {
 
     pub(super) fn handle_completion_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         use crate::display::CompletionStyle;
+        // Yield before editor queries as well as ghost acceptance, even with no visible hint.
+        if key == "tab" && self.completion_style.passes_tab_to_shell(self.inline_shell_tab) {
+            return false;
+        }
         let hybrid = self.completion_style == CompletionStyle::Hybrid;
         if key == "escape"
             && (hybrid && self.suggest.completion_popup_requested
@@ -51,6 +56,7 @@ impl TerminalView {
                     return true;
                 },
                 "escape" => {
+                    self.suggestion_task = None;
                     self.completion_editor.invalidate();
                     self.editor_query_task = None;
                     self.completion_viewport.clear();
@@ -131,6 +137,7 @@ impl TerminalView {
     /// line_buf 在光标移动/Tab 补全后就是拼接垃圾，不能进历史。Agent 已在
     /// 前台时保留最初 shell 提示符，内部交互的 Enter 不得覆盖退出证据。
     pub(super) fn commit_line(&mut self, cx: &mut Context<Self>) {
+        self.suggestion_task = None;
         self.completion_session.invalidate();
         self.sync_native_prompt();
         let agent_active =
@@ -258,6 +265,17 @@ impl TerminalView {
         }
     }
 
+    fn completion_ssh_owner(&self) -> Option<PaneConnection> {
+        let crate::display::SuggestEnv::Ssh { destination } = &self.suggest.suggest_env else {
+            return None;
+        };
+        if self.ssh_destination.as_ref() != Some(destination) {
+            return None;
+        }
+        let pane = self.session.as_ref()?.remote_connection.lock().ok()?.clone()?;
+        (!pane.scope_closed() && pane.allows_auxiliary_channels()).then_some(pane)
+    }
+
     /// 用元素在网格快照同一次 `Term` 锁内取得的提示行重算 ghost/弹窗。
     /// 这与旧壳 `draw_pane` 的锁序一致，避免退格回显夹在 render/paint 两次
     /// 取锁之间时拼成“旧提示 + 新光标”的跳动帧。
@@ -320,13 +338,16 @@ impl TerminalView {
         let cursor = cursor.unwrap_or(line.len());
         let revision = self.completion_editor.revision();
         let history_revision = crate::completion::history_revision();
+        let ssh_owner = self.completion_ssh_owner();
+        let ssh_generation = ssh_owner.as_ref().map(PaneConnection::generation);
         let key = format!(
             "{}\0cursor={cursor}\0syntax={:?}",
-            crate::completion::cache_key(
+            self.completion_session.cache_key(
                 &self.suggest.cwd,
                 &self.suggest.suggest_env,
                 &line,
                 style,
+                ssh_generation,
             ),
             editor.as_ref().map(|snapshot| snapshot.syntax),
         );
@@ -339,6 +360,7 @@ impl TerminalView {
         let context = std::sync::Arc::new(suggest::QueryContext {
             cwd: self.suggest.cwd.clone(),
             env: self.suggest.suggest_env.clone(),
+            ssh_generation,
             line,
             cursor,
             mode,
@@ -358,7 +380,7 @@ impl TerminalView {
         self.suggest.completion_suppressed_line = None;
         let cancellation = suggest::Cancellation::default();
         let worker_cancellation = cancellation.clone();
-        let request = self.completion_session.request_with_syntax(
+        let mut request = self.completion_session.request_with_syntax(
             context.cwd.clone(),
             context.env.clone(),
             context.line.clone(),
@@ -367,27 +389,34 @@ impl TerminalView {
             self.exec_context.as_ref(),
             editor.as_ref().map(|snapshot| snapshot.syntax),
         );
+        // Bind even when no owner is available: a direct pane must not fall back to an alias.
+        let ssh_owner = request
+            .bind_ssh_pane(self.ssh_destination.as_deref().unwrap_or_default(), || ssh_owner);
         // 本地目录也可能位于慢盘/网络挂载；扫描和历史首次加载都不能进入绘制回调。
         let calculation =
             cx.background_spawn(async move { request.calculate(&worker_cancellation) });
         let expected_context = context.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = calculation.await;
-            let _ = this.update(cx, |view, cx| {
-                // 按键、取消与 shell 切换都会使 key 或环境失效，旧结果不得回填。
-                if !view.suggest.completion_query_matches(&key)
-                    || crate::completion::history_revision() != history_revision
-                    || view.suggest.cwd != expected_context.cwd
-                    || view.suggest.suggest_env != expected_context.env
-                    || view.completion_style != mode
-                    || mode.active_style(view.suggest.completion_popup_requested) != style
-                    || !view.ghost_enabled
-                    || view.completion_editor.revision() != revision
-                    || view.exited.is_some()
-                {
-                    return;
+            let mut result = calculation.await;
+            // Recheck the same input and connection before both UI handoffs, including
+            // when a replacement pane has the same destination, cwd and input.
+            let current = |view: &TerminalView| {
+                view.suggest.completion_query_matches(&key)
+                    && view.completion_ssh_owner().as_ref().map(PaneConnection::generation)
+                        == expected_context.ssh_generation
+                    && crate::completion::history_revision() == history_revision
+                    && view.suggest.cwd == expected_context.cwd
+                    && view.suggest.suggest_env == expected_context.env
+                    && view.completion_style == mode
+                    && mode.active_style(view.suggest.completion_popup_requested) == style
+                    && view.ghost_enabled
+                    && view.completion_editor.revision() == revision
+                    && view.exited.is_none()
+            };
+            let Ok(Some(dir)) = this.update(cx, |view, cx| {
+                if !current(view) {
+                    return None;
                 }
-                let mut result = result;
                 result
                     .completion_items
                     .retain(|item| view.completion_editor.permits_insert(&item.insert));
@@ -415,6 +444,7 @@ impl TerminalView {
                     .then_some(0)
                 });
                 let awaiting_directory = result.pending_remote_dir.is_some();
+                let ssh_dir = ssh_owner.as_ref().and_then(|_| result.pending_remote_dir.take());
                 view.suggest.pending_remote_dir = result.pending_remote_dir;
                 view.completion_viewport
                     .update_query(&view.suggest.screen_line, view.suggest.completion_items.len());
@@ -427,90 +457,114 @@ impl TerminalView {
                     view.finish_editor_action(cx);
                 }
                 cx.notify();
+                ssh_dir
+            }) else {
+                return;
+            };
+            let Some(pane) = ssh_owner else { return };
+            let entries = fetch_ssh_directory(pane.clone(), dir.clone()).await;
+            let _ = this.update(cx, |view, cx| {
+                if !current(view) {
+                    return;
+                }
+                if let Some(entries) = entries {
+                    view.completion_session.cache_ssh_directory(&pane, dir, entries);
+                } else {
+                    view.suggest.finish_completion_query();
+                    view.finish_editor_action(cx);
+                }
+                cx.notify();
             });
         });
         self.suggestion_task = Some(suggest::Pending::new(task, cancellation, context));
     }
 
-    /// 补齐登记了一个还没缓存的来宾 / 远端目录时，去后台拉一次。
-    ///
-    /// 补齐本身跑在按键路径上，绝不能做 IO——一次 `wsl.exe -- find` 冷启动实测
-    /// 可达 7.5 秒，一次 SFTP 是完整的网络往返。所以它只把目录登记在
-    /// `pending_remote_dir`，真正的往返在这里发生：结果进 [`crate::remote_dirs`]
-    /// 的进程级缓存，代际一变，下一次重算就有候选了。
-    ///
-    /// 用户的体感是"第一次 Tab 没反应，之后都有"——而不是"每次 Tab 卡住整个
-    /// 窗口"。
+    /// WSL tabs share one guest lookup. SSH reads instead live inside the pane's
+    /// pending suggestion task, so dropping that task cancels the SFTP operation.
     pub(in crate::gpui_shell::terminal) fn drive_pending_remote_dir(
         &mut self,
         cx: &mut Context<Self>,
     ) {
         let Some(dir) = self.suggest.pending_remote_dir.take() else { return };
         let env = self.suggest.suggest_env.clone();
+        let crate::display::SuggestEnv::Wsl { distro } = &env else { return };
+        let distro = distro.clone();
         let revision = self.completion_editor.revision();
-        // 连按 Tab 不该排出一串子进程 / 往返。
+        // 连按 Tab 不该排出一串子进程。
         if !crate::remote_dirs::begin_fetch(&env, &dir) {
             return;
         }
-        match env.clone() {
-            crate::display::SuggestEnv::Wsl { distro } => {
-                cx.spawn(async move |this, cx| {
-                    let target = dir.clone();
-                    // 子进程往返是阻塞的，必须落在后台线程池上。
-                    let entries = cx
-                        .background_spawn(
-                            async move { crate::remote_dirs::fetch_wsl(&distro, &target) },
-                        )
-                        .await;
-                    let available = entries.is_some();
-                    crate::remote_dirs::finish_fetch(&env, &dir, entries);
-                    let _ = this.update(cx, |view, cx| {
-                        if view.suggest.suggest_env == env {
-                            if !available && view.completion_editor.take_action(revision).is_some()
-                            {
-                                view.fallback_completion_tab(cx);
-                            }
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            },
-            crate::display::SuggestEnv::Ssh { destination } => {
-                // SSH 的 async 只能跑在项目自己的 tokio runtime 上（连接池和
-                // 认证策略都在那儿），而这里要等的是 GPUI 的任务——用一条
-                // oneshot 把两个 executor 接起来。
-                let Ok(runtime) = crate::ssh_session::runtime() else { return };
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let target = dir.clone();
-                runtime.spawn(async move {
-                    let listed =
-                        crate::ssh_sftp::list_dir_for_completion(&destination, &target).await;
-                    let _ = tx.send(listed);
-                });
-                cx.spawn(async move |this, cx| {
-                    let entries = rx.await.ok().flatten().map(|entries| {
-                        entries
-                            .into_iter()
-                            .map(|(is_dir, name)| crate::remote_dirs::RemoteEntry { name, is_dir })
-                            .collect()
-                    });
-                    let available = entries.is_some();
-                    crate::remote_dirs::finish_fetch(&env, &dir, entries);
-                    let _ = this.update(cx, |view, cx| {
-                        if view.suggest.suggest_env == env {
-                            if !available && view.completion_editor.take_action(revision).is_some()
-                            {
-                                view.fallback_completion_tab(cx);
-                            }
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            },
-            // 本机 pane 的补齐直接读 `std::fs`，走不到这条路。
-            crate::display::SuggestEnv::Local | crate::display::SuggestEnv::Shell { .. } => {},
-        }
+        cx.spawn(async move |this, cx| {
+            let target = dir.clone();
+            let entries = cx
+                .background_spawn(async move { crate::remote_dirs::fetch_wsl(&distro, &target) })
+                .await;
+            let available = entries.is_some();
+            crate::remote_dirs::finish_fetch(&env, &dir, entries);
+            let _ = this.update(cx, |view, cx| {
+                if view.suggest.suggest_env == env {
+                    if !available && view.completion_editor.take_action(revision).is_some() {
+                        view.fallback_completion_tab(cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
+}
+
+async fn fetch_ssh_directory(
+    pane: PaneConnection,
+    dir: String,
+) -> Option<Vec<crate::remote_dirs::RemoteEntry>> {
+    let runtime = crate::ssh_session::runtime().ok()?;
+    let (mut tx, rx) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move {
+        let listed = tokio::select! {
+            biased;
+            _ = tx.closed() => return,
+            listed = crate::ssh_sftp::list_dir_for_completion(&pane, &dir) => listed,
+        };
+        let entries = listed.map(|entries| {
+            entries
+                .into_iter()
+                .map(|(is_dir, name)| crate::remote_dirs::RemoteEntry { name, is_dir })
+                .collect()
+        });
+        let _ = tx.send(entries);
+    });
+    rx.await.ok().flatten()
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
+fn closed_ssh_pane_cannot_complete_from_an_alias_cache(cx: &mut gpui::TestAppContext) {
+    use crate::display::{CompletionStyle, SuggestEnv};
+    use crate::remote_dirs::{RemoteEntry, finish_fetch};
+
+    let (view, window, _receiver) = super::startup_tests::open(cx);
+    let destination = "closed-directory-owner.invalid";
+    let env = SuggestEnv::Ssh { destination: destination.into() };
+    finish_fetch(
+        &env,
+        "/fixture",
+        Some(vec![RemoteEntry { name: "foreign.txt".into(), is_dir: false }]),
+    );
+    let (owner, pane) = PaneConnection::detached_for_test();
+    drop(owner);
+    view.update(window, |view, cx| {
+        view.ssh_destination = Some(destination.into());
+        *view.session.as_ref().unwrap().remote_connection.lock().unwrap() = Some(pane);
+        view.suggest.suggest_env = env;
+        view.suggest.cwd = "/fixture".into();
+        view.completion_style = CompletionStyle::Popup;
+        view.ghost_enabled = true;
+        view.refresh_suggestion_from_snapshot(Some("cat fore".into()), Some((0, 8)), cx);
+    });
+    window.run_until_parked();
+    view.update(window, |view, _| {
+        assert!(view.suggest.completion_items.is_empty());
+        assert!(view.suggest.pending_remote_dir.is_none());
+    });
 }

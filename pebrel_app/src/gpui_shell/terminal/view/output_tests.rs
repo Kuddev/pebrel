@@ -84,6 +84,108 @@ fn runtime_submission_codex_paste_and_no_submit_preserve_their_contracts(cx: &mu
 }
 
 #[gpui::test]
+fn runtime_submission_pi_prompt_uses_bracketed_paste_when_negotiated(cx: &mut TestAppContext) {
+    let (view, window, receiver) = open(cx);
+    view.update(window, |view, cx| {
+        view.running_program = Some("pi".into());
+        feed(view, b"\x1b[?2004h");
+        assert!(view.term_mode().contains(TermMode::BRACKETED_PASTE));
+
+        let prompt = "测试：PR #96 然后只回复OK。";
+        view.runtime_prompt(prompt.into(), true, cx).unwrap();
+        let expected_paste = format!("\x1b[200~{prompt}\x1b[201~");
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == expected_paste.as_bytes()));
+        assert!(view.pending_runtime_submit.is_some());
+
+        feed(view, format!("\r\n{prompt}").as_bytes());
+        view.flush_pending_runtime_submit(cx);
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"\r"));
+        assert!(view.pending_runtime_submit.is_none());
+        view.process_event(TermEvent::Wakeup, cx);
+        assert!(receiver.try_recv().is_err(), "submit Enter exactly once");
+
+        // `--no-submit` keeps the bracketed paste envelope so drafts do not open autocomplete.
+        view.runtime_prompt("PR #96。".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == "\x1b[200~PR #96。\x1b[201~".as_bytes()));
+        assert!(view.pending_runtime_submit.is_none());
+
+        // Without negotiated bracketed paste, fall back to plain native text.
+        feed(view, b"\x1b[?2004l");
+        assert!(!view.term_mode().contains(TermMode::BRACKETED_PASTE));
+        view.runtime_prompt("plain fallback".into(), true, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"plain fallback"));
+        assert!(view.pending_runtime_submit.is_some());
+    });
+}
+
+#[gpui::test]
+fn runtime_submission_pi_prompt_ignores_stale_session_and_retained_results(
+    cx: &mut TestAppContext,
+) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let (session, receiver, mut events, proxy) =
+            crate::gpui_shell::terminal::session::test_session_with_events();
+        view.session = Some(session);
+        let mut stream = pebrel_terminal::event_loop::StreamProcessor::default();
+        let mut feed_wire =
+            |view: &mut TerminalView, cx: &mut Context<TerminalView>, bytes: &[u8]| {
+                {
+                    let mut term = view.session.as_ref().unwrap().term.lock();
+                    stream.feed(&mut term, &proxy, bytes);
+                }
+                while let Ok(event) = events.try_recv() {
+                    view.process_event(event, cx);
+                }
+            };
+
+        feed_wire(view, cx, b"\x1b[?2004h");
+        assert!(view.term_mode().contains(TermMode::BRACKETED_PASTE));
+
+        // Saved Pi session after returning to a shell must not trigger Pi paste framing.
+        view.ai_session = Some(crate::display::state::AiSessionIdentity {
+            source: "pi".into(),
+            session_id: "saved-session".into(),
+        });
+        view.running_program = None;
+        view.runtime_prompt("echo #96".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"echo #96"));
+
+        // A retained OSC 7501 done result at the shell prompt must not trigger Pi framing alone.
+        feed_wire(view, cx, b"\x1b]7501;state=done:app=pi\x07\x1b]133;A\x07");
+        assert!(view.effective_program_status().is_some());
+        view.runtime_prompt("ls #96".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"ls #96"));
+
+        // While Pi still owns the foreground with a done status, bracketed paste stays active.
+        view.running_program = Some("pi".into());
+        feed_wire(view, cx, b"\x1b]7501;state=done:app=pi\x07");
+        view.runtime_prompt("PR #96。".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == "\x1b[200~PR #96。\x1b[201~".as_bytes()));
+
+        // Process-tree disproof excludes a stale running_program.
+        view.command_running_disproved = true;
+        view.runtime_prompt("after exit".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"after exit"));
+        view.command_running_disproved = false;
+
+        // An explicit live non-Agent OSC 7501 app overrides running_program.
+        feed_wire(view, cx, b"\x1b]7501;state=working:app=cargo\x07");
+        view.runtime_prompt("cargo #96".into(), false, cx).unwrap();
+        assert!(matches!(receiver.try_recv().unwrap(), Msg::Input(bytes)
+            if bytes.as_ref() == b"cargo #96"));
+    });
+}
+
+#[gpui::test]
 fn working_directory_copy_preserves_prompt_selection_and_utf8(cx: &mut TestAppContext) {
     let (view, window, _) = open(cx);
     let prompt = "    ~    15:30:27  ";

@@ -14,6 +14,7 @@ use toml_edit::{DocumentMut, value};
 use zeroize::Zeroizing;
 
 use crate::ai_providers::AiProvider;
+use crate::platform::dirs::codex_home;
 
 pub fn apply_provider(provider: &AiProvider) -> Result<PathBuf, String> {
     if provider.full_url {
@@ -37,12 +38,6 @@ pub fn apply_provider(provider: &AiProvider) -> Result<PathBuf, String> {
     apply_to_dir_with_auth(&home, provider, key.as_str(), auth.as_deref().map(String::as_str))
         .map_err(|error| error.to_string())?;
     Ok(home)
-}
-
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::platform::dirs::home_dir().map(|home| home.join(".codex")))
 }
 
 fn provider_key(provider: &AiProvider) -> String {

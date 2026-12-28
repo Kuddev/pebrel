@@ -333,16 +333,23 @@ pub fn spawn(
     let remote_connection = proxy.remote_connection.clone();
     let mut event_loop =
         EventLoop::new(Arc::clone(&term), proxy, pty, options.drain_on_exit, record)?;
-    if let Some(scrollback) = scrollback.and_then(Option::take) {
-        term.lock().seed_scrollback(scrollback);
-    }
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
         event_loop.set_remote_hook_token(token.clone());
     }
     let mut notifier = Notifier(event_loop.channel());
     // Seed the stream with the geometry used to open the PTY before any child output is read.
     notifier.on_cell_metrics(window_size);
-    let _io_thread = event_loop.spawn();
+    // Do not consume a sleeping pane's history until the worker exists. Keep
+    // its first grid write behind the seed without copying the scrollback.
+    if let Some(saved) = scrollback {
+        let _seed_lease = term.lease();
+        let _io_thread = event_loop.try_spawn()?;
+        if let Some(history) = saved.take() {
+            term.lock_unfair().seed_scrollback(history);
+        }
+    } else {
+        let _io_thread = event_loop.try_spawn()?;
+    }
 
     Ok((
         TerminalSession {

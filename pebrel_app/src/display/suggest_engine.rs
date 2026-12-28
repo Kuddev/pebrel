@@ -318,11 +318,8 @@ pub(crate) fn suggest_update_with_cancel(
     let generation = command_generation(sources.commands);
     // 远端目录是异步拉回来的，那一刻 cwd 与行都没变——少了这个代际，拉到的
     // 条目要等用户再多打一个字符才会显形。
-    let key = suggestion_key(
-        &Input { cwd: &state.cwd, env: &state.suggest_env, line: &line },
-        sources.style,
-        generation,
-    );
+    let input = Input { cwd: &state.cwd, env: &state.suggest_env, line: &line, ssh_dirs: None };
+    let key = suggestion_key(&input, sources.style, generation);
     if state.completion_suppressed_line.as_deref() == Some(line.as_str()) {
         state.suggestion_key = key;
         state.suggestion.clear();
@@ -345,7 +342,7 @@ pub(crate) fn suggest_update_with_cancel(
 
     let result = calculate(
         sources,
-        &Input { cwd: &state.cwd, env: &state.suggest_env, line: &line },
+        &input,
         if state.suggest_env.is_this_machine() {
             ShellSyntax::for_program(&crate::platform::shell::default_shell_id())
         } else {
@@ -364,6 +361,7 @@ pub(crate) struct Input<'a> {
     pub cwd: &'a str,
     pub env: &'a SuggestEnv,
     pub line: &'a str,
+    pub ssh_dirs: Option<(&'a crate::remote_dirs::PaneCache, u64)>,
 }
 
 #[derive(Default)]
@@ -453,7 +451,7 @@ pub(crate) fn suggestion_key(
         input.env,
         input.cwd,
         input.line,
-        crate::remote_dirs::generation()
+        input.ssh_dirs.map_or_else(crate::remote_dirs::generation, |(_, generation)| generation)
     )
 }
 

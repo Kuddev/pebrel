@@ -25,10 +25,38 @@ struct Interest {
     event: Event,
 }
 
+#[derive(Default)]
+struct ExitWake {
+    interest: Option<Interest>,
+    pending: bool,
+}
+
+impl ExitWake {
+    // The one-shot wait can fire before the PTY thread registers its poller.
+    // Pair the two under the same lock, and don't replay on write-interest changes.
+    fn post_if_ready(&mut self) {
+        if self.pending
+            && let Some(interest) = &self.interest
+        {
+            self.pending = interest.poller.post(CompletionPacket::new(interest.event)).is_err();
+        }
+    }
+}
+
 struct ChildExitSender {
     sender: mpsc::Sender<ChildEvent>,
-    interest: Mutex<Option<Interest>>,
+    wake: Mutex<ExitWake>,
     child_handle: OwnedHandle,
+}
+
+impl ChildExitSender {
+    fn send_exit(&self, status: Option<ExitStatus>) {
+        if self.sender.send(ChildEvent::Exited(status)).is_ok() {
+            let mut wake = self.wake.lock().unwrap();
+            wake.pending = true;
+            wake.post_if_ready();
+        }
+    }
 }
 
 /// WinAPI callback to run when child process exits.
@@ -45,12 +73,7 @@ extern "system" fn child_exit_callback(ctx: *mut c_void, timed_out: BOOLEAN) {
     let child_handle = event_tx.child_handle.as_raw_handle() as HANDLE;
     let status = unsafe { GetExitCodeProcess(child_handle, &mut exit_code) };
     let exit_status = if status == FALSE { None } else { Some(ExitStatus::from_raw(exit_code)) };
-    event_tx.sender.send(ChildEvent::Exited(exit_status)).ok();
-
-    let interest = event_tx.interest.lock().unwrap();
-    if let Some(interest) = interest.as_ref() {
-        interest.poller.post(CompletionPacket::new(interest.event)).ok();
-    }
+    event_tx.send_exit(exit_status);
 }
 
 pub struct ChildExitWatcher {
@@ -67,11 +90,8 @@ impl ChildExitWatcher {
         let mut wait_handle: HANDLE = ptr::null_mut();
         let raw_handle = child_handle.as_raw_handle() as HANDLE;
         let pid = unsafe { NonZeroU32::new(GetProcessId(raw_handle)) };
-        let context = Arc::new(ChildExitSender {
-            sender: event_tx,
-            interest: Mutex::new(None),
-            child_handle,
-        });
+        let context =
+            Arc::new(ChildExitSender { sender: event_tx, wake: Mutex::default(), child_handle });
 
         let success = unsafe {
             RegisterWaitForSingleObject(
@@ -101,11 +121,13 @@ impl ChildExitWatcher {
     }
 
     pub fn register(&self, poller: &Arc<Poller>, event: Event) {
-        *self.context.interest.lock().unwrap() = Some(Interest { poller: poller.clone(), event });
+        let mut wake = self.context.wake.lock().unwrap();
+        wake.interest = Some(Interest { poller: poller.clone(), event });
+        wake.post_if_ready();
     }
 
     pub fn deregister(&self) {
-        *self.context.interest.lock().unwrap() = None;
+        self.context.wake.lock().unwrap().interest = None;
     }
 
     /// Retrieve the process handle of the underlying child process.
@@ -197,6 +219,53 @@ mod tests {
     }
 
     #[test]
+    fn exit_before_registration_wakes_the_poller_once() {
+        let mut child = waiting_child();
+        let watcher = watch(&child);
+        let poller = Arc::new(Poller::new().unwrap());
+        let event = Event::readable(PTY_CHILD_EVENT_TOKEN);
+
+        // Publish synchronously to force the callback-before-register ordering.
+        watcher.context.send_exit(None);
+        watcher.register(&poller, event);
+        watcher.register(&poller, event);
+        let mut events = polling::Events::new();
+        poller.wait(&mut events, Some(Duration::from_secs(2))).unwrap();
+        assert!(events.iter().map(|event| event.key).eq([PTY_CHILD_EVENT_TOKEN]));
+        assert_eq!(watcher.event_rx().try_recv(), Ok(ChildEvent::Exited(None)));
+        events.clear();
+        poller.wait(&mut events, Some(Duration::ZERO)).unwrap();
+        assert!(events.is_empty());
+
+        drop(watcher);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn exit_while_deregistered_wakes_only_the_next_poller() {
+        let mut child = waiting_child();
+        let watcher = watch(&child);
+        let previous = Arc::new(Poller::new().unwrap());
+        watcher.register(&previous, Event::readable(PTY_CHILD_EVENT_TOKEN));
+        watcher.deregister();
+
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        // Observe publication by the real wait callback, not just process termination.
+        let exit = watcher.event_rx().recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(exit, ChildEvent::Exited(Some(status)));
+        let current = Arc::new(Poller::new().unwrap());
+        watcher.register(&current, Event::readable(PTY_CHILD_EVENT_TOKEN));
+        let mut events = polling::Events::new();
+        current.wait(&mut events, Some(Duration::from_secs(5))).unwrap();
+        assert!(events.iter().map(|event| event.key).eq([PTY_CHILD_EVENT_TOKEN]));
+        events.clear();
+        previous.wait(&mut events, Some(Duration::ZERO)).unwrap();
+        assert!(events.is_empty());
+    }
+
+    #[test]
     fn cancellation_releases_context_and_poller_before_child_exit() {
         let mut child = waiting_child();
         let watcher = watch(&child);
@@ -222,7 +291,7 @@ mod tests {
         let watcher = watch(&child);
         let context = Arc::clone(&watcher.context);
         // The callback publishes the exit event before acquiring this lock.
-        let interest_guard = context.interest.lock().unwrap();
+        let wake_guard = context.wake.lock().unwrap();
         child.kill().unwrap();
         watcher.event_rx().recv_timeout(Duration::from_secs(5)).unwrap();
         let (finished, result) = mpsc::channel();
@@ -231,7 +300,7 @@ mod tests {
             finished.send(()).unwrap();
         });
         let returned_early = result.recv_timeout(Duration::from_millis(100)).is_ok();
-        drop(interest_guard);
+        drop(wake_guard);
         if !returned_early {
             result.recv_timeout(Duration::from_secs(5)).unwrap();
         }

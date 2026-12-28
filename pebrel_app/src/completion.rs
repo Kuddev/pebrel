@@ -9,6 +9,7 @@ use crate::display::suggest_engine::{self, HistorySource, Input, SuggestSources}
 use crate::display::{CompletionStyle, SuggestEnv};
 use crate::nebula_history::{HistoryScope, NebulaHistory};
 use crate::runtime_exec::PaneExecContext;
+use crate::ssh_session::PaneConnection;
 use pebrel_completions::command_context::ShellSyntax;
 use pebrel_completions::semantic::{Context as SemanticContext, Source};
 
@@ -50,6 +51,7 @@ pub(crate) struct Session {
     git: Arc<crate::git_completion::Cache>,
     scripts: Arc<project_scripts::Cache>,
     connections: Arc<connections::Cache>,
+    ssh_dirs: Arc<crate::remote_dirs::PaneCache>,
 }
 
 impl Session {
@@ -60,6 +62,35 @@ impl Session {
         self.git.invalidate();
         self.scripts.invalidate();
         self.connections.invalidate();
+        self.ssh_dirs.invalidate();
+    }
+
+    pub(crate) fn cache_ssh_directory(
+        &self,
+        pane: &PaneConnection,
+        dir: String,
+        entries: Vec<crate::remote_dirs::RemoteEntry>,
+    ) {
+        if !pane.scope_closed() && pane.allows_auxiliary_channels() {
+            self.ssh_dirs.insert(pane.generation(), dir, entries);
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn cache_key(
+        &self,
+        cwd: &str,
+        env: &SuggestEnv,
+        line: &str,
+        style: CompletionStyle,
+        ssh_generation: Option<u64>,
+    ) -> String {
+        let generation = suggest_engine::command_generation(local_commands(env));
+        let ssh_dirs = ssh_generation.map(|id| (self.ssh_dirs.as_ref(), id));
+        let input = Input { cwd, env, line, ssh_dirs };
+        let key = suggest_engine::suggestion_key(&input, style, generation);
+        let revision = ssh_generation.map(|_| self.revision.load(Ordering::Acquire));
+        format!("{key}\0history={}\0ssh={revision:?}", history_revision())
     }
 
     pub(crate) fn request(
@@ -161,6 +192,8 @@ impl Session {
             line,
             cursor,
             style,
+            ssh_pane: None,
+            ssh_dirs: self.ssh_dirs.clone(),
             git,
             semantic,
             scripts,
@@ -179,6 +212,8 @@ pub(crate) struct Request {
     line: String,
     cursor: usize,
     style: CompletionStyle,
+    ssh_pane: Option<PaneConnection>,
+    ssh_dirs: Arc<crate::remote_dirs::PaneCache>,
     git: Option<(Arc<crate::git_completion::Cache>, metadata::Execution)>,
     semantic: Option<SemanticContext>,
     scripts: Option<(Arc<project_scripts::Cache>, metadata::Execution)>,
@@ -187,18 +222,60 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Paths (including ordinary shell arguments) and metadata share one pane guard.
+    pub(crate) fn bind_ssh_pane(
+        &mut self,
+        destination: &str,
+        capture: impl FnOnce() -> Option<PaneConnection>,
+    ) -> Option<PaneConnection> {
+        let SuggestEnv::Ssh { destination: target } = &self.env else { return None };
+        let paths = self.semantic.as_ref().is_none_or(|context| {
+            matches!(context.source, Source::Paths { .. } | Source::RevisionsAndPaths { .. })
+        });
+        if !paths && self.git.is_none() && self.scripts.is_none() {
+            return None;
+        }
+        self.ssh_pane = if target == destination {
+            capture().filter(PaneConnection::allows_auxiliary_channels)
+        } else {
+            None
+        };
+        if self.ssh_pane.is_none() {
+            // Match request_with_syntax for a shell with no directory channel.
+            // A pre-parsed path context would otherwise suppress scoped history.
+            self.env = SuggestEnv::Shell { scope: self.env.history_scope() };
+            self.semantic =
+                self.semantic.take().filter(|c| !matches!(c.source, Source::Paths { .. }));
+            self.git = None;
+            self.scripts = None;
+        }
+        self.ssh_pane.clone()
+    }
+
     pub(crate) fn calculate(mut self, cancellation: &Cancellation) -> Candidates {
         let cancelled = || {
-            cancellation.is_cancelled() || self.revision.load(Ordering::Acquire) != self.captured
+            cancellation.is_cancelled()
+                || self.revision.load(Ordering::Acquire) != self.captured
+                || self.ssh_pane.as_ref().is_some_and(PaneConnection::scope_closed)
         };
         let finish = |result| if cancelled() { Candidates::default() } else { result };
         if cancelled() || self.semantic.is_none() && self.cursor != self.line.len() {
             return Candidates::default();
         }
-        if self.git.as_mut().is_some_and(|(_, execution)| !execution.prepare()) {
+        let pane = self.ssh_pane.as_ref();
+        if pane.is_some_and(|pane| !pane.allows_auxiliary_channels()) {
+            return Candidates::default();
+        }
+        let input = Input {
+            cwd: &self.cwd,
+            env: &self.env,
+            line: &self.line,
+            ssh_dirs: pane.map(|pane| (self.ssh_dirs.as_ref(), pane.generation())),
+        };
+        if self.git.as_mut().is_some_and(|(_, execution)| !execution.prepare(pane)) {
             self.git = None;
         }
-        if self.scripts.as_mut().is_some_and(|(_, execution)| !execution.prepare()) {
+        if self.scripts.as_mut().is_some_and(|(_, execution)| !execution.prepare(pane)) {
             self.scripts = None;
         }
         let semantic = self.semantic.as_ref().and_then(|context| match context.source {
@@ -244,7 +321,7 @@ impl Request {
                 matches!(c.source, Source::Paths { .. } | Source::RevisionsAndPaths { .. })
             }) {
                 let (paths, demand) = paths::complete(
-                    &Input { cwd: &self.cwd, env: &self.env, line: &self.line },
+                    &input,
                     self.syntax,
                     &crate::directory_history::global(),
                     self.style,
@@ -293,7 +370,7 @@ impl Request {
                 enabled: true,
                 style: self.style,
             },
-            &Input { cwd: &self.cwd, env: &self.env, line: &self.line },
+            &input,
             self.syntax,
             &cancelled,
         );
@@ -339,12 +416,6 @@ impl Request {
     }
 }
 
-pub(crate) fn cache_key(cwd: &str, env: &SuggestEnv, line: &str, style: CompletionStyle) -> String {
-    let generation = suggest_engine::command_generation(local_commands(env));
-    let key = suggest_engine::suggestion_key(&Input { cwd, env, line }, style, generation);
-    format!("{key}\0history={}", history_revision())
-}
-
 static HISTORY_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Reading the revision never initializes history or performs filesystem I/O.
@@ -387,6 +458,90 @@ pub(crate) fn history_hint_for_test(scope: &HistoryScope, prefix: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_ssh_metadata_pins_its_owner_and_never_reverts_to_destination_lookup() {
+        let session = Session::default();
+        let destination = "pane.invalid";
+        let request = |line: &str| {
+            session.request(
+                "/fixture".into(),
+                SuggestEnv::Ssh { destination: destination.into() },
+                line.into(),
+                CompletionStyle::Popup,
+                None,
+            )
+        };
+        for line in ["git switch fe", "npm run bu", "npm -w app run bu"] {
+            let (owner, pane) = PaneConnection::detached_for_test();
+            let mut bound = request(line);
+            let guard = bound.bind_ssh_pane(destination, || Some(pane.clone())).unwrap();
+            assert!(guard.same_scope(&pane));
+            assert!(bound.ssh_pane.as_ref().unwrap().same_scope(&pane));
+            assert_eq!(bound.git.is_some(), line.starts_with("git"));
+            assert_eq!(bound.scripts.is_some(), line.starts_with("npm"));
+            drop(owner);
+            assert!(guard.scope_closed());
+            let result = bound.calculate(&Cancellation::default());
+            assert!(result.completion_items.is_empty() && result.suggestion.is_empty());
+
+            let mut missing = request(line);
+            assert!(missing.bind_ssh_pane(destination, || None).is_none());
+            assert!(missing.git.is_none() && missing.scripts.is_none());
+            let mut mismatch = request(line);
+            assert!(mismatch.bind_ssh_pane("other.invalid", || panic!("wrong pane")).is_none());
+            assert!(mismatch.git.is_none() && mismatch.scripts.is_none());
+        }
+        let mut ordinary = request("git sw");
+        assert!(ordinary.bind_ssh_pane(destination, || panic!("not metadata")).is_none());
+        let context = ordinary.semantic.unwrap();
+        assert!(context.static_candidates().iter().any(|item| item.value == "switch"));
+    }
+
+    #[test]
+    fn ssh_paths_pin_the_pane_even_without_a_metadata_query() {
+        let session = Session::default();
+        let destination = "path-owner.invalid";
+        let env = SuggestEnv::Ssh { destination: destination.into() };
+        let request = |line: &str| {
+            session.request(
+                "/project".into(),
+                env.clone(),
+                line.into(),
+                CompletionStyle::Popup,
+                None,
+            )
+        };
+        let key = |generation| {
+            session.cache_key("/project", &env, "cat ./fi", CompletionStyle::Popup, generation)
+        };
+        let (owner, pane) = PaneConnection::detached_for_test();
+        let (_other, replacement) = PaneConnection::detached_for_test();
+        let generation = Some(pane.generation());
+        assert_ne!(key(generation), key(Some(replacement.generation())));
+        assert_ne!(key(generation), key(None));
+        let before = key(generation);
+        session.invalidate();
+        assert_ne!(key(generation), before);
+
+        for line in ["cat ./fi", "unknown-command ./fi", "git checkout -- fi"] {
+            let mut missing = request(line);
+            assert!(missing.bind_ssh_pane(destination, || None).is_none());
+            assert!(!missing.env.can_query_remote_paths());
+            assert_eq!(missing.env.history_scope(), env.history_scope());
+            let mut mismatch = request(line);
+            assert!(mismatch.bind_ssh_pane("other.invalid", || panic!("wrong pane")).is_none());
+            assert!(!mismatch.env.can_query_remote_paths());
+        }
+        let mut bound = request("cat ./fi");
+        let guard = bound.bind_ssh_pane(destination, || Some(pane.clone())).unwrap();
+        assert!(guard.same_scope(&pane));
+        drop(owner);
+        session.cache_ssh_directory(&pane, "/project".into(), Vec::new());
+        assert_eq!(session.ssh_dirs.lookup(pane.generation(), "/project"), None);
+        let result = bound.calculate(&Cancellation::default());
+        assert!(result.pending_remote_dir.is_none() && result.completion_items.is_empty());
+    }
 
     #[test]
     fn directory_reports_leave_command_history_unloaded_until_first_use() {
@@ -489,6 +644,35 @@ mod tests {
         let cancelled = Cancellation::default();
         cancelled.cancel();
         assert!(query(&line, CompletionStyle::Popup, &cancelled).completion_items.is_empty());
+    }
+
+    #[test]
+    fn unavailable_ssh_directory_preserves_scoped_history_without_a_fetch() {
+        let session = Session::default();
+        let destination = "history-without-a-channel.invalid";
+        let env = SuggestEnv::Ssh { destination: destination.into() };
+        record_command(&env.history_scope(), "cat readme", "/guest");
+        let (owner, old) = PaneConnection::detached_for_test();
+        drop(owner);
+        for style in [CompletionStyle::Inline, CompletionStyle::Popup, CompletionStyle::Hybrid] {
+            for missing in [None, Some(old.clone())] {
+                let mut request =
+                    session.request("/guest".into(), env.clone(), "cat re".into(), style, None);
+                assert!(matches!(
+                    request.semantic.as_ref().map(|c| &c.source),
+                    Some(Source::Paths { .. })
+                ));
+                assert!(request.bind_ssh_pane(destination, || missing).is_none());
+                assert!(request.semantic.is_none());
+                let result = request.calculate(&Cancellation::default());
+                assert!(result.pending_remote_dir.is_none());
+                if style == CompletionStyle::Popup {
+                    assert_eq!(result.completion_items[0].insert, "adme");
+                } else {
+                    assert_eq!(result.suggestion, "adme");
+                }
+            }
+        }
     }
 
     #[test]

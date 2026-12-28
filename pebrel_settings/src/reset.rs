@@ -39,6 +39,7 @@ const RESET_KEYS: &[&str] = &[
     "ghost",
     "accept",
     "completion_style",
+    "inline_shell_tab",
     crate::command_history::COMMAND_HISTORY_PERSIST,
     "prompt_suggestions_enabled",
     "prompt_suggestions_provider_id",
@@ -316,11 +317,13 @@ mod tests {
     #[test]
     fn reset_restores_inline_completion_and_preserves_unrelated_data() {
         for mode in crate::CompletionStyleName::VALUES {
-            let restored =
-                default_settings_text(&format!("completion_style={mode}\ncustom=keep\n"));
+            let restored = default_settings_text(&format!(
+                "completion_style={mode}\ninline_shell_tab=1\ncustom=keep\n"
+            ));
             assert_eq!(restored, "custom=keep\n");
             let runtime = RuntimeSettings::from_raw(&RawSettings::from_text(&restored));
             assert_eq!(runtime.completion_style, crate::CompletionStyleName::Inline);
+            assert!(!runtime.inline_shell_tab);
         }
     }
 

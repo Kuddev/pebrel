@@ -55,7 +55,7 @@ impl ProgramStatus {
         }
     }
 
-    fn is_result(&self) -> bool {
+    pub(super) fn is_result(&self) -> bool {
         matches!(self.state, State::Done | State::Error)
     }
 }

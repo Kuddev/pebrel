@@ -106,7 +106,7 @@ pub(super) fn preserves_native_prompt(mut bytes: &[u8]) -> bool {
         };
         let parameters = &sequence[..end];
         match sequence[end] {
-            b'A'..=b'D' | b'H' | b'F' if parameters.is_empty() => {},
+            b'A'..=b'D' | b'H' | b'F' | b'Z' if parameters.is_empty() => {},
             // The xterm horizontal cursor variants include zsh's Option
             // arrows for word movement. Only admit the modifiers we encode.
             b'C' | b'D' if matches!(parameters, [b'1', b';', b'2'..=b'8']) => {},
@@ -221,6 +221,7 @@ mod tests {
             b"\x1bOA\x1bOB\x1bOH\x1bOF",
             b"\x1b[1;3D\x1b[1;3C",
             b"text\x1b[1;5D",
+            b"\t\x1b[Z",
         ] {
             assert!(preserves_native_prompt(bytes), "{bytes:?}");
         }
@@ -231,6 +232,8 @@ mod tests {
             b"\x1bOP",
             b"\x1b[1;9D",
             b"\x1b[27u",
+            b"\x1b[1Z",
+            b"\x1b[Z\r",
         ] {
             assert!(!preserves_native_prompt(bytes), "{bytes:?}");
         }

@@ -157,6 +157,41 @@ fn cursor_reports_follow_origin_changes_and_reset_to_page_home() {
 }
 
 #[test]
+fn restored_cursor_uses_saved_origin_and_current_margins_for_cpr_and_cup() {
+    for (sequence, restored_row, reply, home_row) in [
+        // A temporary candidate area must not change the saved page address.
+        ("\x1b[1;2H\x1b7\x1b[4;6r\x1b[?6h\x1b8", 1, "\x1b[1;2R", 1),
+        ("\x1b[1;2H\x1b7\x1b[4;6r\x1b[?6h\x1b[L\x1b[M\x1b8", 1, "\x1b[1;2R", 1),
+        // Saving a different origin on the alternate screen must not overwrite the primary save.
+        ("\x1b[1;2H\x1b[?1049h\x1b[4;6r\x1b[?6h\x1b7\x1b[?1049l", 1, "\x1b[1;2R", 1),
+        // Restoring a region address after switching to page mode also restores DECOM.
+        ("\x1b[4;6r\x1b[?6h\x1b[2;2H\x1b7\x1b[?6l\x1b8", 5, "\x1b[2;2R", 4),
+        // A new region may exclude the physical row at either margin.
+        ("\x1b[?6h\x1b[1;2H\x1b7\x1b[4;6r\x1b8", 4, "\x1b[1;2R", 4),
+        ("\x1b[?6h\x1b[6;2H\x1b7\x1b[2;4r\x1b8", 4, "\x1b[3;2R", 2),
+        // A page address outside the region stays accessible when DECOM was off.
+        ("\x1b[1;2H\x1b7\x1b[4;6r\x1b8", 1, "\x1b[1;2R", 1),
+    ] {
+        let input = format!("{sequence}\x1b[6n");
+        for split in 0..=input.len() {
+            let events = WriteRecorder::default();
+            let mut term = Term::new(Config::default(), &TermSize::new(8, 6), events.clone());
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            parser.advance(&mut term, &input.as_bytes()[..split]);
+            parser.advance(&mut term, &input.as_bytes()[split..]);
+            assert_eq!(events.take(), [reply], "{input:?} split={split}");
+            assert_eq!(term.grid().cursor.point, Point::new(Line(restored_row - 1), Column(1)));
+            parser.advance(&mut term, b"\x1b[1;2HX");
+            assert_eq!(
+                term.grid()[Line(home_row - 1)][Column(1)].c,
+                'X',
+                "{input:?} split={split}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_scrolling_from_the_top_advances_the_history_viewport() {
     for (sequence, history, rows) in [
         ("\x1b[2;4r\x1b[S", 1, "ACD "),

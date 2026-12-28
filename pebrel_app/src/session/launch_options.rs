@@ -43,11 +43,22 @@ impl LaunchOptions {
         (self.cli == cli).then(|| self.clone())
     }
 
-    pub(super) fn codex_picker_profile(&self) -> Option<&str> {
-        match self.args.as_deref()? {
-            [flag, profile] if self.cli == "codex" && flag == "-p" => Some(profile),
-            _ => None,
+    pub(super) fn codex_picker_command(&self) -> Option<String> {
+        // The picker may select a different thread. Preserve the client's
+        // isolation and profile, but never apply task-specific options to it.
+        let safe = match self.args.as_deref()? {
+            [only] => only == "--no-daemon",
+            [flag, _] => flag == "-p",
+            [first, second, third] => {
+                (first == "--no-daemon" && second == "-p")
+                    || (first == "-p" && third == "--no-daemon")
+            },
+            _ => false,
+        };
+        if !safe {
+            return None;
         }
+        self.command("codex", "codex resume".into(), None)
     }
 
     pub(crate) fn needs_print_input(&self) -> bool {
@@ -186,6 +197,8 @@ fn options(cli: &str, words: &[String]) -> Option<Vec<String>> {
         return None;
     }
     let mut out = Vec::new();
+    let mut codex_resume = false;
+    let mut allow_selector = false;
     let mut iter = words.iter().map(String::as_str).peekable();
     while let Some(word) = iter.next() {
         if cli == "claude" && word == "--" && out.iter().any(|s| s == "-p") {
@@ -222,15 +235,31 @@ fn options(cli: &str, words: &[String]) -> Option<Vec<String>> {
             }
             continue;
         }
+        if cli == "codex" && word == "--no-daemon" {
+            if out.iter().any(|option| option == word) {
+                return None;
+            }
+            out.push(word.into());
+            continue;
+        }
+        if cli == "codex" && word == "resume" && !codex_resume {
+            codex_resume = true;
+            allow_selector = true;
+            continue;
+        }
+        if allow_selector && (word == "--last" || literal(word)) {
+            // The one positional ID or name may follow resume-scoped flags.
+            // Consume it like --last, never as launch metadata. A second
+            // positional (or one with --last) could be a prompt: reject it.
+            allow_selector = false;
+            continue;
+        }
         if matches!(
             (cli, flag),
-            ("claude" | "gemini", "--resume" | "-r")
-                | ("opencode", "--session" | "-s")
-                | ("codex", "resume")
+            ("claude" | "gemini", "--resume" | "-r") | ("opencode", "--session" | "-s")
         ) {
-            if let Some(id) = attached.or_else(|| iter.next_if(|s| !s.starts_with('-')))
-                && !literal(id)
-            {
+            let id = attached.or_else(|| iter.next_if(|s| !s.starts_with('-')));
+            if id.is_some_and(|id| !literal(id)) {
                 return None;
             }
             continue;
@@ -332,7 +361,7 @@ mod tests {
             opts.command("codex", "codex resume thread".into(), None).unwrap(),
             "codex -p work --sandbox read-only --ask-for-approval untrusted resume thread"
         );
-        assert!(opts.codex_picker_profile().is_none());
+        assert!(opts.codex_picker_command().is_none());
         assert!(restored(start, "claude", None).is_none());
         assert_eq!(
             restored("gemini --approval-mode plan -m qa-model", "gemini", None).unwrap(),
@@ -342,6 +371,73 @@ mod tests {
             restored("opencode --agent build -m qa/model", "opencode", None).unwrap(),
             "opencode --agent build --model qa/model --resume thread"
         );
+    }
+
+    #[test]
+    fn isolated_codex_resume_never_replays_last_or_a_previous_thread() {
+        for (start, expected) in [
+            ("codex --no-daemon", "codex --no-daemon resume"),
+            ("codex.exe resume previous --no-daemon", "codex --no-daemon resume"),
+            ("codex resume --no-daemon previous", "codex --no-daemon resume"),
+            ("codex resume -p work previous --no-daemon", "codex -p work --no-daemon resume"),
+            (
+                "codex.ps1 resume --no-daemon --profile=work 0199a213-c2a4-7cf5-8f6b-d746fbb6e86c",
+                "codex --no-daemon -p work resume",
+            ),
+            ("codex.cmd --no-daemon resume --last", "codex --no-daemon resume"),
+            ("codex -p work resume --last --no-daemon", "codex -p work --no-daemon resume"),
+            ("codex resume --no-daemon --last --profile=work", "codex --no-daemon -p work resume"),
+        ] {
+            let options = LaunchOptions::capture(start).unwrap();
+            assert_eq!(options.codex_picker_command().as_deref(), Some(expected));
+            let exact = options.command("codex", "codex resume verified".into(), None).unwrap();
+            assert_eq!(exact, format!("{expected} verified"));
+            assert_eq!(LaunchOptions::capture(&exact), Some(options));
+        }
+        let previous =
+            LaunchOptions::capture("codex resume -s read-only previous --no-daemon").unwrap();
+        assert!(previous.codex_picker_command().is_none());
+        assert_eq!(
+            previous.command("codex", "codex resume verified".into(), None).unwrap(),
+            "codex --sandbox read-only --no-daemon resume verified"
+        );
+        let restricted = LaunchOptions::capture("codex --no-daemon -s read-only").unwrap();
+        assert!(restricted.codex_picker_command().is_none());
+        assert_eq!(
+            restricted.command("codex", "codex resume id".into(), None).unwrap(),
+            "codex --no-daemon --sandbox read-only resume id"
+        );
+    }
+
+    #[test]
+    fn invalid_daemon_launches_cannot_supply_restore_arguments() {
+        for start in [
+            "codex --no-daemon=false",
+            "codex --no-daemon --no-daemon",
+            "codex --no-daemon --last",
+            "codex --no-daemon resume id --last",
+            "codex resume --no-daemon previous --last",
+            "codex resume --no-daemon previous second",
+            "codex resume --no-daemon --last prompt",
+            "codex resume --no-daemon previous resume",
+            "codex resume --no-daemon '$previous'",
+            "codex resume=previous --no-daemon",
+            "codex --no-daemon previous",
+            "codex resume --last --last --no-daemon",
+            "codex --no-daemon resume --last 'old prompt'",
+            "codex --no-daemon --remote remote",
+            "codex --no-daemon && next",
+            "claude --no-daemon",
+        ] {
+            let options = LaunchOptions::capture(start).unwrap();
+            assert!(options.args.is_none(), "{start}");
+            assert!(options.codex_picker_command().is_none());
+        }
+        let invalid = LaunchOptions {
+            cli: "codex".into(),
+            args: Some(vec!["--no-daemon".into(), "-p".into(), "invalid;name".into()]),
+        };
+        assert!(invalid.codex_picker_command().is_none());
     }
 
     #[test]

@@ -589,6 +589,8 @@ bitflags! {
         const SEARCH                 = 0b0001_0000;
         const DISAMBIGUATE_ESC_CODES = 0b0010_0000;
         const REPORT_ALL_KEYS_AS_ESC = 0b0100_0000;
+        // Internal exclusion for the built-in VT BackTab binding, not a config mode.
+        const WIN32_SHELL_TAB        = 0b1000_0000;
     }
 }
 

@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use super::{Cell, Column, Dimensions, Line, Term, TermMode};
-use crate::grid::GridCell as _;
+use crate::grid::{GridCell as _, Row};
 
 /// A compact, in-memory copy of terminal output for a replacement PTY.
 /// Each row stores just the prefix through its last non-default cell.
@@ -80,8 +80,10 @@ impl<T> Term<T> {
         let mut used = 0usize;
         let mut truncated = false;
         let blank = Cell::default();
+        // A cancelled sleep leaves the source grid live. Keep its history compact.
+        let mut scratch = Row::default();
         for line in (top..before_prompt).rev() {
-            let row = &self.grid[Line(line)][..];
+            let row = &self.grid[Line(line)].for_text(&mut scratch)[..];
             let length = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
             let mut bytes = size_of::<Vec<Cell>>() + length * size_of::<Cell>();
             for cell in &row[..length] {

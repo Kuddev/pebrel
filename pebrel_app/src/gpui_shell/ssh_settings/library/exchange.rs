@@ -4,6 +4,25 @@ use super::*;
 use crate::ssh_profiles::SshProfiles;
 use std::io::Read;
 
+fn import_sources(
+    records: &mut [crate::ssh_profiles::exchange::HostRecord],
+    settings: &pebrel_settings::RawSettings,
+) -> Vec<String> {
+    let config = crate::ssh::ssh_config_path().map_or(Some(String::new()), |path| {
+        let mut text = String::new();
+        std::fs::File::open(path).ok()?.take(1024 * 1024 + 1).read_to_string(&mut text).ok()?;
+        (text.len() <= 1024 * 1024).then_some(text)
+    });
+    crate::ssh_profiles::exchange::check_implicit_ports(records, config.as_deref());
+    // Recent destinations are capped. An alias can still be in the library
+    // after it drops out of that list, including when hidden. Reuse the same
+    // bounded, literal-only discovery as the host picker, never a resolved host.
+    let mut sources =
+        crate::ssh_profiles::host_lists::decode(settings.value("saved_hosts").unwrap_or_default());
+    sources.extend(crate::ssh::ssh_config_hosts());
+    sources
+}
+
 enum Completion {
     Cancelled,
     Reloaded(crate::gpui_shell::ssh_hosts::SshHostLists),
@@ -170,10 +189,13 @@ impl SettingsPane {
                         .read_to_end(&mut bytes)
                         .map_err(|e| e.to_string())?;
                     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                    crate::ssh_profiles::exchange::parse_csv(&text)
+                    let mut records = crate::ssh_profiles::exchange::parse_csv(&text)?;
+                    let sources =
+                        import_sources(&mut records, &pebrel_settings::RawSettings::load());
+                    Ok::<_, String>((records, sources))
                 })
                 .await;
-            let records = match records {
+            let (records, sources) = match records {
                 Ok(records) => records,
                 Err(error) => {
                     let _ = this
@@ -187,10 +209,7 @@ impl SettingsPane {
                         return None;
                     }
                     let language = crate::gpui_shell::config::ui_language(cx);
-                    let added = records
-                        .iter()
-                        .filter(|record| !this.ssh_hosts.profiles.contains(&record.destination))
-                        .count();
+                    let added = this.ssh_hosts.profiles.plan_import(&records, &sources).added;
                     let detail = language.format(
                         Message::HostsImportPreview,
                         &[
@@ -224,18 +243,17 @@ impl SettingsPane {
                 .spawn(async move {
                     let path = crate::display::nebula_data_dir().join("ssh_profiles.json");
                     let mut profiles = SshProfiles::load(&path).map_err(|e| e.to_string())?;
-                    let mut restored: Vec<_> =
-                        records.iter().map(|record| record.destination.clone()).collect();
-                    let added = profiles.import_missing(&records)?;
-                    profiles.save(&path).map_err(|e| e.to_string())?;
                     let raw = pebrel_settings::RawSettings::load();
+                    let mut records = records;
+                    let sources = import_sources(&mut records, &raw);
+                    let plan = profiles.import_missing(&records, &sources)?;
+                    let added = plan.added;
+                    let mut restored = plan.destinations;
+                    profiles.save(&path).map_err(|e| e.to_string())?;
                     let old_hidden = raw.value("hidden_hosts").unwrap_or_default();
-                    let hidden = old_hidden
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|host| !restored.iter().any(|restored| restored == host))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let mut hidden = crate::ssh_profiles::host_lists::decode(old_hidden);
+                    hidden.retain(|host| !restored.contains(host));
+                    let hidden = crate::ssh_profiles::host_lists::encode(&hidden);
                     let visibility_error = if hidden != old_hidden {
                         pebrel_settings::persist_keys(&[("hidden_hosts", hidden)])
                             .err()

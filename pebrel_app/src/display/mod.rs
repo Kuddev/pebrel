@@ -1014,10 +1014,11 @@ pub struct Display {
     pub nebula_pty_resize_pending: bool,
     /// Whether inline ghost-text suggestions are shown at all.
     pub nebula_ghost_enabled: bool,
-    /// Which key accepts a ghost suggestion.
+    /// Compatibility value only; completion keys are owned by the selected mode.
     pub nebula_accept: AcceptKey,
     /// How completions surface: inline ghost remainder or a popup list.
     pub nebula_completion_style: CompletionStyle,
+    pub nebula_inline_shell_tab: Option<bool>,
     /// Default executor used by new sessions when no explicit shell is configured.
     pub nebula_shell: NebulaShell,
     /// Raw default-shell id when the user picked a detected shell the 2-value
@@ -1752,6 +1753,7 @@ impl Display {
             nebula_ghost_enabled: settings_init.ghost,
             nebula_accept: settings_init.accept,
             nebula_completion_style: settings_init.completion_style,
+            nebula_inline_shell_tab: settings_init.inline_shell_tab,
             nebula_shell: settings_init.shell,
             nebula_shell_id: settings_init.shell_id.clone(),
             nebula_startup_directory: settings_init.startup_directory,
@@ -3547,30 +3549,6 @@ impl Display {
     pub fn update_window_theme_override(&mut self, theme: Option<WinitTheme>) {
         self.nebula_window_theme_override = theme;
         self.window.set_theme(if self.nebula_follow_system_theme { None } else { theme });
-    }
-
-    pub fn toggle_ghost(&mut self) {
-        self.nebula_ghost_enabled = !self.nebula_ghost_enabled;
-        self.persist_nebula_settings();
-        self.pending_update.dirty = true;
-    }
-
-    /// Cycle the three completion modes (palette /
-    /// keybinding path; the settings page goes through
-    /// [`Self::set_completion_style_option`]).
-    pub fn cycle_completion_style(&mut self) {
-        self.nebula_completion_style = self.nebula_completion_style.cycle();
-        self.persist_nebula_settings();
-        self.pending_update.dirty = true;
-    }
-
-    pub fn set_completion_style_option(&mut self, index: usize) {
-        if let Some(style) = settings::COMPLETION_STYLE_OPTIONS.get(index) {
-            self.nebula_completion_style = *style;
-            self.persist_nebula_settings();
-        }
-        self.nebula_settings_dropdown = None;
-        self.pending_update.dirty = true;
     }
 
     /// Open the "默认 Shell" picker (the settings row click): the same
@@ -6834,6 +6812,7 @@ impl Display {
             ghost: self.nebula_ghost_enabled,
             accept: self.nebula_accept,
             completion_style: self.nebula_completion_style,
+            inline_shell_tab: self.nebula_inline_shell_tab,
             shell: self.nebula_shell,
             shell_id: self.nebula_shell_id.clone(),
             startup_directory: self.nebula_startup_directory.clone(),
@@ -6923,6 +6902,7 @@ impl Display {
         self.nebula_ghost_enabled = settings.ghost;
         self.nebula_accept = settings.accept;
         self.nebula_completion_style = settings.completion_style;
+        self.nebula_inline_shell_tab = settings.inline_shell_tab;
         self.nebula_shell = settings.shell;
         self.nebula_shell_id = settings.shell_id;
         self.nebula_startup_directory = settings.startup_directory;

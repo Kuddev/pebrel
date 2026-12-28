@@ -13,10 +13,15 @@ pub(crate) enum Execution {
 
 impl Execution {
     /// Freeze an authenticated transport on the worker before consulting caches.
-    pub(super) fn prepare(&mut self) -> bool {
+    pub(super) fn prepare(&mut self, pane: Option<&crate::ssh_session::PaneConnection>) -> bool {
         match self {
             Self::Process { .. } => true,
             Self::Ssh { destination, connection } => {
+                if let Some(pane) = pane {
+                    // A revoked pane is unavailable, never an invitation to try an alias.
+                    *connection = crate::ssh_session::completion::Connection::from_pane(pane);
+                    return connection.is_some();
+                }
                 let Some(runtime) = crate::ssh_session::runtime().ok() else {
                     return false;
                 };

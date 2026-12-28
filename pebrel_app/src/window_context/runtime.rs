@@ -106,6 +106,7 @@ impl WindowContext {
                     index,
                     active: index == self.active_tab,
                     label,
+                    color: tab.custom_color.map(crate::runtime_api::format_tab_color),
                     kind: tab_kind(&tab.launch).to_owned(),
                     bell: tab.has_bell,
                     focused_pane_id: (!special).then_some(tab.active_pane),
@@ -278,6 +279,25 @@ impl WindowContext {
         Ok(())
     }
 
+    pub(crate) fn runtime_set_tab_color(
+        &mut self,
+        tab_index: usize,
+        color: Option<crate::display::color::Rgb>,
+    ) -> Result<(), ApiError> {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return Err(ApiError::new(
+                "target_not_found",
+                format!("tab {tab_index} does not exist in window {}", u64::from(self.id())),
+            ));
+        };
+        tab.custom_color = color;
+        self.sync_chrome_tabs();
+        self.mark_session_dirty();
+        self.dirty = true;
+        self.display.window.request_redraw();
+        Ok(())
+    }
+
     pub(crate) fn runtime_move_tab(
         &mut self,
         tab_index: usize,
@@ -414,10 +434,19 @@ impl WindowContext {
         let recognized_agent = submit && agent.is_some();
         let codex_submit = submit && agent.as_ref().is_some_and(|agent| agent.kind == "codex");
         let mode = *pane.terminal.lock().mode();
+        let prompt_agent = pane
+            .nebula_state
+            .running_program
+            .as_deref()
+            .and_then(crate::ai_agents::AgentKind::parse);
         let mut bytes = if codex_submit {
             crate::input::terminal_input::build_runtime_codex_submission(&text, mode)
         } else {
-            crate::input::terminal_input::build_runtime_text_sequence(&text, mode)
+            crate::input::terminal_input::build_runtime_prompt_sequence(
+                prompt_agent.map(crate::ai_agents::AgentKind::slug),
+                &text,
+                mode,
+            )
         };
         if submit && !codex_submit {
             let submit_bytes =

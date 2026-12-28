@@ -5,6 +5,284 @@ Every release entry is provided in English and Simplified Chinese.
 每个版本条目均同时提供英文和简体中文说明。
 
 
+## 2.7.2 - 2026-12-28
+
+```text
+e4c3b5eeaccf14a211722629ecede5d3fdfda862899f884a6d6c1c0e511da710  Pebrel-v2.7.2-android-universal-preview.apk
+9b4a1c0055d6ea04cdd37880a3e76edfcb82ca0bbdcfbace7ec29b3ad6b30ef0  Pebrel-v2.7.2-linux-x64-preview.AppImage
+b23add4f4bdf5d4726facdd96298984ebafc29e1a07f39010668fd0b3ee4d2fc  Pebrel-v2.7.2-linux-x64-preview.deb
+cec8b64b0dba754733b83b6b1e6de7a49d883468f379bcd34fe2169c3d59df3f  Pebrel-v2.7.2-linux-x64-preview.tar.gz
+e87ef639407aa9275e4a72263a8641ce663dc0cd6edf5c401d121e34b6b74940  Pebrel-v2.7.2-macos-arm64-preview.dmg
+42e5642ac5293d961f8af7bfd6ff3bfda84227185e95d81b048ee9cc3398062d  Pebrel-v2.7.2-macos-x64-preview.dmg
+fdcc5caef8fb3cf35d32e56ef5b306a6cdfb720c6e32b67382b48f4e089f559b  Pebrel-v2.7.2-relay-manual.tar.gz
+52b4c658e2cb66eed31f53b90be9a62ecaea173d1b85a65cf8df3e62e3e35f99  Pebrel-v2.7.2-windows-arm64-setup.exe
+e9acb2ea79d89176b21875482075dfb2a7a34d56dbdc7eb7357621c52115de70  Pebrel-v2.7.2-windows-arm64.zip
+f73c99a50fbd57046c425e0481bff7dfb94d33f96c0e6dab2cce355b6540049c  Pebrel-v2.7.2-windows-x64-setup.exe
+f44abd86e33577cf2652476b59c403615e498317fb61cb5af5914667b27dae37  Pebrel-v2.7.2-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Added
+
+- Added a blue background to recognized Hive and HBase prompts, leaving commands and the cursor in their original positions.
+- Added a right-aligned count for four or more consecutive matching `WARN` or `INFO` entries. Click `×12` to expand or collapse all twelve records. Search and copy still use the original text, including timestamps. Turn off automatic command views to keep plain output.
+
+#### Fixed
+
+- Fixed SSH briefly showing an incomplete redraw when a synchronized frame timed out with its ending already queued.
+- Fixed tmux status rows and scroll margins being misplaced when a full-screen program starts during a split resize. Addresses [#109](https://github.com/Kuddev/nebula/issues/109).
+- Fixed a temporary grid preview overwriting the terminal size sent to a local program during rapid resizing.
+- Fixed Windows system proxy exclusions treating an IP address as a domain suffix or missing an equivalent IPv6 spelling. Addresses [#185](https://github.com/Kuddev/nebula/issues/185).
+- Fixed a stale pane identifier allowing two Linux or WSL panes to claim the same foreground Codex conversation. Addresses [#633](https://github.com/Kuddev/nebula/issues/633).
+- Fixed a delayed clipboard retry or multiline paste confirmation sending text to the next prompt after a short command finished.
+- Fixed an expired image upload discarding images pasted at a newer prompt. Each queued image stays tied to the command and session that received it.
+
+#### Improved
+
+- Improved remote scrolling by skipping redundant redraws while SSH output is buffered or an application is handling the mouse wheel. Local scrollback still responds immediately.
+- Improved idle behavior for long-running commands by updating panes only when their visibility changes. Addresses [#1342](https://github.com/Kuddev/nebula/issues/1342).
+- Improved terminal scrolling by preparing fallback text only for rows with visible formulas. Checking nearby lines and saving a sleeping terminal no longer leave compressed history expanded.
+
+### 中文
+
+macOS、Linux 和 Android 下载包均为预览版。
+
+#### 新增
+
+- 新增 Hive 和 HBase 提示符蓝底高亮，只标出提示符，不改变命令和光标的位置。
+- 新增重复日志折叠。连续出现 4 条及以上相同的 `WARN` 或 `INFO` 记录时，右侧显示总数。点击 `×12` 可展开或收起全部 12 条记录。搜索和复制仍保留原文及每条时间戳。关闭自动命令视图可直接查看原始输出。
+
+#### 修复
+
+- 修复 SSH 同步重绘超时时，结束标记已到达却仍短暂显示半帧的问题。
+- 修复拖动分屏时启动 tmux 等全屏程序，首帧状态栏和滚动区域可能错位的问题。对应 [#109](https://github.com/Kuddev/nebula/issues/109)。
+- 修复快速调整窗口大小时，临时预览尺寸可能覆盖发给本地程序的实际终端尺寸的问题。
+- 修复 Windows 系统代理绕过列表将 IP 地址误当成域名后缀，或漏掉同一 IPv6 地址不同写法的问题。对应 [#185](https://github.com/Kuddev/nebula/issues/185)。
+- 修复 Linux 和 WSL 下旧窗格标识残留时，两个窗格可能认领同一前台 Codex 对话的问题。对应 [#633](https://github.com/Kuddev/nebula/issues/633)。
+- 修复等待剪贴板重试或多行粘贴确认期间，短命令开始并结束后，旧文本可能发到下一条提示符的问题。
+- 修复旧图片上传结束时，误丢弃新提示符中排队图片的问题。每张图片只会粘贴到发起操作的命令和会话。
+
+#### 改进
+
+- 改进远程滚动体验。SSH 仍在缓冲同步输出、或滚轮事件已转交应用时，减少对旧画面的重复绘制。本地回看历史仍立即响应。
+- 改进长时间运行命令时的空闲开销，仅在可见性变化时更新对应窗格。对应 [#1342](https://github.com/Kuddev/nebula/issues/1342)。
+- 改进终端滚动性能，仅为含可见公式的行准备回退文本。检查相邻行及保存休眠快照时，不再让已压缩的历史记录常驻展开。
+
+## 2.7.1 - 2026-12-27
+
+```text
+dffadf5c751c2e5557ec623403ba5c459e64b60c0edb1e5dde52b58594b8ab62  Pebrel-v2.7.1-android-universal-preview.apk
+481a195fe48f6ae8614dc1e5ac31f308a608b50918e951ece2e1911faa572505  Pebrel-v2.7.1-linux-x64-preview.AppImage
+d687bc9f94c47f9bb96afff96df8d744086b4b4885a662363b7960b3500f1591  Pebrel-v2.7.1-linux-x64-preview.deb
+a62e170b18470ca867cc23352769793c0d1d314db29c1bd1a1e69b7818a1cff7  Pebrel-v2.7.1-linux-x64-preview.tar.gz
+16c10cd69d2106c4ce073a636d4584c554866c3d95177c53cc8ed473ba9ec76e  Pebrel-v2.7.1-macos-arm64-preview.dmg
+fd9a9d601f916b27d7d4971d748e70ef48da0d6584e27466266e9b3e4461e9a2  Pebrel-v2.7.1-macos-x64-preview.dmg
+d62f2cdc6f969a42142da9d3447509b8fd66cebcded83a85b8b39c1a97c8e994  Pebrel-v2.7.1-relay-manual.tar.gz
+2715353255a90ef9e7d749841efe1d369ca6e34b9c8520377b0f49bc343eaf16  Pebrel-v2.7.1-windows-arm64-setup.exe
+27ca0093973d26ce6458e12c056ecad7b08a2fb7a5b797c4e52bc204750e9dcf  Pebrel-v2.7.1-windows-arm64.zip
+24e5665b0efb4bb0e1c6653dd1a9f8dd2884435e72714c78d4b8dd23da9dc571  Pebrel-v2.7.1-windows-x64-setup.exe
+34e7d1fc1e98d7bf1973bda1780ff4de7e0cec2071b911f9614dec2b00d8c368  Pebrel-v2.7.1-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Added
+
+- Added `pebrel ctl shot` to capture a Pebrel window on Windows, macOS and Linux X11. Use `--before` for a side-by-side comparison or `--highlight` for a release entry. Review visible text before sharing: screenshots are not redacted.
+- Added live tab colors via `pebrel tab color` and the Runtime API.
+
+#### Fixed
+
+- Fixed unchanged SSH hosts asking for a saved password again after CSV import. Accounts and ports stay separate. One-time codes still require manual entry. Addresses [#1285](https://github.com/Kuddev/nebula/issues/1285).
+- Fixed large remote hook messages spilling into the terminal during tmux redraws. Addresses [#1335](https://github.com/Kuddev/nebula/issues/1335).
+- Fixed an extra window appearing when opening a folder from Finder while Pebrel was not running. Addresses [#1352](https://github.com/Kuddev/nebula/issues/1352).
+- Fixed a selection disappearing when a terminal program erased only the status text to its right. Hold Shift before dragging to select a session ID in a mouse-enabled TUI. Addresses [#1026](https://github.com/Kuddev/nebula/issues/1026).
+- Fixed Windows dropping an explicit paste when another program briefly held the text clipboard. A delayed paste stops if the clipboard, input or target changes.
+- Fixed stale input method composition blocking Escape after switching windows or moving focus to another editor.
+- Fixed a pending close including terminals added or replaced while the confirmation was open. Request the close again to include new panes.
+- Fixed queued mouse reports reaching a later command after tracking or pane geometry changed. On Windows, unread mouse reports could also appear as `555` fragments in PowerShell. Addresses [#1005](https://github.com/Kuddev/nebula/issues/1005).
+- Fixed releasing the close button on a disappearing tab closing the neighboring tab and its split panes.
+- Fixed Pi prompt delivery when autocomplete could consume Enter instead of submitting the message. `--no-submit` still leaves a draft.
+- Fixed spaces, apostrophes and `#` being misread in network adapter names and key paths returned by OpenSSH.
+- Fixed Windows shells losing or duplicating search paths when tool directories refer to other environment variables.
+- Fixed Codex hook checks rewriting unchanged settings or moving unrelated user hooks during a command upgrade. Changed commands may still require approval.
+- Fixed restoring isolated Codex sessions with `--no-daemon` before or after `resume`. Pebrel resumes the verified thread instead of running `--last` again.
+- Fixed Linux and macOS retaining an old Codex conversation when the combined headers of multiple open threads were too large.
+- Fixed a stall on Windows when the terminal input worker stopped. Process and network interface queries also handle failures to allocate their temporary buffers.
+
+#### Improved
+
+- Improved direct SSH connections by honoring the configured `BindAddress` or `BindInterface`. Consecutive SSH paste uploads stay queued when switching apps.
+- Improved responsiveness during sustained output and reduced repeated process scans and status work for long-running commands.
+- Improved session search with project details and resume or fork actions. Local Codex history uses the project from session metadata and filters conflicting thread records.
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 新增
+
+- 新增 `pebrel ctl shot`，可在 Windows、macOS 和 Linux X11 上截取 Pebrel 窗口。用 `--before` 生成并排对照图，或用 `--highlight` 标注更新条目。截图不会自动脱敏，分享前请检查窗口内容。
+- 新增通过 `pebrel tab color` 和 Runtime API 即时设置标签颜色的功能。
+
+#### 修复
+
+- 修复通过 CSV 重新导入未变更的 SSH 主机后，仍需再次输入已保存密码的问题。不同账号和端口各自独立，一次性验证码仍需手动输入。对应 [#1285](https://github.com/Kuddev/nebula/issues/1285)。
+- 修复 tmux 重绘时，大段远端 Hook 消息可能混入终端正文的问题。对应 [#1335](https://github.com/Kuddev/nebula/issues/1335)。
+- 修复 Pebrel 未运行时从 Finder 打开文件夹会额外打开一个窗口的问题。对应 [#1352](https://github.com/Kuddev/nebula/issues/1352)。
+- 修复终端程序仅清除选区右侧的状态文字时，选区也跟着消失的问题。在接管鼠标的终端程序里，先按住 Shift 再拖选即可选中会话 ID。对应 [#1026](https://github.com/Kuddev/nebula/issues/1026)。
+- 修复 Windows 上其他程序短暂占用文本剪贴板时，首次粘贴可能丢失的问题。剪贴板、输入或目标发生变化时，停止延迟粘贴。
+- 修复切换窗口或将焦点移到其他输入框后，输入法残留的组字状态可能持续拦截 Esc 的问题。
+- 修复关闭确认框打开期间，新增或被替换的终端可能被一起关闭的问题。若要一并关闭新窗格，请重新发起关闭操作。
+- 修复鼠标追踪模式或窗格尺寸改变后，排队的旧鼠标事件可能传给后续命令的问题。Windows 上未读的鼠标报告也可能在 PowerShell 输入行中变成 `555` 片段。对应 [#1005](https://github.com/Kuddev/nebula/issues/1005)。
+- 修复按住关闭按钮时原标签消失，松手后误关相邻标签及其分屏的问题。
+- 修复向 Pi 发送任务时，回车可能选中补全项而没有提交消息的问题。使用 `--no-submit` 仍只保留草稿。
+- 修复误读 OpenSSH 返回的网卡名称和密钥路径中空格、单引号及 `#` 的问题。
+- 修复 Windows 工具目录引用其他环境变量时，Shell 搜索路径可能丢失或重复的问题。
+- 修复 Codex Hook 检查重复改写未变化的配置、升级命令时移动其他用户 Hook 的问题。命令本身发生变化时仍可能需要重新确认。
+- 修复以独立模式启动的 Codex 会话无法接续的问题。`--no-daemon` 放在 `resume` 前后均可，恢复时使用已核实的对话 ID，不会再次执行 `--last`。
+- 修复 Linux 和 macOS 上切换 Codex 对话时，多个会话文件头合计过大可能导致保留旧对话的问题。
+- 修复 Windows 终端输入线程退出后，后续输入可能一直等待的问题。查询进程和网卡时，临时缓冲区分配失败也能返回错误。
+
+#### 改进
+
+- 改进 SSH 直连，按配置使用 `BindAddress` 指定的源地址或 `BindInterface` 指定的网卡。连续粘贴上传到 SSH 时，切换应用不再打断队列。
+- 改进终端持续输出时的输入响应，减少长时间运行命令期间重复的进程检查和状态更新。
+- 改进会话搜索，显示项目详情并提供接续或分叉操作。本地 Codex 历史按会话元数据识别项目，过滤身份冲突的记录。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/RamiNoodle733"><img src="https://avatars.githubusercontent.com/u/117773986?v=4&amp;s=96" width="48" height="48" alt="RamiNoodle733" title="RamiNoodle733" /></a>
+  <a href="https://github.com/Costany"><img src="https://avatars.githubusercontent.com/u/55871472?v=4&amp;s=96" width="48" height="48" alt="Costany" title="Costany" /></a>
+</p>
+
+- [@RamiNoodle733](https://github.com/RamiNoodle733)
+- [@Costany](https://github.com/Costany)
+
+## 2.7.0 - 2026-12-23
+
+```text
+ce64757f6276f3841fd84101030a4cbed3f3a7e3b9dbb765bd3014b2b87fc5a0  Pebrel-v2.7.0-android-universal-preview.apk
+b2bdfadd056cdb83bcba72513c955204a67a5e7c622c44c4f85d1e5d340a82fe  Pebrel-v2.7.0-linux-x64-preview.AppImage
+c76b5ca2c655b2050fabde1cdaefbe2aee94e4a60a1eef71ffb1c62c31e30dfc  Pebrel-v2.7.0-linux-x64-preview.deb
+dc4280fdce71bd844e16e5ea65ae6d1baaea0622717b4b8bc1f2d6f953aeea41  Pebrel-v2.7.0-linux-x64-preview.tar.gz
+75190ab1dc579d51c291d3a94c86f60b271c907220843a7845cc4a0f0ccdfcfa  Pebrel-v2.7.0-macos-arm64-preview.dmg
+d71b1379450ce3e6efccb0193590fc166fdeadd3850020462c5ef41ec21eee43  Pebrel-v2.7.0-macos-x64-preview.dmg
+e4c8c18e9b5cdd81859ee4ae5fe7901cceff7aa7d1ca5c0605d1030e13440bda  Pebrel-v2.7.0-relay-manual.tar.gz
+b98c7d9595fce5e127f4a45c369a6a5b83d3e076755b4bc95b6d9520f8a022bf  Pebrel-v2.7.0-windows-arm64-setup.exe
+8e8a2150dbe1978f096e50fd5c95a5cebd95f979c7bd8cc5015ee9b7d90ec405  Pebrel-v2.7.0-windows-arm64.zip
+bc0adc0d41a7f1e31284ead09ac08c15506b0cf687a95c820c031b535abc1f6f  Pebrel-v2.7.0-windows-x64-setup.exe
+ec3637430c39138c5a737d207b757611881d8eabfa1e194e101131297048caad  Pebrel-v2.7.0-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Added
+
+- Added optional SSH agent forwarding for trusted hosts in the built-in client. Set `ForwardAgent yes` for the host in the desktop app’s OpenSSH configuration. Forwarding is off by default. While the shell is open, the remote host can request signatures from your system agent.
+- Added support for TCP `RemoteForward` rules in SSH configuration and a proxy bypass list under Network settings.
+- Added an option to save a new SSH host and connect when the launcher finds no match for an address. Local tabs can also show the destination of an interactive `ssh` command until you return to the local shell.
+- Added in-place rename for SFTP files and folders. Press `F2` or choose Rename from the context menu.
+- Added `Ctrl+Alt+Shift+Arrow` to swap the focused pane with a neighbor. The session, scrollback and keyboard focus move together.
+- Added `inline_shell_tab` for Inline completion. Enable it to cycle filenames with the shell’s Tab and Shift+Tab keys while using Right Arrow to accept a history suggestion.
+- Added a switch to keep new command history in memory instead of saving it to disk. Suggestions stay available until you quit.
+- Added manual ordering for custom command groups and the commands inside them. Your order survives a restart.
+
+#### Fixed
+
+- Fixed a scroll gesture turning into a large font zoom when you press Ctrl while the wheel or trackpad is still coasting.
+- Fixed clicks on a tab’s Close command targeting another tab after the tab order changed. A pending window close also stops if new panes appear while Pebrel is saving the session.
+- Fixed stale mouse reports reaching the shell after a terminal program changed or stopped mouse tracking. Shell integration also resets mouse reporting after an unexpected program exit.
+- Fixed Escape getting stuck after an input method finished composing in a pane that had lost focus. A delayed paste confirmation no longer sends text after its original session ends.
+- Fixed cursor placement when wide characters wrap during a resize, when restoring the cursor after changing the scrolling region, and when a full line is followed by an explicit line feed.
+- Fixed status rows disappearing in full-screen terminal programs when a local or SSH pane was resized and returned to its original size before the program was notified.
+- Fixed a stalled synchronized screen update that could stay hidden even after the timeout if the terminal kept receiving other events.
+- Fixed repeated `HISTTIMEFORMAT: readonly variable` errors at remote Bash prompts. Addresses [#1284](https://github.com/Kuddev/nebula/issues/1284).
+- Fixed SSH authentication trying the same key more than once. The client respects the configured authentication methods and shows the correct stage even when a connection fails immediately.
+- Fixed SSH directory completion reconnecting by host name or reusing another pane’s listing. Shell-only gateways keep history suggestions without extra directory or command queries.
+- Fixed relative filename completion in SSH and WSL when the working directory is `/`.
+- Fixed Windows shells missing tools when a PATH entry referred to another environment variable loaded later. Fixed a WSL 1 launch path that could leave `/init` using a full CPU core after duplicating a tab.
+- Fixed an early Windows child exit being missed if the program ended before the terminal started watching for notifications.
+- Fixed exited AI sessions remaining eligible for automatic restore. On Linux and WSL, background Codex jobs no longer qualify as the foreground conversation merely because they still hold a session file open.
+- Fixed automatic Codex hook checks rewriting an already configured file just to change its line endings.
+- Fixed the Android command bar covering the bottom of the terminal. The last line now stays above the bar.
+
+#### Improved
+
+- Improved SSH splits by opening the new pane on the same host and inheriting the remote directory when available. Multiple tabs distribute shell connections and limit concurrent status checks to avoid exhausting server channels.
+- Improved direct SSH connections by honoring `AddressFamily` when an alias requires IPv4 or IPv6.
+- Improved input responsiveness during continuous terminal output and when editing long commands. Searching compressed scrollback no longer keeps every scanned line expanded.
+- Improved memory use by releasing expired command output in hidden tabs without waiting for a redraw. Windows terminals also reuse the existing output reader during shutdown instead of starting another thread.
+- Improved selection contrast in terminal themes, and corrected the layering of backup cards and close confirmations.
+
+### 中文
+
+macOS、Linux 和 Android 下载为预览版。
+
+#### 新增
+
+- 新增内置 SSH 客户端的可选代理转发。在桌面应用读取的 OpenSSH 配置中，为信任的主机设置 `ForwardAgent yes` 即可启用。默认关闭。启用后，远端主机可在 Shell 打开期间向本机系统代理请求签名。
+- 新增 SSH 配置中的 TCP `RemoteForward` 规则支持，可在网络设置中填写代理绕过名单。
+- 新增搜索不到 SSH 地址时直接保存主机并连接的入口。在本地标签里手动执行交互式 `ssh` 后，标签可显示远端主机名，返回本地 Shell 时恢复。
+- 新增 SFTP 文件和文件夹原地重命名。按 `F2` 或在右键菜单中选择重命名即可。
+- 新增 `Ctrl+Alt+Shift+方向键`，可将当前窗格与相邻窗格交换位置，会话、滚动记录和键盘焦点一起移动。
+- 新增行内补全选项 `inline_shell_tab`。开启后，Tab 和 Shift+Tab 交给 Shell 循环补全文件名，右方向键接受历史命令预测。
+- 新增命令历史落盘开关。关闭后，新记录只保留在内存中，退出前仍可用于命令预测。
+- 新增自定义命令分组和组内命令的手动排序，重启后保留顺序。
+
+#### 修复
+
+- 修复滚轮或触控板仍在惯性滚动时按下 Ctrl，导致终端字体突然大幅缩放的问题。
+- 修复标签顺序变化后，点击关闭命令可能误关其他标签的问题。保存会话期间如果新增窗格，之前的关窗操作也会停止。
+- 修复终端程序切换或关闭鼠标追踪后，过期鼠标报告仍可能进入 Shell 的问题。程序异常退出后，Shell 集成也会重置鼠标报告模式。
+- 修复窗格失焦后输入法才结束组字，导致 Esc 持续失效的问题。原会话已结束时，迟到的粘贴确认也不会再发送文本。
+- 修复调整窗口大小时宽字符折行、改变滚动区后恢复光标，以及写满一行后显式换行时的光标定位问题。
+- 修复调整本地或 SSH 分屏大小时，在全屏终端程序收到尺寸通知前拖回原尺寸，可能丢失状态行的问题。
+- 修复同步画面更新中断后，如果终端持续收到其他事件，超过等待期限仍不显示内容的问题。
+- 修复远端 Bash 提示符反复出现 `HISTTIMEFORMAT: readonly variable` 报错的问题。对应 [#1284](https://github.com/Kuddev/nebula/issues/1284)。
+- 修复 SSH 认证重复尝试同一把密钥的问题。客户端会遵循配置的认证方式，连接立即失败也能显示正确的失败阶段。
+- 修复 SSH 目录补全按主机名重新连接或复用其他窗格目录列表的问题。仅允许 Shell 的网关仍可使用历史预测，不会额外查询目录或执行命令。
+- 修复 SSH 和 WSL 的工作目录为 `/` 时，无法按相对路径补全文件名的问题。
+- 修复 Windows 的 PATH 引用了稍后加载的环境变量时，Shell 找不到工具的问题。修复复制 WSL 1 标签后 `/init` 可能在空闲时占满一个 CPU 核心的问题。
+- 修复 Windows 子进程在终端开始监听通知前就已结束，导致退出事件未被处理的问题。
+- 修复已退出的 AI 会话仍可能在重启后自动接续的问题。在 Linux 和 WSL 上，后台 Codex 任务不再仅因仍打开会话文件而被识别为前台对话。
+- 修复自动检查 Codex Hook 时，仅因换行符不同就重写已正确配置的文件的问题。
+- 修复 Android 命令栏遮挡终端底部的问题。最后一行内容现在保留在命令栏上方。
+
+#### 改进
+
+- 改进内置 SSH 分屏，新窗格连接同一主机，并在可用时继承远端目录。多个标签会分摊 Shell 连接并限制并发状态查询，避免耗尽服务器通道。
+- 改进 SSH 直连，别名通过 `AddressFamily` 指定 IPv4 或 IPv6 时按指定地址族连接。
+- 改进终端持续输出时的输入响应和长命令编辑性能。搜索压缩历史时，不再长期保留每一行的展开副本。
+- 改进隐藏标签的内存回收，不用等下次绘制就能释放过期的命令输出。Windows 终端关闭时复用已有读取线程，不再为排空输出另建线程。
+- 改进终端主题的选区对比度，修正备份卡片和关闭确认框的显示层次。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/Aschenbath"><img src="https://avatars.githubusercontent.com/u/184111764?v=4&amp;s=96" width="48" height="48" alt="Aschenbath" title="Aschenbath" /></a>
+  <a href="https://github.com/WilliamWang1721"><img src="https://avatars.githubusercontent.com/u/140129782?v=4&amp;s=96" width="48" height="48" alt="WilliamWang1721" title="WilliamWang1721" /></a>
+  <a href="https://github.com/drchiodo"><img src="https://avatars.githubusercontent.com/u/30090207?v=4&amp;s=96" width="48" height="48" alt="drchiodo" title="drchiodo" /></a>
+  <a href="https://github.com/luxiaoyu070"><img src="https://avatars.githubusercontent.com/u/284884424?v=4&amp;s=96" width="48" height="48" alt="luxiaoyu070" title="luxiaoyu070" /></a>
+  <a href="https://github.com/not-exist"><img src="https://avatars.githubusercontent.com/u/121529946?v=4&amp;s=96" width="48" height="48" alt="not-exist" title="not-exist" /></a>
+  <a href="https://github.com/zher52"><img src="https://avatars.githubusercontent.com/u/1214922?v=4&amp;s=96" width="48" height="48" alt="zher52" title="zher52" /></a>
+</p>
+
+- [@Aschenbath](https://github.com/Aschenbath)
+- [@WilliamWang1721](https://github.com/WilliamWang1721)
+- [@drchiodo](https://github.com/drchiodo)
+- [@luxiaoyu070](https://github.com/luxiaoyu070)
+- [@not-exist](https://github.com/not-exist)
+- [@zher52](https://github.com/zher52)
+
 ## 2.6.81 - 2026-12-14
 
 ```text

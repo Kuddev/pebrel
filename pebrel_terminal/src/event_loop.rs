@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fmt::{self, Display, Formatter};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -20,11 +20,13 @@ use crate::grid::Dimensions as _;
 use crate::index::{Column, Line};
 use crate::osc_cwd::OscEvent;
 use crate::sync::FairMutex;
-use crate::term::Term;
+use crate::term::{Term, TermMode};
 use crate::{thread, tty};
 use vte::ansi;
 
-/// Max bytes to read from the PTY before forced terminal synchronization.
+mod writer;
+
+/// ConPTY pipe capacity and the final output drain target on child exit.
 pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
 
 /// Max bytes to read from the PTY while the terminal is locked.
@@ -95,14 +97,28 @@ fn trace_terminal_state<U: EventListener>(stage: &str, terminal: &Term<U>) {
     );
 }
 
-/// One coalesced resize waiting at a stream boundary.
-///
-/// `notify_pty` records whether the child must see the resize: the geometry is
-/// the same either way, only the child's awareness of it differs.
+/// The last PTY commit and, only if newer, a grid-only preview.
 #[derive(Copy, Clone, Debug)]
-struct PendingResize {
-    window_size: WindowSize,
-    notify_pty: bool,
+enum PendingResize {
+    Commit { size: WindowSize, preview: Option<WindowSize> },
+    Preview(WindowSize),
+}
+
+/// Resolve a full PTY commit (`None` preview) or a grid-only preview under the
+/// terminal lock. The alternate screen crops cells and resets scroll margins;
+/// a cancelled drag gets no child redraw. Apply the result with
+/// [`Term::resize_with_pty`] so a screen switch can end the preview immediately.
+pub fn grid_resize_target<T>(
+    terminal: &Term<T>,
+    pty_size: WindowSize,
+    preview: Option<WindowSize>,
+) -> Option<WindowSize> {
+    let grid_size = (terminal.columns(), terminal.screen_lines());
+    match preview {
+        Some(size) if !terminal.mode().contains(crate::term::TermMode::ALT_SCREEN) => Some(size),
+        Some(_) if grid_size == (pty_size.columns(), pty_size.screen_lines()) => None,
+        _ => Some(pty_size),
+    }
 }
 
 /// conhost 的一次光标真值读数。
@@ -462,7 +478,8 @@ pub enum Msg {
     /// Instruction to resize the PTY.
     Resize(WindowSize),
 
-    /// Reflow the local grid to a new geometry without telling the child.
+    /// Preview a new primary grid geometry without telling the child.
+    /// The alternate screen keeps the PTY's coordinates until a full resize.
     ///
     /// Keep local grid reflow separate from notifying the child. The legacy shell
     /// has always done this (`window_context/split.rs`: grids every drag tick,
@@ -498,8 +515,8 @@ pub enum Msg {
 pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     poll: Arc<Poller>,
     pty: T,
-    rx: PeekableReceiver<Msg>,
-    tx: Sender<Msg>,
+    rx: PeekableReceiver<LocalMessage>,
+    tx: Sender<LocalMessage>,
     terminal: Arc<FairMutex<Term<U>>>,
     event_proxy: U,
     drain_on_exit: bool,
@@ -539,7 +556,7 @@ where
     }
 
     pub fn channel(&self) -> EventLoopSender {
-        EventLoopSender { sender: self.tx.clone(), poller: self.poll.clone() }
+        EventLoopSender { sender: Destination::Pty(self.tx.clone()), poller: self.poll.clone() }
     }
 
     /// Bind in-band hook delivery to this PTY before its reader starts.
@@ -549,44 +566,38 @@ where
 
     /// Drain the channel.
     ///
-    /// Returns `Err(())` when a shutdown message was received; otherwise the
-    /// last resize in this channel batch is returned for an ordered commit.
-    fn drain_recv_channel(&mut self, state: &mut State) -> Result<Option<PendingResize>, ()> {
-        // Resize storms (live window drags) queue faster than
-        // ResizePseudoConsole drains them — the console host performs a full
-        // viewport reflow per call. Within one drain only the newest size
-        // matters: intermediate sizes carry no information (the next message
-        // supersedes them), and the final size is never dropped because it is
-        // always the last one seen. The slower the host reflows, the more
-        // sizes pile up per drain and the harder the coalescing works.
-        //
-        // Grid-only and full resizes coalesce into the same slot, and a full
-        // resize never loses to a later grid-only one: the child must still be
-        // told about the geometry it is already producing output for. The
-        // reverse is fine — a full resize supersedes a pending grid-only one,
-        // because it reflows the grid too.
-        let mut resize: Option<PendingResize> = None;
-        while let Some(msg) = self.rx.recv() {
+    /// Returns `Err(())` on shutdown. Coalesce sizes until the old geometry drains.
+    fn drain_recv_channel(&mut self, state: &mut State) -> Result<(), ()> {
+        // A drag can queue several sizes during one ResizePseudoConsole.
+        // Only coalesce messages with the same destination: a new commit
+        // supersedes all earlier previews, but not the other way around.
+        let resize = &mut state.pending_resize;
+        while let Some(LocalMessage { msg, mouse }) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back(input),
-                Msg::Resize(window_size) => {
-                    resize = Some(PendingResize { window_size, notify_pty: true })
+                Msg::Input(input) => state.write_list.push_back((input, mouse)),
+                Msg::Resize(size) => {
+                    *resize = Some(PendingResize::Commit { size, preview: None });
                 },
-                Msg::ResizeGrid(window_size) => {
-                    let notify_pty = resize.is_some_and(|pending| pending.notify_pty);
-                    resize = Some(PendingResize { window_size, notify_pty });
+                Msg::ResizeGrid(size) => match resize {
+                    Some(PendingResize::Commit { preview, .. }) => *preview = Some(size),
+                    _ => *resize = Some(PendingResize::Preview(size)),
                 },
                 Msg::CellMetrics(window_size) => {
                     // Metrics only: the console keeps its geometry, but the
                     // stream can now answer cell-size queries — including ones
                     // that arrived before the first layout.
+                    // A later commit must not restore stale cell metrics.
+                    if let Some(PendingResize::Commit { size, .. }) = resize {
+                        size.cell_width = window_size.cell_width;
+                        size.cell_height = window_size.cell_height;
+                    }
                     state.stream.resize_and_answer(window_size, &self.event_proxy);
                 },
                 Msg::Shutdown => return Err(()),
             }
         }
 
-        Ok(resize)
+        Ok(())
     }
 
     /// 向 conhost 要光标真值并把本地网格滚到同一坐标系。
@@ -629,14 +640,18 @@ where
         let mut unprocessed = 0;
         let mut processed = 0;
         let mut parser_input_bytes = 0;
+        let mut read_error = None;
 
         // Reserve the next terminal lock for PTY reading.
         let _terminal_lease = Some(self.terminal.lease());
         let mut terminal = None;
 
         loop {
-            // Read from the PTY.
-            match self.pty.reader().read(&mut buf[unprocessed..]) {
+            // Apply the remaining grid budget before reading. A single drain of
+            // the Windows pipe can otherwise hand us its entire 1 MiB backlog.
+            let limit = buf.len().min(MAX_LOCKED_READ - processed);
+            let before = unprocessed;
+            match self.pty.reader().read(&mut buf[unprocessed..limit]) {
                 // This is received on Windows/macOS when no more data is readable from the PTY.
                 Ok(0) if unprocessed == 0 => break,
                 Ok(got) => {
@@ -669,16 +684,24 @@ where
                             break;
                         }
                     },
-                    _ => return Err(err),
+                    // A hangup can follow valid bytes while the grid is busy.
+                    // Commit the prefix and its wakeup before reporting the error.
+                    _ if unprocessed == 0 => {
+                        read_error = Some(err);
+                        break;
+                    },
+                    _ => read_error = Some(err),
                 },
             }
 
-            // Attempt to lock the terminal.
+            // A grid lease already reserves our turn. If no more bytes are
+            // available, park on the grid rather than spinning on an empty PTY
+            // until the renderer releases it. A caller may pass a small buffer.
+            let drained = before == unprocessed;
             let terminal = match &mut terminal {
                 Some(terminal) => terminal,
                 None => terminal.insert(match self.terminal.try_lock_unfair() {
-                    // Force block if we are at the buffer size limit.
-                    None if unprocessed >= READ_BUFFER_SIZE => self.terminal.lock_unfair(),
+                    None if drained || unprocessed == limit => self.terminal.lock_unfair(),
                     None => continue,
                     Some(terminal) => terminal,
                 }),
@@ -697,7 +720,7 @@ where
             unprocessed = 0;
 
             // Assure we're not blocking the terminal too long unnecessarily.
-            if processed >= MAX_LOCKED_READ {
+            if read_error.is_some() || processed >= MAX_LOCKED_READ {
                 break;
             }
         }
@@ -706,6 +729,10 @@ where
         // markers on both sides. Wire bytes alone can hide a committed prefix.
         if state.stream.sync_bytes_count() < parser_input_bytes && processed > 0 {
             self.event_proxy.send_event(Event::Wakeup);
+        }
+
+        if let Some(error) = read_error {
+            return Err(error);
         }
 
         // Boot profiling: a readable wake that carried no bytes is the
@@ -721,64 +748,27 @@ where
         Ok(processed)
     }
 
-    #[inline]
-    fn pty_write(&mut self, state: &mut State) -> io::Result<()> {
-        state.ensure_next();
-
-        'write_many: while let Some(mut current) = state.take_current() {
-            'write_one: loop {
-                match self.pty.writer().write(current.remaining_bytes()) {
-                    Ok(0) => {
-                        state.set_current(Some(current));
-                        break 'write_many;
-                    },
-                    Ok(n) => {
-                        {
-                            use std::sync::atomic::{AtomicUsize, Ordering};
-                            static WRITES: AtomicUsize = AtomicUsize::new(0);
-                            let index = WRITES.fetch_add(1, Ordering::Relaxed);
-                            if index < 12 {
-                                let shown = &current.remaining_bytes()[..n.min(200)];
-                                crate::pty_trace(&format!(
-                                    "conin write {index} ({n} bytes): {}",
-                                    shown.escape_ascii()
-                                ));
-                            }
-                        }
-                        current.advance(n);
-                        if current.finished() {
-                            state.goto_next();
-                            break 'write_one;
-                        }
-                    },
-                    Err(err) => {
-                        state.set_current(Some(current));
-                        match err.kind() {
-                            ErrorKind::Interrupted | ErrorKind::WouldBlock => break 'write_many,
-                            _ => return Err(err),
-                        }
-                    },
-                }
-            }
-        }
-
-        Ok(())
+    pub fn spawn(self) -> JoinHandle<(Self, State)> {
+        self.try_spawn().expect("thread spawn works")
     }
 
-    pub fn spawn(mut self) -> JoinHandle<(Self, State)> {
-        thread::spawn_named("PTY reader", move || {
+    /// Preserve the existing spawn API for callers which cannot propagate I/O
+    /// errors, but let the application fail an individual pane under pressure.
+    pub fn try_spawn(mut self) -> io::Result<JoinHandle<(Self, State)>> {
+        thread::try_spawn_named("PTY reader", move || {
             let mut state = State::default();
             if let Some(token) = self.remote_hook_token.take() {
                 state.stream.set_remote_hook_token(token);
             }
-            let mut buf = [0u8; READ_BUFFER_SIZE];
+            let mut buf = [0u8; MAX_LOCKED_READ];
 
             let poll_opts = PollMode::Level;
             let mut interest = PollingEvent::readable(0);
 
             // Register TTY through EventedRW interface.
             if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
-                error!("Event loop registration error: {err}");
+                self.report_failure(format!("PTY registration failed: {err}"));
+                let _ = self.pty.deregister(&self.poll);
                 return (self, state);
             }
 
@@ -796,6 +786,7 @@ where
             let mut failure: Option<String> = None;
 
             let mut last_input_offset = state.stream.input_offset;
+            let mut pty_size = None;
             'event_loop: loop {
                 let sync_deadline = state.stream.next_sync_timeout();
                 let deadline = match (sync_deadline, state.align_at) {
@@ -819,6 +810,10 @@ where
                     None
                 };
 
+                // A full batch may be the last output before the child goes quiet.
+                // Poll without blocking until the pending resize sees a short read.
+                let timeout =
+                    if state.pending_resize.is_some() { Some(Duration::ZERO) } else { timeout };
                 events.clear();
                 if let Err(err) = self.poll.wait(&mut events, timeout) {
                     match err.kind() {
@@ -840,27 +835,48 @@ where
                     self.realign_to_conpty("align", None);
                 }
 
-                if events.is_empty() && self.rx.peek().is_none() {
+                if state.pending_resize.is_none() && events.is_empty() && self.rx.peek().is_none() {
                     continue;
                 }
+                if self.drain_recv_channel(&mut state).is_err() {
+                    break;
+                }
 
-                // Handle channel events, if there are any.
-                let pending_resize = match self.drain_recv_channel(&mut state) {
-                    Ok(resize) => resize,
-                    Err(()) => break,
-                };
+                let child_ready =
+                    events.iter().any(|event| event.key == tty::PTY_CHILD_EVENT_TOKEN);
+                let mut resume_mouse = false;
+                if state.needs_write() && !child_ready {
+                    match self.write_ready_prefix(&mut state, &events, interest.writable) {
+                        Ok(deferred) => resume_mouse = deferred,
+                        Err(err) => {
+                            error!("Error writing to PTY in event loop: {err}");
+                            failure = Some(format!("PTY write failed: {err}"));
+                            break 'event_loop;
+                        },
+                    }
+                }
 
-                if let Some(PendingResize { window_size, notify_pty }) = pending_resize {
-                    // A resize is a stream boundary, not a UI-side property.
-                    // Drain everything already readable while the grid still
-                    // has the old geometry; otherwise old-width absolute CUP
-                    // output can be parsed into a new-width grid. This is the
-                    // Drain readable bytes against the old grid before the
-                    // size change lands, so CUP sequences keep their geometry.
+                // Keep old-width CUP output on the old grid. Between full batches
+                // service input, shutdown and superseding sizes. A queued child
+                // exit needs the original final drain because there is no next poll.
+                let mut read_serviced = state.pending_resize.is_some();
+                let resize = if read_serviced {
                     loop {
                         match self.pty_read(&mut state, &mut buf, pipe.as_mut()) {
-                            Ok(processed) if processed >= MAX_LOCKED_READ => continue,
-                            Ok(_) => break,
+                            Ok(processed) if processed < MAX_LOCKED_READ => {
+                                break state.pending_resize.take();
+                            },
+                            Ok(_) if child_ready => continue,
+                            Ok(_) => break None,
+                            // The slave can close between a PTY commit and
+                            // its queued preview. Wait for the normal exit
+                            // event, just like the ordinary readable path.
+                            #[cfg(target_os = "linux")]
+                            Err(err) if err.raw_os_error() == Some(libc::EIO) => {
+                                state.pending_resize = None;
+                                resume_mouse = false;
+                                break None;
+                            },
                             Err(err) => {
                                 error!("PTY read before resize failed: {err}");
                                 failure = Some(format!("PTY read before resize failed: {err}"));
@@ -868,26 +884,51 @@ where
                             },
                         }
                     }
+                } else {
+                    None
+                };
 
+                if let Some(resize) = resize {
+                    let (window_size, notify_pty) = match resize {
+                        PendingResize::Preview(size) => (size, false),
+                        PendingResize::Commit { size, preview } => {
+                            // Drain output from the PTY commit before applying
+                            // the newer grid preview on the next turn.
+                            state.pending_resize = preview.map(PendingResize::Preview);
+                            (size, true)
+                        },
+                    };
                     // Match ConPTY's order: reflow the client model
                     // first, then ask ConPTY to resize. ResizePseudoConsole is
                     // synchronous; repaint bytes it produces are consumed by
                     // the normal readable-event path below against this grid.
                     {
                         let mut terminal = self.terminal.lock();
-                        trace_terminal_state("before-resize", &terminal);
-                        terminal.resize(window_size);
-                        trace_terminal_state(
-                            if notify_pty { "after-resize" } else { "after-resize-grid" },
-                            &terminal,
-                        );
+                        // Until the first commit, the pre-preview grid is the
+                        // spawn geometry. CellMetrics never commits a PTY size.
+                        if notify_pty {
+                            pty_size = Some(window_size);
+                        }
+                        let committed = *pty_size.get_or_insert_with(|| WindowSize {
+                            num_cols: terminal.columns() as u16,
+                            num_lines: terminal.screen_lines() as u16,
+                            ..window_size
+                        });
+                        let preview = (!notify_pty).then_some(window_size);
+                        if let Some(size) = grid_resize_target(&terminal, committed, preview) {
+                            trace_terminal_state("before-resize", &terminal);
+                            terminal.resize_with_pty(size, committed);
+                            trace_terminal_state(
+                                if notify_pty { "after-resize" } else { "after-resize-grid" },
+                                &terminal,
+                            );
+                        }
                     }
                     // Grid-only: the child keeps the geometry it is producing
                     // output for, so conhost's buffer is untouched and there is
                     // nothing to reconcile against — skip both the
-                    // ResizePseudoConsole and the align probe. The reflow above
-                    // is what keeps the viewport on screen honest while a drag
-                    // is still in flight.
+                    // ResizePseudoConsole and the align probe. Keep the viewport
+                    // wakeup even when the alternate grid stays unchanged.
                     if !notify_pty {
                         self.event_proxy.send_event(Event::Wakeup);
                     } else {
@@ -920,7 +961,17 @@ where
                                     self.event_proxy.send_event(Event::ChildExit(status));
                                 }
                                 if self.drain_on_exit {
-                                    let _ = self.pty_read(&mut state, &mut buf, pipe.as_mut());
+                                    // No next poll will service a full final batch. Allow one
+                                    // buffer of output, not an unbounded descendant stream.
+                                    let mut remaining = READ_BUFFER_SIZE;
+                                    while remaining > 0 {
+                                        match self.pty_read(&mut state, &mut buf, pipe.as_mut()) {
+                                            Ok(n) if n >= MAX_LOCKED_READ => {
+                                                remaining = remaining.saturating_sub(n);
+                                            },
+                                            _ => break,
+                                        }
+                                    }
                                 }
                                 self.terminal.lock().exit();
                                 self.event_proxy.send_event(Event::Wakeup);
@@ -934,7 +985,9 @@ where
                                 continue;
                             }
 
-                            if event.readable {
+                            // Level-triggered duplicates are not separate read budgets.
+                            if event.readable && (!read_serviced || child_ready) {
+                                read_serviced = true;
                                 if let Err(err) = self.pty_read(&mut state, &mut buf, pipe.as_mut())
                                 {
                                     // On Linux, a `read` on the master side of a PTY can fail
@@ -944,6 +997,7 @@ where
                                     // blocking.
                                     #[cfg(target_os = "linux")]
                                     if err.raw_os_error() == Some(libc::EIO) {
+                                        resume_mouse = false;
                                         continue;
                                     }
 
@@ -952,17 +1006,17 @@ where
                                     break 'event_loop;
                                 }
                             }
-
-                            if event.writable {
-                                if let Err(err) = self.pty_write(&mut state) {
-                                    error!("Error writing to PTY in event loop: {err}");
-                                    failure = Some(format!("PTY write failed: {err}"));
-                                    break 'event_loop;
-                                }
-                            }
                         },
                         _ => (),
                     }
+                }
+
+                // One output turn is enough: a continuous redraw must not
+                // starve clicks or the keys queued behind them.
+                if resume_mouse && let Err(err) = self.pty_write(&mut state) {
+                    error!("Error writing to PTY in event loop: {err}");
+                    failure = Some(format!("PTY write failed: {err}"));
+                    break 'event_loop;
                 }
 
                 // Register write interest if necessary.
@@ -971,7 +1025,10 @@ where
                     interest.writable = needs_write;
 
                     // Re-register with new interest.
-                    self.pty.reregister(&self.poll, interest, poll_opts).unwrap();
+                    if let Err(err) = self.pty.reregister(&self.poll, interest, poll_opts) {
+                        failure = Some(format!("PTY interest update failed: {err}"));
+                        break 'event_loop;
+                    }
                 }
             }
 
@@ -979,9 +1036,7 @@ where
             // app's existing teardown runs (`exit()` triggers `Event::Exit`).
             // The child-exit and shutdown paths leave `failure` unset.
             if let Some(reason) = failure {
-                self.event_proxy.send_event(Event::PtyFailure(reason));
-                self.terminal.lock().exit();
-                self.event_proxy.send_event(Event::Wakeup);
+                self.report_failure(reason);
             }
 
             // The evented instances are not dropped here so deregister them explicitly.
@@ -990,12 +1045,33 @@ where
             (self, state)
         })
     }
+
+    fn report_failure(&self, reason: String) {
+        error!("{reason}");
+        self.event_proxy.send_event(Event::PtyFailure(reason));
+        self.terminal.lock().exit();
+        self.event_proxy.send_event(Event::Wakeup);
+    }
 }
 
 /// Helper type which tracks how much of a buffer has been written.
 struct Writing {
     source: Cow<'static, [u8]>,
+    mouse: Option<MouseBatch>,
     written: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MouseBatch {
+    generation: u64,
+    report_len: NonZeroU32,
+    required: TermMode,
+}
+
+impl MouseBatch {
+    fn allowed(&self, (generation, mode): (u64, TermMode)) -> bool {
+        generation == self.generation && mode.intersects(self.required)
+    }
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -1022,7 +1098,37 @@ impl event::OnResize for Notifier {
 }
 
 impl Notifier {
-    /// Reflow the grid to `window_size` and leave the child on its old size.
+    /// Only application mouse reports are bound to a negotiated generation.
+    /// Literal text, key sequences and protocol replies never use this path.
+    /// Repeat a single report `count` times with one transport wakeup.
+    pub fn notify_mouse_report(&self, report: Vec<u8>, generation: u64, count: usize) {
+        self.send_mouse(report, generation, count, TermMode::MOUSE_MODE);
+    }
+
+    /// Switching motion levels preserves held buttons but can revoke hover
+    /// or drag. Recheck the specific capability when the PTY becomes writable.
+    pub fn notify_mouse_motion(&self, report: Vec<u8>, generation: u64, drag: bool) {
+        let mut required = TermMode::MOUSE_MOTION;
+        if drag {
+            required |= TermMode::MOUSE_DRAG;
+        }
+        self.send_mouse(report, generation, 1, required);
+    }
+
+    fn send_mouse(&self, report: Vec<u8>, generation: u64, count: usize, required: TermMode) {
+        let Some(report_len) = u32::try_from(report.len()).ok().and_then(NonZeroU32::new) else {
+            return;
+        };
+        let bytes = match count {
+            0 => return,
+            1 => report,
+            _ => report.repeat(count),
+        };
+        let mouse = MouseBatch { generation, report_len, required };
+        let _ = self.0.enqueue(Msg::Input(bytes.into()), Some(mouse));
+    }
+
+    /// Preview `window_size` on the primary grid without resizing the child.
     /// See [`Msg::ResizeGrid`] for why the two halves are split.
     pub fn on_resize_grid(&mut self, window_size: WindowSize) {
         let _ = self.0.send(Msg::ResizeGrid(window_size));
@@ -1062,9 +1168,20 @@ impl std::error::Error for EventLoopSendError {
     }
 }
 
+struct LocalMessage {
+    msg: Msg,
+    mouse: Option<MouseBatch>,
+}
+
+#[derive(Clone)]
+enum Destination {
+    Pty(Sender<LocalMessage>),
+    Standalone(Sender<Msg>),
+}
+
 #[derive(Clone)]
 pub struct EventLoopSender {
-    sender: Sender<Msg>,
+    sender: Destination,
     poller: Arc<Poller>,
 }
 
@@ -1072,11 +1189,25 @@ impl EventLoopSender {
     /// 为非 PTY 传输创建消息通道，继续复用应用既有的输入、缩放和关闭协议。
     pub fn standalone() -> io::Result<(Self, Receiver<Msg>)> {
         let (sender, receiver) = mpsc::channel();
-        Ok((Self { sender, poller: Arc::new(Poller::new()?) }, receiver))
+        Ok((
+            Self { sender: Destination::Standalone(sender), poller: Arc::new(Poller::new()?) },
+            receiver,
+        ))
     }
 
     pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
-        self.sender.send(msg).map_err(EventLoopSendError::Send)?;
+        self.enqueue(msg, None)
+    }
+
+    fn enqueue(&self, msg: Msg, mouse: Option<MouseBatch>) -> Result<(), EventLoopSendError> {
+        match &self.sender {
+            Destination::Pty(sender) => sender
+                .send(LocalMessage { msg, mouse })
+                .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
+            Destination::Standalone(sender) => {
+                sender.send(msg).map_err(EventLoopSendError::Send)?
+            },
+        }
         self.poller.notify().map_err(EventLoopSendError::Io)
     }
 
@@ -1086,7 +1217,10 @@ impl EventLoopSender {
     /// input must be swallowed instead of reaching some other pane's shell.
     pub fn sink() -> Self {
         let (sender, _) = mpsc::channel();
-        Self { sender, poller: Arc::new(Poller::new().expect("create sink poller")) }
+        Self {
+            sender: Destination::Standalone(sender),
+            poller: Arc::new(Poller::new().expect("create sink poller")),
+        }
     }
 }
 
@@ -1096,8 +1230,9 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<Cow<'static, [u8]>>,
+    write_list: VecDeque<(Cow<'static, [u8]>, Option<MouseBatch>)>,
     writing: Option<Writing>,
+    pending_resize: Option<PendingResize>,
     stream: StreamProcessor,
     /// ConPTY 光标对账的死线：resize 提交后 `ALIGN_DELAY` 触发，见
     /// `conpty_cursor_probe`。
@@ -1135,8 +1270,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new(c: Cow<'static, [u8]>) -> Writing {
-        Writing { source: c, written: 0 }
+    fn new((source, mouse): (Cow<'static, [u8]>, Option<MouseBatch>)) -> Writing {
+        Writing { source, mouse, written: 0 }
     }
 
     #[inline]
@@ -1186,12 +1321,150 @@ impl<T> PeekableReceiver<T> {
 }
 
 #[cfg(test)]
+mod startup_failure_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     use crate::event::VoidListener;
     use crate::term::Config;
     use crate::term::test::TermSize;
+
+    #[test]
+    fn resize_services_input_between_full_reads_before_committing_the_new_width() {
+        // Only channel notifications wake this controller. The final full read
+        // leaves a quiet PTY, so the loop must probe it again without a new event.
+        #[derive(Default)]
+        struct Burst {
+            sender: Option<EventLoopSender>,
+            reads: usize,
+            writes: Vec<(usize, Vec<u8>)>,
+            resized: Option<Sender<(usize, u16)>>,
+            backlog: Option<io::Cursor<Vec<u8>>>,
+        }
+        impl tty::EventedReadWrite for Burst {
+            type Reader = Self;
+            type Writer = Self;
+
+            unsafe fn register(
+                &mut self,
+                _: &Arc<Poller>,
+                _: PollingEvent,
+                _: PollMode,
+            ) -> io::Result<()> {
+                Ok(())
+            }
+            fn reregister(
+                &mut self,
+                _: &Arc<Poller>,
+                _: PollingEvent,
+                _: PollMode,
+            ) -> io::Result<()> {
+                Ok(())
+            }
+            fn deregister(&mut self, _: &Arc<Poller>) -> io::Result<()> {
+                Ok(())
+            }
+            fn reader(&mut self) -> &mut Self {
+                self
+            }
+            fn writer(&mut self) -> &mut Self {
+                self
+            }
+        }
+        impl tty::EventedPty for Burst {
+            fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
+                None
+            }
+        }
+        impl event::OnResize for Burst {
+            fn on_resize(&mut self, size: WindowSize) {
+                self.resized.as_ref().unwrap().send((self.reads, size.num_cols)).unwrap();
+            }
+        }
+        impl Read for Burst {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                if let Some(backlog) = self.backlog.as_mut() {
+                    // First a small chunk, then all remaining bytes at once.
+                    let len = if self.reads == 1 { 17 } else { buf.len() };
+                    return backlog.read(&mut buf[..len]);
+                }
+                let tx = self.sender.as_ref().unwrap();
+                if self.reads == 1 {
+                    tx.send(Msg::Input(Cow::Borrowed(b"a"))).unwrap();
+                    tx.send(Msg::ResizeGrid(WindowSize { num_cols: 30, ..SIZE })).unwrap();
+                    tx.send(Msg::Input(Cow::Borrowed(b"b"))).unwrap();
+                } else if self.reads >= 3 {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                buf[..MAX_LOCKED_READ].fill(0);
+                if self.reads == 2 {
+                    buf[..8].copy_from_slice(b"\x1b[1;25HX");
+                }
+                Ok(MAX_LOCKED_READ)
+            }
+        }
+        impl Write for Burst {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes.push((self.reads, bytes.to_vec()));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        const SIZE: WindowSize =
+            WindowSize { num_cols: 25, num_lines: 8, cell_width: 9, cell_height: 19 };
+        let term = Term::new(Config::default(), &TermSize::new(20, 8), VoidListener);
+        let mut controller = EventLoop::new(
+            Arc::new(FairMutex::new(term)),
+            VoidListener,
+            Burst::default(),
+            false,
+            false,
+        )
+        .unwrap();
+        let sender = controller.channel();
+        let (tx, rx) = mpsc::channel();
+        controller.pty.sender = Some(sender.clone());
+        controller.pty.resized = Some(tx);
+        sender.send(Msg::Resize(SIZE)).unwrap();
+        let thread = controller.spawn();
+        let resized = rx.recv_timeout(Duration::from_secs(5));
+        sender.send(Msg::Shutdown).unwrap();
+        let (controller, _) = thread.join().unwrap();
+        assert_eq!(controller.pty.writes, [(1, vec![b'a']), (1, vec![b'b'])]);
+        // The later 30-column preview is local. Only the 25-column commit
+        // may reach the PTY, even when input arrives during the drain.
+        assert_eq!(resized.unwrap(), (3, SIZE.num_cols));
+        assert!(rx.try_recv().is_err());
+        // CUP 25 is clamped to column 20 before reflow, not after it.
+        assert_eq!(controller.terminal.lock().grid()[Line(0)][Column(19)].c, 'X');
+
+        // Reuse the same transport without the poller. A large caller buffer
+        // must not enlarge the lock budget, including when the boundary splits
+        // a UTF-8 code point. Verify both the parser and the recording.
+        let mut controller = controller;
+        let mut bytes = vec![0; MAX_LOCKED_READ - 1];
+        bytes[..3].copy_from_slice(b"\x1b[H");
+        bytes.extend_from_slice("界!".as_bytes());
+        controller.pty.backlog = Some(io::Cursor::new(bytes.clone()));
+        controller.pty.reads = 0;
+        let mut buf = vec![0; READ_BUFFER_SIZE];
+        let mut state = State::default();
+        let mut recorded = Vec::new();
+        for expected in [MAX_LOCKED_READ, 3, 0] {
+            let n = controller.pty_read(&mut state, &mut buf, Some(&mut recorded)).unwrap();
+            assert_eq!(n, expected);
+        }
+        assert_eq!(recorded, bytes);
+        let terminal = controller.terminal.lock();
+        assert_eq!(terminal.grid()[Line(0)][Column(0)].c, '界');
+        assert_eq!(terminal.grid()[Line(0)][Column(2)].c, '!');
+    }
 
     #[test]
     fn ordinary_command_view_preserves_grid_cursor_and_chunk_boundaries() {

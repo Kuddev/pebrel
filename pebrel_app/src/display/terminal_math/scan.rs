@@ -1,7 +1,7 @@
 //! Terminal-grid recognition and bounded delimiter searches.
 
 use super::*;
-use pebrel_terminal::grid::Grid;
+use pebrel_terminal::grid::{Grid, Row};
 use pebrel_terminal::term::cell::Cell;
 use std::ops::Range;
 
@@ -41,10 +41,12 @@ impl TextGrid {
             .div_ceil(columns.max(1))
             .saturating_add(MAX_ABSORBED_BLANK_ROWS + 2)
             .min(MAX_CONTEXT_FORMULA_ROWS);
+        // Reuse one temporary row for both probes and any retained formula context.
+        let mut scratch = Row::default();
         let (lookback, lookahead) = if columns >= 2 && screen_lines > 0 {
             (
-                display_context(grid, origin, -1, columns, limit, '['),
-                display_context(grid, last, 1, columns, limit, ']'),
+                display_context(grid, origin, -1, columns, limit, '[', &mut scratch),
+                display_context(grid, last, 1, columns, limit, ']', &mut scratch),
             )
         } else {
             (0, 0)
@@ -58,25 +60,26 @@ impl TextGrid {
         let mut wrapped = Vec::with_capacity(row_count);
 
         for row in 0..row_count {
+            if viewport.contains(&row) && !include(row - viewport.start) {
+                rows.push(vec![Some(OBJECT); columns]);
+                wrapped.push(false);
+                continue;
+            }
             let line = origin + (row as i32 - lookback as i32);
-            let included = !viewport.contains(&row) || include(row - viewport.start);
+            let source = &grid[line].for_text(&mut scratch)[..Column(columns)];
             let mut cells = Vec::with_capacity(columns);
-            for column in 0..columns {
-                let cell = &grid[line][Column(column)];
+            for cell in source {
                 let spacer = cell
                     .flags
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
-                cells.push(if !included || cell.image().is_some() {
+                cells.push(if cell.image().is_some() {
                     Some(OBJECT)
                 } else {
                     (!spacer).then_some(cell.c)
                 });
             }
-            let is_wrapped = included
-                && columns > 0
-                && grid[line][Column(columns - 1)].flags.contains(Flags::WRAPLINE);
             rows.push(cells);
-            wrapped.push(is_wrapped);
+            wrapped.push(source.last().is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE)));
         }
 
         Self { rows, wrapped, columns, absolute_top, scrolled_out, viewport }
@@ -478,6 +481,7 @@ fn display_context(
     columns: usize,
     limit: usize,
     bracket: char,
+    scratch: &mut Row<Cell>,
 ) -> usize {
     let available =
         if step < 0 { edge - grid.topmost_line() } else { grid.bottommost_line() - edge };
@@ -485,7 +489,7 @@ fn display_context(
     let mut depth = 0;
     let mut previous_hard_blank = false;
     for distance in 1..=limit {
-        let row = &grid[edge + step * distance as i32][..Column(columns)];
+        let row = &grid[edge + step * distance as i32].for_text(scratch)[..Column(columns)];
         if row.iter().zip(row.iter().skip(1)).any(|(cell, next)| match cell.c {
             '$' => next.c == '$',
             '\\' => next.c == bracket,
@@ -530,6 +534,17 @@ pub(crate) fn scan_visible<T>(
     default_foreground: Rgb,
     include: impl Fn(usize) -> bool,
 ) -> Vec<FormulaOverlay> {
+    let (grid, overlays) = scan_candidates(state, terminal, size, cursor, include);
+    style_overlays(&grid, overlays, rendered_cells, filter_reasoning_style, default_foreground)
+}
+
+pub(super) fn scan_candidates<T>(
+    state: &mut TerminalMathState,
+    terminal: &Term<T>,
+    size: &SizeInfo,
+    cursor: Option<Point<usize>>,
+    include: impl Fn(usize) -> bool,
+) -> (TextGrid, Vec<FormulaOverlay>) {
     let grid = TextGrid::from_term(terminal, size, &include);
     let active_edit_rows = cursor
         .filter(|cursor| cursor.line < grid.viewport.len())
@@ -541,12 +556,25 @@ pub(crate) fn scan_visible<T>(
             ..=rows.end().saturating_sub(grid.viewport.start)
     });
 
-    let mut overlays: Vec<_> = state
+    let overlays = state
         .visible_overlays(&grid)
         .into_iter()
         .filter(|overlay| {
             active_viewport_rows.as_ref().is_none_or(|rows| !overlay.intersects_rows(rows))
         })
+        .collect();
+    (grid, overlays)
+}
+
+pub(super) fn style_overlays(
+    grid: &TextGrid,
+    overlays: Vec<FormulaOverlay>,
+    rendered_cells: &[RenderableCell],
+    filter_reasoning_style: bool,
+    default_foreground: Rgb,
+) -> Vec<FormulaOverlay> {
+    let mut overlays: Vec<_> = overlays
+        .into_iter()
         .filter_map(|mut overlay| {
             overlay.fallback = rendered_cells
                 .iter()
@@ -580,7 +608,7 @@ pub(crate) fn scan_visible<T>(
                 return None;
             }
 
-            apply_layout_hints(&mut overlay, &grid);
+            apply_layout_hints(&mut overlay, grid);
             if let Some(span) = overlay.inline_span() {
                 if let Some((row, grid_row)) = grid.inline_rows(span) {
                     let ansi_limit = rendered_cells
@@ -599,13 +627,13 @@ pub(crate) fn scan_visible<T>(
                     }
                     let limit = overlay.reflow_limit.unwrap_or(grid.columns);
                     if filter_reasoning_style
-                        && !has_reflowable_prose(&grid, grid_row, span.start, span.end, limit)
+                        && !has_reflowable_prose(grid, grid_row, span.start, span.end, limit)
                     {
                         overlay.reflow_limit = Some(span.end);
                     }
                     if let Some(limit) = overlay.reflow_limit {
                         overlay.reflow_content_end =
-                            Some(suffix_content_end(&grid, grid_row, span.end, limit));
+                            Some(suffix_content_end(grid, grid_row, span.end, limit));
                     }
                 }
             }
@@ -1103,6 +1131,15 @@ pub(super) fn scan_grid_result(grid: &TextGrid) -> GridScanResult {
     let mut bare_budget = BARE_SEARCH_CELL_BUDGET;
 
     while position.row < grid.viewport.end && overlays.len() < MAX_VISIBLE_FORMULAS {
+        // Opaque rows retain their full geometry for neighbouring formulas,
+        // but none of their cells can start a delimiter.
+        if position.column == 0
+            && grid.character(position) == Some(OBJECT)
+            && grid.rows[position.row].iter().all(|c| *c == Some(OBJECT))
+        {
+            position.row += 1;
+            continue;
+        }
         let in_viewport = grid.viewport.contains(&position.row);
         let (candidate, incomplete_display) =
             if grid.starts_with(position, &['$', '$']) && !grid.is_escaped(position) {
@@ -1934,3 +1971,7 @@ pub(super) fn make_overlay(
         reflow_content_end: None,
     }
 }
+
+#[cfg(test)]
+#[path = "scan/tests.rs"]
+mod tests;

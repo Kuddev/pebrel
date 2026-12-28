@@ -63,26 +63,46 @@ fn write_seen(path: &Path, version: &str) -> io::Result<()> {
     crate::atomic_file::write(path, &data)
 }
 
+pub(crate) fn current_version_section() -> Option<String> {
+    version_section(CHANGELOG, env!("CARGO_PKG_VERSION"))
+}
+
 fn version_section(changelog: &str, version: &str) -> Option<String> {
-    let mut output = String::new();
-    let mut selected = false;
-    let mut fenced = false;
-    for line in changelog.lines() {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-        }
-        if !fenced && let Some(heading) = line.strip_prefix("## ") {
-            if selected {
-                break;
-            }
-            selected = heading.split_whitespace().next()?.trim_start_matches('v') == version;
-        }
-        if selected {
-            output.push_str(line);
-            output.push('\n');
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+
+    // The startup document and window.capture must agree on the exact release.
+    // Delimiters inside a longer fence, examples in HTML and nested headings
+    // are not section boundaries. Slice the original source, not rendered text.
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut end = changelog.len();
+    for (event, range) in Parser::new(changelog).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 && matches!(tag, Tag::Heading { level: HeadingLevel::H2, .. }) {
+                    let mut words = changelog[range.clone()].split_whitespace();
+                    if words.next() == Some("##") {
+                        if start.is_some() {
+                            end = range.start;
+                            break;
+                        }
+                        if words.next().is_some_and(|v| v.trim_start_matches('v') == version) {
+                            start = Some(range.start);
+                        }
+                    }
+                }
+                depth += 1;
+            },
+            Event::End(_) => depth -= 1,
+            _ => {},
         }
     }
-    selected.then_some(output)
+    let mut output = String::new();
+    for line in changelog[start?..end].lines() {
+        output.push_str(line);
+        output.push('\n');
+    }
+    Some(output)
 }
 
 #[cfg(test)]
@@ -101,6 +121,33 @@ mod tests {
         assert!(content.contains("### English\n"));
         assert!(content.contains("### 中文\n") || content.contains("### 简体中文\n"));
         assert_eq!(content.lines().filter(|line| line.starts_with("## ")).count(), 1);
+    }
+
+    #[test]
+    fn release_boundaries_use_real_headings_not_embedded_examples() {
+        for (open, inside, close) in [
+            ("````markdown", "```", "````"),
+            ("~~~text", "```", "~~~"),
+            ("  ```text", "plain text", "  ```"),
+            ("<!--", "example", "-->"),
+        ] {
+            let examples = format!("{open}\n{inside}\n## 7.8.9\n### English\n- Example\n{close}\n");
+            let section = format!(
+                "## v9.8.7 - today\n{examples}\n### English\n- Fixed launch.\n\n### 中文\n- 修复启动。\n"
+            );
+            let input = format!("# Changes\n\n{section}## 1.0.0\nold");
+            assert_eq!(version_section(&input, "9.8.7").as_deref(), Some(section.as_str()));
+            assert!(version_section(&input, "7.8.9").is_none());
+            assert_eq!(version_section(&input, "1.0.0").as_deref(), Some("## 1.0.0\nold\n"));
+        }
+    }
+
+    #[test]
+    fn only_root_headings_split_release_entries_and_keep_existing_newline_policy() {
+        let section = "## 1.0.2\n\n> ## 1.0.1\n\n- Notes\n  ## 1.0.1\n\n### 中文\n- 示例\n";
+        let log = format!("##\n\n{section}## 1.0.0\nprevious\n").replace('\n', "\r\n");
+        assert_eq!(version_section(&log, "1.0.2").as_deref(), Some(section));
+        assert!(version_section(&log, "1.0.1").is_none());
     }
 
     #[test]
