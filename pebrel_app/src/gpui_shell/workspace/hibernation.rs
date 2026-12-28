@@ -53,7 +53,6 @@ impl SleepingTab {
             custom_name: meta.custom_name,
             color: meta.color,
             launch: Some(self.launch.clone()),
-            sidebar_divider: meta.sidebar_divider,
             active_pane: 0,
         }
     }
