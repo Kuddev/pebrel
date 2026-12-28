@@ -1029,6 +1029,50 @@ fn ssh_primary_preview_can_return_to_pty_size_after_entering_alternate_screen() 
 }
 
 #[test]
+fn ssh_alternate_first_frame_uses_pty_coordinates_during_primary_preview() {
+    use pebrel_terminal::index::{Column, Line};
+
+    let frame = b"\x1b[?1049h\x1b[24;79HS\x1b[1;23r\x1b[23;1Hlog\x1bD";
+    for chunk_size in [1, 7, frame.len()] {
+        let events = Events::default();
+        let terminal = terminal(&events);
+        let mut stream = StreamProcessor::default();
+        stream.resize(size());
+        let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+        resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+        assert_eq!(terminal.lock().columns(), 40);
+
+        // The first repaint can follow DECSET 1049 in the same SSH packet.
+        for chunk in frame.chunks(chunk_size) {
+            stream.feed(&mut terminal.lock(), &events, chunk);
+        }
+        {
+            let term = terminal.lock();
+            assert_eq!((term.columns(), term.screen_lines()), (80, 24));
+            assert_eq!(term.grid()[Line(21)][Column(0)].c, 'l');
+            assert_eq!(term.grid()[Line(23)][Column(78)].c, 'S');
+        }
+
+        resize_grid(&terminal, &mut stream, &events, size(), Some(size()));
+        stream.feed(&mut terminal.lock(), &events, b"\x1b[S");
+        assert_eq!(terminal.lock().grid()[Line(23)][Column(78)].c, 'S');
+    }
+}
+
+#[test]
+fn ssh_committed_preview_is_not_undone_on_alternate_entry() {
+    let events = Events::default();
+    let terminal = terminal(&events);
+    let mut stream = StreamProcessor::default();
+    let narrow = WindowSize { num_cols: 40, num_lines: 12, ..size() };
+    resize_grid(&terminal, &mut stream, &events, size(), Some(narrow));
+    resize_grid(&terminal, &mut stream, &events, narrow, None);
+    stream.feed(&mut terminal.lock(), &events, b"\x1b[?1049h");
+    let term = terminal.lock();
+    assert_eq!((term.columns(), term.screen_lines()), (40, 12));
+}
+
+#[test]
 fn ssh_resize_updates_grid_and_remote_pty() {
     check(async {
         let mut fixture = Fixture::new(Mode::Open).await;

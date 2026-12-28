@@ -622,9 +622,11 @@ fn resize_grid<H: SshEventHost>(
 ) {
     let mut term = terminal.lock();
     let Some(size) = grid_resize_target(&term, pty_size, preview) else { return };
-    term.resize(size);
+    term.resize_with_pty(size, pty_size);
     drop(term);
-    stream.resize(size);
+    if preview.is_none() {
+        stream.resize(pty_size);
+    }
     event_proxy.send_event(TerminalEvent::Wakeup);
 }
 
