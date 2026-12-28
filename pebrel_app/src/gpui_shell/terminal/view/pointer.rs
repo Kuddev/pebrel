@@ -868,6 +868,13 @@ impl TerminalView {
             return true;
         }
         let position = window.mouse_position();
+        // A diagonal drag into the sidebar or a neighbouring split is not a
+        // request to scroll beyond this terminal's top or bottom edge.
+        if position.x < self.origin.x
+            || position.x >= self.origin.x + self.cell_width * self.cols as f32
+        {
+            return true;
+        }
         let lines = self.selection_scroll_lines_at(position.y.as_f32());
         if lines == 0 {
             return true;

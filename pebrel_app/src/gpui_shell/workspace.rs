@@ -531,10 +531,9 @@ pub struct NebulaWorkspace {
     sidebar_fold_armed: bool,
     /// 旧壳 `nebula_tabs_scroll`：TABS 溢出时的整行窗口起点。
     tabs_scroll: usize,
-    /// 列表视口（逻辑 px），由 canvas 回写；0 表示尚未量到。
-    tabs_viewport_h: f32,
-    tabs_list_width: f32,
-    tabs_list_origin: gpui::Point<gpui::Pixels>,
+    /// 侧栏列表在当前窗口中的命中范围及手势状态。
+    tabs_list_bounds: Bounds<Pixels>,
+    tabs_wheel: Rc<tab_scroll::TabWheel>,
     tabs_scroll_grab: Option<f32>,
     tabs_list_hot: bool,
     /// 顶栏 tab 的水平滚动；ScrollHandle 负责内容边界钳制。
@@ -732,6 +731,7 @@ impl NebulaWorkspace {
             cx.observe_window_activation(window, |workspace, window, cx| {
                 let active = window.is_window_active();
                 if !active {
+                    workspace.tabs_wheel.reset();
                     workspace.cancel_pointer_drag(window, cx);
                 }
                 if workspace.spinner_window_active != active {
@@ -805,9 +805,8 @@ impl NebulaWorkspace {
             sidebar_width,
             sidebar_fold_armed: false,
             tabs_scroll: 0,
-            tabs_viewport_h: 0.0,
-            tabs_list_width: 0.0,
-            tabs_list_origin: gpui::point(px(0.0), px(0.0)),
+            tabs_list_bounds: Bounds::default(),
+            tabs_wheel: Rc::default(),
             tabs_scroll_grab: None,
             tabs_list_hot: false,
             top_tabs_scroll: gpui::ScrollHandle::new(),

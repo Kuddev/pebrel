@@ -221,11 +221,11 @@ impl NebulaWorkspace {
         // A hidden native window may never get another frame. On reveal, render
         // chooses the final tab and panes after the caller has restored focus.
         if hidden {
-            self.sync_terminal_activity(cx);
+            self.sync_terminal_activity(false, cx);
         }
     }
 
-    pub(super) fn sync_terminal_activity(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_terminal_activity(&self, foreground_frame: bool, cx: &mut Context<Self>) {
         let hidden = match self.window_role {
             windowing::WindowRole::Regular => self.window_hidden,
             windowing::WindowRole::QuickTerminal => windowing::quick_terminal_hidden(self, cx),
@@ -241,14 +241,22 @@ impl NebulaWorkspace {
             };
             for pane in panes {
                 let visible = show_all || primary == Some(pane.id);
-                // Badge animation repaints the workspace even for a quiet PTY.
-                // Only a visibility transition needs a mutable terminal update.
-                if pane.view.read(cx).output_visible() == visible {
+                let view = pane.view.read(cx);
+                let changed = view.output_visible() != visible;
+                let read = foreground_frame && visible && view.has_unread_completion();
+                if !changed && !read {
                     continue;
                 }
-                pane.view.update(cx, |view, cx| view.set_output_visible(visible, cx));
+                pane.view.update(cx, |view, cx| {
+                    if changed {
+                        view.set_output_visible(visible, cx);
+                    }
+                    if read {
+                        view.mark_completion_seen();
+                    }
+                });
                 #[cfg(all(test, feature = "gpui-test-support"))]
-                if let Some(count) = cx.try_global::<tests::VisibilityUpdates>() {
+                if changed && let Some(count) = cx.try_global::<tests::VisibilityUpdates>() {
                     count.0.set(count.0.get() + 1);
                 }
             }
@@ -259,6 +267,7 @@ impl NebulaWorkspace {
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests {
     mod session_failure;
+    mod sidebar_wheel;
 
     use super::*;
     use crate::gpui_shell::prelude::IconName;
@@ -581,6 +590,89 @@ mod tests {
                 assert_eq!(window.debug_bounds(icon_id), Some(slot));
             }
         }
+    }
+
+    #[gpui::test]
+    fn switching_away_does_not_restore_a_viewed_completion(cx: &mut TestAppContext) {
+        use crate::runtime_api::RuntimeTaskState;
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1, 1], cx);
+        let finish = |window: &mut VisualTestContext, sequence: u64| {
+            terminals[0].update(window, |view, cx| {
+                for (name, seq) in [("UserPromptSubmit", sequence), ("Stop", sequence + 1)] {
+                    let payload = serde_json::json!({
+                        "hook_event_name": name,
+                        "bridge_sequence": seq,
+                    });
+                    let wire = format!("pebrel-hook/1 source=claude process=badge:1347\n{payload}");
+                    view.remote_files_test_event(Event::AiHookEnvelope(wire.into_bytes()), cx);
+                }
+                assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+            });
+        };
+        let select = |window: &mut VisualTestContext, ix: usize| {
+            let id = if ix == 0 { "sidebar-tab-0" } else { "sidebar-tab-1" };
+            let row = window.debug_bounds(id).unwrap().center();
+            window.simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+            window.simulate_mouse_up(row, MouseButton::Left, Modifiers::default());
+            draw(window);
+            assert_eq!(workspace.read_with(window, |workspace, _| workspace.active), ix);
+        };
+        let badge = |window: &VisualTestContext| {
+            workspace.read_with(window, |workspace, cx| {
+                workspace.tab_presentation(0, cx, false).activity
+            })
+        };
+
+        finish(&mut window, 1);
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+
+        finish(&mut window, 3);
+        draw(&mut window);
+        assert!(matches!(badge(&window), SidebarActivity::Done | SidebarActivity::Completed));
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_some());
+        select(&mut window, 0);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+        assert!(window.debug_bounds("sidebar-tab-activity-0").is_none());
+        assert_eq!(
+            terminals[0].read_with(&window, |view, _| view.runtime_task_state()),
+            RuntimeTaskState::Finished
+        );
+
+        // The selected tab in a background window is still unattended.
+        select(&mut window, 0);
+        window.deactivate_window();
+        draw(&mut window);
+        finish(&mut window, 5);
+        draw(&mut window);
+        assert!(matches!(
+            terminals[0].read_with(&window, |view, _| view.sidebar_activity()),
+            SidebarActivity::Done | SidebarActivity::Completed
+        ));
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        draw(&mut window);
+        select(&mut window, 1);
+        assert_eq!(badge(&window), SidebarActivity::Idle);
+
+        // An independent notification on the same tab is not a duplicate
+        // completion. Reading the result must not acknowledge that bell.
+        select(&mut window, 0);
+        finish(&mut window, 7);
+        workspace.update(&mut window, |ws, cx| {
+            ws.tab_meta[0].has_bell = true;
+            cx.notify();
+        });
+        draw(&mut window);
+        assert!(workspace.read_with(&window, |ws, _| ws.tab_meta[0].has_bell));
+        assert_eq!(
+            terminals[0].read_with(&window, |view, _| view.sidebar_activity()),
+            SidebarActivity::Idle
+        );
     }
 
     #[gpui::test]
