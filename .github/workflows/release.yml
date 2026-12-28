@@ -82,6 +82,7 @@ jobs:
       version: ${{ steps.metadata.outputs.version }}
       asset_version: ${{ steps.metadata.outputs.asset_version }}
       include_android: ${{ steps.metadata.outputs.include_android }}
+      rpm_asset: ${{ steps.metadata.outputs.rpm_asset }}
       main_source: ${{ steps.source.outputs.main_source }}
     steps:
       - uses: actions/checkout@v4
@@ -139,8 +140,10 @@ jobs:
           validate_notes(Path(f"docs/release-notes/v{version}.md"), version)
           validate_changelog(Path("CHANGELOG.md"), version)
           include_android = any(name.endswith(".apk") for name in expected_asset_names(version))
+          rpm_asset = next((name for name in expected_asset_names(version) if name.endswith(".rpm")), "")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"include_android={str(include_android).lower()}\n")
+              output.write(f"rpm_asset={rpm_asset}\n")
           PY
           {
             echo "version=$version"
@@ -177,6 +180,7 @@ jobs:
     timeout-minutes: 120
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+      RPM_ASSET: ${{ needs.prepare.outputs.rpm_asset }}
       LINUXDEPLOY_VERSION: 1-alpha-20251107-1
       LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
     steps:
@@ -188,14 +192,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            appstream build-essential cmake curl desktop-file-utils dpkg-dev \
+            appstream build-essential cmake cpio curl desktop-file-utils diffutils dpkg-dev \
             imagemagick libasound2-dev libdbus-1-dev libegl1-mesa-dev \
             libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libudev-dev \
             libvulkan1 libwayland-dev libx11-dev libx11-xcb-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xinput-dev libxcb-xkb-dev libxcb1-dev libxi-dev \
             libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers \
-            patchelf pkg-config weston xauth xvfb zsh
+            patchelf pkg-config rpm rpm2cpio weston xauth xvfb zsh
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -227,12 +231,17 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$GITHUB_SHA")"
           export SOURCE_DATE_EPOCH
+          rpm_args=()
+          if [[ -n "$RPM_ASSET" ]]; then
+            rpm_args=(--with-rpm)
+          fi
           bash scripts/package-linux.sh \
             --channel stable \
             --binary target/release/pebrel \
             --version "$PACKAGE_VERSION" \
             --output-directory dist \
             --linuxdeploy "$LINUXDEPLOY" \
+            "${rpm_args[@]}" \
             --force
       - name: Run AppImage conformance under X11
         env:
@@ -286,6 +295,7 @@ jobs:
           path: |
             dist/*.AppImage
             dist/*.deb
+            dist/*.rpm
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -727,6 +737,28 @@ jobs:
             --changelog CHANGELOG.md \
             --write-checksums release-dist/SHA256SUMS \
             --write-notes release-dist/RELEASE_NOTES.md
+      - name: Install the verified RPM in a disposable Fedora container
+        if: ${{ needs.prepare.outputs.rpm_asset != '' }}
+        timeout-minutes: 10
+        env:
+          RPM_ASSET: ${{ needs.prepare.outputs.rpm_asset }}
+        run: |
+          docker run --rm -i --env PACKAGE_VERSION \
+            --mount "type=bind,src=$PWD/release-dist/$RPM_ASSET,dst=/tmp/pebrel.rpm,readonly" \
+            registry.fedoraproject.org/fedora:44 bash -euo pipefail <<'FEDORA'
+          dnf -y install /tmp/pebrel.rpm
+          test "$(rpm -q --qf '%{VERSION} %{ARCH}' pebrel)" = "$PACKAGE_VERSION x86_64"
+          rpm -V pebrel
+          test -x /usr/bin/pebrel-hook
+          test -s /usr/share/applications/io.github.kuddev.pebrel.desktop
+          test -s /usr/share/zsh/site-functions/_pebrel
+          cli_version="$(/usr/bin/pebrel --version)"
+          read -r _ version _ <<< "$cli_version"
+          test "$version" = "$PACKAGE_VERSION"
+          dnf -y remove pebrel
+          test ! -e /usr/bin/pebrel
+          test ! -e /usr/bin/pebrel-hook
+          FEDORA
       - name: Upload complete stable release set
         uses: actions/upload-artifact@v4
         with:
@@ -750,6 +782,7 @@ jobs:
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
       INCLUDE_ANDROID: ${{ needs.prepare.outputs.include_android }}
+      RPM_ASSET: ${{ needs.prepare.outputs.rpm_asset }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -808,8 +841,12 @@ jobs:
           if [[ "$INCLUDE_ANDROID" == true ]]; then
             android_assets=(release-dist/*.apk)
           fi
+          rpm_assets=()
+          if [[ -n "$RPM_ASSET" ]]; then
+            rpm_assets=("release-dist/$RPM_ASSET")
+          fi
           gh release create "$tag" \
-            release-dist/*.AppImage release-dist/*.deb release-dist/*.dmg \
+            release-dist/*.AppImage release-dist/*.deb release-dist/*.dmg "${rpm_assets[@]}" \
             release-dist/*.tar.gz release-dist/*.zip release-dist/*-setup.exe \
             "${android_assets[@]}" release-dist/SHA256SUMS \
             --target "$GITHUB_SHA" --title "Pebrel $PACKAGE_VERSION" \

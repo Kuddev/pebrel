@@ -7,13 +7,21 @@ usage() {
   cat <<'EOF'
 Usage: scripts/package-linux.sh --binary PATH --version VERSION
        [--channel preview --preview-id ID|--channel stable]
-       [--output-directory DIR] [--linuxdeploy PATH] [--force]
+       [--output-directory DIR] [--linuxdeploy PATH] [--with-rpm] [--force]
+       scripts/package-linux.sh --rpm-only STAGED_ROOT --version VERSION
+       [--channel preview --preview-id ID|--channel stable]
+       [--output-directory DIR] [--force]
 
 Builds a Linux x86_64 AppImage, portable tar.gz, and Debian package from one
 fresh Pebrel release binary. Preview packages require --preview-id; stable
 packages use formal Pebrel metadata and x64 asset names. linuxdeploy must be
 supplied explicitly or through LINUXDEPLOY; CI downloads a pinned,
 SHA-verified copy.
+
+--with-rpm also packages the shared usr/ tree as an x86_64 RPM.
+--rpm-only accepts a local staging root containing usr/ from an already
+verified package of the specified version and channel. It does not run the
+staged programs or require linuxdeploy or Debian packaging tools.
 EOF
 }
 
@@ -23,6 +31,8 @@ preview_id=""
 channel="preview"
 output_directory="dist"
 linuxdeploy="${LINUXDEPLOY:-}"
+rpm_mode=off
+rpm_stage=""
 force=0
 
 while [[ $# -gt 0 ]]; do
@@ -50,6 +60,24 @@ while [[ $# -gt 0 ]]; do
     --linuxdeploy)
       linuxdeploy="${2:-}"
       shift 2
+      ;;
+    --with-rpm|--rpm-only)
+      if [[ "$rpm_mode" != off ]]; then
+        echo "select only one of --with-rpm and --rpm-only" >&2
+        exit 2
+      fi
+      if [[ "$1" == --rpm-only ]]; then
+        if [[ -z "${2:-}" || "$2" == --* ]]; then
+          echo "--rpm-only requires a verified staging root" >&2
+          exit 2
+        fi
+        rpm_mode=only
+        rpm_stage="$2"
+        shift 2
+      else
+        rpm_mode=with
+        shift
+      fi
       ;;
     --force)
       force=1
@@ -79,7 +107,11 @@ if [[ "$channel" == "stable" && -n "$preview_id" ]]; then
   echo "stable packages must not include --preview-id" >&2
   exit 2
 fi
-if [[ -z "$binary" || -z "$version" || -z "$linuxdeploy" ]]; then
+if [[ "$rpm_mode" == only && -n "$binary" ]]; then
+  echo "--rpm-only uses staged files and cannot be combined with --binary" >&2
+  exit 2
+fi
+if [[ -z "$version" || ( "$rpm_mode" != only && ( -z "$binary" || -z "$linuxdeploy" ) ) ]]; then
   usage >&2
   exit 2
 fi
@@ -96,13 +128,140 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
   exit 1
 fi
 
-for command in appstreamcli convert desktop-file-validate dpkg dpkg-deb \
-  dpkg-shlibdeps gzip ldd readelf sha256sum tar; do
+commands=(readelf sha256sum)
+if [[ "$rpm_mode" != only ]]; then
+  commands+=(appstreamcli convert desktop-file-validate dpkg dpkg-deb dpkg-shlibdeps gzip ldd tar)
+fi
+if [[ "$rpm_mode" != off ]]; then
+  commands+=(rpmbuild rpm rpm2cpio cpio diff)
+fi
+for command in "${commands[@]}"; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "required packaging command is missing: $command" >&2
     exit 1
   fi
 done
+
+script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+repo="$(cd "$script_directory/.." && pwd -P)"
+
+if [[ "$channel" == "stable" ]]; then
+  desktop_source="$repo/packaging/linux/io.github.kuddev.pebrel.desktop"
+  metainfo_source="$repo/packaging/linux/io.github.kuddev.pebrel.metainfo.xml"
+  desktop_id="io.github.kuddev.pebrel"
+  package_name="pebrel"
+  package_description="Pebrel GPU-accelerated terminal"
+  package_note=""
+  asset_architecture="x64"
+  release="$version"
+  rpm_suffix="-preview"
+  rpm_release=1
+else
+  desktop_source="$repo/packaging/linux/io.github.kuddev.pebrel.preview.desktop"
+  metainfo_source="$repo/packaging/linux/io.github.kuddev.pebrel.preview.metainfo.xml"
+  desktop_id="io.github.kuddev.pebrel.preview"
+  package_name="pebrel-preview"
+  package_description="Pebrel cross-platform Preview"
+  package_note=" This package is a Preview build and is not a stable release."
+  asset_architecture="x86_64"
+  release="$version-preview.$preview_id"
+  rpm_suffix=""
+  rpm_release="0.preview.${preview_id//-/_}"
+fi
+
+check_output() {
+  if [[ ( -e "$1" || -L "$1" ) && $force -ne 1 ]]; then
+    echo "package already exists: $1 (pass --force to replace it)" >&2
+    exit 1
+  fi
+}
+
+tmp_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+work="$(mktemp -d "$tmp_root/pebrel-linux-package.XXXXXX")"
+cleanup() {
+  if [[ -n "${work:-}" && -d "$work" ]]; then
+    rm -rf -- "$work"
+  fi
+}
+trap cleanup EXIT
+
+build_rpm() {
+  local stage="$1" destination="$2" program invalid
+  local topdir="$work/rpmbuild" extracted="$work/rpm-check"
+  local rpm_version="$version" identity requires header
+  # RPM reserves '-' for field separators and sorts '~' before a final version.
+  if [[ "$version" != *+* ]]; then
+    rpm_version="${version/-/\~}"
+  fi
+  rpm_version="${rpm_version//-/_}"
+
+  invalid="$(find "$stage/usr" ! -type d \( ! -type f -o -empty \) -print -quit)"
+  if [[ -n "$invalid" ]]; then
+    echo "expected nonempty regular files in the RPM staging tree: $invalid" >&2
+    exit 1
+  fi
+  for program in pebrel pebrel-hook; do
+    header="$(readelf -h "$stage/usr/bin/$program")"
+    if [[ "$(stat -c %a "$stage/usr/bin/$program")" != 755 ||
+          "$header" != *"Advanced Micro Devices X86-64"* ||
+          "$header" != *ELF64* || ! "$header" =~ Type:[[:space:]]+(EXEC|DYN) ]]; then
+      echo "missing or incompatible staged x86_64 executable: $program" >&2
+      exit 1
+    fi
+  done
+
+  mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+  PEBREL_RPM_STAGE="$stage" rpmbuild -bb --target x86_64 \
+    --define "_topdir $topdir" \
+    --define "_rpmfilename pebrel.rpm" \
+    --define "pebrel_name $package_name" \
+    --define "pebrel_version $rpm_version" \
+    --define "pebrel_release $rpm_release" \
+    --define "pebrel_desktop_id $desktop_id" \
+    "$repo/packaging/linux/pebrel.spec"
+
+  local candidate="$topdir/RPMS/pebrel.rpm"
+  rpm --checksig "$candidate"
+  identity="$(rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' "$candidate")"
+  if [[ "$identity" != "$package_name $rpm_version $rpm_release x86_64" ]]; then
+    echo "unexpected RPM package identity: $identity" >&2
+    exit 1
+  fi
+  requires="$(rpm -qp --requires "$candidate")"
+  if [[ "$requires" != *'libc.so.6('* ]]; then
+    echo "RPM lacks automatically generated ELF dependencies" >&2
+    exit 1
+  fi
+
+  mkdir "$extracted"
+  rpm2cpio "$candidate" | (
+    umask 022
+    cd "$extracted"
+    cpio --quiet --extract --make-directories --no-absolute-filenames --no-preserve-owner
+  )
+  mv "$extracted/usr/share/zsh/site-functions" "$extracted/usr/share/zsh/vendor-completions"
+  diff -r --no-dereference "$stage/usr" "$extracted/usr"
+  for program in pebrel pebrel-hook; do
+    if [[ "$(stat -c %a "$extracted/usr/bin/$program")" != 755 ]]; then
+      echo "RPM did not retain executable mode for $program" >&2
+      exit 1
+    fi
+  done
+  chmod 0644 "$candidate"
+  mv -T "$candidate" "$destination"
+}
+
+rpm_asset="Pebrel-v$release-linux-$asset_architecture$rpm_suffix.rpm"
+if [[ "$rpm_mode" == only ]]; then
+  rpm_stage="$(cd -- "$rpm_stage" && pwd -P)"
+  rpm_path="$output_directory/$rpm_asset"
+  check_output "$rpm_path"
+  mkdir -p "$output_directory"
+  build_rpm "$rpm_stage" "$rpm_path"
+  sha256sum "$rpm_path"
+  exit 0
+fi
+
 if [[ ! -f "$binary" || ! -x "$binary" ]]; then
   echo "Pebrel binary is missing or not executable: $binary" >&2
   exit 1
@@ -111,9 +270,6 @@ if [[ ! -f "$linuxdeploy" || ! -x "$linuxdeploy" ]]; then
   echo "linuxdeploy is missing or not executable: $linuxdeploy" >&2
   exit 1
 fi
-
-script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-repo="$(cd "$script_directory/.." && pwd -P)"
 binary="$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")"
 hook_binary="$(dirname "$binary")/pebrel-hook"
 if [[ ! -f "$hook_binary" || ! -x "$hook_binary" ]] || \
@@ -125,26 +281,6 @@ python3 "$script_directory/preview_release.py" --check-binary "$binary"
 linuxdeploy="$(cd "$(dirname "$linuxdeploy")" && pwd -P)/$(basename "$linuxdeploy")"
 mkdir -p "$output_directory"
 output_directory="$(cd "$output_directory" && pwd -P)"
-
-if [[ "$channel" == "stable" ]]; then
-  desktop_source="$repo/packaging/linux/io.github.kuddev.pebrel.desktop"
-  metainfo_source="$repo/packaging/linux/io.github.kuddev.pebrel.metainfo.xml"
-  desktop_id="io.github.kuddev.pebrel"
-  package_name="pebrel"
-  package_description="Pebrel GPU-accelerated terminal"
-  package_note=""
-  asset_architecture="x64"
-  release="$version"
-else
-  desktop_source="$repo/packaging/linux/io.github.kuddev.pebrel.preview.desktop"
-  metainfo_source="$repo/packaging/linux/io.github.kuddev.pebrel.preview.metainfo.xml"
-  desktop_id="io.github.kuddev.pebrel.preview"
-  package_name="pebrel-preview"
-  package_description="Pebrel cross-platform Preview"
-  package_note=" This package is a Preview build and is not a stable release."
-  asset_architecture="x86_64"
-  release="$version-preview.$preview_id"
-fi
 icon_source="$repo/extra/logo/nebula.png"
 for required in "$desktop_source" "$metainfo_source" "$icon_source" \
   "$repo/README.md" "$repo/README.zh-CN.md" "$repo/CHANGELOG.md" "$repo/INSTALL.md" \
@@ -200,23 +336,16 @@ appimage_path="$output_directory/Pebrel-v$release-linux-$asset_architecture.AppI
 tar_path="$output_directory/Pebrel-v$release-linux-$asset_architecture.tar.gz"
 deb_path="$output_directory/Pebrel-v$release-linux-$asset_architecture.deb"
 outputs=("$appimage_path" "$tar_path" "$deb_path")
+if [[ "$rpm_mode" == with ]]; then
+  rpm_path="$output_directory/$rpm_asset"
+  outputs+=("$rpm_path")
+fi
 for output in "${outputs[@]}"; do
-  if [[ -e "$output" && $force -ne 1 ]]; then
-    echo "package already exists: $output (pass --force to replace it)" >&2
-    exit 1
-  fi
+  check_output "$output"
 done
 if [[ $force -eq 1 ]]; then
   rm -f -- "${outputs[@]}"
 fi
-
-work="$(mktemp -d "${TMPDIR:-/tmp}/pebrel-linux-package.XXXXXX")"
-cleanup() {
-  if [[ -n "${work:-}" && -d "$work" ]]; then
-    rm -rf -- "$work"
-  fi
-}
-trap cleanup EXIT
 
 common_root="$work/common"
 appdir="$work/Pebrel.AppDir"
@@ -264,6 +393,10 @@ desktop-file-validate \
   "$common_root/usr/share/applications/$desktop_id.desktop"
 appstreamcli validate --no-net \
   "$common_root/usr/share/metainfo/$desktop_id.metainfo.xml"
+
+if [[ "$rpm_mode" == with ]]; then
+  build_rpm "$common_root" "$rpm_path"
+fi
 
 cp -a "$common_root/." "$appdir/"
 tool_output="$work/linuxdeploy-output"
