@@ -112,51 +112,64 @@ pub(crate) fn merge_groups(
     let hooks = hooks.as_object_mut().ok_or("hooks must be an object")?;
     let previous = previous.as_object().ok_or("hook ownership marker must be an object")?;
     let desired = desired.as_object().ok_or("desired hooks must be an object")?;
-    // 没有托管内容变更时保留原始字节和钩子位置，避免无谓改写触发外部审核或文件监听。
-    // 重复条目仍走下方修复流程；被编辑的条目仍由原有归属检查拦住。
-    let unchanged = previous == desired
-        && previous.iter().all(|(event, owned)| {
-            owned.as_array().is_some_and(|groups| {
-                hooks.get(event).and_then(Value::as_array).is_some_and(|entries| {
-                    groups
-                        .iter()
-                        .all(|group| entries.iter().filter(|entry| *entry == group).count() == 1)
-                })
-            })
-        });
-    if unchanged && let Some(raw) = raw {
-        return Ok((
-            raw.to_owned(),
-            serde_json::to_string_pretty(&Value::Object(desired.clone()))
-                .map_err(|error| error.to_string())?
-                + "\n",
-        ));
-    }
+    // The receipt may be missing after an interrupted install. Track edits to
+    // the provider file independently from changes to that receipt.
+    let mut changed = false;
     for (event, owned) in previous {
         let owned = owned.as_array().ok_or("owned hook groups must be arrays")?;
         let Some(current) = hooks.get_mut(event) else { continue };
         let current = current.as_array_mut().ok_or("hook groups must be arrays")?;
+        let wanted = desired.get(event).and_then(Value::as_array);
+        let original_len = current.len();
         for group in owned {
-            if current.iter().any(|item| item == group) {
-                current.retain(|item| item != group);
-            } else if !current.is_empty() {
+            if !current.contains(group) && !current.is_empty() {
                 return Err(format!("edited {event} hook preserved"));
+            }
+            if wanted.is_some_and(|groups| groups.contains(group)) {
+                continue;
+            }
+            // Codex keys a handler by event and group/handler indices.
+            // A one-for-one update must not renumber unrelated commands.
+            // Leave an already present replacement at its existing slot.
+            if owned.len() == 1
+                && let Some([replacement]) = wanted.map(Vec::as_slice)
+                && !current.contains(replacement)
+                && let Some(slot) = current.iter_mut().find(|item| *item == group)
+            {
+                *slot = replacement.clone();
+                changed = true;
+            }
+            current.retain(|item| item != group);
+        }
+        if original_len != current.len() {
+            changed = true;
+            if current.is_empty() {
+                hooks.remove(event);
             }
         }
     }
-    hooks.retain(|_, value| !value.as_array().is_some_and(Vec::is_empty));
     for (event, groups) in desired {
         let groups = groups.as_array().ok_or("desired hook groups must be arrays")?;
         let current = hooks.entry(event).or_insert_with(|| json!([]));
         let current = current.as_array_mut().ok_or("hook groups must be arrays")?;
         for group in groups {
-            if !current.contains(group) {
+            // Keep the first exact match in place, even when only a different
+            // event needs repair. Never identify a group by command substring.
+            let mut found = false;
+            let original_len = current.len();
+            current.retain(|item| item != group || !std::mem::replace(&mut found, true));
+            if !found {
                 current.push(group.clone());
             }
+            changed |= current.len() != original_len;
         }
     }
+    let content = match raw {
+        Some(raw) if !changed => raw.to_owned(),
+        _ => serde_json::to_string_pretty(&root).map_err(|error| error.to_string())? + "\n",
+    };
     Ok((
-        serde_json::to_string_pretty(&root).map_err(|error| error.to_string())? + "\n",
+        content,
         serde_json::to_string_pretty(&Value::Object(desired.clone()))
             .map_err(|error| error.to_string())?
             + "\n",
@@ -248,6 +261,112 @@ mod tests {
             serde_json::from_str::<Value>(&removed).unwrap(),
             serde_json::from_str::<Value>(&original).unwrap()
         );
+    }
+
+    #[test]
+    fn upgrading_the_managed_command_preserves_other_group_indices() {
+        let old = codex_groups("original", None, CodexHookMode::Turns);
+        let new = codex_groups("relocated", Some("new-win"), CodexHookMode::Full);
+        let first = json!({"hooks":[{"type":"command","command":"first"}]});
+        let last = json!({"hooks":[{"type":"command","command":"last"}]});
+        let mut root = json!({"hooks":old});
+        for event in CODEX_TURN_EVENTS {
+            root["hooks"][*event] = json!([first, old[*event][0], last]);
+        }
+        let (updated, receipt) =
+            merge_groups(Some(&root.to_string()), Some(&old.to_string()), &new).unwrap();
+        let installed: Value = serde_json::from_str(&updated).unwrap();
+        for event in CODEX_TURN_EVENTS {
+            assert_eq!(installed["hooks"][*event], json!([first, new[*event][0], last]));
+        }
+        assert_eq!(merge_groups(Some(&updated), Some(&receipt), &new).unwrap().0, updated);
+        let (removed, _) = merge_groups(Some(&updated), Some(&receipt), &json!({})).unwrap();
+        let clean: Value = serde_json::from_str(&removed).unwrap();
+        for event in CODEX_TURN_EVENTS {
+            assert_eq!(clean["hooks"][*event], json!([first, last]));
+        }
+    }
+
+    #[test]
+    fn replacement_does_not_claim_edited_hooks_or_duplicate_a_partial_upgrade() {
+        let old = codex_groups("old", None, CodexHookMode::Turns);
+        let new = codex_groups("new", None, CodexHookMode::Turns);
+        let user = json!({"hooks":[{"type":"command","command":"custom"}]});
+        let mut root = json!({"hooks":old});
+        root["hooks"]["Stop"] = json!([user]);
+        let merge =
+            |root: &Value| merge_groups(Some(&root.to_string()), Some(&old.to_string()), &new);
+        assert!(merge(&root).is_err());
+        for entries in [
+            json!([new["Stop"][0], user, old["Stop"][0]]),
+            json!([old["Stop"][0], user, old["Stop"][0]]),
+        ] {
+            root["hooks"]["Stop"] = entries;
+            let (updated, _) = merge(&root).unwrap();
+            let result: Value = serde_json::from_str(&updated).unwrap();
+            assert_eq!(result["hooks"]["Stop"], json!([new["Stop"][0], user]));
+        }
+    }
+
+    #[test]
+    fn repairing_one_event_does_not_move_or_reinstall_other_handlers() {
+        let desired = codex_groups("helper", None, CodexHookMode::Full);
+        let (first, marker) = merge_groups(None, None, &desired).unwrap();
+        let mut edited: Value = serde_json::from_str(&first).unwrap();
+        let user = json!({"hooks":[{"type":"command", "command":"user-tool"}]});
+        edited["hooks"]["Stop"].as_array_mut().unwrap().push(user.clone());
+        edited["hooks"].as_object_mut().unwrap().remove("SessionStart");
+        let (updated, receipt) =
+            merge_groups(Some(&edited.to_string()), Some(&marker), &desired).unwrap();
+        let repaired: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(repaired["hooks"]["SessionStart"], desired["SessionStart"]);
+        assert_eq!(repaired["hooks"]["Stop"], edited["hooks"]["Stop"]);
+        assert_eq!(receipt, marker);
+        assert_eq!(merge_groups(Some(&updated), Some(&receipt), &desired).unwrap().0, updated);
+
+        let mut duplicates = repaired;
+        duplicates["hooks"]["Stop"].as_array_mut().unwrap().push(desired["Stop"][0].clone());
+        let (deduped, _) =
+            merge_groups(Some(&duplicates.to_string()), Some(&marker), &desired).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&deduped).unwrap()["hooks"]["Stop"],
+            edited["hooks"]["Stop"]
+        );
+        let (removed, _) = merge_groups(Some(&deduped), Some(&marker), &json!({})).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&removed).unwrap()["hooks"]["Stop"],
+            json!([user])
+        );
+    }
+
+    #[test]
+    fn recovering_a_receipt_does_not_reformat_correct_or_unrelated_config() {
+        let desired = codex_groups("helper", None, CodexHookMode::Full);
+        let mut root = json!({"hooks":desired, "metadata":"keep"});
+        root["hooks"]["Unrelated"] = json!([]);
+        root["hooks"]["Stop"].as_array_mut().unwrap().push(json!({"hooks":[]}));
+        let raw = format!("{root}\r\n");
+        let (after, receipt) = merge_groups(Some(&raw), None, &desired).unwrap();
+        assert_eq!(after, raw);
+        assert_eq!(merge_groups(Some(&after), Some(&receipt), &desired).unwrap().0, raw);
+        let (removed, _) = merge_groups(Some(&raw), Some(&receipt), &json!({})).unwrap();
+        let cleaned: Value = serde_json::from_str(&removed).unwrap();
+        assert_eq!(cleaned["hooks"], json!({"Unrelated":[], "Stop":[{"hooks":[]}]}));
+        for raw in ["{\"metadata\": 2}", "{\"hooks\":{\"Unrelated\":[]}}\r\n"] {
+            assert_eq!(merge_groups(Some(raw), Some(&receipt), &json!({})).unwrap().0, raw);
+        }
+    }
+
+    #[test]
+    fn missing_receipt_still_repairs_exact_duplicates_in_place() {
+        let desired = codex_groups("helper", None, CodexHookMode::Turns);
+        let owned = &desired["Stop"][0];
+        let user = json!({"hooks":[{"command":"keep"}]});
+        let raw = json!({"hooks":{"Stop":[owned,user,owned],"Other":[]}});
+        let (after, _) = merge_groups(Some(&raw.to_string()), None, &desired).unwrap();
+        let repaired: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(repaired["hooks"]["Stop"], json!([owned, user]));
+        assert_eq!(repaired["hooks"]["Other"], json!([]));
     }
 
     #[test]

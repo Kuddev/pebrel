@@ -109,6 +109,7 @@ impl Fixture {
                 remote_forwards: Arc::new(
                     super::super::remote_forward::RemoteForwardTable::default(),
                 ),
+                agent_forward: None,
                 remote_forward_tasks: JoinSet::new(),
                 known_hosts_path: Some(known_hosts),
             },

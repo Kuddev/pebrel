@@ -320,6 +320,58 @@ mod tests {
     }
 
     #[test]
+    fn sleep_snapshot_keeps_scanned_history_compressed() {
+        use crate::event::VoidListener;
+        use crate::grid::Dimensions;
+        use crate::index::{Line, Point};
+        use crate::term::{Term, test::TermSize};
+        use crate::vte::ansi::Processor;
+
+        let size = TermSize::new(120, 2);
+        let mut term = Term::new(Default::default(), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        let lines: Vec<_> = (0..129).map(|n| format!("{n}界e\u{301}")).collect();
+        for line in &lines {
+            parser.advance(&mut term, format!("{line}\r\n").as_bytes());
+        }
+        term.nebula_add_prompt_mark();
+        term.nebula_mark_prompt_input();
+        assert_eq!(term.history_size(), 128);
+        let mut next = Some(0);
+        while let Some(offset) = next {
+            next = term.compact_scrollback_batch(offset);
+        }
+
+        // The newest lines contain three digits, a wide glyph and its spacer,
+        // and a base character with one combining mark.
+        let row_bytes = size_of::<Vec<Cell>>() + 6 * size_of::<Cell>() + size_of::<char>();
+        for (budget, expected) in [(3 * row_bytes - 1, 2), (3 * row_bytes, 3), (1024 * 1024, 129)] {
+            let snapshot = term.capture_scrollback(budget).unwrap();
+            assert_eq!(snapshot.was_truncated(), expected < lines.len());
+            for n in -128..0 {
+                let Cells::Cold(row) = &term.grid()[Line(n)].inner else { panic!("not compact") };
+                assert!(row.cells.get().is_none(), "expanded row {n} with budget {budget}");
+            }
+
+            let mut resumed = Term::new(Default::default(), &size, VoidListener);
+            resumed.seed_scrollback(snapshot);
+            resumed.nebula_add_prompt_mark();
+            let saved = resumed.history_size();
+            assert_eq!(saved, expected);
+            let newest = &resumed.grid()[Line(-1)];
+            assert!(newest[Column(3)].flags.contains(Flags::WIDE_CHAR));
+            assert!(newest[Column(4)].flags.contains(Flags::WIDE_CHAR_SPACER));
+            assert_eq!(newest[Column(5)].zerowidth(), Some(['\u{301}'].as_slice()));
+            let start = Point::new(resumed.topmost_line(), Column(0));
+            let end = Point::new(Line(-1), resumed.last_column());
+            assert_eq!(
+                resumed.bounds_to_string(start, end),
+                lines[lines.len() - saved..].join("\n")
+            );
+        }
+    }
+
+    #[test]
     fn leading_marker_scan_keeps_history_cold_and_ignores_later_columns() {
         use crate::inline_content::{Marker, Packet, Registry};
 

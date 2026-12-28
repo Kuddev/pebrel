@@ -16,9 +16,14 @@
   <a href="https://github.com/Kuddev/pebrel/releases/latest"><img src="https://img.shields.io/github/v/release/Kuddev/pebrel?style=flat-square&color=2f81f7&logo=github" alt="最新リリース" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Kuddev/pebrel?style=flat-square&color=3fb950" alt="ライセンス" /></a>
   <a href="https://github.com/Kuddev/pebrel/stargazers"><img src="https://img.shields.io/github/stars/Kuddev/pebrel?style=flat-square&color=ffd33d&logo=github" alt="Stars" /></a>
+  <a href="https://atomgit.com/kettys/pebrel"><img src="https://atomgit.com/kettys/pebrel/star/badge.svg" alt="AtomGit Stars" /></a>
   <a href="https://pebrel.com/docs/"><img src="https://img.shields.io/badge/Docs-pebrel.com-0969da?style=flat-square&logo=readthedocs&logoColor=white" alt="ドキュメント" /></a>
   <a href="https://discord.gg/VFn4rcxmhn"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/%E5%8F%8B%E9%93%BE-linux.do-ffb003?style=flat-square&logo=discourse&logoColor=white" alt="linux.do" /></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
 </p>
 
 <p align="center">
@@ -37,20 +42,6 @@
 </p>
 
 ## 💖 スポンサー
-
-<table>
-  <tr>
-    <td align="center" width="240">
-      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><img src="extra/logo/sponsor_aiapi.png" alt="AIAPI" width="200" /></a><br />
-      <a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR"><strong>AIAPI</strong></a>
-    </td>
-    <td>
-      <p><strong>このプロジェクトをスポンサーしてくださっている AIAPI に、心より感謝します！</strong></p>
-      <p>AIAPI は、Web 上で最も安定した AI モデルのリレーの構築に取り組んでおり、個人開発者、技術チーム、企業に統一された API を提供しています。性能を落とさず、制限もかけない Claude と GPT のモデルを提供しており、機能の削減も希釈も一切なく、100% 純粋なネイティブ性能を実現しています。動的なマルチルートのスケジューリングによる高可用性、レイテンシーと課金の完全な透明性、そしていつでも頼れる一流のアフターサポートに支えられ、AIAPI は公式料金と比べて API のコストを 40%〜98% 削減します。</p>
-      <p><a href="https://cn.aiapi.bot/invite?code=MCYLZ5H6FR">AIAPI を見る</a></p>
-    </td>
-  </tr>
-</table>
 
 ビジネス上の協力やスポンサーについてのお問い合わせ先：[fickleheartedkeys@163.com](mailto:fickleheartedkeys@163.com)
 
@@ -192,11 +183,6 @@ cargo build --release --locked -p pebrel --bin pebrel --features gpui-shell
 </p>
 
 <p>
-  <a href="https://trendshift.io/repositories/127463?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-127463" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/127463/daily?language=Rust" alt="Kuddev/pebrel | Trendshift" width="220" /></a>
-</p>
-
-<p>
-  <a href="https://atomgit.com/kettys/pebrel"><img src="https://atomgit.com/kettys/pebrel/star/badge.svg" alt="AtomGit Stars" /></a>
   <a href="https://hub.xerj.org/contributors/Kuddev"><img src="https://hub.xerj.org/contributors/Kuddev/badge.svg" alt="XERJ Corpus Hub contributor" /></a>
 </p>
 

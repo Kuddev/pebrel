@@ -101,6 +101,38 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(screenshot)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Required if more than one window is open]:WINDOW:_default' \
+'-o+[]:OUTPUT:_files' \
+'--output=[]:OUTPUT:_files' \
+'--before=[Compare with this earlier local screenshot, left to right]:BEFORE:_files' \
+'--highlight=[Print a numbered release entry on the image (one-based, implies --promo)]:HIGHLIGHT:_default' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'--promo[Add a branded background and version label around the real pixels]' \
+'--changes[Include this build'\''s release entries in the JSON receipt]' \
+'--english[Use the English release notes instead of Simplified Chinese]' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(shot)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Required if more than one window is open]:WINDOW:_default' \
+'-o+[]:OUTPUT:_files' \
+'--output=[]:OUTPUT:_files' \
+'--before=[Compare with this earlier local screenshot, left to right]:BEFORE:_files' \
+'--highlight=[Print a numbered release entry on the image (one-based, implies --promo)]:HIGHLIGHT:_default' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'--promo[Add a branded background and version label around the real pixels]' \
+'--changes[Include this build'\''s release entries in the JSON receipt]' \
+'--english[Use the English release notes instead of Simplified Chinese]' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (orchestrate)
 _arguments "${_arguments_options[@]}" : \
 '(--file)--spec=[Inline UTF-8 JSON object containing steps and on_error]:SPEC:_default' \
@@ -278,6 +310,17 @@ _arguments "${_arguments_options[@]}" : \
 '--window=[]:WINDOW:_default' \
 '--tab=[]:TAB_INDEX:_default' \
 '--name=[]:NAME:_default' \
+'--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
+'--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(color-tab)
+_arguments "${_arguments_options[@]}" : \
+'--window=[]:WINDOW:_default' \
+'--tab=[]:TAB_INDEX:_default' \
+'--color=[]:COLOR:_default' \
 '--timeout-ms=[Maximum time to wait for a command response]:TIMEOUT_MS:_default' \
 '--pretty[Pretty-print one-shot JSON responses. Streaming subscriptions stay JSON Lines]' \
 '-h[Print help]' \
@@ -487,6 +530,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(screenshot)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (orchestrate)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -548,6 +595,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (rename-tab)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(color-tab)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -727,6 +778,17 @@ _arguments "${_arguments_options[@]}" : \
 ':name -- New custom name. An empty string restores the generated title:_default' \
 && ret=0
 ;;
+(color)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Window containing the tab]:WINDOW:_default' \
+'--timeout-ms=[]:TIMEOUT_MS:_default' \
+'--pretty[Pretty-print the JSON response. Output is JSON either way]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':tab -- Zero-based tab index from the runtime snapshot:_default' \
+':color -- Hex RGB color (#rrggbb) or "none" to clear back to the theme default:_default' \
+&& ret=0
+;;
 (move)
 _arguments "${_arguments_options[@]}" : \
 '--window=[Window containing the tab]:WINDOW:_default' \
@@ -759,6 +821,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(color)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1473,6 +1539,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(screenshot)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (orchestrate)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1534,6 +1604,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (rename-tab)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(color-tab)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1642,6 +1716,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(color)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -2038,6 +2116,8 @@ _pebrel__ctl_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
+'shot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2054,6 +2134,7 @@ _pebrel__ctl_commands() {
 'new-tab:Open a terminal tab, optionally running a program instead of the default shell' \
 'close-tab:Close an idle tab by its zero-based index' \
 'rename-tab:Set a tab'\''s custom name. An empty value restores the generated title' \
+'color-tab:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move-tab:Move a tab to another index in the same window' \
 'split:Split the focused pane in the target window' \
 'close-pane:Close an idle pane' \
@@ -2127,6 +2208,11 @@ _pebrel__ctl__close-window_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl close-window commands' commands "$@"
 }
+(( $+functions[_pebrel__ctl__color-tab_commands] )) ||
+_pebrel__ctl__color-tab_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl color-tab commands' commands "$@"
+}
 (( $+functions[_pebrel__ctl__describe_commands] )) ||
 _pebrel__ctl__describe_commands() {
     local commands; commands=()
@@ -2147,6 +2233,7 @@ _pebrel__ctl__help_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2163,6 +2250,7 @@ _pebrel__ctl__help_commands() {
 'new-tab:Open a terminal tab, optionally running a program instead of the default shell' \
 'close-tab:Close an idle tab by its zero-based index' \
 'rename-tab:Set a tab'\''s custom name. An empty value restores the generated title' \
+'color-tab:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move-tab:Move a tab to another index in the same window' \
 'split:Split the focused pane in the target window' \
 'close-pane:Close an idle pane' \
@@ -2235,6 +2323,11 @@ _pebrel__ctl__help__close-tab_commands() {
 _pebrel__ctl__help__close-window_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl help close-window commands' commands "$@"
+}
+(( $+functions[_pebrel__ctl__help__color-tab_commands] )) ||
+_pebrel__ctl__help__color-tab_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl help color-tab commands' commands "$@"
 }
 (( $+functions[_pebrel__ctl__help__describe_commands] )) ||
 _pebrel__ctl__help__describe_commands() {
@@ -2315,6 +2408,11 @@ _pebrel__ctl__help__resize-pane_commands() {
 _pebrel__ctl__help__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl help run commands' commands "$@"
+}
+(( $+functions[_pebrel__ctl__help__screenshot_commands] )) ||
+_pebrel__ctl__help__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl help screenshot commands' commands "$@"
 }
 (( $+functions[_pebrel__ctl__help__send-key_commands] )) ||
 _pebrel__ctl__help__send-key_commands() {
@@ -2405,6 +2503,11 @@ _pebrel__ctl__resize-pane_commands() {
 _pebrel__ctl__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel ctl run commands' commands "$@"
+}
+(( $+functions[_pebrel__ctl__screenshot_commands] )) ||
+_pebrel__ctl__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel ctl screenshot commands' commands "$@"
 }
 (( $+functions[_pebrel__ctl__send-key_commands] )) ||
 _pebrel__ctl__send-key_commands() {
@@ -2527,6 +2630,7 @@ _pebrel__help__ctl_commands() {
     local commands; commands=(
 'describe:Describe the protocol version, runtime version, and available capabilities' \
 'snapshot:Read the authoritative window, tab, pane, and task-state projection' \
+'screenshot:Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites' \
 'orchestrate:Execute one typed multi-step terminal workflow in a single Runtime request' \
 'agents:List only panes Pebrel recognizes as AI agents, with semantic state and session identity' \
 'agent-start:Start a verified AI CLI in a new terminal tab and assign a stable name' \
@@ -2543,6 +2647,7 @@ _pebrel__help__ctl_commands() {
 'new-tab:Open a terminal tab, optionally running a program instead of the default shell' \
 'close-tab:Close an idle tab by its zero-based index' \
 'rename-tab:Set a tab'\''s custom name. An empty value restores the generated title' \
+'color-tab:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move-tab:Move a tab to another index in the same window' \
 'split:Split the focused pane in the target window' \
 'close-pane:Close an idle pane' \
@@ -2614,6 +2719,11 @@ _pebrel__help__ctl__close-tab_commands() {
 _pebrel__help__ctl__close-window_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help ctl close-window commands' commands "$@"
+}
+(( $+functions[_pebrel__help__ctl__color-tab_commands] )) ||
+_pebrel__help__ctl__color-tab_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help ctl color-tab commands' commands "$@"
 }
 (( $+functions[_pebrel__help__ctl__describe_commands] )) ||
 _pebrel__help__ctl__describe_commands() {
@@ -2689,6 +2799,11 @@ _pebrel__help__ctl__resize-pane_commands() {
 _pebrel__help__ctl__run_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help ctl run commands' commands "$@"
+}
+(( $+functions[_pebrel__help__ctl__screenshot_commands] )) ||
+_pebrel__help__ctl__screenshot_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help ctl screenshot commands' commands "$@"
 }
 (( $+functions[_pebrel__help__ctl__send-key_commands] )) ||
 _pebrel__help__ctl__send-key_commands() {
@@ -2864,6 +2979,7 @@ _pebrel__help__tab_commands() {
 'new:Open a terminal tab, optionally running a program instead of the default shell' \
 'close:Close an idle tab' \
 'rename:Set a tab'\''s custom name. Pass an empty name to restore the generated title' \
+'color:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move:Move a tab to another index in the same window' \
     )
     _describe -t commands 'pebrel help tab commands' commands "$@"
@@ -2872,6 +2988,11 @@ _pebrel__help__tab_commands() {
 _pebrel__help__tab__close_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help tab close commands' commands "$@"
+}
+(( $+functions[_pebrel__help__tab__color_commands] )) ||
+_pebrel__help__tab__color_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help tab color commands' commands "$@"
 }
 (( $+functions[_pebrel__help__tab__move_commands] )) ||
 _pebrel__help__tab__move_commands() {
@@ -3203,6 +3324,7 @@ _pebrel__tab_commands() {
 'new:Open a terminal tab, optionally running a program instead of the default shell' \
 'close:Close an idle tab' \
 'rename:Set a tab'\''s custom name. Pass an empty name to restore the generated title' \
+'color:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move:Move a tab to another index in the same window' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -3213,12 +3335,18 @@ _pebrel__tab__close_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel tab close commands' commands "$@"
 }
+(( $+functions[_pebrel__tab__color_commands] )) ||
+_pebrel__tab__color_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel tab color commands' commands "$@"
+}
 (( $+functions[_pebrel__tab__help_commands] )) ||
 _pebrel__tab__help_commands() {
     local commands; commands=(
 'new:Open a terminal tab, optionally running a program instead of the default shell' \
 'close:Close an idle tab' \
 'rename:Set a tab'\''s custom name. Pass an empty name to restore the generated title' \
+'color:Set a tab'\''s custom color (#rrggbb), or "none" to clear back to the theme default' \
 'move:Move a tab to another index in the same window' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -3228,6 +3356,11 @@ _pebrel__tab__help_commands() {
 _pebrel__tab__help__close_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel tab help close commands' commands "$@"
+}
+(( $+functions[_pebrel__tab__help__color_commands] )) ||
+_pebrel__tab__help__color_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel tab help color commands' commands "$@"
 }
 (( $+functions[_pebrel__tab__help__help_commands] )) ||
 _pebrel__tab__help__help_commands() {

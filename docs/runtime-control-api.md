@@ -98,6 +98,7 @@ pebrel window close 3                            # 关闭空闲窗口
 pebrel tab new --cwd ./project --command claude   # 在新标签中直接启动命令
 pebrel tab new --window 3 --cwd ./project --command claude --resume
 pebrel tab rename 2 tests --window 3             # 按窗口内零基索引重命名 tab
+pebrel tab color 2 "#ff5500" --window 3          # 实时设置 tab 颜色（传 none 恢复主题默认）
 pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 ```
 
@@ -144,6 +145,12 @@ Agent 投递时，状态结束不能单独证明某一条请求已完成。`sett
 放在同一次 PTY 写入中；终端启用 bracketed paste 时同时使用粘贴包络。它不依赖首次
 屏幕重绘或固定延时来推断输入已经接收。普通 shell 保留回显屏障，`--no-submit` 不附加
 边界键或 Enter。此处的提交只说明已交给 PTY 输入链路，不是服务端模型请求成功的保证。
+
+对当前占据前台的 Pi（`pane.prompt`、`agent.prompt` / `agent send`、`agent.delegate`），
+在终端已启用 bracketed paste 时会将单行非空文本作为粘贴块写入，避免逐字符输入触发
+编辑器补全弹窗吞掉回车。`--no-submit` 仅写入文本，不附加提交键；需要提交时仍沿用
+回显屏障并按当前键盘协议发送一次 Enter（不附加 Right）。未启用 bracketed paste 时
+保持原生文本输入，也不放宽 Prompt 的单行、控制字符和大小限制。
 
 `agent send` 与 `agent delegate` 的结果合同不同：前者只负责投递（可选同步等待），后者从
 `PEBREL_PANE_ID` 记录调用 Agent 的位置和会话身份，登记并提交成功后立即返回。目标 Agent 的
@@ -204,10 +211,12 @@ Pane ID 当前在 Window 内稳定，而不是进程内全局唯一。存在多�
 | `agent.wait` | 等待同一 Agent generation 的状态跃迁；被替换/退出即明确失败 | `agent`, `generation`, `state`, `timeout_ms`, `after_seq?` |
 | `window.create` | 创建新窗口 | `cwd?`, `shell?` |
 | `window.close` | 关闭空闲窗口；忙碌 Pane 返回显式确认错误 | `window_id?` |
+| `window.capture` | 读取一个 GPUI 窗口的真实 PNG，可附带当前版本更新条目 | `window_id?`, `promo?`, `changes?`, `highlight?`, `english?` |
 | `window.focus` | 聚焦窗口或 Pane | `window_id?`, `pane_id?` |
 | `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `cwd?`, `host_cwd?`, `shell?`, `argv?` |
 | `tab.close` | 按窗口内零基索引关闭空闲 Tab | `window_id?`, `tab_index` |
 | `tab.rename` | 设置或清除 Tab 自定义名称 | `window_id?`, `tab_index`, `name` |
+| `tab.color` | 实时设置 Tab 自定义颜色（`#rrggbb`），传 `none` 或 `null` 恢复主题默认 | `window_id?`, `tab_index`, `color` |
 | `tab.move` | 在同一窗口内移动 Tab | `window_id?`, `tab_index`, `to_index` |
 | `pane.split` | 从当前或指定 Pane 向右/向下分屏 | `window_id?`, `pane_id?`, `direction` |
 | `pane.close` | 关闭空闲 Pane；忙碌 Pane 返回显式确认错误 | `window_id?`, `pane_id` |
@@ -258,6 +267,37 @@ Windows 本地 PowerShell 的终端剪贴板操作可委托给当前 PSReadLine 
 该能力只用于用户剪贴板操作及其广播接收端，不能作为 Runtime API 目标已开启
 bracketed paste 的证明；`pane.paste` 和 `agent.paste` 仍遵循上述协议校验。
 详见[剪贴板能力边界](../architecture/notes/pebrel_app/gpui_shell/terminal/view/2026-10-23-powershell-clipboard-paste.md)。
+
+## 原生窗口出片
+
+先用 `pebrel ctl describe` 确认 `capabilities` 含 `window.capture`。`snapshot` 返回的是结构信息，
+`window.capture` 才读取可见 Pebrel 窗口的实际像素。它不会切换标签、聚焦、执行命令或拍摄整个桌面。
+有多个可见窗口时必须显式传入 `--window`，编号来自 `pebrel ctl snapshot`。不要在截图中展示敏感内容；
+窗口内可见的其他分屏、弹窗、路径和命令均可能入图，不会自动脱敏或上传。
+
+```sh
+pebrel ctl screenshot -o before.png
+pebrel ctl screenshot --window 1 --changes -o after.png --pretty
+pebrel ctl screenshot --window 1 --before before.png --promo -o comparison.png
+pebrel ctl screenshot --window 1 --highlight 2 -o release.png
+```
+
+`shot` 是 `screenshot` 的别名。省略 `-o` 会在调用者的当前目录创建带窗口号、时间戳的新 PNG。
+不覆盖已有文件。`--before` 只在 CLI 本地读取已有 PNG，按左旧右新并排展示；建议自行复现相同的
+主题、尺寸、命令和工作区，不会自动安装或切换旧版。`--promo` 在截图外围加上品牌和运行版本号。
+`--changes` 返回运行版本内置的更新条目，`--highlight N` 将第 N 条印在图上（从 1 开始，自动加品牌，
+过长时在图上省略，回执保留完整条目）。默认为中文，`--english` 选择英文。条目是发布说明，不是自动
+从画面推断的变化；请先展示与条目相符的功能，再请求截图。
+
+原始 v1 请求的 `method` 为 `window.capture`，例如 `params: {"window_id":1,"changes":true,"highlight":2}`。
+返回 `window_id`、`tab_id`、`version`、`width`、`height`、`format: "png"` 和 `png_base64`，按需返回
+`changes` 数组和 `highlight` 文本。Runtime 不接受输出路径、原生句柄或基线文件；CLI 保存成功后以
+`path`、`bytes` 替代图像数据。图像不进入订阅或普通快照，插件和移动端权限不变。
+
+原生像素每边最多 4096，BGRA 最多 32 MiB；排版后最多 1200 万像素。Windows 使用客户端区域，macOS
+捕获指定窗口（可能需要系统授权），Linux 支持 X11；原生 Wayland 不降级为桌面截图。目标不存在、
+窗口不唯一、平台不支持、不可见或捕获期间换页分别返回 `target_not_found`、`ambiguous_window`、
+`capture_unsupported`、`capture_unavailable` 或 `capture_changed`。同时只处理一个请求（`capture_busy`）。
 
 ## 单请求编排
 

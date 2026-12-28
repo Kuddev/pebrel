@@ -445,7 +445,7 @@ pub struct TerminalView {
     scrollbar_hovered: bool,
     scrollbar_visibility: pebrel_settings::ScrollbarVisibility,
     origin: Point<Pixels>,
-    cell_width: Pixels,
+    pub(super) cell_width: Pixels,
     pub(super) line_height: Pixels,
     cols: usize,
     rows: usize,
@@ -521,7 +521,7 @@ pub struct TerminalView {
     last_output_frame: Option<std::time::Instant>,
     /// 在途的输出尾帧定时器（间隔内批次的补帧）。
     output_trailing_frame: Option<gpui::Task<()>>,
-    _cursor_blink_subscriptions: [gpui::Subscription; 3],
+    _cursor_blink_subscriptions: [gpui::Subscription; 4],
     _history_subscription: gpui::Subscription,
     /// 最近一次由设置页下发的默认样式。只在它真正变化时清理 shell 的
     /// DECSCUSR/DEC mode 12 覆盖，避免无关设置变更打断 vim 等程序光标。
@@ -608,6 +608,10 @@ impl TerminalView {
         typography::startup_cell_metrics_at_scale(scale, cx)
     }
 
+    pub(in crate::gpui_shell) fn output_visible(&self) -> bool {
+        self.output_visible
+    }
+
     pub(super) fn effect_output_visible(&self) -> bool {
         self.output_visible && self.answer_reader.is_none()
     }
@@ -634,6 +638,7 @@ impl TerminalView {
                 self.cursor_blink_tick = None;
                 self.cursor_visible = true;
                 self.output_trailing_frame = None;
+                self.native_results.prune_hidden(cx);
                 self.schedule_history_compaction(cx);
                 // 隐藏即输出帧时间线的终结：恢复可见后的第一批输出按「无上一
                 // 帧」立即渲染。不清的话，快速翻转（隐藏不足 8ms）会让恢复后
@@ -1135,6 +1140,7 @@ impl TerminalView {
     /// 的并发，持续输出流仍近似逐帧——这里的下限才是风暴期的节流阀。
     fn schedule_output_frame(&mut self, cx: &mut Context<Self>) {
         if !self.output_visible {
+            self.native_results.prune_hidden(cx);
             if self.history_compaction.is_none() {
                 self.schedule_history_compaction(cx);
             }
@@ -1433,6 +1439,7 @@ impl TerminalView {
     }
 
     fn track_encoded_key(&mut self, ks: &gpui::Keystroke, mode: &TermMode, cx: &mut Context<Self>) {
+        self.path_drop.observe_key(ks);
         self.image_paste.observe_key(ks);
         if self.marked_text.is_some() || mode.contains(TermMode::ALT_SCREEN) {
             return;
@@ -1773,9 +1780,17 @@ impl gpui::EntityInputHandler for TerminalView {
             self.unmark_text(window, cx);
             return;
         }
-        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
+        // The focus handle can remain selected while the native window is
+        // inactive. A delayed preedit cannot acquire ownership in that gap.
+        if self.answer_reader.is_some()
+            || !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+        {
             return;
         }
+        // Starting preedit changes the insertion owner even if it is later
+        // cancelled and the PTY never receives a byte.
+        self.image_paste.clipboard_retry = None;
         if self.marked_text.as_deref() != Some(new_text) {
             self.marked_text = Some(new_text.to_owned());
             self.restart_cursor_blink(cx);

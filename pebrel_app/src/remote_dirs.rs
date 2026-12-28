@@ -173,6 +173,8 @@ pub fn path_request(token: &str, cwd: &str) -> Option<PathRequest> {
         // 绝对路径：`/usr/` → `/usr`，`/` → `/`。
         let trimmed = dir_part.trim_end_matches('/');
         if trimmed.is_empty() { "/".to_owned() } else { trimmed.to_owned() }
+    } else if cwd == "/" {
+        format!("/{}", dir_part.trim_end_matches('/'))
     } else {
         let cwd = cwd.trim_end_matches('/');
         if cwd.is_empty() || !cwd.starts_with('/') {
@@ -240,6 +242,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_token_at_root_asks_the_root_directory() {
+        let request = path_request("us", "/").unwrap();
+        assert_eq!(request.dir, "/");
+        assert_eq!(request.prefix, "us");
+        assert_eq!(request.dir_part, "");
+    }
+
+    #[test]
+    fn a_relative_path_at_root_uses_one_leading_slash() {
+        let request = path_request("usr/lo", "/").unwrap();
+        assert_eq!(request.dir, "/usr");
+        assert_eq!(request.prefix, "lo");
+        assert_eq!(request.dir_part, "usr/");
+    }
+
+    #[test]
     fn an_absolute_token_ignores_the_working_directory() {
         let request = path_request("/us", "/home/kud").unwrap();
         assert_eq!(request.dir, "/", "还没打完第一段，问的是根");
@@ -256,8 +274,13 @@ mod tests {
     fn a_windows_working_directory_yields_no_request() {
         assert_eq!(path_request("ma", "D:\\temp_build"), None);
         assert_eq!(path_request("ma", ""), None);
+        assert_eq!(path_request("usr/lo", "D:\\temp_build"), None);
+        assert_eq!(path_request("usr/lo", ""), None);
         // 绝对 token 不依赖 cwd，照样成立。
         assert!(path_request("/us", "D:\\temp_build").is_some());
+        let request = path_request("/usr/lo", "").unwrap();
+        assert_eq!(request.dir, "/usr");
+        assert_eq!(request.dir_part, "/usr/");
     }
 
     /// `~` 只有来宾自己知道展开成什么。

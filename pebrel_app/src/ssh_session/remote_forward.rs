@@ -6,12 +6,15 @@
 //! target without blocking the SSH event loop.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use log::{info, warn};
 use tokio::net::TcpStream;
 
-use super::{ClientSession, SessionError, lifecycle};
+use super::{ClientSession, SessionError, SharedSession, SshDestination, lifecycle};
+
+mod ownership;
+use ownership::{Registry, Reservation};
 
 pub(super) const MAX_CONNECTIONS: usize = 64;
 
@@ -87,11 +90,12 @@ fn normalize_bind_key(address: &str) -> String {
     }
 }
 
-/// Parse `RemoteForward [bind_address:]port host:hostport` from two tokens
-/// (as emitted by `ssh -G` or `ssh_config_tokens`).
-/// Returns `None` for Unix domain socket paths or malformed entries.
-pub(super) fn push_tokens(list: &mut Vec<RemoteForwardSpec>, tokens: &[String]) {
-    if let [bind_spec, target_spec] = tokens
+/// Parse `RemoteForward [bind_address:]port host:hostport` from `ssh -G`.
+/// Keep the exact two-field requirement; other lines are not TCP forwards.
+pub(super) fn push_resolved(list: &mut Vec<RemoteForwardSpec>, value: &str) {
+    let mut fields = value.split_ascii_whitespace();
+    if let (Some(bind_spec), Some(target_spec), None) =
+        (fields.next(), fields.next(), fields.next())
         && let Some(spec) = parse_remote_forward_tokens(bind_spec, target_spec)
         && !list.contains(&spec)
     {
@@ -144,6 +148,71 @@ fn split_host_port(spec: &str) -> Option<(&str, &str)> {
         return Some((host, port));
     }
     spec.rsplit_once(':')
+}
+
+/// A private transport reference for the listener only. In particular, neither the
+/// shell channel nor the shell's agent grant is retained by other panes.
+pub(super) struct Listener {
+    session: SharedSession,
+    jumps: Vec<SharedSession>,
+    table: Arc<RemoteForwardTable>,
+    address: String,
+    port: u16,
+    reservation: Option<Arc<Reservation<Self>>>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let address = std::mem::take(&mut self.address);
+        let cleanup = cancel(self.session.clone(), &self.table, address, self.port);
+        if self.session.is_closed() {
+            return;
+        }
+        // Transport shutdown may also drop the last reference outside its runtime.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let jumps = std::mem::take(&mut self.jumps);
+        let reservation = self.reservation.take();
+        runtime.spawn(async move {
+            // Keep the slot reserved until the bounded cancellation completes, even
+            // when the same route is reopened immediately after closing its last pane.
+            let _keep_alive = (reservation, jumps);
+            if let Err(error) = cleanup.await {
+                warn!("SSH RemoteForward cancellation failed: {error}");
+            }
+        });
+    }
+}
+
+pub(super) async fn acquire_dedicated(
+    route: &str,
+    destination: &SshDestination,
+    session: &SharedSession,
+    jumps: &[SharedSession],
+    table: &Arc<RemoteForwardTable>,
+) -> Vec<Arc<Listener>> {
+    static LISTENERS: Registry<Listener> = Registry::new();
+    LISTENERS
+        .acquire(
+            route,
+            destination,
+            |owner| owner.session.is_closed(),
+            |spec, reservation| {
+                let session = session.clone();
+                let jumps = jumps.to_vec();
+                let table = table.clone();
+                async move {
+                    // Collect a bounded reply even if startup is cancelled, so an
+                    // accepted listener (including an allocated port) is released.
+                    tokio::spawn(async move {
+                        let (address, port) = activate(&session, &table, &[spec]).await.pop()?;
+                        Some(Listener { session, jumps, table, address, port, reservation })
+                    })
+                    .await
+                    .ok()?
+                }
+            },
+        )
+        .await
 }
 
 /// Request all configured `RemoteForward` listeners on an authenticated session.
@@ -220,20 +289,21 @@ pub(super) async fn activate(
     active
 }
 
-#[cfg(test)]
-pub(super) async fn cancel(
-    session: &ClientSession,
+fn cancel(
+    session: SharedSession,
     table: &RemoteForwardTable,
-    bind_address: &str,
+    bind_address: String,
     bound_port: u16,
-) -> Result<(), SessionError> {
-    table.unregister(bind_address, bound_port);
-    lifecycle::network(
-        "cancel remote port forward",
-        session.cancel_tcpip_forward(bind_address.to_owned(), u32::from(bound_port)),
-    )
-    .await?;
-    Ok(())
+) -> impl Future<Output = Result<(), SessionError>> + use<> {
+    table.unregister(&bind_address, bound_port);
+    async move {
+        lifecycle::network(
+            "cancel remote port forward",
+            session.cancel_tcpip_forward(bind_address, u32::from(bound_port)),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 pub(super) async fn handle_channel(
@@ -330,6 +400,8 @@ port 22
 remoteforward 7890 [127.0.0.1]:7897
 remoteforward [::1]:8443 [::1]:443
 remoteforward 7890 [127.0.0.1]:7897
+remoteforward 9999 [::1]:2222 extra
+remoteforward 8888
 ";
         let resolved = super::super::parse_resolved_config("devbox", output).unwrap();
         assert_eq!(resolved.remote_forwards.len(), 2);
@@ -446,6 +518,7 @@ remoteforward 7890 [127.0.0.1]:7897
                         handshake: super::super::lifecycle::Handshake::default(),
                         disconnect_reason: Default::default(),
                         remote_forwards: table.clone(),
+                        agent_forward: None,
                         remote_forward_tasks: tokio::task::JoinSet::new(),
                         known_hosts_path: Some(known_hosts),
                     },
@@ -484,7 +557,7 @@ remoteforward 7890 [127.0.0.1]:7897
                 assert_eq!(reply, b"ping-remote");
                 echo_task.await.unwrap();
 
-                cancel(&session, &table, "127.0.0.1", 41234).await.unwrap();
+                cancel(Arc::new(session), &table, "127.0.0.1".into(), 41234).await.unwrap();
                 assert_eq!(table.lookup("127.0.0.1", 41234), None);
                 assert_eq!(
                     cancelled.lock().unwrap().as_slice(),

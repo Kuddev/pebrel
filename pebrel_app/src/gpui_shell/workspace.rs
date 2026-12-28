@@ -350,20 +350,16 @@ const PALETTE_METADATA_MAX_WIDTH: f32 = 260.0;
 /// 与 Shell 选择器的 launcher row 共用同一命中高度；不能只放大文字或底色，
 /// 否则 hover、点击和键盘选中会再次出现三套几何。
 const PALETTE_ROW_HEIGHT: f32 = 42.0;
+const PALETTE_TWO_LINE_ROW_HEIGHT: f32 = 52.0;
 const PALETTE_GROUP_HEADER_HEIGHT: f32 = 40.0;
 const PALETTE_FILTER_BAR_HEIGHT: f32 = 44.0;
 const PALETTE_ROW_GAP: f32 = 4.0;
 const PALETTE_SCROLLBAR_CONTENT_GUTTER: f32 = 16.0;
 
-pub(super) use palette_action::WorkspacePaletteAction;
-
-#[derive(Clone, Copy)]
-enum WorkspacePaletteHintStyle {
-    /// 路径、会话来源、连接种类等补充身份信息。
-    Metadata,
-    /// 可直接触发该动作的键位；渲染为独立 keycap，不与普通说明混淆。
-    Shortcut,
-}
+pub(super) use palette_action::{
+    PaletteHoverAction, PaletteIcon, WorkspacePaletteAction, WorkspacePaletteHintStyle,
+    WorkspacePaletteRow,
+};
 
 /// Quick Jump 把不同数据源当成一等 scope，而不是把 `AI`、`SSH`
 /// 当搜索关键字。这里只有已经接通真实端到端动作的数据源；Recipe/Files 在
@@ -446,25 +442,6 @@ impl WorkspacePaletteFilter {
             Self::QuickJump(filter) => filter.placeholder(language),
         }
     }
-}
-
-#[derive(Clone)]
-struct WorkspacePaletteRow {
-    group_order: usize,
-    group: String,
-    label: String,
-    hint: String,
-    hint_style: WorkspacePaletteHintStyle,
-    search: String,
-    action: WorkspacePaletteAction,
-    icon: Option<PaletteIcon>,
-}
-
-#[derive(Clone)]
-enum PaletteIcon {
-    Shell(crate::gpui_shell::widgets::ShellIcon),
-    Host(&'static crate::display::ui::os_icons::OsIcon),
-    Symbol(SharedString),
 }
 
 pub(super) fn open_in_file_manager(path: &Path) {
@@ -672,8 +649,8 @@ pub struct NebulaWorkspace {
     /// 侧栏和顶栏共用 GPUI 屏幕帧时钟。
     spinner_phase: f32,
     spinner_last: std::time::Instant,
-    /// render 与 next-frame 回调之间的单槽门闩：防止其他 UI 更新重复挂帧。
-    spinner_frame_pending: std::cell::Cell<bool>,
+    /// One pending timer or queued vsync per window, shared by all badges.
+    spinner_clock: agents::SpinnerClock,
     /// 上一次 render 是否真的画出了运行态徽章；滚出视口后不应继续唤醒窗口。
     spinner_visible: std::cell::Cell<bool>,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
@@ -755,10 +732,7 @@ impl NebulaWorkspace {
             cx.observe_window_activation(window, |workspace, window, cx| {
                 let active = window.is_window_active();
                 if !active {
-                    workspace.cancel_details_panel_resize(cx);
-                    workspace.cancel_left_sidebar_resize(cx);
-                    workspace.cancel_split_drag(cx);
-                    workspace.cancel_pane_drag(cx);
+                    workspace.cancel_pointer_drag(window, cx);
                 }
                 if workspace.spinner_window_active != active {
                     workspace.spinner_window_active = active;
@@ -895,7 +869,7 @@ impl NebulaWorkspace {
             _spinner_activation_sub: spinner_activation_sub,
             spinner_phase: 0.0,
             spinner_last: cx.background_executor().now(),
-            spinner_frame_pending: std::cell::Cell::new(false),
+            spinner_clock: Default::default(),
             spinner_visible: std::cell::Cell::new(false),
             window_close_confirm_open: false,
             window_close_pending: false,

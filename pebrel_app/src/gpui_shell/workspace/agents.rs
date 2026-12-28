@@ -10,8 +10,8 @@ use gpui::{Context, Window};
 use pebrel_split::SplitTree;
 
 use super::{
-    NebulaWorkspace, TabMeta, WorkspacePaletteAction, WorkspacePaletteRow, WorkspaceTab,
-    new_tab_insert_index,
+    NebulaWorkspace, PaletteHoverAction, PaletteIcon, TabMeta, WorkspacePaletteAction,
+    WorkspacePaletteRow, WorkspaceTab, new_tab_insert_index,
 };
 
 /// 精确 pane id 必须严格路由：已关闭 pane 的迟到事件不能污染当前活跃
@@ -56,39 +56,59 @@ pub(super) fn ai_session_palette_rows(
         let group = crate::display::command_palette::source_group_label(session.source);
         let place = session.place_label();
         let time = crate::ai_sessions::relative_label(session.modified, language);
-        let location = if place.is_empty() { time } else { format!("{place} · {time}") };
         let source = session.source.display_name();
-        let search = format!("{} {} {}", session.title, session.project, session.source.label());
+        let subtitle =
+            if place.is_empty() { source.to_owned() } else { format!("{source} · {place}") };
+        let search_base = format!(
+            "{} {} {} {} {}",
+            session.title,
+            session.project,
+            session.id,
+            session.source.label(),
+            source
+        );
         let cwd = (!session.project.trim().is_empty())
             .then(|| std::path::PathBuf::from(session.project.trim()))
             .filter(|path| path.is_dir());
-        if let Some(command) = session.resume_command() {
-            rows.push(WorkspacePaletteRow {
-                group_order,
-                group: group.clone(),
-                label: session.title.clone(),
-                hint: language.format(
-                    Message::WorkspaceResumeHint,
-                    &[("source", source), ("location", &location)],
-                ),
-                hint_style: super::WorkspacePaletteHintStyle::Metadata,
-                search: format!("恢复 resume {search}"),
-                action: WorkspacePaletteAction::RunAiSession { command, cwd: cwd.clone() },
-                icon: None,
+        let resume_action = session
+            .resume_command()
+            .map(|command| WorkspacePaletteAction::RunAiSession { command, cwd: cwd.clone() });
+        let fork_action = session
+            .fork_command()
+            .map(|command| WorkspacePaletteAction::RunAiSession { command, cwd: cwd.clone() });
+        let Some(primary_action) = resume_action.clone().or_else(|| fork_action.clone()) else {
+            continue;
+        };
+        let mut hover_actions = Vec::new();
+        let mut search_terms = Vec::new();
+        if let Some(action) = resume_action {
+            search_terms.push("恢复 resume");
+            hover_actions.push(PaletteHoverAction {
+                label: language.text(Message::WorkspaceResumeAction).to_owned(),
+                action,
+                primary: true,
             });
         }
-        if let Some(command) = session.fork_command() {
-            rows.push(WorkspacePaletteRow {
-                group_order,
-                group: group.clone(),
-                label: language.format(Message::WorkspaceForkLabel, &[("title", &session.title)]),
-                hint: format!("{source} · {location}"),
-                hint_style: super::WorkspacePaletteHintStyle::Metadata,
-                search: format!("分叉 fork {search}"),
-                action: WorkspacePaletteAction::RunAiSession { command, cwd: cwd.clone() },
-                icon: None,
+        if let Some(action) = fork_action {
+            search_terms.push("分叉 fork");
+            hover_actions.push(PaletteHoverAction {
+                label: language.text(Message::WorkspaceForkAction).to_owned(),
+                action,
+                primary: hover_actions.is_empty(),
             });
         }
+        rows.push(WorkspacePaletteRow {
+            group_order,
+            group,
+            label: session.title,
+            subtitle: Some(subtitle),
+            hint: time,
+            hint_style: super::WorkspacePaletteHintStyle::Metadata,
+            search: format!("{} {search_base}", search_terms.join(" ")),
+            action: primary_action,
+            hover_actions,
+            icon: Some(PaletteIcon::Agent(session.source)),
+        });
     }
     rows
 }
@@ -109,32 +129,57 @@ fn window_minimized(_window: &Window) -> bool {
     false
 }
 
-impl NebulaWorkspace {
-    pub(super) fn arm_activity_spinner_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
-        const PERIOD_SECS: f32 = 1.0;
+mod cadence;
 
-        if self.spinner_frame_pending.get()
+#[derive(Default)]
+pub(super) struct SpinnerClock {
+    cadence: cadence::FrameCadence,
+    pending: Option<gpui::Task<()>>,
+}
+
+impl NebulaWorkspace {
+    pub(super) fn arm_activity_spinner_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spinner_clock.pending.is_some()
             || !self.spinner_visible.get()
             || self.spinner_offscreen(window)
         {
             return;
         }
-        self.spinner_frame_pending.set(true);
-        let workspace = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.spinner_frame_pending.set(false);
+        // on_next_frame wakes the platform even without a dirty view. Wait
+        // before queuing it, not inside a display-rate callback loop.
+        let executor = cx.background_executor().clone();
+        let delay = self.spinner_clock.cadence.delay(executor.now());
+        let timer = executor.timer(delay);
+        self.spinner_clock.pending = Some(cx.spawn_in(window, async move |workspace, cx| {
+            timer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
                 if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                    workspace.spinner_clock = SpinnerClock::default();
                     return;
                 }
-                let now = cx.background_executor().now();
-                let delta = now.saturating_duration_since(workspace.spinner_last);
-                workspace.spinner_last = now;
-                workspace.spinner_phase =
-                    (workspace.spinner_phase + delta.as_secs_f32() / PERIOD_SECS).rem_euclid(1.0);
-                cx.notify();
+                let owner = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner.update(cx, |workspace, cx| {
+                        workspace.spinner_clock.pending = None;
+                        if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                            workspace.spinner_clock.cadence = Default::default();
+                            return;
+                        }
+                        let now = cx.background_executor().now();
+                        let delta = now.saturating_duration_since(workspace.spinner_last);
+                        workspace.spinner_last = now;
+                        workspace.spinner_phase =
+                            (workspace.spinner_phase + delta.as_secs_f32()).rem_euclid(1.0);
+                        workspace.spinner_clock.cadence.presented(now);
+                        cx.notify();
+                    });
+                });
             });
-        });
+        }));
     }
 
     /// 转圈没有观众只有两种情况：托盘隐藏（Nebula 自己记账）和最小化。
