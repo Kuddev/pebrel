@@ -1,13 +1,16 @@
-/// 目标主机是否命中绕过列表。规则与 curl 的 `NO_PROXY` 对齐：`*` 全绕过；
-/// 条目做完整匹配或点边界后缀匹配（`example.com` 命中 `a.example.com`，
+use std::net::IpAddr;
+
+/// 目标主机是否命中绕过列表。`*` 全绕过，IP 地址按数值匹配。
+/// 域名做完整匹配或点边界后缀匹配（`example.com` 命中 `a.example.com`，
 /// 不命中 `notexample.com`）。另收 WinINET ProxyOverride 的两种惯用形态：
 /// `<local>`（无点主机名）与尾通配（`192.168.*` / `*.example.com`）——
 /// Windows 代理软件写进注册表的就是这些，不认等于系统绕过列表白读。
 pub(super) fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
     let host = target_host.trim_end_matches('.').to_ascii_lowercase();
+    let host_ip = host.parse::<IpAddr>().ok();
     no_proxy.iter().any(|entry| {
         if entry.contains('/') {
-            return in_network(&host, entry);
+            return host_ip.is_some_and(|ip| in_network(ip, entry));
         }
         if entry == "*" {
             return true;
@@ -20,6 +23,9 @@ pub(super) fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
                 return host.starts_with(prefix);
             }
         }
+        if let Ok(address) = entry.trim_end_matches('.').parse::<IpAddr>() {
+            return host_ip == Some(address);
+        }
         let suffix = entry
             .strip_prefix("*.")
             .or_else(|| entry.strip_prefix('.'))
@@ -29,13 +35,9 @@ pub(super) fn bypassed(target_host: &str, no_proxy: &[String]) -> bool {
     })
 }
 
-fn in_network(host: &str, network: &str) -> bool {
-    use std::net::IpAddr;
-
+fn in_network(host: IpAddr, network: &str) -> bool {
     let Some((network, prefix)) = network.split_once('/') else { return false };
-    let (Ok(host), Ok(network), Ok(prefix)) =
-        (host.parse::<IpAddr>(), network.parse::<IpAddr>(), prefix.parse::<u32>())
-    else {
+    let (Ok(network), Ok(prefix)) = (network.parse::<IpAddr>(), prefix.parse::<u32>()) else {
         return false;
     };
     match (host, network) {
@@ -54,6 +56,21 @@ fn in_network(host: &str, network: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_ipv4_bypass_does_not_match_a_dns_suffix() {
+        let entries = ["100.64.0.8".into()];
+        assert!(bypassed("100.64.0.8", &entries));
+        assert!(!bypassed("mesh.100.64.0.8", &entries));
+    }
+
+    #[test]
+    fn literal_ipv6_bypass_matches_equivalent_spellings() {
+        let expanded = "fd00:0:0:0:0:0:0:8";
+        assert!(bypassed(expanded, &["fd00::8".into()]));
+        assert!(bypassed("fd00::8", &[expanded.into()]));
+        assert!(!bypassed("fd00::9", &[expanded.into()]));
+    }
 
     #[test]
     fn private_network_cidr_bypasses_only_matching_ip_addresses() {

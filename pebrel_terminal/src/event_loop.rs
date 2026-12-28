@@ -97,19 +97,17 @@ fn trace_terminal_state<U: EventListener>(stage: &str, terminal: &Term<U>) {
     );
 }
 
-/// One coalesced resize waiting at a stream boundary.
-///
-/// `notify_pty` distinguishes a full commit from a grid-only preview.
+/// The last PTY commit and, only if newer, a grid-only preview.
 #[derive(Copy, Clone, Debug)]
-struct PendingResize {
-    window_size: WindowSize,
-    notify_pty: bool,
+enum PendingResize {
+    Commit { size: WindowSize, preview: Option<WindowSize> },
+    Preview(WindowSize),
 }
 
 /// Resolve a full PTY commit (`None` preview) or a grid-only preview under the
 /// terminal lock. The alternate screen crops cells and resets scroll margins;
-/// a cancelled drag gets no child redraw. Restore the committed geometry only
-/// if the application entered the alternate screen during a primary preview.
+/// a cancelled drag gets no child redraw. Apply the result with
+/// [`Term::resize_with_pty`] so a screen switch can end the preview immediately.
 pub fn grid_resize_target<T>(
     terminal: &Term<T>,
     pty_size: WindowSize,
@@ -570,38 +568,28 @@ where
     ///
     /// Returns `Err(())` on shutdown. Coalesce sizes until the old geometry drains.
     fn drain_recv_channel(&mut self, state: &mut State) -> Result<(), ()> {
-        // Resize storms (live window drags) queue faster than
-        // ResizePseudoConsole drains them — the console host performs a full
-        // viewport reflow per call. Within one drain only the newest size
-        // matters: intermediate sizes carry no information (the next message
-        // supersedes them), and the final size is never dropped because it is
-        // always the last one seen. The slower the host reflows, the more
-        // sizes pile up per drain and the harder the coalescing works.
-        //
-        // Grid-only and full resizes coalesce into the same slot, and a full
-        // resize never loses to a later grid-only one: the child must still be
-        // told about the geometry it is already producing output for. The
-        // reverse is fine — a full resize supersedes a pending grid-only one,
-        // because it reflows the grid too.
+        // A drag can queue several sizes during one ResizePseudoConsole.
+        // Only coalesce messages with the same destination: a new commit
+        // supersedes all earlier previews, but not the other way around.
         let resize = &mut state.pending_resize;
         while let Some(LocalMessage { msg, mouse }) = self.rx.recv() {
             match msg {
                 Msg::Input(input) => state.write_list.push_back((input, mouse)),
-                Msg::Resize(window_size) => {
-                    *resize = Some(PendingResize { window_size, notify_pty: true })
+                Msg::Resize(size) => {
+                    *resize = Some(PendingResize::Commit { size, preview: None });
                 },
-                Msg::ResizeGrid(window_size) => {
-                    let notify_pty = resize.is_some_and(|pending| pending.notify_pty);
-                    *resize = Some(PendingResize { window_size, notify_pty });
+                Msg::ResizeGrid(size) => match resize {
+                    Some(PendingResize::Commit { preview, .. }) => *preview = Some(size),
+                    _ => *resize = Some(PendingResize::Preview(size)),
                 },
                 Msg::CellMetrics(window_size) => {
                     // Metrics only: the console keeps its geometry, but the
                     // stream can now answer cell-size queries — including ones
                     // that arrived before the first layout.
                     // A later commit must not restore stale cell metrics.
-                    if let Some(pending) = resize {
-                        pending.window_size.cell_width = window_size.cell_width;
-                        pending.window_size.cell_height = window_size.cell_height;
+                    if let Some(PendingResize::Commit { size, .. }) = resize {
+                        size.cell_width = window_size.cell_width;
+                        size.cell_height = window_size.cell_height;
                     }
                     state.stream.resize_and_answer(window_size, &self.event_proxy);
                 },
@@ -880,6 +868,15 @@ where
                             },
                             Ok(_) if child_ready => continue,
                             Ok(_) => break None,
+                            // The slave can close between a PTY commit and
+                            // its queued preview. Wait for the normal exit
+                            // event, just like the ordinary readable path.
+                            #[cfg(target_os = "linux")]
+                            Err(err) if err.raw_os_error() == Some(libc::EIO) => {
+                                state.pending_resize = None;
+                                resume_mouse = false;
+                                break None;
+                            },
                             Err(err) => {
                                 error!("PTY read before resize failed: {err}");
                                 failure = Some(format!("PTY read before resize failed: {err}"));
@@ -891,7 +888,16 @@ where
                     None
                 };
 
-                if let Some(PendingResize { window_size, notify_pty }) = resize {
+                if let Some(resize) = resize {
+                    let (window_size, notify_pty) = match resize {
+                        PendingResize::Preview(size) => (size, false),
+                        PendingResize::Commit { size, preview } => {
+                            // Drain output from the PTY commit before applying
+                            // the newer grid preview on the next turn.
+                            state.pending_resize = preview.map(PendingResize::Preview);
+                            (size, true)
+                        },
+                    };
                     // Match ConPTY's order: reflow the client model
                     // first, then ask ConPTY to resize. ResizePseudoConsole is
                     // synchronous; repaint bytes it produces are consumed by
@@ -911,7 +917,7 @@ where
                         let preview = (!notify_pty).then_some(window_size);
                         if let Some(size) = grid_resize_target(&terminal, committed, preview) {
                             trace_terminal_state("before-resize", &terminal);
-                            terminal.resize(size);
+                            terminal.resize_with_pty(size, committed);
                             trace_terminal_state(
                                 if notify_pty { "after-resize" } else { "after-resize-grid" },
                                 &terminal,
@@ -1431,7 +1437,9 @@ mod tests {
         sender.send(Msg::Shutdown).unwrap();
         let (controller, _) = thread.join().unwrap();
         assert_eq!(controller.pty.writes, [(1, vec![b'a']), (1, vec![b'b'])]);
-        assert_eq!(resized.unwrap(), (3, 30));
+        // The later 30-column preview is local. Only the 25-column commit
+        // may reach the PTY, even when input arrives during the drain.
+        assert_eq!(resized.unwrap(), (3, SIZE.num_cols));
         assert!(rx.try_recv().is_err());
         // CUP 25 is clamped to column 20 before reflow, not after it.
         assert_eq!(controller.terminal.lock().grid()[Line(0)][Column(19)].c, 'X');
