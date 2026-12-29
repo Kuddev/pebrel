@@ -235,6 +235,21 @@ impl AgentActivity {
         }
     }
 
+    /// Editing a draft after the foreground agent reported a result is not a new turn.
+    /// Retire only the weak launch/submission fallback, never independent client evidence.
+    pub(crate) fn acknowledge_program_result(&mut self) {
+        if self.command_ended
+            || self.hook_seen()
+            || !matches!(self.source(), AgentStatusSource::Process | AgentStatusSource::Unknown)
+        {
+            return;
+        }
+        self.status = AgentStatus::Idle;
+        self.pending_submit = false;
+        self.turn_observed = false;
+        self.reset_screen_samples();
+    }
+
     /// A concrete runtime submission or accepted confirmation starts work. The
     /// previous input frame must not manufacture a completion before work starts.
     pub fn submitted(&mut self) {

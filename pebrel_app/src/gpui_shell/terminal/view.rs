@@ -1047,6 +1047,12 @@ impl TerminalView {
             {
                 let mut term = session.term.lock();
                 if !bytes.is_empty() {
+                    if program_status::acknowledges_agent_result(
+                        term.program_statuses(),
+                        self.running_program.as_deref(),
+                    ) {
+                        self.agent_activity.acknowledge_program_result();
+                    }
                     status_acknowledged = term.acknowledge_program_status_results();
                     term.note_prompt_input(matches!(bytes.as_slice(), b"\r" | b"\n" | b"\x03"));
                 }
