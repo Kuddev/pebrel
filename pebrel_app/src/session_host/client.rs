@@ -34,7 +34,7 @@ pub(crate) fn drain() {
 
 pub(crate) fn connect<T: EventListener + Send + 'static>(
     size: WindowSize,
-    options: tty::Options,
+    mut options: tty::Options,
     config: &Config,
     term: Arc<FairMutex<Term<T>>>,
     proxy: T,
@@ -62,6 +62,9 @@ pub(crate) fn connect<T: EventListener + Send + 'static>(
             identity,
             waking: wake.is_some(),
             size,
+            // JSON paths reject non-Unicode directories. OsString's native
+            // encoding preserves them across this same-OS process boundary.
+            directory: options.working_directory.take().map(Into::into),
             options,
             history: config.scrolling_history,
             keyboard_protocol: config.kitty_keyboard,

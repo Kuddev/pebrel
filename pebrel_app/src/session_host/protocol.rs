@@ -18,6 +18,7 @@ pub(super) enum Request {
         id: u64,
         identity: String,
         size: WindowSize,
+        directory: Option<std::ffi::OsString>,
         options: tty::Options,
         history: usize,
         keyboard_protocol: bool,

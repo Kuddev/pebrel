@@ -123,7 +123,19 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
             send(socket, &ids)?;
             return send(socket, &scopes);
         },
-        Request::Create { id, identity, size, options, history, keyboard_protocol, waking } => {
+        Request::Create {
+            id,
+            identity,
+            size,
+            directory,
+            mut options,
+            history,
+            keyboard_protocol,
+            waking,
+        } => {
+            if let Some(directory) = directory {
+                options.working_directory = Some(directory.into());
+            }
             let wake = if waking {
                 Some(serde_json::from_slice(&read_block(socket, SNAPSHOT)?)?)
             } else {
