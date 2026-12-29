@@ -20,7 +20,19 @@ pub(crate) fn status(code: i64) -> ExitStatus {
 }
 
 pub(crate) fn encode_status(status: ExitStatus) -> i64 {
-    status.into_raw().into()
+    #[cfg(unix)]
+    let raw = status.into_raw();
+    // Win32 has no signal termination field. Preserve the high bit of NTSTATUS.
+    #[cfg(windows)]
+    let raw = status.code().expect("Windows always supplies an exit code") as u32;
+    raw.into()
+}
+
+#[test]
+fn raw_child_status_survives_an_ipc_round_trip() {
+    for code in [0, 256, 0xc000_0005] {
+        assert_eq!(status(encode_status(status(code))), status(code));
+    }
 }
 
 pub(crate) fn isolate() -> io::Result<()> {
