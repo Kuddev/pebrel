@@ -927,6 +927,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn software_spinner_limits_five_tab_redraws_without_delaying_pty_output(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 5], cx);
+        window.dispatch_action(ToggleSidebar);
+        draw(&mut window);
+        assert_spinner_stopped(&workspace, &mut window);
+        workspace.update(&mut window, |workspace, _| {
+            workspace.spinner_clock = agents::SpinnerClock::for_renderer(true);
+        });
+        for (index, terminal) in terminals.iter().enumerate() {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = (index == 0).then(|| "yarn".into());
+                cx.notify();
+            });
+        }
+        window.dispatch_action(ToggleSidebar);
+        draw(&mut window);
+        settle_sidebar_group_anchor(&mut window);
+        let phase = |cx: &VisualTestContext| workspace.read_with(cx, |w, _| w.spinner_phase);
+        let before = phase(&window);
+        for _ in 0..2 {
+            assert_eq!(spinner_tick(&mut window), 0);
+        }
+        terminals[0].update(&mut window, |view, cx| {
+            feed(view, b"\r\x1b[2Klistening");
+            view.remote_files_test_event(Event::Wakeup, cx);
+        });
+        draw(&mut window);
+        assert!(painted(&terminals[0], &mut window).text.contains("listening"));
+        assert_eq!(before, phase(&window));
+        for _ in 0..2 {
+            assert_eq!(spinner_tick(&mut window), 0);
+        }
+        assert_eq!(spinner_tick(&mut window), 1);
+        assert_ne!(before, phase(&window));
+
+        // Hiding stops the timer, but must not change this window's renderer policy.
+        window.dispatch_action(ToggleSidebar);
+        draw(&mut window);
+        window.executor().advance_clock(Duration::from_millis(100));
+        window.run_until_parked();
+        assert_spinner_stopped(&workspace, &mut window);
+        window.dispatch_action(ToggleSidebar);
+        draw(&mut window);
+        settle_sidebar_group_anchor(&mut window);
+        let callbacks: usize = (0..60).map(|_| spinner_tick(&mut window)).sum();
+        assert_eq!(callbacks, 12);
+    }
+
+    #[gpui::test]
     fn busy_tab_tooltips_resolve_only_on_demand_and_follow_the_original_pane(
         cx: &mut TestAppContext,
     ) {
