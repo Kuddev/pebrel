@@ -485,6 +485,79 @@ fn osc7501_error_and_ris_do_not_leave_stale_taskbar_state(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn editing_a_finished_agent_draft_does_not_restart_the_spinner(cx: &mut TestAppContext) {
+    use crate::runtime_api::RuntimeKey;
+
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let mut wire = Wire::install(view);
+        view.suggest.last_committed = "pi".into();
+        wire.feed(view, cx, b"\x1b]133;C\x07\x1b]7501;state=working:app=pi\x07");
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
+        wire.feed(view, cx, b"\x1b]7501;state=done:app=pi\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+        assert!(!view.runtime_agent().unwrap().hook_seen);
+
+        view.runtime_prompt("x".into(), false, cx).unwrap();
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Idle);
+        for key in [RuntimeKey::Backspace, RuntimeKey::Left] {
+            view.runtime_send_key(key, Default::default(), 1, cx).unwrap();
+            view.refresh_agent_screen_state(cx);
+            view.sync_activity_badges(cx);
+            assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+            assert_eq!(view.runtime_agent().unwrap().kind, "pi");
+        }
+
+        view.runtime_prompt("next".into(), true, cx).unwrap();
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        assert!(view.pending_runtime_submit.is_some());
+        wire.feed(view, cx, b"next\x1b]7501;state=done:app=pi\x07");
+        view.flush_pending_runtime_submit(cx);
+        assert!(view.pending_runtime_submit.is_none());
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        wire.feed(view, cx, b"\x1b]7501;state=working:app=pi\x07");
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
+        wire.feed(view, cx, b"\x1b]7501;state=error:app=pi\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Failed);
+        view.runtime_send_key(RuntimeKey::Left, Default::default(), 1, cx).unwrap();
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Idle);
+        wire.feed(view, cx, b"\x1b]7501;state=working:app=pi\x07");
+        assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
+        wire.feed(view, cx, b"\x1b]7501;state=done:app=pi\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Finished);
+    });
+}
+
+#[gpui::test]
+fn only_the_foreground_agents_own_result_can_retire_process_activity(cx: &mut TestAppContext) {
+    let (view, window, _) = open(cx);
+    view.update(window, |view, cx| {
+        let mut wire = Wire::install(view);
+        view.mark_command_running();
+        view.running_program = Some("pi".into());
+        for report in ["done:app=codex", "done:app=pi:id=worker", "error:app=cargo"] {
+            let bytes = format!("\x1b]7501;state={report}\x07");
+            wire.feed(view, cx, bytes.as_bytes());
+            view.write_input(vec![b'x'], cx);
+            assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running, "{report}");
+        }
+        wire.feed(view, cx, b"\x1b]7501;state=done:app=pi\x07");
+        view.write_input(vec![b'x'], cx);
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Idle);
+        view.suggest.last_committed = "cargo build".into();
+        wire.feed(view, cx, b"\x1b]133;A\x07\x1b]133;C\x07");
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        assert!(view.runtime_agent().is_none());
+
+        assert!(view.handle_ai_hook(&hook("draft-with-hook", "UserPromptSubmit", 1), cx));
+        wire.feed(view, cx, b"\x1b]7501;state=done:app=claude-code\x07");
+        view.write_input(vec![b'x'], cx);
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        assert_eq!(view.runtime_agent().unwrap().state_source, RuntimeAgentStateSource::Hook);
+    });
+}
+
+#[gpui::test]
 fn retained_results_are_acknowledged_by_input_or_the_next_shell_command(cx: &mut TestAppContext) {
     for result in ["done", "error"] {
         let (view, window, _) = open(cx);

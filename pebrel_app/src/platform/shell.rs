@@ -176,15 +176,12 @@ const fn default_unix_shell_id() -> &'static str {
 }
 
 /// The historic `bash` id means Git Bash on Windows and system Bash on Unix.
+pub const fn bash_is_git_bash() -> bool {
+    cfg!(windows)
+}
+
 pub const fn bash_display_name() -> &'static str {
-    #[cfg(windows)]
-    {
-        "Git Bash"
-    }
-    #[cfg(unix)]
-    {
-        "Bash"
-    }
+    if bash_is_git_bash() { "Git Bash" } else { "Bash" }
 }
 
 /// Whether an id must fall through to the Windows PTY bootstrap.

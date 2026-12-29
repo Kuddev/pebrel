@@ -66,6 +66,23 @@ impl ProgramStatus {
     }
 }
 
+/// Read the root under the same Term lock as acknowledgement. The view's cached
+/// projection can lag a PTY read, or name a child instead of the foreground CLI.
+pub(super) fn acknowledges_agent_result(records: &Records, foreground: Option<&str>) -> bool {
+    use crate::ai_agents::AgentKind;
+
+    let Some(program) = foreground else { return false };
+    records.iter().rev().find(|record| record.id.is_empty()).is_some_and(|root| {
+        !root.result_acknowledged
+            && matches!(root.state, State::Done | State::Error)
+            && root
+                .app
+                .as_deref()
+                .and_then(AgentKind::parse)
+                .is_some_and(|agent| Some(agent) == AgentKind::parse(program))
+    })
+}
+
 impl TerminalView {
     pub(super) fn effective_program_status(&self) -> Option<&ProgramStatus> {
         // Explicit program state wins over Hook and screen/process fallback.

@@ -931,6 +931,14 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 5], cx);
+        // Start the measured command after the fixture's one-second startup delay.
+        for terminal in &terminals {
+            terminal.update(&mut window, |view, cx| {
+                view.running_program = None;
+                cx.notify();
+            });
+        }
+        draw(&mut window);
         window.dispatch_action(ToggleSidebar);
         draw(&mut window);
         assert_spinner_stopped(&workspace, &mut window);
@@ -975,6 +983,61 @@ mod tests {
         settle_sidebar_group_anchor(&mut window);
         let callbacks: usize = (0..60).map(|_| spinner_tick(&mut window)).sum();
         assert_eq!(callbacks, 12);
+    }
+
+    #[gpui::test]
+    fn quiet_running_tabs_stop_requesting_frames_without_finishing(cx: &mut TestAppContext) {
+        use crate::runtime_api::RuntimeTaskState;
+
+        let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 5], cx);
+        let set_busy = |index: usize, busy: bool, cx: &mut VisualTestContext| {
+            terminals[index].update(cx, |view, cx| {
+                view.running_program = busy.then(|| "yarn".into());
+                cx.notify();
+            });
+        };
+        for index in 1..5 {
+            set_busy(index, false, &mut window);
+        }
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        window.executor().advance_clock(Duration::from_secs(3));
+        window.run_until_parked();
+        spinner_tick(&mut window);
+        assert_spinner_stopped(&workspace, &mut window);
+        let phase = |cx: &mut VisualTestContext| {
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.tab_presentation(0, cx, false).activity, SidebarActivity::Running);
+                let (phase, animate) = ws.activity_spinner_frame(0, cx);
+                assert!(!animate);
+                phase
+            })
+        };
+        let before = phase(&mut window);
+        window.executor().advance_clock(Duration::from_millis(250));
+        terminals[0].update(&mut window, |view, cx| {
+            feed(view, b"\r\x1b[2Klistening");
+            view.remote_files_test_event(Event::Wakeup, cx);
+            assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        });
+        draw(&mut window);
+        assert!(painted(&terminals[0], &mut window).text.contains("listening"));
+        assert_ne!(phase(&mut window), before, "natural paints must advance the arc");
+        for _ in 0..6 {
+            assert_eq!(spinner_tick(&mut window), 0, "paints cannot renew spinner demand");
+        }
+        // Another command gets its own bounded burst without restarting the quiet one.
+        set_busy(1, true, &mut window);
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
+        set_busy(1, false, &mut window);
+        draw(&mut window);
+        assert_spinner_stopped(&workspace, &mut window);
+        set_busy(0, false, &mut window);
+        draw(&mut window);
+        set_busy(0, true, &mut window);
+        draw(&mut window);
+        assert_spinner_running(&workspace, &mut window);
     }
 
     #[gpui::test]

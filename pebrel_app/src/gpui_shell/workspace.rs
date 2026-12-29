@@ -650,7 +650,7 @@ pub struct NebulaWorkspace {
     spinner_last: std::time::Instant,
     /// One pending timer or queued vsync per window, shared by all badges.
     spinner_clock: agents::SpinnerClock,
-    /// 上一次 render 是否真的画出了运行态徽章；滚出视口后不应继续唤醒窗口。
+    /// 上一次 render 是否画出了仍需主动请求帧的运行徽章。静默期只随已有帧绘制。
     spinner_visible: std::cell::Cell<bool>,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
     window_close_confirm_open: bool,
