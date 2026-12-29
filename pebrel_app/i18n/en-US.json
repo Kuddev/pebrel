@@ -112,6 +112,13 @@
     "save": "Save",
     "models_fetched": "Fetched {count} models. Save to apply."
   },
+  "touch_scroll": {
+    "group": "Remote desktop",
+    "enable": "Enable drag to scroll in this pane",
+    "disable": "Disable drag to scroll in this pane",
+    "enabled": "Drag to scroll in this pane. Hold to select text.",
+    "disabled": "Mouse dragging selects text again in this pane."
+  },
   "terminal_reading": {
     "options": "Search options",
     "open": "Find in terminal",

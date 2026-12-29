@@ -112,6 +112,13 @@
     "save": "保存修改",
     "models_fetched": "已拉取 {count} 个模型，保存后生效。"
   },
+  "touch_scroll": {
+    "group": "远程桌面",
+    "enable": "在当前窗格开启拖动滚动",
+    "disable": "在当前窗格关闭拖动滚动",
+    "enabled": "当前窗格已开启拖动滚动，长按可选字。",
+    "disabled": "当前窗格已恢复鼠标拖选。"
+  },
   "terminal_reading": {
     "options": "查找选项",
     "shortcut": "在终端中查找（Ctrl+Shift+H / ⌘F）",

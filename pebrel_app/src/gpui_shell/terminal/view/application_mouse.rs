@@ -162,6 +162,7 @@ impl TerminalView {
     }
 
     pub(super) fn cancel_pointer_gesture(&mut self) {
+        self.touch = None;
         self.finish_application_mouse(None);
         self.selecting = false;
         self.stop_selection_scroll();
