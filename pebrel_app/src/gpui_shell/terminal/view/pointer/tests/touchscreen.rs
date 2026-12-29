@@ -151,9 +151,24 @@ fn visible_scrollbar_grabs_touch_immediately(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn popup_scrollbar_keeps_its_own_drag(cx: &mut TestAppContext) {
-    let (view, mut window, receiver) = fixture(cx, b"$ ");
-    let thumb = view.update(&mut window, |view, _| {
-        view.suggest_anchor = Some((0, 2));
+    // Paint derives the completion query from the grid. An empty prompt would
+    // correctly discard all injected candidates on the first focus redraw.
+    let (view, mut window, _) = fixture(cx, b"");
+    let receiver = view.update(&mut window, |view, cx| {
+        let receiver = view.install_completion_test_session();
+        view.ghost_enabled = true;
+        view.completion_style = crate::display::CompletionStyle::Popup;
+        super::super::super::startup_tests::feed(view, "❯ systemc".as_bytes());
+        cx.notify();
+        receiver
+    });
+    draw(&mut window);
+    view.update(&mut window, |view, cx| {
+        assert_eq!(view.suggest.screen_line, "systemc");
+        // Keep the real query identity. Supply a deterministic long result list
+        // instead of relying on the contents of the test machine's PATH.
+        view.suggestion_task = None;
+        view.suggest.finish_completion_query();
         view.suggest.completion_items = (0..20)
             .map(|index| crate::display::NebulaCompletionItem {
                 label: format!("example-{index}"),
@@ -163,18 +178,29 @@ fn popup_scrollbar_keeps_its_own_drag(cx: &mut TestAppContext) {
                 kind: crate::display::NebulaCompletionKind::History,
             })
             .collect();
-        view.completion_popup_geometry()
+        cx.notify();
+    });
+    draw(&mut window);
+    let thumb = view.read_with(&window, |view, _| {
+        let center = view
+            .completion_popup_geometry()
             .unwrap()
             .scrollbar_bounds(view.origin, 20)
             .unwrap()
             .1
-            .center()
+            .center();
+        assert!(view.completion_popup_contains(center));
+        assert!(view.completion_popup_scrollbar_grab(center).is_some());
+        center
     });
     window.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::default());
     assert!(view.read_with(&window, |view, _| {
         view.completion_viewport.scrollbar_grab.is_some() && view.touch.is_none()
     }));
-    window.simulate_mouse_up(thumb, MouseButton::Left, Modifiers::default());
+    let end = thumb + point(px(0.0), px(80.0));
+    window.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    assert!(view.read_with(&window, |view, _| view.completion_viewport.offset > 0));
+    window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
     assert!(view.read_with(&window, |view, _| view.completion_viewport.scrollbar_grab.is_none()));
     assert!(input_bytes(&receiver).is_empty());
 }
