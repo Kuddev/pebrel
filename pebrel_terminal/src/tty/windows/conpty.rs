@@ -216,15 +216,15 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
 
     // Prime the side-loaded OpenConsole's startup handshake: at boot it sends
     // a DA1 query and holds parts of its init until the terminal answers.
-    // Pre-writing the VT100 DA1 response into the input pipe — before the
+    // Pre-writing our normal DA1 response into the input pipe — before the
     // host is even spawned, so it's the first thing it reads — makes the
     // handshake instant instead of a per-pane wait; the same trick
     // Microsoft's own ConPTY tests use. ONLY for the bundled host: the
     // in-box ConPTY may not consume an unsolicited report and would leak
-    // `ESC[?61c` into the shell as typed input.
+    // the reply into the shell as typed input.
     if api.sideloaded {
         use std::io::Write;
-        conin.write_all(b"\x1b[?61c")?;
+        conin.write_all(crate::sixel::PRIMARY_DEVICE_ATTRIBUTES.as_bytes())?;
         crate::pty_trace("DA1 response primed");
     }
 

@@ -23,6 +23,8 @@
 //! accumulating as soon as a payload can't be one of ours — so an unrelated
 //! but huge OSC (e.g. an OSC 52 clipboard blob) never grows our buffer.
 
+mod multipart;
+
 /// Cap on a single OSC payload we're willing to buffer. A real cwd path is far
 /// shorter; anything longer is not a directory report and gets dropped.
 const MAX_PAYLOAD: usize = 4096;
@@ -151,6 +153,7 @@ pub struct CwdSniffer {
     /// Cleared once the payload's prefix rules out all sequences we care
     /// about, so the rest of that (irrelevant) OSC is skipped unbuffered.
     interested: bool,
+    multipart: Option<multipart::Transfer>,
 }
 
 impl CwdSniffer {
@@ -160,6 +163,9 @@ impl CwdSniffer {
         // Plain output cannot start a report. Preserve partial escape/OSC state
         // across chunks, but let the common ground-state scan use slice search.
         if matches!(self.phase, Phase::Ground) && !bytes.contains(&0x1b) {
+            if !bytes.is_empty() {
+                self.multipart = None;
+            }
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -168,6 +174,8 @@ impl CwdSniffer {
                 Phase::Ground => {
                     if b == 0x1b {
                         self.phase = Phase::Esc;
+                    } else if self.multipart.is_some() {
+                        self.multipart = None;
                     }
                 },
                 Phase::Esc => self.step_escape(b, i, &mut events),
@@ -273,6 +281,7 @@ impl CwdSniffer {
                     } else {
                         // ESC starts a new escape, not OSC payload. Retaining
                         // it could publish an aborted report after a later RIS.
+                        self.multipart = None;
                         self.reset_to_ground();
                         self.step_escape(b, i, &mut events);
                     }
@@ -295,6 +304,9 @@ impl CwdSniffer {
     }
 
     fn step_escape(&mut self, b: u8, i: usize, events: &mut Vec<(usize, OscEvent)>) {
+        if b != b']' {
+            self.multipart = None;
+        }
         match b {
             b'[' => self.phase = Phase::Csi(0),
             b'P' => {
@@ -335,7 +347,10 @@ impl CwdSniffer {
                 }
                 self.reset_to_ground();
             },
-            0x18 | 0x1a => self.reset_to_ground(), // CAN / SUB cancel the OSC.
+            0x18 | 0x1a => {
+                self.multipart = None;
+                self.reset_to_ground();
+            },
             0x1b => self.phase = Phase::OscEsc,
             _ => self.push(b),
         }
@@ -421,6 +436,8 @@ impl CwdSniffer {
         // Inline images are the one legitimately huge OSC we buffer.
         let cap = if self.payload.starts_with(b"1337;File=") {
             MAX_IMAGE_PAYLOAD
+        } else if self.multipart.is_some() && self.payload.starts_with(b"1337;FilePart=") {
+            multipart::PART_LIMIT
         } else if self.payload.starts_with(b"1337;") {
             // 元数据保留 Base64 编码余量，但不借用图片的多兆字节预算。
             16 * 1024
@@ -433,6 +450,7 @@ impl CwdSniffer {
         };
         if self.payload.len() >= cap {
             self.interested = false;
+            self.multipart = None;
             return;
         }
         self.payload.push(b);
@@ -444,9 +462,24 @@ impl CwdSniffer {
     }
 
     /// Parse a completed payload into an event.
-    fn parse(&self, terminator_len: usize) -> Option<OscEvent> {
+    fn parse(&mut self, terminator_len: usize) -> Option<OscEvent> {
+        let pending = self.multipart.take();
         if !self.interested {
             return None;
+        }
+        if let Some(args) = self.payload.strip_prefix(b"1337;MultipartFile=") {
+            self.multipart = multipart::Transfer::start(args);
+            return None;
+        }
+        if let Some(mut image) = pending {
+            if let Some(part) = self.payload.strip_prefix(b"1337;FilePart=") {
+                image.push(part)?;
+                self.multipart = Some(image);
+                return None;
+            }
+            if self.payload == b"1337;FileEnd" {
+                return image.finish();
+            }
         }
         if self.payload.starts_with(b"777;pebrel-view;") {
             return self
@@ -634,11 +667,13 @@ fn parse_remote_hook(rest: &[u8]) -> Option<OscEvent> {
 /// `width`/`height` come from the encoded file rather than terminal params, so
 /// broken or hostile metadata cannot lie about the allocation size.
 fn parse_osc1337_image(rest: &[u8]) -> Option<OscEvent> {
-    use base64::Engine as _;
-
     let rest = rest.strip_prefix(b"File=")?;
     let colon = rest.iter().position(|&b| b == b':')?;
-    let (args, data) = (&rest[..colon], &rest[colon + 1..]);
+    decode_image(&rest[..colon], &rest[colon + 1..])
+}
+
+fn decode_image(args: &[u8], data: &[u8]) -> Option<OscEvent> {
+    use base64::Engine as _;
 
     // `inline=1` is required — without it the protocol semantics are "download".
     let inline = args.split(|&b| b == b';').any(|arg| arg == b"inline=1");

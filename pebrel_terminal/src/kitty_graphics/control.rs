@@ -21,8 +21,8 @@ pub(super) fn single_query(bytes: &[u8]) -> bool {
         && (value(bytes, b'e').is_some() || value(bytes, b'm') != Some(b"1"))
 }
 
-pub(super) fn is_delete(bytes: &[u8]) -> bool {
-    value(bytes, b'a') == Some(b"d")
+pub(super) fn interrupts_transfer(bytes: &[u8]) -> bool {
+    matches!(value(bytes, b'a'), None | Some(b"d" | b"t" | b"T" | b"q"))
 }
 
 fn number(control: &[u8], key: u8) -> Result<Option<u32>> {
@@ -80,6 +80,7 @@ pub(super) struct Control {
     pub channels: u8,
     pub format: ImageFormat,
     pub format_specified: bool,
+    pub zlib: bool,
     pub selector: u8,
     pub columns: Option<u32>,
     pub rows: Option<u32>,
@@ -133,9 +134,11 @@ impl Control {
         // reply rather than narrowed to the subset this terminal accepts.
         let numeric =
             |key| if probing { Ok(number(bytes, key).ok().flatten()) } else { number(bytes, key) };
+        let compression = value(bytes, b'o');
+        let zlib = compression == Some(b"z");
         if !probing
             && (!matches!(value(bytes, b't'), None | Some(b"d"))
-                || value(bytes, b'o').is_some()
+                || compression.is_some() && (!zlib || matches!(action, Some(b'p' | b'd')))
                 || number(bytes, b'U')?.unwrap_or(0) != 0)
         {
             return Err("ENOTSUP");
@@ -196,6 +199,7 @@ impl Control {
             channels,
             format,
             format_specified: value(bytes, b'f').is_some(),
+            zlib,
             selector,
             columns: numeric(b'c')?.filter(|n| *n != 0),
             rows: numeric(b'r')?.filter(|n| *n != 0),
@@ -224,7 +228,7 @@ impl Control {
         let mut reply = format!("e={}", char::from(action));
         for key in [
             b'p', b'C', b'U', b'X', b'Y', b'c', b'r', b'x', b'y', b'w', b'h', b's', b'v', b't',
-            b'f', b'd',
+            b'f', b'o', b'd',
         ] {
             let Some(value) = value(&self.query, key) else { continue };
             let placing = matches!(action, b'T' | b'p');
@@ -238,6 +242,7 @@ impl Control {
                 b'C' => placing && value == b"1",
                 b'U' | b't' => false,
                 b'f' => matches!(action, b't' | b'T') && matches!(value, b"24" | b"100"),
+                b'o' => matches!(action, b't' | b'T') && self.zlib,
                 b'd' => action == b'd' && value != b"a" && Self::selector_supported(value),
                 b's' | b'v' => {
                     matches!(action, b't' | b'T')
