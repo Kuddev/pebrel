@@ -175,7 +175,9 @@ pub(crate) fn shell_artwork(id: &str) -> Option<ShellArtwork> {
         "powershell" | "ps" => Color(include_bytes!("../../extra/shell-icons/powershell.svgz")),
         "cmd" => Color(include_bytes!("../../extra/shell-icons/cmd.svgz")),
         // The historic "bash" id is Git Bash only on Windows.
-        "bash" if !cfg!(windows) => Monochrome(include_bytes!("../../extra/shell-icons/bash.svgz")),
+        "bash" if !crate::platform::shell::bash_is_git_bash() => {
+            Monochrome(include_bytes!("../../extra/shell-icons/bash.svgz"))
+        },
         "bash" | "git-bash" | "gitbash" => {
             Color(include_bytes!("../../extra/shell-icons/git-bash.svgz"))
         },
