@@ -123,6 +123,13 @@ fn load_restore_from(
     load: impl FnOnce() -> Option<crate::session::WindowState>,
 ) {
     let size_only = match startup {
+        WorkspaceStartup::RestoreLive(session) => {
+            if cx.has_global::<StartupWindow>() {
+                cx.global_mut::<StartupWindow>().restored =
+                    session.startup_window_state().map(|state| (id, state));
+            }
+            return;
+        },
         WorkspaceStartup::RestoreOrDefault if id == 1 => false,
         WorkspaceStartup::NewTerminal { cwd: Some(_) } if restore_directory_size => true,
         _ => return,

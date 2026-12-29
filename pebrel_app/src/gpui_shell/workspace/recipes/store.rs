@@ -20,12 +20,16 @@ pub(super) fn directory() -> PathBuf {
     pebrel_settings::settings_dir().join("recipes")
 }
 
-fn clear_agents(layout: &mut LayoutSession) {
+fn clear_identities(layout: &mut LayoutSession) {
     match layout {
-        LayoutSession::Pane { agent, .. } => *agent = None,
+        LayoutSession::Pane { agent, pane_id, pty_identity, .. } => {
+            *agent = None;
+            *pane_id = None;
+            *pty_identity = None;
+        },
         LayoutSession::Split { first, second, .. } => {
-            clear_agents(first);
-            clear_agents(second);
+            clear_identities(first);
+            clear_identities(second);
         },
     }
 }
@@ -50,7 +54,7 @@ impl Recipe {
     pub(super) fn new(name: String, mut session: Session) -> Result<Self, String> {
         for tab in &mut session.tabs {
             if let Some(layout) = &mut tab.layout {
-                clear_agents(layout);
+                clear_identities(layout);
             }
         }
         session.window = None;
@@ -150,6 +154,8 @@ mod tests {
             axis: SplitAxis::TopBottom,
             ratio_permille: 370,
             first: Box::new(LayoutSession::Pane {
+                pane_id: Some(45),
+                pty_identity: Some("private-pty".into()),
                 custom_name: None,
                 launch: None,
                 cwd: "D:/api".into(),
@@ -163,6 +169,8 @@ mod tests {
                 }),
             }),
             second: Box::new(LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: None,
                 launch: None,
                 cwd: "D:/web".into(),
@@ -176,7 +184,11 @@ mod tests {
         assert_eq!(entries[0].name, "开发环境");
         assert_eq!(entries[0].session.tabs, recipe.session.tabs);
         assert_eq!(entries[0].panes(), 2);
-        assert!(!std::fs::read_to_string(&entries[0].path).unwrap().contains("private-id"));
+        let json = std::fs::read_to_string(&entries[0].path).unwrap();
+        assert!(!json.contains("private-id"));
+        assert!(!json.contains("pane_id"));
+        assert!(!json.contains("pty_identity"));
+        assert!(!json.contains("private-pty"));
     }
 
     #[test]

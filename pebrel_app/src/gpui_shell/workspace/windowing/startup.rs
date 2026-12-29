@@ -1,5 +1,6 @@
 //! First-window launch intent, session selection, and visibility.
 
+use super::super::live_recovery;
 use super::*;
 
 pub(crate) fn open_initial_window(
@@ -16,8 +17,9 @@ pub(crate) fn open_initial_window(
     let mut folders = desktop_folders.into_iter();
     if !hold
         && !crate::platform::startup::instance::explicitly_requested()
-        && let Some(sessions) = crate::update_download::handoff::restore_ticket()
+        && let Some(mut sessions) = crate::update_download::handoff::restore_ticket()
     {
+        live_recovery::reconcile(&mut sessions, cx);
         if let Err(error) = open_update_windows(sessions, Some(ai_events), Some(shell_events), cx) {
             log::error!("Could not reopen updated workspace: {}", error.message);
             assert!(
@@ -43,21 +45,22 @@ pub(crate) fn open_initial_window(
             )
         };
         let startup = startup.with_hold(hold, cx);
-        let start_hidden = initial_window_hidden(
-            &startup,
-            &pebrel_settings::RuntimeSettings::load(),
-            launched_at_login,
-        );
-        open_workspace_window_with_visibility(
-            cx,
-            startup,
-            Some(ai_events),
-            Some(shell_events),
-            true,
-            WindowRole::Regular,
-            start_hidden,
-        )
-        .expect("failed to open Pebrel GPUI window");
+        let settings = pebrel_settings::RuntimeSettings::load();
+        let start_hidden = initial_window_hidden(&startup, &settings, launched_at_login);
+        let mut ai_events = Some(ai_events);
+        let mut shell_events = Some(shell_events);
+        for startup in live_recovery::startups(startup, settings.restore_session, cx) {
+            open_workspace_window_with_visibility(
+                cx,
+                startup,
+                ai_events.take(),
+                shell_events.take(),
+                true,
+                WindowRole::Regular,
+                start_hidden,
+            )
+            .expect("failed to open Pebrel GPUI window");
+        }
     }
 
     // An update ticket already supplied its windows. In that case all requested

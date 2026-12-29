@@ -103,6 +103,8 @@ fn duplicate_rebuilds_nested_mixed_layout_with_fresh_sessions(cx: &mut TestAppCo
         LaunchSession::Ssh { host: "pebrel-test@127.0.0.1:1".into() },
     ];
     let pane = |index: usize| LayoutSession::Pane {
+        pane_id: None,
+        pty_identity: None,
         cwd: if index == 2 { "/remote/project with spaces".into() } else { cwd.clone() },
         agent: None,
         launch: Some(launches[index].clone()),

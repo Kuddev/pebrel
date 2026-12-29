@@ -61,6 +61,7 @@ mod export;
 mod file_tree;
 mod key_actions;
 mod launcher_menu;
+mod live_recovery;
 mod logos;
 mod notifications;
 mod palette;
@@ -785,8 +786,7 @@ impl NebulaWorkspace {
             tab_sleep: hibernation::TabSleepState::default(),
             tab_rename: None,
             pane_rename: None,
-            // 首窗仍从 1 起，保持既有 runtime/测试身份；后续窗口用高 32 位
-            // 分区，AI hook 只有 pane id 时也不会撞到另一窗口的同号 pane。
+            // 没有存活的托管会话时按窗口分配高 32 位，避免 AI hook 跨窗口撞号。
             next_pane_id: runtime_window_id
                 .saturating_sub(1)
                 .saturating_mul(1u64 << 32)
@@ -892,13 +892,13 @@ impl NebulaWorkspace {
             );
         }
         match startup {
-            windowing::WorkspaceStartup::RestoreUpdate(session) => {
-                if !this.restore_update_session(&session, runtime.resume_ai, window, cx) {
+            windowing::WorkspaceStartup::RestoreUpdate(session)
+            | windowing::WorkspaceStartup::RestoreLive(session) => {
+                if !this.restore_prepared_session(&session, runtime.resume_ai, window, cx) {
                     this.add_terminal_at(Self::cold_start_cwd(), None, window, cx);
                 }
             },
             windowing::WorkspaceStartup::RestoreOrDefault => {
-                // 只有首窗恢复全局 session，避免每个新窗口重复回放同一批 PTY。
                 if !runtime.restore_session
                     || !this.try_restore_session(runtime.resume_ai, window, cx)
                 {
@@ -1880,7 +1880,7 @@ impl NebulaWorkspace {
 
     /// 导出整个窗口为工作区文件（旧壳 `export_workspace(None)`）。
     fn export_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let export = self.snapshot_session(cx);
+        let export = self.export_snapshot(cx);
         if export.tabs.is_empty() {
             return;
         }
@@ -1891,7 +1891,7 @@ impl NebulaWorkspace {
     /// 只导出可恢复的终端标签，文件名取标签名，扩展名 `.pebrel-workspace.json`，
     /// 落盘走共享 v4 schema）。
     fn export_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.snapshot_session(cx);
+        let session = self.export_snapshot(cx);
         // snapshot 只收终端标签，所以下标要按「第几个可导出标签」重算。
         let exportable_before = self
             .tabs

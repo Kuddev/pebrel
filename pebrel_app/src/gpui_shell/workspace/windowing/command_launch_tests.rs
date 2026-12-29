@@ -120,6 +120,8 @@ fn explicit_startup_argv_survives_saved_workspace_and_native_restore(cx: &mut Te
         crate::session::TabSession::single(fixture.directory.to_str().unwrap().into(), None, None);
     tab.launch = Some(launch);
     tab.layout = Some(crate::session::LayoutSession::Pane {
+        pane_id: None,
+        pty_identity: None,
         custom_name: None,
         launch: None,
         cwd: fixture.directory.to_str().unwrap().into(),

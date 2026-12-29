@@ -713,6 +713,9 @@ impl TerminalView {
         }
         match event {
             TermEvent::Wakeup => {
+                if self.session.as_mut().is_some_and(TerminalSession::accept_host_pid) {
+                    cx.notify();
+                }
                 self.sleep_idle_since = std::time::Instant::now();
                 self.restore_shell_pointer_selection();
                 self.observe_reading_output(cx);
@@ -1687,7 +1690,9 @@ impl Drop for TerminalView {
     fn drop(&mut self) {
         // 兜底清理：无论视图以何种路径销毁（关 Tab、关窗口、退出应用），
         // 都保证 PTY 线程和子进程被回收。
-        self.shutdown();
+        if !std::thread::panicking() {
+            self.shutdown();
+        }
     }
 }
 
