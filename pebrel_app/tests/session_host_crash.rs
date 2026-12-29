@@ -117,10 +117,11 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
 
 #[test]
 fn shell_survives_owner_crash_until_explicit_close() {
-    if env::var("PEBREL_TEST_HOST_CRASH").as_deref() != Ok("1") || !desktop_available() {
+    if env::var("PEBREL_TEST_HOST_CRASH").as_deref() != Ok("1") {
         eprintln!("skipping session host crash test (requires opt-in and a native desktop)");
         return;
     }
+    assert!(desktop_available(), "session host crash test requires a native desktop");
     let mut profile = tempfile::Builder::new();
     #[cfg(unix)]
     profile.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));

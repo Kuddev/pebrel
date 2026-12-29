@@ -100,6 +100,21 @@ impl PaneExecContext {
             .filter(|value| !value.is_empty())
     }
 
+    /// Only the probe's copy follows the PTY's original GUI across reattachment.
+    pub(crate) fn for_identity_probe(
+        mut self,
+        original: Option<Option<std::num::NonZeroU32>>,
+    ) -> Option<Self> {
+        if let Some(pid) = original
+            && (crate::platform::Platform::current() == crate::platform::Platform::Linux
+                || self.wsl_distribution().is_some())
+        {
+            self.process_instance()?;
+            self.env.insert(crate::agent_env::PROCESS_ENV.into(), pid?.to_string());
+        }
+        Some(self)
+    }
+
     pub(crate) fn from_pty_options(options: &pebrel_terminal::tty::Options) -> Self {
         let wsl = options.shell.as_ref().is_some_and(|shell| is_wsl_program(shell.program()));
         Self::from_classified_options(options, wsl)
@@ -431,6 +446,35 @@ fn join_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_probes_need_the_original_process_scope_only_on_linux() {
+        let mut exec = PaneExecContext::host(PathBuf::new());
+        exec.env.insert(crate::agent_env::PROCESS_ENV.into(), "72".into());
+        let probe = exec.clone().for_identity_probe(Some(std::num::NonZeroU32::new(41))).unwrap();
+        let linux = crate::platform::Platform::current() == crate::platform::Platform::Linux;
+        let expected = if linux { "41" } else { "72" };
+        assert_eq!(probe.process_instance(), Some(expected));
+        assert_eq!(exec.for_identity_probe(Some(None)).is_none(), linux);
+    }
+
+    #[test]
+    fn reattached_wsl_probe_uses_original_scope_only_for_the_pty() {
+        let mut options = pebrel_terminal::tty::Options {
+            shell: Some(pebrel_terminal::tty::Shell::new("wsl.exe".into(), Vec::new())),
+            ..Default::default()
+        };
+        let original = Some(std::num::NonZeroU32::new(41));
+        let missing = PaneExecContext::from_pty_options(&options);
+        assert!(missing.for_identity_probe(original).is_none());
+        options.env.insert(crate::agent_env::PROCESS_ENV.into(), "72".into());
+        let exec = PaneExecContext::from_pty_options(&options);
+        let probe = exec.clone().for_identity_probe(original).unwrap();
+        assert_eq!(probe.process_instance(), Some("41"));
+        assert!(exec.clone().for_identity_probe(Some(None)).is_none());
+        assert_eq!(exec.process_instance(), Some("72"));
+        assert_eq!(exec.for_identity_probe(None).unwrap().process_instance(), Some("72"));
+    }
 
     #[test]
     fn literal_programs_use_host_scope_when_native_wsl_is_unavailable() {
