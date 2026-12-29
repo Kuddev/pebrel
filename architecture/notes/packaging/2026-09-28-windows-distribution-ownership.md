@@ -2,7 +2,10 @@
 
 ## Status
 
-Implemented in the working tree; product release and Store certification pending.
+Historical status at the time of this decision (2026-09-28): implemented in the
+working tree; product release and Store certification pending. The v1.9.1
+manifest and validation below describe that baseline. See the [Scoop distribution
+guide](../../../packaging/scoop/README.md) for the current package and acceptance evidence.
 
 ## Context
 
