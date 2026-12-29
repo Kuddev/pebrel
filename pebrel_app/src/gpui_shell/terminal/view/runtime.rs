@@ -1411,11 +1411,13 @@ impl TerminalView {
             self.running_program.as_deref(),
             self.term_mode(),
         );
-        self.pending_runtime_submit = None;
         if self.command_running {
             self.runtime_submit_sent_at = Some(std::time::Instant::now());
         }
+        // Keep the barrier through Enter: acknowledging a result repeated during
+        // text echo must not turn the already submitted request into an idle draft.
         self.write_input(submit_bytes, cx);
+        self.pending_runtime_submit = None;
     }
 }
 

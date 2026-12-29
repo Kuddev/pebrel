@@ -510,6 +510,11 @@ fn editing_a_finished_agent_draft_does_not_restart_the_spinner(cx: &mut TestAppC
 
         view.runtime_prompt("next".into(), true, cx).unwrap();
         assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
+        assert!(view.pending_runtime_submit.is_some());
+        wire.feed(view, cx, b"next\x1b]7501;state=done:app=pi\x07");
+        view.flush_pending_runtime_submit(cx);
+        assert!(view.pending_runtime_submit.is_none());
+        assert_eq!(view.runtime_task_state(), RuntimeTaskState::Running);
         wire.feed(view, cx, b"\x1b]7501;state=working:app=pi\x07");
         assert_eq!(view.sidebar_activity(), SidebarActivity::Running);
         wire.feed(view, cx, b"\x1b]7501;state=error:app=pi\x07");
