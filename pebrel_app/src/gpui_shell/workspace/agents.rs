@@ -153,6 +153,29 @@ impl SpinnerClock {
 }
 
 impl NebulaWorkspace {
+    /// A silent server can run for days. Only its first two revolutions may
+    /// wake the window. Afterwards the arc samples time on existing paints;
+    /// neither output nor another paint renews the animation budget.
+    pub(super) fn activity_spinner_frame(&self, ix: usize, cx: &Context<Self>) -> (f32, bool) {
+        const BURST: Duration = Duration::from_secs(2);
+        let Some(meta) = self.tab_meta.get(ix) else { return (0.0, false) };
+        let Some(pane) = self.tabs.get(ix).and_then(WorkspaceTab::focused_view) else {
+            return (0.0, false);
+        };
+        let now = cx.background_executor().now();
+        let started = match meta.running_since.get() {
+            Some((id, since)) if id == pane.entity_id() => since,
+            _ => {
+                meta.running_since.set(Some((pane.entity_id(), now)));
+                now
+            },
+        };
+        let animate = now.saturating_duration_since(started) < BURST;
+        let elapsed = now.saturating_duration_since(self.spinner_last);
+        let phase = (self.spinner_phase + elapsed.subsec_nanos() as f32 * 1e-9).fract();
+        (phase, animate)
+    }
+
     pub(super) fn arm_activity_spinner_frame(
         &mut self,
         window: &mut Window,

@@ -113,11 +113,17 @@ impl NebulaWorkspace {
 
     pub(super) fn tab_activity_badge(
         &self,
+        ix: usize,
         activity: SidebarActivity,
         active: bool,
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let theme = cx.theme();
+        if activity != SidebarActivity::Running
+            && let Some(meta) = self.tab_meta.get(ix)
+        {
+            meta.running_since.set(None);
+        }
         let symbol = |name, color| {
             Icon::new(name).size(px(TAB_STATUS_SYMBOL_PX)).text_color(color).into_any_element()
         };
@@ -125,7 +131,9 @@ impl NebulaWorkspace {
             SidebarActivity::Idle => return None,
             SidebarActivity::Running => {
                 let (track, head) = crate::gpui_shell::theme::sidebar_spinner_colors(cx, active);
-                Self::spinner(self.spinner_phase, track, head, cx.weak_entity()).into_any_element()
+                let (phase, animate) = self.activity_spinner_frame(ix, cx);
+                Self::spinner(phase, track, head, animate.then(|| cx.weak_entity()))
+                    .into_any_element()
             },
             SidebarActivity::Paused => symbol(IconName::Pause, theme.warning),
             SidebarActivity::Done => {
@@ -149,7 +157,7 @@ impl NebulaWorkspace {
         phase: f32,
         track: gpui::Rgba,
         head: gpui::Rgba,
-        workspace: gpui::WeakEntity<Self>,
+        workspace: Option<gpui::WeakEntity<Self>>,
     ) -> impl IntoElement {
         canvas(
             |_, _, _| {},
@@ -160,10 +168,12 @@ impl NebulaWorkspace {
                 if bounds.intersect(&window.content_mask().bounds).is_empty() {
                     return;
                 }
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.spinner_visible.set(true);
-                    workspace.arm_activity_spinner_frame(window, cx);
-                });
+                if let Some(workspace) = workspace {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.spinner_visible.set(true);
+                        workspace.arm_activity_spinner_frame(window, cx);
+                    });
+                }
                 // SVG mask 按宽度等比栅格化；吸附后仍须保持物理像素正方形，
                 // 否则 16×17 的边界会让实际 sprite 中心与旋转中心错开。
                 let side = window.pixel_snap(bounds.size.width.min(bounds.size.height));
@@ -331,7 +341,7 @@ impl NebulaWorkspace {
                     b: color.b as f32 / 255.0,
                     a: 1.0,
                 });
-                let resting_status = self.tab_activity_badge(activity, active, cx).or_else(|| {
+                let resting_status = self.tab_activity_badge(ix, activity, active, cx).or_else(|| {
                     shell_tag.map(|tag| {
                         Self::shell_status_label(tag, metadata_family.clone(), tag_px, shell_ink)
                             .into_any_element()
