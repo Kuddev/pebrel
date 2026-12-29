@@ -22,6 +22,24 @@ What changes for users? Link the relevant issue; do not claim unfinished work.
 - UI changes: screenshots, long translations, keyboard access, DPI checks:
 - Hot-path changes: allocation/work/load measurements, where applicable:
 
+## Client coverage / 各端影响与验证
+
+Complete every desktop row. For remote contract changes (including terminal
+input, screen updates or the mobile bridge), also complete Android and iOS.
+Record the impact, status and evidence for each client. Use `N/A` only with a
+reason. Mark skipped checks `not run` and outstanding hardware checks
+`device pending`, even if compilation or automated tests passed.
+
+桌面三端逐行填写。涉及远程协议时，另填 Android 和 iOS。未运行、待真机验证和不适用须分开记录。
+
+| Client / 客户端 | Impact / 影响 | Status / 状态 | Evidence (command and result, CI job or device) or N/A reason / 证据或不适用原因 |
+| --- | --- | --- | --- |
+| Windows | | | |
+| macOS | | | |
+| Linux | | | |
+| Android | | | |
+| iOS | | | |
+
 ## Required Review / 必须确认
 
 - [ ] I followed `CONTRIBUTING.md`, `docs/architecture.md`, and `docs/project-constraints.md`.

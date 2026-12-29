@@ -21,7 +21,6 @@ const MAX_PIXELS: usize = 16 * 1024 * 1024;
 /// Maximum decoded body of one direct graphics transfer. Consumers use the
 /// same bound for PNG containers; the wire representation is base64 below.
 pub const MAX_TRANSFER_BYTES: usize = 48 * 1024 * 1024;
-const MAX_ENCODED_BYTES: usize = MAX_TRANSFER_BYTES.div_ceil(3) * 4;
 const MAX_IMAGES: usize = 16;
 const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 const ALT_KEY: u64 = 1 << 63;
@@ -46,9 +45,39 @@ struct Bitmap {
     delete_when_unplaced: bool,
 }
 
+struct TransferLimits {
+    body: usize,
+    wire: usize,
+}
+
+impl TransferLimits {
+    fn new(control: &Control) -> Result<Self> {
+        let body = match control.format {
+            ImageFormat::Raw => control.dimensions()?.2 * usize::from(control.channels),
+            ImageFormat::Png => MAX_TRANSFER_BYTES,
+        };
+        if body > MAX_TRANSFER_BYTES {
+            return Err("E2BIG");
+        }
+        // Allow the conservative zlib deflateBound overhead for small or
+        // incompressible images without granting every pixel a 48 MiB upload.
+        let wire = if control.zlib {
+            (body + body.div_ceil(8) + body.div_ceil(64) + 11).min(MAX_TRANSFER_BYTES)
+        } else {
+            body
+        };
+        Ok(Self { body, wire })
+    }
+
+    fn encoded(&self) -> usize {
+        self.wire.div_ceil(3) * 4
+    }
+}
+
 struct Transfer {
     key: u64,
     control: Control,
+    limits: TransferLimits,
     encoded: Vec<u8>,
 }
 
@@ -125,10 +154,9 @@ impl KittyGraphics {
             self.answer_features(terminal, &control);
             return true;
         }
-        let result = match control.format {
-            ImageFormat::Raw => Self::decode(&control, data).map(|_| ()),
-            ImageFormat::Png => Self::decode_png(data).map(|_| ()),
-        };
+        let result = TransferLimits::new(&control)
+            .and_then(|limits| Self::decode(&control, &limits, data))
+            .map(|_| ());
         Self::send(terminal, reply, result);
         true
     }
@@ -153,7 +181,7 @@ impl KittyGraphics {
         let mut control = match Control::parse(bytes) {
             Ok(control) => control,
             Err(error) => {
-                if control::is_delete(bytes) {
+                if control::interrupts_transfer(bytes) {
                     self.current = None;
                 }
                 Self::send(terminal, Reply::read(bytes), Err(error));
@@ -179,6 +207,10 @@ impl KittyGraphics {
             if let Some(quiet) = control.quiet {
                 transfer.control.reply.quiet = quiet;
             }
+            if control.zlib && !transfer.control.zlib {
+                Self::send(terminal, transfer.control.reply, Err("EINVAL"));
+                return;
+            }
             transfer.control.more = control.more;
             self.receive(terminal, transfer, data);
             return;
@@ -188,14 +220,13 @@ impl KittyGraphics {
                 // 新头终止旧半包，但旧的完整图片保留到新数据校验成功，避免加载中闪白。
                 self.current = None;
                 let reply = control.reply;
-                // A container carries its own geometry; asking it for `s`/`v`
-                // would refuse every PNG a client sends.
-                if control.format != ImageFormat::Png {
-                    if let Err(error) = control.dimensions() {
+                let limits = match TransferLimits::new(&control) {
+                    Ok(limits) => limits,
+                    Err(error) => {
                         Self::send(terminal, reply, Err(error));
                         return;
-                    }
-                }
+                    },
+                };
                 let id = match reply.id {
                     Some(id) => u64::from(id),
                     None if reply.number.is_some() => {
@@ -216,7 +247,7 @@ impl KittyGraphics {
                 };
                 self.receive(
                     terminal,
-                    Transfer { key: screen | id, control, encoded: Vec::new() },
+                    Transfer { key: screen | id, control, limits, encoded: Vec::new() },
                     data,
                 );
             },
@@ -236,29 +267,68 @@ impl KittyGraphics {
         }
     }
 
-    fn decode(control: &Control, encoded: &[u8]) -> Result<Vec<u8>> {
-        let (_, _, pixels) = control.dimensions()?;
-        let needed = pixels * usize::from(control.channels);
-        let maximum = needed.div_ceil(3).saturating_mul(4).min(MAX_ENCODED_BYTES);
-        if encoded.len() > maximum {
+    fn decode(
+        control: &Control,
+        limits: &TransferLimits,
+        encoded: &[u8],
+    ) -> Result<(Vec<u8>, u32, u32)> {
+        if encoded.len() > limits.encoded() {
             return Err("E2BIG");
         }
-        let pixels = BASE64.decode(encoded).map_err(|_| "EINVAL")?;
-        if pixels.len() != needed {
-            return Err("EINVAL");
-        }
-        Ok(pixels)
+        let wire = BASE64.decode(encoded).map_err(|_| "EINVAL")?;
+        let body = if control.zlib {
+            if wire.len() > limits.wire {
+                return Err("E2BIG");
+            }
+            Self::inflate(&wire, limits.body)?
+        } else {
+            wire
+        };
+        let (width, height) = match control.format {
+            ImageFormat::Raw => {
+                if body.len() != limits.body {
+                    return Err("EINVAL");
+                }
+                let (width, height, _) = control.dimensions()?;
+                (width, height)
+            },
+            ImageFormat::Png => Self::png_size(&body)?,
+        };
+        Ok((body, width, height))
     }
 
-    /// Decodes a PNG transfer and reads its geometry from the mandatory `IHDR`
-    /// chunk, which is all the terminal needs in order to place it on the grid.
-    fn decode_png(encoded: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
-        if encoded.len() > MAX_ENCODED_BYTES {
-            return Err("E2BIG");
+    /// Require one complete zlib stream. The vector convenience API discards
+    /// the consumed byte count and would accept trailing or concatenated data.
+    fn inflate(mut input: &[u8], limit: usize) -> Result<Vec<u8>> {
+        use miniz_oxide::inflate::TINFLStatus;
+        use miniz_oxide::inflate::core::inflate_flags::*;
+        use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
+
+        let flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+        let mut state = Box::<DecompressorOxide>::default();
+        let mut out = Vec::new();
+        let mut written = 0;
+        loop {
+            // A large declared image with a short invalid payload should not
+            // force allocation of the entire output budget.
+            let size = (out.len() * 2).max(8192).min(limit);
+            out.try_reserve_exact(size - out.len()).map_err(|_| "ENOSPC")?;
+            out.resize(size, 0);
+            let (status, consumed, produced) =
+                decompress(&mut state, input, &mut out, written, flags);
+            written += produced;
+            input = &input[consumed..];
+            match status {
+                TINFLStatus::Done if input.is_empty() => {
+                    out.truncate(written);
+                    out.shrink_to_fit();
+                    return Ok(out);
+                },
+                TINFLStatus::HasMoreOutput if size < limit => continue,
+                TINFLStatus::HasMoreOutput => return Err("E2BIG"),
+                _ => return Err("EINVAL"),
+            }
         }
-        let png = BASE64.decode(encoded).map_err(|_| "EINVAL")?;
-        let (width, height) = Self::png_size(&png)?;
-        Ok((png, width, height))
     }
 
     fn png_size(png: &[u8]) -> Result<(u32, u32)> {
@@ -319,18 +389,7 @@ impl KittyGraphics {
         data: &[u8],
     ) {
         let control = &transfer.control;
-        let maximum = match control.format {
-            // A container is bounded by the staging budget alone; its pixel
-            // budget is checked once the header names a size.
-            ImageFormat::Png => MAX_ENCODED_BYTES,
-            ImageFormat::Raw => {
-                let (_, _, pixels) = control.dimensions().unwrap();
-                (pixels * usize::from(control.channels))
-                    .div_ceil(3)
-                    .saturating_mul(4)
-                    .min(MAX_ENCODED_BYTES)
-            },
-        };
+        let maximum = transfer.limits.encoded();
         if data.len() > maximum.saturating_sub(transfer.encoded.len()) {
             Self::send(terminal, control.reply, Err("E2BIG"));
             return;
@@ -345,25 +404,14 @@ impl KittyGraphics {
             self.current = Some(transfer);
             return;
         }
-        let (decoded, width, height) = match control.format {
-            ImageFormat::Png => match Self::decode_png(&transfer.encoded) {
-                Ok((png, width, height)) => (png, width, height),
+        let (decoded, width, height) =
+            match Self::decode(control, &transfer.limits, &transfer.encoded) {
+                Ok(image) => image,
                 Err(error) => {
                     Self::send(terminal, control.reply, Err(error));
                     return;
                 },
-            },
-            ImageFormat::Raw => match Self::decode(control, &transfer.encoded) {
-                Ok(decoded) => {
-                    let (width, height, _) = control.dimensions().unwrap();
-                    (decoded, width, height)
-                },
-                Err(error) => {
-                    Self::send(terminal, control.reply, Err(error));
-                    return;
-                },
-            },
-        };
+            };
         if control.action == Some(b'q') {
             Self::send(terminal, control.reply, Ok(()));
             return;
@@ -809,6 +857,101 @@ mod tests {
         assert!(gfx.has_placements(1));
     }
 
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        miniz_oxide::deflate::compress_to_vec_zlib(data, 6)
+    }
+
+    #[test]
+    fn zlib_raw_and_png_keep_the_original_bytes_and_bitmap_charges() {
+        let mut gfx = KittyGraphics::default();
+        let mut term = terminal();
+        // Cross multiple inflater buffer growth boundaries.
+        let rgb = vec![17; 128 * 64 * 3];
+        let raw = BASE64.encode(zlib(&rgb));
+        gfx.graphic(&mut term, b"i=1,f=24,s=128,v=64,o=z", raw.as_bytes());
+        assert_eq!(gfx.images[&1].pixels.as_slice(), rgb);
+        assert_eq!(gfx.images[&1].channels, 3);
+        assert_eq!(gfx.image_bytes, 128 * 64 * 4);
+
+        let container = png(10, 5);
+        let encoded = BASE64.encode(zlib(&container));
+        gfx.graphic(&mut term, b"a=T,i=2,f=100,o=z,m=1", &encoded.as_bytes()[..8]);
+        gfx.graphic(&mut term, b"m=0", &encoded.as_bytes()[8..]);
+        let image = &gfx.images[&2];
+        assert_eq!(image.pixels.as_slice(), container);
+        assert_eq!((image.format, image.channels), (ImageFormat::Png, 0));
+        assert_eq!((image.width, image.height, image.cost), (10, 5, 200));
+        assert!(gfx.has_placements(2));
+        for bad in [png(4097, 4096), vec![0; 33]] {
+            gfx.graphic(&mut term, b"a=t,i=2,f=100,o=z", BASE64.encode(zlib(&bad)).as_bytes());
+            assert_eq!(gfx.images[&2].pixels.as_slice(), container);
+            assert!(gfx.has_placements(2));
+        }
+    }
+
+    #[test]
+    fn zlib_requires_one_complete_stream_and_exact_raw_length_before_replacement() {
+        let mut gfx = KittyGraphics::default();
+        let mut term = terminal();
+        gfx.graphic(&mut term, b"a=T,i=1,s=1,v=1,C=1", b"AQIDBA==");
+        let original = gfx.images[&1].pixels.clone();
+        let valid = zlib(&[9; 4]);
+        let mut corrupt = valid.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        let joined = [valid.as_slice(), &valid].concat();
+        assert_eq!(KittyGraphics::inflate(&joined, 8), Err("EINVAL"));
+        for bad in [
+            vec![],
+            vec![0; 4],
+            corrupt,
+            valid[..valid.len() - 1].to_vec(),
+            [valid.as_slice(), &[0]].concat(),
+            zlib(&[9; 3]),
+            zlib(&[9; 5]),
+            miniz_oxide::deflate::compress_to_vec(&[9; 4], 6),
+        ] {
+            let encoded = BASE64.encode(&bad);
+            let (first, last) = encoded.as_bytes().split_at(encoded.len() / 2);
+            gfx.graphic(&mut term, b"a=T,i=1,s=1,v=1,o=z,m=1", first);
+            assert!(gfx.current.is_some());
+            gfx.graphic(&mut term, b"m=0", last);
+            assert!(gfx.current.is_none());
+            assert!(Arc::ptr_eq(&gfx.images[&1].pixels, &original), "{bad:?}");
+            assert!(gfx.has_placements(1));
+            assert_eq!(gfx.image_bytes, 4);
+        }
+    }
+
+    #[test]
+    fn zlib_limits_apply_before_append_and_during_expansion() {
+        let mut gfx = KittyGraphics::default();
+        let mut term = terminal();
+        let header = b"a=t,i=1,s=1,v=1,o=z,m=1";
+        for (control, tail) in [
+            (b"m=1".as_slice(), b"AAAAAAAAAAAAAAAAAAAAAAAA".as_slice()),
+            (b"m=0,o=x", b"AAAA"),
+            (b"m=0", b"=="),
+            (b"a=d,d=i,i=2", b""),
+        ] {
+            gfx.graphic(&mut term, header, b"AAAA");
+            assert!(gfx.current.is_some());
+            gfx.graphic(&mut term, control, tail);
+            assert!(gfx.current.is_none());
+            assert!(gfx.images.is_empty());
+        }
+        gfx.graphic(&mut term, b"i=1,f=32,s=4096,v=4096,o=z,m=1", b"AAAA");
+        assert!(gfx.current.is_none());
+        for header in ["f=24,s=4096,v=4096,o=z", "f=100,o=z"] {
+            let limits = TransferLimits::new(&Control::parse(header.as_bytes()).unwrap()).unwrap();
+            assert_eq!((limits.body, limits.wire), (MAX_TRANSFER_BYTES, MAX_TRANSFER_BYTES));
+            assert_eq!(limits.encoded(), 64 * 1024 * 1024);
+        }
+        assert_eq!(KittyGraphics::inflate(&zlib(&[0; 32768]), 8192), Err("E2BIG"));
+        for header in ["t=s,o=z", "t=f,o=z", "t=t,o=z", "o=x", "a=p,o=z", "a=d,o=z"] {
+            assert!(matches!(Control::parse(header.as_bytes()), Err("ENOTSUP")));
+        }
+    }
+
     #[test]
     fn chunked_transmit_and_place_preserves_the_first_headers_action() {
         let mut gfx = KittyGraphics::default();
@@ -1041,8 +1184,11 @@ mod tests {
         let mut rgba16 = png(4096, 2160);
         rgba16[24] = 16;
         rgba16[25] = 6;
+        let control = Control::parse(b"f=100").unwrap();
+        let limits = TransferLimits::new(&control).unwrap();
         assert_eq!(
-            KittyGraphics::decode_png(&BASE64.encode(&rgba16).into_bytes()).unwrap_err(),
+            KittyGraphics::decode(&control, &limits, BASE64.encode(&rgba16).as_bytes())
+                .unwrap_err(),
             "E2BIG"
         );
         let mut gfx = KittyGraphics::default();

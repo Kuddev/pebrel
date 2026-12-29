@@ -274,6 +274,55 @@ class CiPlanCliTests(unittest.TestCase):
 
 
 class PrPathPolicyTests(unittest.TestCase):
+    def test_shared_terminal_paths_need_all_development_hosts_without_cfg(self) -> None:
+        paths = (
+            "pebrel_terminal/src/kitty_graphics.rs",
+            "pebrel_terminal/src/kitty_graphics/control.rs",
+            "pebrel_terminal/src/sixel.rs",
+            "pebrel_terminal/src/inline_content.rs",
+            "pebrel_terminal/src/inline_image.rs",
+            "pebrel_terminal/src/osc_cwd.rs",
+            "pebrel_terminal/src/event_loop.rs",
+            "pebrel_terminal/src/event_loop/writer.rs",
+            "pebrel_terminal/src/event.rs",
+            "pebrel_terminal/src/render.rs",
+            "pebrel_terminal/src/term/grid_content.rs",
+            "pebrel_terminal/src/term/inline_image.rs",
+            "pebrel_terminal/src/term/sixel.rs",
+            "pebrel_terminal/src/term/input.rs",
+            "pebrel_terminal/src/term/keyboard.rs",
+            "pebrel_terminal/src/term/mouse.rs",
+            "pebrel_app/src/product_input.rs",
+            "pebrel_app/src/input/keyboard.rs",
+            "pebrel_app/src/input/mouse.rs",
+            "pebrel_app/src/input/touch.rs",
+            "pebrel_app/src/input/terminal_input.rs",
+            "pebrel_app/src/window_context/runtime.rs",
+            "pebrel_app/src/gpui_shell/terminal/inline_image.rs",
+            "pebrel_app/src/gpui_shell/terminal/element/cell_text.rs",
+            "pebrel_app/src/gpui_shell/terminal/effects/abi.glsl",
+            "pebrel_app/src/gpui_shell/terminal/keymap.rs",
+            "pebrel_app/src/gpui_shell/terminal/mouse_protocol.rs",
+            "pebrel_app/src/gpui_shell/terminal/view/pointer.rs",
+            "pebrel_app/src/gpui_shell/terminal/view/runtime.rs",
+            "pebrel_app/src/runtime_api.rs",
+            "pebrel_app/src/runtime_api/command.rs",
+            "pebrel_app/src/runtime_api/shortcuts.rs",
+            "pebrel_app/src/mobile_connection.rs",
+            "pebrel_app/src/runtime_api/mobile_bridge.rs",
+            "pebrel_app/src/runtime_api/mobile_screen.rs",
+            "pebrel_app/src/runtime_api/terminal_read.rs",
+            "mobile/link/src/endpoint/runtime.rs",
+            "mobile/protocol/bridge-policy.json",
+        )
+        for path in paths:
+            for draft in (False, True):
+                with self.subTest(path=path, draft=draft):
+                    native, release = plan_matrices("pull_request", {"pull_request": {"draft": draft}}, [path])
+                    self.assertEqual([row["os"] for row in native],
+                                     ["ubuntu-24.04", "windows-2022", "macos-26", "windows-11-arm"])
+                    self.assertEqual(release, [{"os": "macos-26"}])
+
     def test_platform_functions_inside_shared_paths_keep_native_coverage(self) -> None:
         cases = (
             ('#[cfg(windows)]\nfn welcome() {}', {"windows-2022", "windows-11-arm"}),
@@ -293,6 +342,18 @@ class PrPathPolicyTests(unittest.TestCase):
             (["README.md", "docs/user-guide.md", "architecture/notes/scripts/ci/example.md"], set()),
             (["pebrel_app/src/gpui_shell/settings_pane/colors.rs"], {"ubuntu-24.04"}),
             (["pebrel_terminal/src/term/mod.rs", "pebrel_app/src/backup_remote.rs"], {"ubuntu-24.04"}),
+            (["pebrel_app/src/gpui_shell/terminal/view/README.md"], set()),
+            (["pebrel_terminal/src/kitty_graphics_extra.rs", "pebrel_terminal/tests/inline_image.rs",
+              "pebrel_app/src/gpui_shell/terminal_preview/view.rs", "pebrel_app/src/input_history/touch.rs",
+              "pebrel_app/src/runtime_api/mobile_bridge_backup.rs", "mobile/android/app/src/Input.kt"],
+             {"ubuntu-24.04"}),
+            (["pebrel_app/src/gpui_shell/terminal/view/pointer/tests.rs", "pebrel_terminal/src/sixel/tests.rs",
+              "pebrel_app/src/gpui_shell/terminal/view/output_tests.rs"], {"ubuntu-24.04"}),
+            (["pebrel_app/src/gpui_shell/terminal/keymap/win32.rs"], {"ubuntu-24.04", "windows-2022", "windows-11-arm"}),
+            (["pebrel_terminal/src/tty/windows/conpty.rs", "pebrel_app/src/input/terminal_input.rs"], full),
+            (["pebrel_app/src/input/touch.rs", "pebrel_app/src/gpui_shell/terminal/view/runtime.rs"], full),
+            (["pebrel_terminal/src/kitty_graphics.rs", "pebrel_app/src/gpui_shell/terminal/inline_image.rs"], full),
+            (["pebrel_terminal/src/term/sixel.rs", "pebrel_app/src/platform/macos/notifications.rs"], full),
             (["pebrel_terminal/src/tty/windows/mod.rs"], {"ubuntu-24.04", "windows-2022", "windows-11-arm"}),
             (["scripts/prepare-windows-runtime.ps1"], {"ubuntu-24.04", "windows-2022", "windows-11-arm"}),
             (["pebrel_app/src/platform/macos/notifications.rs"], {"ubuntu-24.04", "macos-26"}),

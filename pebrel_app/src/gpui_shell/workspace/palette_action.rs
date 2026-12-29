@@ -58,6 +58,7 @@ pub(crate) enum WorkspacePaletteAction {
     /// 聚焦已经存在的工作区标签，不创建副本。
     FocusTab(usize),
     LayoutRecipes,
+    SetDragToScroll(bool),
     /// 先激活标签，再把焦点交给其中的明确 pane。
     FocusPane {
         tab: usize,

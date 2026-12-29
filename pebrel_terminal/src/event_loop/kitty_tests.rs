@@ -89,6 +89,61 @@ fn kitty_query_validates_data_quiet_flags_and_preserves_existing_image() {
 }
 
 #[test]
+fn kitty_zlib_chunks_publish_once_and_queries_validate_without_replacing() {
+    let listener = Gfx::default();
+    let mut terminal = Term::new(Config::default(), &TermSize::new(20, 8), listener.clone());
+    let mut stream = StreamProcessor::default();
+    // Python zlib.compress(bytes([1, 2, 3, 4])), split inside a base64 quartet.
+    for byte in kitty_command("a=T,t=d,o=z,z=-1,i=7,p=3,s=1,v=1,C=1,m=1", "eJxjZ") {
+        stream.feed(&mut terminal, &listener, &[byte]);
+    }
+    assert!(listener.0.lock().unwrap().is_empty());
+    stream.feed(&mut terminal, &listener, &kitty_command("m=0", "GJmAQAAGAAL"));
+    let original = resource(&terminal, 0, 0);
+    assert_eq!(listener.replies(), ["\x1b_Gi=7,p=3;OK\x1b\\"]);
+    {
+        let mut events = listener.0.lock().unwrap();
+        let mut images = events.iter().filter_map(|event| match event {
+            Event::KittyImage { data, channels, .. } => Some((data.upgrade().unwrap(), *channels)),
+            _ => None,
+        });
+        let (data, channels) = images.next().unwrap();
+        assert_eq!((data.as_slice(), channels), (&[1, 2, 3, 4][..], 4));
+        assert!(images.next().is_none());
+        events.clear();
+    }
+    for (control, data) in [
+        ("a=q,i=7,f=24,s=1,v=1,o=z", "eJxjZGIGAAANAAc="),
+        ("a=q,i=7,f=24,s=1,v=1,o=z,q=1", "eJxjZGIGAAANAAcA"),
+        ("a=q,i=7,f=24,s=1,v=1,o=z,q=2", "AAAA"),
+        ("a=q,i=7,f=24,s=1,v=1,o=z,m=1", "eJxjZGIG"),
+        ("m=0", "AAANAAc="),
+        ("a=q,i=8,e=T,o=z,f=100", ""),
+        ("a=q,i=9,e=t,o=z", ""),
+        ("a=q,i=10,e=p,o=z", ""),
+        ("a=q,i=11,e=t,o=x", ""),
+        ("a=q,i=12,o=z,t=f,s=1,v=1", "eJxjZGJmAQAAGAAL"),
+    ] {
+        stream.feed(&mut terminal, &listener, &kitty_command(control, data));
+    }
+    assert_eq!(
+        listener.replies(),
+        [
+            "\x1b_Gi=7;OK\x1b\\",
+            "\x1b_Gi=7;EINVAL\x1b\\",
+            "\x1b_Gi=7;OK\x1b\\",
+            "\x1b_Gi=8,e=T,f=100,o=z;OK\x1b\\",
+            "\x1b_Gi=9,e=t,o=z;OK\x1b\\",
+            "\x1b_Gi=10,e=p;OK\x1b\\",
+            "\x1b_Gi=11,e=t;OK\x1b\\",
+            "\x1b_Gi=12;ENOTSUP\x1b\\",
+        ]
+    );
+    assert_eq!(resource(&terminal, 0, 0), original);
+    assert!(listener.0.lock().unwrap().iter().all(|event| matches!(event, Event::PtyWrite(_))));
+}
+
+#[test]
 fn kitty_chunked_ack_keeps_header_identity_and_placement_until_final_chunk() {
     let listener = Gfx::default();
     let mut terminal = Term::new(Config::default(), &TermSize::new(20, 8), listener.clone());

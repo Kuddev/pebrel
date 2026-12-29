@@ -10,6 +10,10 @@ use std::sync::Arc;
 #[cfg(test)]
 mod tests;
 
+/// Primary device report, including the SIXEL capability (4). The bundled
+/// ConPTY host consumes this same report before the first interactive read.
+pub(crate) const PRIMARY_DEVICE_ATTRIBUTES: &str = "\x1b[?62;4c";
+
 pub const MAX_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_EDGE: usize = 4096;
 const MAX_PIXELS: usize = MAX_EDGE * MAX_EDGE;
