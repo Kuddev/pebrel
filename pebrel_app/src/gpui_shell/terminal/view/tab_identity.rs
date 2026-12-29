@@ -43,6 +43,7 @@ fn resolve_label<'a>(
     static_titles: bool,
     ai_task: impl FnOnce() -> Option<&'a str>,
     ssh: Option<(&str, Option<&str>)>,
+    restored_label: Option<&str>,
     directory: impl FnOnce() -> Option<String>,
 ) -> String {
     if !static_titles && let Some(task) = ai_task() {
@@ -50,6 +51,11 @@ fn resolve_label<'a>(
     }
     if let Some((destination, saved)) = ssh {
         return saved.unwrap_or(destination).to_owned();
+    }
+    if !static_titles
+        && let Some(restored) = restored_label.filter(|label| !label.trim().is_empty())
+    {
+        return restored.to_owned();
     }
     directory().unwrap_or_else(|| ".".to_owned())
 }
@@ -137,12 +143,6 @@ impl TerminalView {
     /// precedence over either mode.
     pub fn tab_label(&self, cx: &gpui::App) -> String {
         let static_titles = crate::gpui_shell::config::static_tab_titles(cx);
-        if !static_titles && let Some(task) = self.reported_ai_task() {
-            return task.to_owned();
-        }
-        if let Some(restored) = self.restored_tab_label.as_deref() {
-            return restored.to_owned();
-        }
         let manual_ssh = self
             .exited
             .is_none()
@@ -158,6 +158,7 @@ impl TerminalView {
             static_titles,
             || self.reported_ai_task(),
             ssh,
+            self.restored_tab_label.as_deref(),
             || {
                 let local = self.local_tab_label();
                 if self.running_program.as_deref() == Some("ssh") {
@@ -168,6 +169,32 @@ impl TerminalView {
                 }
             },
         )
+    }
+
+    /// Snapshot-safe fallback label: never persists AI task titles (which may
+    /// derive from `lastUserInput`) or overrides live SSH destinations.
+    pub(crate) fn fallback_tab_label(&self) -> Option<String> {
+        if self.reported_ai_task().is_some()
+            || self.ssh_destination.is_some()
+            || self.manual_ssh_label.is_some()
+        {
+            return None;
+        }
+        if let Some(restored) = self.restored_tab_label.as_deref() {
+            let trimmed = restored.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        let local = self.local_tab_label();
+        if local.is_empty() || local == "." {
+            return None;
+        }
+        if self.running_program.as_deref() == Some("ssh") {
+            Some(format!("{local} · ssh"))
+        } else {
+            Some(local)
+        }
     }
 
     fn local_tab_label(&self) -> String {
@@ -252,6 +279,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restored_label_is_only_a_fallback_under_dynamic_titles() {
+        // Static titles bypass restored labels and use directory/SSH identity.
+        assert_eq!(
+            resolve_label(true, || Some("ai task"), None, Some("saved"), || Some("dir".into())),
+            "dir"
+        );
+        // Live SSH destination always beats a restored label.
+        assert_eq!(
+            resolve_label(
+                false,
+                || None,
+                Some(("root@192.0.2.1", Some("prod"))),
+                Some("old-host"),
+                || Some("dir".into()),
+            ),
+            "prod"
+        );
+        // Active AI task title beats a restored label when static titles are off.
+        assert_eq!(
+            resolve_label(false, || Some("live task"), None, Some("saved"), || Some("dir".into())),
+            "live task"
+        );
+        // Restored label serves as fallback only when neither AI nor SSH is active.
+        assert_eq!(
+            resolve_label(false, || None, None, Some("saved"), || Some("dir".into())),
+            "saved"
+        );
+    }
+
+    #[test]
     fn saved_ssh_names_are_loaded_from_the_selected_configuration() {
         let directory = tempfile::tempdir().unwrap();
         let mut profiles = crate::ssh_profiles::SshProfiles::default();
@@ -275,12 +332,12 @@ mod tests {
     fn static_titles_keep_the_directory_and_following_mode_prefers_the_ai_task() {
         let local = || Some("pebrel".into());
         assert_eq!(
-            resolve_label(true, || panic!("fixed titles do not read the task"), None, local),
+            resolve_label(true, || panic!("fixed titles do not read the task"), None, None, local),
             "pebrel"
         );
         for static_titles in [false, true] {
-            assert_eq!(resolve_label(static_titles, || None, None, local), "pebrel");
-            assert_eq!(resolve_label(static_titles, || None, None, || None), ".");
+            assert_eq!(resolve_label(static_titles, || None, None, None, local), "pebrel");
+            assert_eq!(resolve_label(static_titles, || None, None, None, || None), ".");
         }
     }
 
@@ -288,10 +345,10 @@ mod tests {
     fn task_and_ssh_labels_do_not_resolve_the_directory() {
         let unused = || panic!("the directory is only needed for a local fallback");
         let host = Some(("deploy@host", Some("prod")));
-        assert_eq!(resolve_label(false, || Some("Build fix"), host, unused), "Build fix");
-        assert_eq!(resolve_label(true, || Some("Build fix"), host, unused), "prod");
+        assert_eq!(resolve_label(false, || Some("Build fix"), host, None, unused), "Build fix");
+        assert_eq!(resolve_label(true, || Some("Build fix"), host, None, unused), "prod");
         assert_eq!(
-            resolve_label(false, || None, Some(("deploy@host", None)), unused),
+            resolve_label(false, || None, Some(("deploy@host", None)), None, unused),
             "deploy@host"
         );
     }

@@ -354,6 +354,25 @@ impl Session {
             clean_exit: false,
         }
     }
+
+    /// Clear temporary fallback tab labels before exporting reusable workspace files.
+    pub fn without_restored_labels(mut self) -> Self {
+        fn clear_node(node: &mut LayoutSession) {
+            match node {
+                LayoutSession::Pane { restored_label, .. } => *restored_label = None,
+                LayoutSession::Split { first, second, .. } => {
+                    clear_node(first);
+                    clear_node(second);
+                },
+            }
+        }
+        for tab in &mut self.tabs {
+            if let Some(layout) = tab.layout.as_mut() {
+                clear_node(layout);
+            }
+        }
+        self
+    }
 }
 
 /// Automatic snapshots use the process's ordinary or protected administrator store.
@@ -665,6 +684,26 @@ mod tests {
         };
         let json = serde_json::to_string(&with_label).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_label);
+
+        let mut tab = TabSession::single("D:/w".into(), None, None);
+        tab.layout = Some(LayoutSession::Split {
+            axis: SplitAxis::LeftRight,
+            ratio_permille: 500,
+            first: Box::new(with_label),
+            second: Box::new(LayoutSession::Pane {
+                custom_name: None,
+                launch: None,
+                restored_label: Some("second".into()),
+                cwd: "D:/x".into(),
+                agent: None,
+            }),
+        });
+        let mut export = Session::new(0, vec![tab]);
+        let export = export.without_restored_labels();
+        for leaf in export.tabs[0].layout.as_ref().unwrap().leaves() {
+            let LayoutSession::Pane { restored_label, .. } = leaf else { unreachable!() };
+            assert_eq!(*restored_label, None);
+        }
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，

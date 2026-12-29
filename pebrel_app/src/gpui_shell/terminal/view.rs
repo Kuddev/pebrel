@@ -704,6 +704,9 @@ impl TerminalView {
 
     pub(super) fn process_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
         let cwd_changed = cwd_report::apply(&mut self.cwd, &event);
+        if cwd_changed {
+            self.restored_tab_label = None;
+        }
         // Both shell metadata channels update completion and directory history.
         if cwd_changed
             || ((matches!(&event, TermEvent::CwdReport(_))
@@ -849,7 +852,6 @@ impl TerminalView {
                 // 同合同）。少了这一条，只有自带 PowerShell prompt 的 tab 能被
                 // 目录树/git 跟随，bash/zsh/nu 一律跟不动。
                 if cwd_changed {
-                    self.restored_tab_label = None;
                     // GPUI 没有旧壳每次 chrome 刷新都 `sync_chrome_tabs()` 的
                     // 循环；侧栏标题画在 workspace 里，cwd 变了必须发
                     // TitleChanged，`on_terminal_event` 才会 `cx.notify()` 重绘。
