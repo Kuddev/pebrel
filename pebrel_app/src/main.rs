@@ -297,6 +297,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Subcommands::Predict(options)) => {
             std::process::exit(prompt_suggestions::launcher::run(options))
         },
+        #[cfg(feature = "gpui-shell")]
+        Some(Subcommands::Session(command)) => command.run()?,
         Some(Subcommands::Ctl(options)) => runtime_api::run_cli(options)?,
         // Resource-verb commands are thin aliases over `ctl`, speaking the same
         // serialized protocol (see `runtime_api::shortcuts`).

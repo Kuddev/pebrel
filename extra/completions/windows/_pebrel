@@ -49,7 +49,67 @@ _pebrel() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:pebrel-command-$line[2]:"
         case $line[2] in
-            (predict)
+            (session)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pebrel__session_commands" \
+"*::: :->session" \
+&& ret=0
+
+    case $state in
+    (session)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pebrel-session-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+'--once[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':pane:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pebrel__session__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pebrel-session-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(predict)
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -1537,7 +1597,31 @@ _arguments "${_arguments_options[@]}" : \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:pebrel-help-command-$line[1]:"
         case $line[1] in
-            (predict)
+            (session)
+_arguments "${_arguments_options[@]}" : \
+":: :_pebrel__help__session_commands" \
+"*::: :->session" \
+&& ret=0
+
+    case $state in
+    (session)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pebrel-help-session-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(predict)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1997,6 +2081,7 @@ esac
 (( $+functions[_pebrel_commands] )) ||
 _pebrel_commands() {
     local commands; commands=(
+'session:' \
 'predict:Start a native AI agent with process-local Pebrel prompt predictions' \
 'view:Render Markdown, JSON tables, or Git progress in the current terminal' \
 'ctl:Agent-oriented terminal control\: split panes, run commands, start Codex/Claude, send prompts, wait for state changes, and read verified terminal output' \
@@ -2599,6 +2684,7 @@ _pebrel__env_commands() {
 (( $+functions[_pebrel__help_commands] )) ||
 _pebrel__help_commands() {
     local commands; commands=(
+'session:' \
 'predict:Start a native AI agent with process-local Pebrel prompt predictions' \
 'view:Render Markdown, JSON tables, or Git progress in the current terminal' \
 'ctl:Agent-oriented terminal control\: split panes, run commands, start Codex/Claude, send prompts, wait for state changes, and read verified terminal output' \
@@ -3033,6 +3119,24 @@ _pebrel__help__prepare-wsl-hooks_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel help prepare-wsl-hooks commands' commands "$@"
 }
+(( $+functions[_pebrel__help__session_commands] )) ||
+_pebrel__help__session_commands() {
+    local commands; commands=(
+'list:List surviving local pane IDs, even while the GUI is offline' \
+'watch:Follow a live pane as JSON lines, without taking over the keyboard' \
+    )
+    _describe -t commands 'pebrel help session commands' commands "$@"
+}
+(( $+functions[_pebrel__help__session__list_commands] )) ||
+_pebrel__help__session__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help session list commands' commands "$@"
+}
+(( $+functions[_pebrel__help__session__watch_commands] )) ||
+_pebrel__help__session__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel help session watch commands' commands "$@"
+}
 (( $+functions[_pebrel__help__setup-ai_commands] )) ||
 _pebrel__help__setup-ai_commands() {
     local commands; commands=()
@@ -3387,6 +3491,49 @@ _pebrel__predict_commands() {
 _pebrel__prepare-wsl-hooks_commands() {
     local commands; commands=()
     _describe -t commands 'pebrel prepare-wsl-hooks commands' commands "$@"
+}
+(( $+functions[_pebrel__session_commands] )) ||
+_pebrel__session_commands() {
+    local commands; commands=(
+'list:List surviving local pane IDs, even while the GUI is offline' \
+'watch:Follow a live pane as JSON lines, without taking over the keyboard' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pebrel session commands' commands "$@"
+}
+(( $+functions[_pebrel__session__help_commands] )) ||
+_pebrel__session__help_commands() {
+    local commands; commands=(
+'list:List surviving local pane IDs, even while the GUI is offline' \
+'watch:Follow a live pane as JSON lines, without taking over the keyboard' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pebrel session help commands' commands "$@"
+}
+(( $+functions[_pebrel__session__help__help_commands] )) ||
+_pebrel__session__help__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel session help help commands' commands "$@"
+}
+(( $+functions[_pebrel__session__help__list_commands] )) ||
+_pebrel__session__help__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel session help list commands' commands "$@"
+}
+(( $+functions[_pebrel__session__help__watch_commands] )) ||
+_pebrel__session__help__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel session help watch commands' commands "$@"
+}
+(( $+functions[_pebrel__session__list_commands] )) ||
+_pebrel__session__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel session list commands' commands "$@"
+}
+(( $+functions[_pebrel__session__watch_commands] )) ||
+_pebrel__session__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'pebrel session watch commands' commands "$@"
 }
 (( $+functions[_pebrel__setup-ai_commands] )) ||
 _pebrel__setup-ai_commands() {
