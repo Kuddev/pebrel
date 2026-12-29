@@ -3,18 +3,36 @@
 use std::time::{Duration, Instant};
 
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+// Software compositors must rasterize and present the window on the CPU even
+// for a tiny running badge. Keep the same one-second rotation at fewer samples.
+const SOFTWARE_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 12);
 // Request vsync before the deadline: waiting a full interval after presentation
 // can miss the next 60 Hz refresh and accidentally produce a 30 Hz animation.
 const FRAME_LEAD: Duration = Duration::from_millis(2);
 
-#[derive(Default)]
 pub(super) struct FrameCadence {
+    interval: Duration,
     deadline: Option<Instant>,
 }
 
+impl Default for FrameCadence {
+    fn default() -> Self {
+        Self::for_renderer(false)
+    }
+}
+
 impl FrameCadence {
+    pub(super) fn for_renderer(software: bool) -> Self {
+        let interval = if software { SOFTWARE_FRAME_INTERVAL } else { FRAME_INTERVAL };
+        Self { interval, deadline: None }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.deadline = None;
+    }
+
     pub(super) fn delay(&mut self, now: Instant) -> Duration {
-        let deadline = *self.deadline.get_or_insert(now + FRAME_INTERVAL);
+        let deadline = *self.deadline.get_or_insert(now + self.interval);
         deadline.saturating_duration_since(now + FRAME_LEAD)
     }
 
@@ -24,8 +42,8 @@ impl FrameCadence {
         let deadline = self.deadline.unwrap_or(now);
         let elapsed = (now + FRAME_LEAD).saturating_duration_since(deadline);
         let remainder =
-            Duration::from_nanos((elapsed.as_nanos() % FRAME_INTERVAL.as_nanos()) as u64);
-        self.deadline = Some(now + FRAME_LEAD + FRAME_INTERVAL - remainder);
+            Duration::from_nanos((elapsed.as_nanos() % self.interval.as_nanos()) as u64);
+        self.deadline = Some(now + FRAME_LEAD + self.interval - remainder);
     }
 }
 
@@ -73,6 +91,37 @@ mod tests {
             cadence.delay(start + Duration::from_millis(5)),
             first - Duration::from_millis(5)
         );
+    }
+
+    #[test]
+    fn software_rendering_preserves_its_budget_across_hidden_and_late_frames() {
+        let start = Instant::now();
+        let mut clock = FrameCadence::for_renderer(true);
+        let interval = SOFTWARE_FRAME_INTERVAL;
+        assert_eq!(clock.delay(start), interval - FRAME_LEAD);
+        clock.presented(start + interval * 20);
+        assert_eq!(clock.delay(start + interval * 20), interval - FRAME_LEAD);
+        clock.reset();
+        assert_eq!(clock.delay(start + Duration::from_secs(30)), interval - FRAME_LEAD);
+    }
+
+    #[test]
+    fn software_spinner_wakes_at_twelve_hz_independent_of_refresh_rate() {
+        let start = Instant::now();
+        for hz in [60_u64, 90, 120, 144, 165, 240] {
+            let mut clock = FrameCadence::for_renderer(true);
+            let mut frames = 0;
+            for tick in 1..=hz * 10 {
+                let before = start + Duration::from_nanos((tick - 1) * 1_000_000_000 / hz);
+                let now = start + Duration::from_nanos(tick * 1_000_000_000 / hz);
+                // Even an unrelated paint on every display tick cannot pull a deadline forward.
+                if before + clock.delay(before) <= now {
+                    frames += 1;
+                    clock.presented(now);
+                }
+            }
+            assert_eq!(frames, 120, "{hz} Hz display");
+        }
     }
 
     #[test]

@@ -868,7 +868,7 @@ impl NebulaWorkspace {
             _spinner_activation_sub: spinner_activation_sub,
             spinner_phase: 0.0,
             spinner_last: cx.background_executor().now(),
-            spinner_clock: Default::default(),
+            spinner_clock: agents::SpinnerClock::for_window(window),
             spinner_visible: std::cell::Cell::new(false),
             window_close_confirm_open: false,
             window_close_pending: false,

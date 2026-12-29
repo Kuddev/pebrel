@@ -131,10 +131,25 @@ fn window_minimized(_window: &Window) -> bool {
 
 mod cadence;
 
-#[derive(Default)]
 pub(super) struct SpinnerClock {
     cadence: cadence::FrameCadence,
     pending: Option<gpui::Task<()>>,
+}
+
+impl SpinnerClock {
+    pub(super) fn for_window(window: &Window) -> Self {
+        // GPUI can query the native driver here. Never do this on a frame or per tab.
+        Self::for_renderer(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated))
+    }
+
+    pub(super) fn for_renderer(software: bool) -> Self {
+        Self { cadence: cadence::FrameCadence::for_renderer(software), pending: None }
+    }
+
+    fn stop(&mut self) {
+        self.pending = None;
+        self.cadence.reset();
+    }
 }
 
 impl NebulaWorkspace {
@@ -158,17 +173,17 @@ impl NebulaWorkspace {
             timer.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
-                    workspace.spinner_clock = SpinnerClock::default();
+                    workspace.spinner_clock.stop();
                     return;
                 }
                 let owner = cx.weak_entity();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner.update(cx, |workspace, cx| {
-                        workspace.spinner_clock.pending = None;
                         if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
-                            workspace.spinner_clock.cadence = Default::default();
+                            workspace.spinner_clock.stop();
                             return;
                         }
+                        workspace.spinner_clock.pending = None;
                         let now = cx.background_executor().now();
                         let delta = now.saturating_duration_since(workspace.spinner_last);
                         workspace.spinner_last = now;
