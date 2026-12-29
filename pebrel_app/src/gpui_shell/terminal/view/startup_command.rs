@@ -184,7 +184,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         if let Some(command) = target.attach_command() {
-            self.local_tmux_target = Some(target);
+            self.local_tmux_target =
+                Some(super::runtime::codex_checkpoint::LocalTmuxState::Pending(target));
             self.run_command(command, cx);
         }
     }

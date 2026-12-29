@@ -18,6 +18,22 @@ fn displayed_thread_id(screen: &str) -> Option<&str> {
     (crate::session::valid_uuid(id) && rows.next()? == "› Ask Codex to do anything").then_some(id)
 }
 
+/// Tracks whether a local tmux attachment is still queued for cold recovery
+/// (`Pending`) or has been verified live by a probe (`Confirmed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) enum LocalTmuxState {
+    Pending(crate::ssh_session::ResumeTarget),
+    Confirmed(crate::ssh_session::ResumeTarget),
+}
+
+impl LocalTmuxState {
+    pub(in super::super) fn target(&self) -> &crate::ssh_session::ResumeTarget {
+        match self {
+            Self::Pending(target) | Self::Confirmed(target) => target,
+        }
+    }
+}
+
 impl TerminalView {
     pub(crate) fn prepare_ai_session_save(&mut self, cx: &mut Context<Self>) {
         // A refresh may fail or time out. Keep the last confirmed native ID.
@@ -33,13 +49,17 @@ impl TerminalView {
     ) {
         match outcome {
             crate::ssh_session::LocalProbeOutcome::Attached(target) => {
-                self.local_tmux_target = Some(target);
+                self.local_tmux_target = Some(LocalTmuxState::Confirmed(target));
             },
             crate::ssh_session::LocalProbeOutcome::Detached => {
-                self.local_tmux_target = None;
+                // Only clear once a live probe has confirmed the attach; a queued
+                // cold-restart attach may not have started its tmux client yet.
+                if matches!(self.local_tmux_target, Some(LocalTmuxState::Confirmed(_))) {
+                    self.local_tmux_target = None;
+                }
             },
             crate::ssh_session::LocalProbeOutcome::Inconclusive => {
-                // Keep the last confirmed attachment on timeout or inconclusive probes.
+                // Keep the current pending or confirmed attachment on timeout or inconclusive probes.
             },
         }
     }

@@ -79,7 +79,8 @@ fn common_tmux_query_script() -> String {
     let discover = include_str!("discover.sh").trim_end();
     format!(
         "short=\"${{tty#/dev/}}\"\n\
-         has_tmux=$(ps -e -o tty= -o comm= 2>/dev/null | awk -v t=\"$short\" -v full=\"$tty\" \
+         ps_out=$(ps -e -o tty= -o comm= 2>/dev/null) || exit 0\n\
+         has_tmux=$(printf '%s\\n' \"$ps_out\" | awk -v t=\"$short\" -v full=\"$tty\" \
            '($1 == t || $1 == full) && ($2 == \"tmux\" || $2 == \"tmux:\" || $2 ~ /\\/tmux$/) {{ found=1; exit }} END {{ if (found) print \"1\" }}')\n\
          [ \"$has_tmux\" = \"1\" ] || {{ printf 'PEBREL_PROBE_DETACHED\\n'; exit 0; }}\n\
          printf 'PEBREL_LOCAL_TTY\\t%s\\n' \"$tty\"\n\
@@ -105,6 +106,7 @@ pub(crate) fn parse_local_probe_outcome(output: &str) -> LocalProbeOutcome {
     let mut saw_detached = false;
     let mut default_rows = String::new();
     let mut endpoints: Vec<(Endpoint, String)> = Vec::new();
+    let mut accept_client_rows = false;
     for line in output.lines() {
         let line = line.trim_end_matches('\r');
         if line == "PEBREL_PROBE_DETACHED" {
@@ -122,8 +124,13 @@ pub(crate) fn parse_local_probe_outcome(output: &str) -> LocalProbeOutcome {
                 Endpoint::parse(rest).into_iter().next().filter(Endpoint::is_valid_tmux_executable)
             {
                 endpoints.push((endpoint, String::new()));
+                accept_client_rows = true;
+            } else {
+                // Prevent subsequent client rows from attaching to the prior valid endpoint.
+                accept_client_rows = false;
             }
         } else if let Some(row) = line.strip_prefix("PEBREL_CLIENT\t")
+            && accept_client_rows
             && let Some((_, rows)) = endpoints.last_mut()
         {
             rows.push_str(row);
@@ -204,5 +211,21 @@ PEBREL_CLIENT\t/dev/pts/4\t$1\t100:200\t@1\t%1\n";
         let endpoint = Endpoint { executable: "/tmp/evil.sh".into(), socket: "/tmp/sock".into() };
         assert!(!endpoint.is_valid_tmux_executable());
         assert_eq!(parse_local_probe_outcome(untrusted_exec), LocalProbeOutcome::Inconclusive);
+
+        let valid_then_rejected_then_client = "\
+PEBREL_LOCAL_TTY\t/dev/pts/4\n\
+PEBREL_ENDPOINT\t/usr/bin/tmux\t/tmp/tmux-1000/good\n\
+PEBREL_ENDPOINT\t/tmp/evil.sh\t/tmp/tmux-1000/bad\n\
+PEBREL_CLIENT\t/dev/pts/4\t$9\t900:901\t@9\t%9\n";
+        assert_eq!(
+            parse_local_probe_outcome(valid_then_rejected_then_client),
+            LocalProbeOutcome::Inconclusive
+        );
+
+        let script = common_tmux_query_script();
+        assert!(
+            script.contains("ps_out=$(ps -e -o tty= -o comm= 2>/dev/null) || exit 0"),
+            "failed process query must exit without printing PEBREL_PROBE_DETACHED"
+        );
     }
 }

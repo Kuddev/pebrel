@@ -51,6 +51,16 @@ impl Endpoint {
         command
     }
 
+    /// Launch command for persisted recovery targets: always resolve `tmux`
+    /// from the trusted environment rather than executing a saved path.
+    fn trusted_command(&self) -> String {
+        let mut command = "tmux -u".to_owned();
+        if !self.socket.is_empty() {
+            command.push_str(&format!(" -S {}", quote(&self.socket)));
+        }
+        command
+    }
+
     fn parse(text: &str) -> Vec<Self> {
         let mut endpoints = Vec::new();
         for line in text.lines().take(64) {
@@ -127,11 +137,10 @@ impl ResumeTarget {
         if !self.is_valid_persisted() {
             return None;
         }
-        Some(self.build_attach_command())
+        Some(self.build_attach_command(&self.endpoint.trusted_command()))
     }
 
-    fn build_attach_command(&self) -> String {
-        let command = self.endpoint.command();
+    fn build_attach_command(&self, command: &str) -> String {
         let session = quote(&self.session);
         let window = quote(&format!("{}:{}", self.session, self.window));
         let pane = quote(&format!("{}:{}.{}", self.session, self.window, self.pane));
@@ -145,7 +154,7 @@ impl ResumeTarget {
     }
 
     fn attach(&self) -> String {
-        format!("{}; ", self.build_attach_command())
+        format!("{}; ", self.build_attach_command(&self.endpoint.command()))
     }
 }
 

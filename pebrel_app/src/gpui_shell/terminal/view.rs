@@ -435,7 +435,7 @@ pub struct TerminalView {
     active_launch_options: Option<crate::session::launch_options::LaunchOptions>,
     pub(super) ai_session_probe_epoch: u64,
     pub(super) last_ai_session_probe: Option<std::time::Instant>,
-    pub(super) local_tmux_target: Option<crate::ssh_session::ResumeTarget>,
+    pub(super) local_tmux_target: Option<runtime::codex_checkpoint::LocalTmuxState>,
     pub(super) local_tmux_probe_pending: bool,
     pub(super) last_local_tmux_probe: Option<std::time::Instant>,
     error: Option<String>,

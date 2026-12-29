@@ -83,24 +83,24 @@ impl TerminalView {
         observation
     }
 
-    pub(crate) fn has_active_tmux(&self) -> bool {
+    /// Single consistent observation of `(has_active_tmux, resume_target)`.
+    /// SSH panes lock `resume_target` once alongside `multiplexer_client` so
+    /// persistence never pairs a target from one state with a flag from another.
+    pub(crate) fn tmux_snapshot(&self) -> (bool, Option<crate::ssh_session::ResumeTarget>) {
         if self.ssh_destination.is_some() {
-            return self.session.as_ref().is_some_and(|session| {
-                session.multiplexer_client.load(Ordering::Relaxed)
-                    || session.resume_target.lock().ok().is_some_and(|target| target.is_some())
-            });
+            let Some(session) = self.session.as_ref() else {
+                return (false, None);
+            };
+            let target = session.resume_target.lock().ok().and_then(|guard| guard.clone());
+            let active = target.is_some() || session.multiplexer_client.load(Ordering::Acquire);
+            return (active, target);
         }
-        self.local_tmux_target.is_some()
+        let target = self.local_tmux_target.as_ref().map(|state| state.target().clone());
+        (target.is_some(), target)
     }
 
-    pub(crate) fn session_tmux(&self) -> Option<crate::ssh_session::ResumeTarget> {
-        if self.ssh_destination.is_some() {
-            return self
-                .session
-                .as_ref()
-                .and_then(|session| session.resume_target.lock().ok()?.clone());
-        }
-        self.local_tmux_target.clone()
+    pub(crate) fn has_active_tmux(&self) -> bool {
+        self.tmux_snapshot().0
     }
 
     /// Pane-scoped observations replace the composite outer screen and title

@@ -1881,7 +1881,7 @@ impl NebulaWorkspace {
 
     /// 导出整个窗口为工作区文件（旧壳 `export_workspace(None)`）。
     fn export_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let export = self.snapshot_session(cx);
+        let export = self.snapshot_session(cx).without_tmux_targets();
         if export.tabs.is_empty() {
             return;
         }
@@ -1908,7 +1908,7 @@ impl NebulaWorkspace {
                 tab.cwd.rsplit(['/', '\\']).find(|part| !part.is_empty()).map(str::to_owned)
             })
             .unwrap_or_else(|| "tab".to_owned());
-        let export = crate::session::Session::new(0, vec![tab]);
+        let export = crate::session::Session::new(0, vec![tab]).without_tmux_targets();
         self.prompt_save_workspace(export, &stem, window, cx);
     }
 

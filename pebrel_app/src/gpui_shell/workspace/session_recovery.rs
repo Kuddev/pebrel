@@ -302,9 +302,9 @@ impl NebulaWorkspace {
                     };
                 };
                 let view = pane.view.read(cx);
-                let tmux = view.session_tmux();
+                let (has_active_tmux, tmux) = view.tmux_snapshot();
                 // Suppress the inner agent only when persisting so live transcript reads remain intact.
-                let agent = (!view.has_active_tmux()).then(|| view.session_agent()).flatten();
+                let agent = (!has_active_tmux).then(|| view.session_agent()).flatten();
                 crate::gpui_shell::session_restore::PaneSnapshot {
                     cwd: view.cwd.clone(),
                     agent,
