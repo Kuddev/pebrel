@@ -76,6 +76,8 @@ pub(crate) mod regular_file;
 pub(crate) mod serial_port;
 #[cfg(feature = "gpui-shell")]
 pub(crate) mod session_end;
+#[cfg(feature = "gpui-shell")]
+pub(crate) mod session_host;
 pub(crate) mod session_storage;
 pub mod shell;
 pub mod shell_integration;
