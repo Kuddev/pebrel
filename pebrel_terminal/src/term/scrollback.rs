@@ -5,6 +5,8 @@ use crate::grid::{GridCell as _, Row};
 
 /// A compact, in-memory copy of terminal output for a replacement PTY.
 /// Each row stores just the prefix through its last non-default cell.
+#[derive(Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Scrollback {
     columns: usize,
     rows: Vec<Vec<Cell>>,

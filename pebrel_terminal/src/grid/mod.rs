@@ -686,6 +686,13 @@ impl<T> Deref for Indexed<T> {
 }
 
 impl Grid<Cell> {
+    /// Decode logical history without exposing ring storage or replaying scroll operations.
+    #[cfg(feature = "serde")]
+    pub(crate) fn init_checkpoint_history(&mut self, rows: usize, scrolled_out: usize) {
+        self.increase_scroll_limit(rows);
+        self.scrolled_out = scrolled_out;
+    }
+
     /// Alternate-screen entry copies the cursor, including an image template
     /// supplied through raw mutable access, without moving the source grid.
     pub(crate) fn copy_cursor_from(&mut self, source: &Self) {
