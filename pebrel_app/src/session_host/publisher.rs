@@ -12,6 +12,9 @@ use pebrel_terminal::sync::FairMutex;
 
 use super::protocol::*;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct Pane {
     pub(super) pid: u32,
     pub(super) gui_pid: Option<std::num::NonZeroU32>,
@@ -33,6 +36,7 @@ struct State {
     title: Option<String>,
     cwd: Option<String>,
     owner: Option<u64>,
+    deliver_hooks: bool,
     peers: HashMap<u64, Option<mpsc::SyncSender<Arc<Frame>>>>,
     exit_status: Option<i64>,
     tail: VecDeque<u8>,
@@ -63,6 +67,7 @@ impl Publisher {
             title: None,
             cwd: None,
             owner: None,
+            deliver_hooks: false,
             exit_status: None,
             peers: HashMap::new(),
             tail: VecDeque::new(),
@@ -77,6 +82,20 @@ impl Publisher {
     pub(super) fn control(&self, key: u64, post: impl FnOnce(&EventLoopSender) -> bool) -> bool {
         let state = self.state.lock().unwrap();
         !state.ended && state.owner == Some(key) && self.input.get().is_some_and(post)
+    }
+
+    pub(super) fn hook(&self, bytes: Vec<u8>, remote: bool) {
+        let state = self.state.lock().unwrap();
+        if bytes.len() <= CONTROL
+            && state.deliver_hooks
+            && let Some(key) = state.owner
+            && let Some(Some(tx)) = state.peers.get(&key)
+        {
+            // Never redirect native hook metadata to a read-only observer or
+            // replay older lifecycle edges as a side effect of a new snapshot.
+            let frame = Frame(Output::Hook { remote }, bytes.into_boxed_slice());
+            let _ = tx.try_send(Arc::new(frame));
+        }
     }
 
     pub(super) fn finish(&self) {
@@ -141,6 +160,7 @@ impl EventListener for Publisher {
                 let raw = super::transport::encode_status(status);
                 return self.state.lock().unwrap().exit_status = Some(raw);
             },
+            Event::AiHookEnvelope(bytes) => return self.hook(bytes, true),
             Event::Exit => return self.finish(),
             _ => return,
         };
@@ -175,10 +195,18 @@ impl Subscription {
         Ok(Self { pane, key, observe, rx })
     }
 
+    pub(super) fn enable_hooks(&mut self, enabled: bool) {
+        let mut state = self.pane.publisher.state.lock().unwrap();
+        if state.owner == Some(self.key) {
+            state.deliver_hooks = enabled;
+        }
+    }
+
     pub(super) fn disconnect(pane: &Pane, key: u64) {
         let mut state = pane.publisher.state.lock().unwrap();
         if state.owner == Some(key) {
             state.owner = None;
+            state.deliver_hooks = false;
         }
         state.peers.remove(&key);
     }
@@ -223,8 +251,11 @@ impl Subscription {
         connected: &std::sync::atomic::AtomicBool,
     ) -> io::Result<()> {
         let mut writer = BufWriter::new(socket);
-        let size = self.pane.publisher.state.lock().unwrap().size;
-        send(&mut writer, &Output::Ready { pid: self.pane.pid, size })?;
+        let (size, hooks) = {
+            let state = self.pane.publisher.state.lock().unwrap();
+            (state.size, state.owner == Some(self.key) && state.deliver_hooks)
+        };
+        send(&mut writer, &Output::Ready { pid: self.pane.pid, size, hooks })?;
         writer.flush()?;
         if !fresh {
             self.checkpoint(&mut writer)?;
@@ -232,8 +263,10 @@ impl Subscription {
         loop {
             while let Ok(frame) = self.rx.recv() {
                 send(&mut writer, &frame.0)?;
-                if let Output::Bytes = frame.0 {
-                    write_block(&mut writer, &frame.1, CHUNK)?;
+                match frame.0 {
+                    Output::Bytes => write_block(&mut writer, &frame.1, CHUNK)?,
+                    Output::Hook { .. } => write_block(&mut writer, &frame.1, CONTROL)?,
+                    _ => (),
                 }
                 writer.flush()?;
                 if matches!(frame.0, Output::Exit) {

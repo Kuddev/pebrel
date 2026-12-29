@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::hibernation::sleeping_shell;
 use super::windowing::WorkspaceStartup;
 use crate::session::{self, LaunchSession, LayoutSession, Session, TabSession};
 use gpui::App;
@@ -56,20 +57,30 @@ impl LivePanes {
             .collect();
         let mut focus_orphan = false;
         for window in windows.iter_mut() {
+            let mut sleeping = std::mem::take(&mut window.sleeping_tabs);
+            let mut index = 0;
             let mut kept = 0;
             focus_orphan = false;
             window.tabs.retain_mut(|tab| {
-                if select_tab(tab, &mut remaining) {
+                // A sleeper owns no PTY. Never route a malformed sleep record
+                // through a startup launch or let it claim a host entry.
+                let keep = match sleeping.remove(&index) {
+                    Some(title) if sleeping_shell(tab).is_some() => {
+                        window.sleeping_tabs.insert(kept, title);
+                        true
+                    },
+                    Some(_) => false,
+                    None => select_tab(tab, &mut remaining),
+                };
+                index += 1;
+                if keep {
                     kept += 1;
-                    true
-                } else {
-                    if kept == window.active_tab {
-                        focus_orphan = true;
-                    } else if kept < window.active_tab {
-                        window.active_tab -= 1;
-                    }
-                    false
+                } else if kept == window.active_tab {
+                    focus_orphan = true;
+                } else if kept < window.active_tab {
+                    window.active_tab -= 1;
                 }
+                keep
             });
             window.active_tab = window.active_tab.min(kept.saturating_sub(1));
         }
@@ -229,6 +240,28 @@ mod tests {
         live_tab(id, identity(id).unwrap())
     }
 
+    fn shell_tab() -> TabSession {
+        let mut tab = TabSession::single(
+            "/project".into(),
+            Some("Project".into()),
+            Some(crate::display::color::Rgb::new(12, 34, 56)),
+        );
+        tab.launch = Some(LaunchSession::Shell {
+            name: "Shell".into(),
+            program: "pebrel-test-missing-shell".into(),
+            args: vec!["-l".into()],
+        });
+        tab.layout = Some(LayoutSession::Pane {
+            pane_id: None,
+            pty_identity: None,
+            cwd: tab.cwd.clone(),
+            launch: tab.launch.clone(),
+            custom_name: Some("Editor".into()),
+            agent: None,
+        });
+        tab
+    }
+
     fn command_tab(id: u64, token: Option<String>) -> TabSession {
         let mut tab = TabSession::single("/old".into(), Some("old tab".into()), None);
         tab.launch = Some(LaunchSession::Command {
@@ -277,6 +310,117 @@ mod tests {
         assert_eq!(windows[0].tabs[0], split);
         assert_eq!(windows[0].tabs[0].active_pane, 1);
         assert_eq!(windows[1].active_tab, 1);
+    }
+
+    #[test]
+    fn sleeping_tabs_follow_window_order_and_selection_after_pruning() {
+        let mut active = Session::new(2, vec![hosted(7), shell_tab(), shell_tab()]);
+        active.sleeping_tabs.insert(2, "project".into());
+        let mut other = Session::new(1, vec![shell_tab(), hosted(9)]);
+        other.sleeping_tabs.insert(0, "other".into());
+        let combined = session::combine_sessions([(true, active), (false, other.clone())]).unwrap();
+        let json = serde_json::to_string(&combined).unwrap();
+        let saved: Session = serde_json::from_str(&json).unwrap();
+        let mut windows = saved.into_update_windows().unwrap();
+        LivePanes::new(vec![7, 9, 11]).unwrap().reconcile(&mut windows, identity);
+        assert_eq!(windows[0], other);
+        let mut expected = Session::new(1, vec![hosted(7), shell_tab(), hosted(11)]);
+        expected.sleeping_tabs.insert(1, "project".into());
+        assert_eq!(windows[1], expected);
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn cold_start_opens_the_shell_but_live_recovery_keeps_the_active_tab_asleep(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{NebulaWorkspace, WorkspaceTab, windowing};
+        use gpui::AppContext as _;
+
+        let mut saved = Session::new(0, vec![shell_tab()]);
+        saved.sleeping_tabs.insert(0, "project".into());
+        let live = LivePanes::new(vec![7]).unwrap();
+        let mut windows = [saved.clone(), Session::new(0, vec![hosted(7)])];
+        live.reconcile(&mut windows, identity);
+        let [first, _] = windows;
+        cx.update(|cx| {
+            crate::gpui_shell::init(cx, Default::default());
+            windowing::initialize(cx, crate::runtime_api::RuntimeHub::new());
+            cx.set_reduce_motion(true);
+        });
+        let mut workspace = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                NebulaWorkspace::new(
+                    window,
+                    None,
+                    None,
+                    1,
+                    crate::runtime_api::RuntimeHub::new(),
+                    WorkspaceStartup::RestoreUpdate(saved.clone()),
+                    windowing::WindowRole::Regular,
+                    cx,
+                )
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                assert!(matches!(
+                    workspace.remove_tab_at(0),
+                    Some((WorkspaceTab::Terminal { .. }, _))
+                ));
+                cx.set_global(live);
+                assert!(workspace.restore_prepared_session(&first, true, window, cx));
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let workspace = workspace.read(cx);
+            if crate::platform::startup::instance::is_private() {
+                assert!(matches!(workspace.tabs[0], WorkspaceTab::Terminal { .. }));
+                return;
+            }
+            let WorkspaceTab::Sleeping(tab) = &workspace.tabs[workspace.active] else {
+                panic!("startup woke the active tab");
+            };
+            assert!(tab.focus.is_focused(window));
+            assert_eq!(cx.global::<LivePanes>().next, 8);
+            assert_eq!(workspace.snapshot_session(cx), saved);
+            assert!(workspace.export_snapshot(cx).sleeping_tabs.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_sleep_marker_cannot_recover_a_stale_pty_command_agent_or_split() {
+        let mut stale = shell_tab();
+        let Some(LayoutSession::Pane { pane_id, pty_identity, .. }) = &mut stale.layout else {
+            unreachable!()
+        };
+        *pane_id = Some(7);
+        *pty_identity = identity(8);
+        let mut command = shell_tab();
+        command.launch = command_tab(1, None).launch;
+        let Some(LayoutSession::Pane { launch, .. }) = &mut command.layout else { unreachable!() };
+        *launch = command.launch.clone();
+        let mut agent = shell_tab();
+        let Some(LayoutSession::Pane { agent: saved, .. }) = &mut agent.layout else {
+            unreachable!()
+        };
+        let Some(LayoutSession::Pane { agent: target, .. }) = command_tab(1, None).layout else {
+            unreachable!()
+        };
+        *saved = target;
+        let mut window =
+            Session::new(0, vec![stale, command, agent, split(shell_tab(), shell_tab())]);
+        for index in 0..window.tabs.len() {
+            window.sleeping_tabs.insert(index, "invalid".into());
+        }
+        LivePanes::new(vec![7]).unwrap().reconcile(std::slice::from_mut(&mut window), identity);
+        assert_eq!(window, Session::new(0, vec![hosted(7)]));
     }
 
     #[test]

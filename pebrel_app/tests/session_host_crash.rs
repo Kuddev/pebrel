@@ -182,11 +182,16 @@ fn shell_survives_owner_crash_until_explicit_close() {
     send("start");
     let before = format!("BEFORE_{pid}");
     expect_text(&before);
-    wait_for("session checkpoint", || {
+    let checkpoint = || {
         let saved: Value =
             serde_json::from_slice(&fs::read(root.join("session.json")).ok()?).ok()?;
-        (saved["clean_exit"] == false && saved["tabs"][0].is_object()).then_some(())
-    });
+        let leaf = &saved["tabs"][0]["layout"];
+        (saved["clean_exit"] == false
+            && leaf["pane_id"] == id
+            && leaf["pty_identity"].as_str().is_some_and(|s| !s.is_empty()))
+        .then(|| leaf.clone())
+    };
+    let original = wait_for("live PTY checkpoint", checkpoint);
     ui.start_kill().unwrap();
     assert!(!wait_for("UI crash", || ui.try_wait().unwrap()).success());
     assert!(!root.join("done").exists());
@@ -197,6 +202,11 @@ fn shell_survives_owner_crash_until_explicit_close() {
 
     let (mut restored, _) = launch(Some(id));
     wait_for("original shell", || procs().filter(|p| *p == pid));
+    wait_for("reattached checkpoint", || {
+        let leaf = checkpoint()?;
+        (leaf["pty_identity"] == original["pty_identity"] && leaf["launch"] == original["launch"])
+            .then_some(())
+    });
     let history = expect_text(&format!("DETACHED_{pid}"));
     assert!(history["result"]["history_available"].as_u64().unwrap() > 0);
     assert!(history["result"]["text"].as_str().unwrap().contains(&before));

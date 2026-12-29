@@ -2,6 +2,8 @@
 //! survivors before building windows. Fresh PTYs share a helper launched by this
 //! UI, so a new version never sends new launch options to an old executable.
 mod client;
+mod hooks;
+mod notifications;
 mod protocol;
 mod publisher;
 mod server;
@@ -18,6 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub(crate) use client::{connect, drain};
+pub(crate) use notifications::drain_hooks;
 use protocol::{Request, receive, send};
 use transport::Endpoint;
 
@@ -41,7 +44,7 @@ fn root() -> io::Result<PathBuf> {
     }
     let mut path = crate::platform::session_storage::path()?;
     path.pop();
-    Ok(path)
+    transport::discovery_root(path)
 }
 
 pub(crate) fn run_helper() -> Option<io::Result<()>> {

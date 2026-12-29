@@ -14,6 +14,7 @@
 //! doubles as the workspace-export file format: `session.json` is simply the
 //! automatic, unnamed workspace.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -329,6 +330,10 @@ pub struct Session {
     pub boot_attempts: u32,
     pub active_tab: usize,
     pub tabs: Vec<TabSession>,
+    /// Flat tab index → sleeping title. Only live recovery needs to distinguish
+    /// a released shell from a lost PTY. Cold readers use the ordinary tab.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sleeping_tabs: BTreeMap<usize, String>,
     #[serde(default)]
     pub window: Option<WindowState>,
     /// Optional window boundaries over `tabs`; older readers retain the flat list.
@@ -352,6 +357,7 @@ impl Session {
             boot_attempts: 0,
             active_tab,
             tabs,
+            sleeping_tabs: BTreeMap::new(),
             window: None,
             window_layout: Vec::new(),
             clean_exit: false,
@@ -505,6 +511,8 @@ mod tests {
         let json = r#"{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{"cwd":"D:/work"}]}"#;
         let session: Session = serde_json::from_str(json).unwrap();
         assert!(!session.clean_exit);
+        assert!(session.sleeping_tabs.is_empty());
+        assert!(!serde_json::to_string(&session).unwrap().contains("sleeping_tabs"));
         assert!(should_restore(&session));
     }
 

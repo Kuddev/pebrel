@@ -96,12 +96,12 @@ pub fn run_shell(
     config_file: Option<std::path::PathBuf>,
     launched_at_login: bool,
     hold: bool,
-) {
+) -> std::io::Result<()> {
     if crate::platform::CAPABILITIES.self_update_install {
         match crate::update_download::handoff::installation_in_progress() {
             Ok(true) => {
                 log::info!("Installation is being updated; resident startup deferred");
-                return;
+                return Ok(());
             },
             Err(error) => {
                 log::warn!("Could not inspect installation ownership: {error}");
@@ -152,11 +152,11 @@ pub fn run_shell(
             sender.send(GpuiShellEvent::ElevatedLaunch(request)).is_ok()
         }) {
             Ok(Startup::Resident(server)) => Some(server),
-            Ok(Startup::Forwarded) => return,
+            Ok(Startup::Forwarded) => return Ok(()),
             Err(error) => {
                 log::error!("Elevated launch handover failed: {error}");
                 crate::platform::startup::report_error(&error, true);
-                return;
+                return Err(std::io::Error::other(error.to_string()));
             },
         }
     } else {
@@ -167,14 +167,14 @@ pub fn run_shell(
         && crate::platform::CAPABILITIES.self_update_install
         && crate::update_download::handoff::apply_scheduled()
     {
-        return;
+        return Ok(());
     }
     let _session_end = match crate::platform::session_end::Monitor::install() {
         Ok(monitor) => monitor,
         Err(error) => {
             log::error!("Could not observe system session ending: {error}");
             crate::platform::startup::report_error(&error, true);
-            return;
+            return Err(std::io::Error::other(error.to_string()));
         },
     };
     let open_urls_tx = shell_tx.clone();
@@ -241,17 +241,23 @@ pub fn run_shell(
             };
             if handed_over {
                 crate::tray::shutdown();
-                return;
+                return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        // A competing owner might already be attaching the saved PTYs.
+        // Failing over to cold restore here can execute the same job twice.
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        crate::tray::shutdown();
+        crate::platform::startup::report_error(&error, true);
+        return Err(error);
     }
     if runtime_server.is_some() && !instance::explicitly_requested() {
         // Never cold-launch saved commands if a live host could not be queried.
         if let Err(error) = crate::session_host::initialize() {
             crate::tray::shutdown();
             crate::platform::startup::report_error(&error, true);
-            return;
+            return Err(error);
         }
         crate::mobile_connection::resume_saved();
     }
@@ -341,6 +347,7 @@ pub fn run_shell(
     crate::tray::shutdown();
     crate::ai_hook::shutdown();
     crate::directory_history::shutdown();
+    Ok(())
 }
 
 /// 组件库/主题/快捷键/用户配置的一次性初始化。

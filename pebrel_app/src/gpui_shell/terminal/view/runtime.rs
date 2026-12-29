@@ -91,6 +91,10 @@ impl TerminalView {
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
         let foreground = self.running_program.as_deref();
+        // An unknown PID during attach is not evidence of an idle shell.
+        if session.host_starting() {
+            return Some(foreground.unwrap_or("PTY").to_owned());
+        }
         let child = (session.shell_pid != 0)
             .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();

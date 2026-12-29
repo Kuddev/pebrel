@@ -148,6 +148,28 @@ fn check_directory(path: &Path, forbidden: u32) -> io::Result<()> {
     }
 }
 
+/// Do not rely on a profile's umask (a legitimate Unix profile may be 0775).
+/// The sticky system runtime parent prevents other users swapping a directory
+/// we own. `bind` and `discover` verify ownership and reject links before use.
+pub(crate) fn discovery_root(profile: PathBuf) -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use sha2::Digest as _;
+        use std::os::unix::ffi::OsStrExt as _;
+        let profile = profile.canonicalize()?;
+        use std::fmt::Write as _;
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(profile.as_os_str().as_bytes()) {
+            write!(digest, "{byte:02x}").expect("writing to a String");
+        }
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        Ok(Path::new("/tmp").join(format!("pebrel-runtime-{uid}-{digest}")))
+    }
+    #[cfg(windows)]
+    Ok(profile)
+}
+
 pub(crate) fn bind(root: &Path) -> io::Result<Server> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]

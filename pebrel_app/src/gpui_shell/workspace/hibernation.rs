@@ -13,7 +13,7 @@ use crate::gpui_shell::prelude::*;
 use crate::gpui_shell::terminal::view::{TerminalView, TerminalViewEvent};
 use crate::i18n::Message;
 use crate::runtime_api::tabs::TabId;
-use crate::session::{LaunchSession, TabSession};
+use crate::session::{LaunchSession, LayoutSession, TabSession};
 
 #[derive(Default)]
 pub(super) struct TabSleepState {
@@ -46,11 +46,34 @@ struct PendingWake {
     _subscriptions: [gpui::Subscription; 2],
 }
 
+// sleep_candidate freezes even the default shell. Only accept the single
+// local pane written by SleepingTab::session, never a launch fallback.
+pub(super) fn sleeping_shell(tab: &TabSession) -> Option<(&LaunchSession, Option<&str>)> {
+    let Some(LayoutSession::Pane {
+        pane_id: None,
+        pty_identity: None,
+        agent: None,
+        cwd,
+        launch: Some(launch @ LaunchSession::Shell { program, .. }),
+        custom_name,
+    }) = &tab.layout
+    else {
+        return None;
+    };
+    (tab.active_pane == 0
+        && !cwd.is_empty()
+        && cwd == &tab.cwd
+        && tab.launch.as_ref() == Some(launch)
+        && !program.is_empty()
+        && !crate::shell_detect::is_wsl_launcher(program))
+    .then_some((launch, custom_name.as_deref()))
+}
+
 impl SleepingTab {
     pub(super) fn session(&self, meta: super::TabMeta) -> TabSession {
         let cwd = self.cwd.to_string_lossy().into_owned();
         TabSession {
-            layout: Some(crate::session::LayoutSession::Pane {
+            layout: Some(LayoutSession::Pane {
                 pane_id: None,
                 pty_identity: None,
                 cwd: cwd.clone(),
@@ -68,6 +91,32 @@ impl SleepingTab {
 }
 
 impl NebulaWorkspace {
+    pub(super) fn restore_sleeping_tab(
+        &mut self,
+        tab: &TabSession,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((launch, pane_name)) = sleeping_shell(tab) else { return false };
+        let saved = SleepingTab {
+            title: title.to_owned().into(),
+            cwd: PathBuf::from(&tab.cwd),
+            focus: cx.focus_handle(),
+            launch: launch.clone(),
+            grid: self.initial_grid,
+            history: None,
+            waking: None,
+            pane_name: pane_name.map(str::to_owned),
+            pane_name_history: Vec::new(),
+        };
+        self.insert_tab_at(
+            self.tabs.len(),
+            WorkspaceTab::Sleeping(Box::new(saved)),
+            super::TabMeta::from_session(tab, launch.clone()),
+        );
+        true
+    }
+
     pub(super) fn can_sleep_tab(&self, ix: usize, cx: &gpui::App) -> bool {
         matches!(self.tabs.get(ix), Some(WorkspaceTab::Terminal { panes, .. })
             if matches!(panes.as_slice(), [pane] if pane.view.read(cx).supports_sleep()))

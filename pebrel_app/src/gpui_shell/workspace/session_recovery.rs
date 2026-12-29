@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::i18n::Message;
+use crate::session::{LaunchSession, TabSession};
 
 /// Background agent restores are spaced slightly apart during multi-tab cold
 /// start so twenty restored shells do not launch their CLIs and hooks in one
@@ -11,6 +12,18 @@ const AGENT_RESTORE_STAGGER: std::time::Duration = std::time::Duration::from_mil
 enum TabRestore<'a> {
     Manual(usize),
     Startup(Option<&'a mut usize>),
+}
+
+impl TabMeta {
+    pub(super) fn from_session(tab: &TabSession, launch: LaunchSession) -> Self {
+        Self {
+            custom_name: tab.custom_name.clone(),
+            color: tab.color,
+            shell_tag: NebulaWorkspace::launch_shell_tag(&launch),
+            launch: Some(launch),
+            ..Self::default()
+        }
+    }
 }
 
 impl NebulaWorkspace {
@@ -70,6 +83,11 @@ impl NebulaWorkspace {
             .iter()
             .enumerate()
             .filter(|(index, tab)| {
+                if let Some(title) = session.sleeping_tabs.get(index)
+                    && live_recovery::recovering(cx)
+                {
+                    return self.restore_sleeping_tab(tab, title, cx);
+                }
                 let restore = TabRestore::Startup((*index != active_tab).then_some(&mut slots));
                 self.restore_tab_with_stagger(tab, resume_ai, restore, window, cx)
             })
@@ -161,7 +179,7 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use crate::session::{LaunchSession, LayoutSession};
+        use crate::session::LayoutSession;
 
         let (at, mut background_agent_slots, automatic) = match source {
             TabRestore::Manual(at) => (at, None, false),
@@ -219,6 +237,9 @@ impl NebulaWorkspace {
                 };
                 let view =
                     cx.new(|cx| TerminalView::attach(id, identity, grid, launch, window, cx));
+                if let Some(agent) = agent {
+                    view.update(cx, |view, _| view.attach_agent(agent.clone()));
+                }
                 Self::subscribe_pane(id, view, window, cx)
             } else {
                 self.new_pane(grid, launch, None, window, cx)
@@ -271,13 +292,7 @@ impl NebulaWorkspace {
         self.insert_tab_at(
             at,
             WorkspaceTab::Terminal { panes, tree, focused, zoomed: false, broadcast: false },
-            TabMeta {
-                custom_name: tab.custom_name.clone(),
-                color: tab.color,
-                shell_tag: Self::launch_shell_tag(&saved_launch),
-                launch: Some(saved_launch),
-                ..TabMeta::default()
-            },
+            TabMeta::from_session(tab, saved_launch),
         );
         true
     }
@@ -297,7 +312,9 @@ impl NebulaWorkspace {
     }
 
     pub(super) fn export_snapshot(&self, cx: &App) -> crate::session::Session {
-        self.capture_session(cx, |_| None)
+        let mut session = self.capture_session(cx, |_| None);
+        session.sleeping_tabs.clear();
+        session
     }
 
     fn capture_session(
@@ -305,21 +322,22 @@ impl NebulaWorkspace {
         cx: &App,
         identity: impl Fn(u64) -> Option<String>,
     ) -> crate::session::Session {
-        use crate::session::{LaunchSession, Session, TabSession};
+        use crate::session::Session;
 
-        let mut tabs = Vec::new();
-        let mut active_out = 0usize;
+        let mut session = Session::new(0, Vec::new());
+        let tabs = &mut session.tabs;
         for (ix, tab) in self.tabs.iter().enumerate() {
             if let WorkspaceTab::Sleeping(saved) = tab {
                 if ix == self.active {
-                    active_out = tabs.len();
+                    session.active_tab = tabs.len();
                 }
+                session.sleeping_tabs.insert(tabs.len(), saved.title.to_string());
                 tabs.push(saved.session(self.meta(ix)));
                 continue;
             }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
             if ix == self.active {
-                active_out = tabs.len();
+                session.active_tab = tabs.len();
             }
             let leaf_data = |id: u64| {
                 let Some(pane) = panes.iter().find(|pane| pane.id == id) else {
@@ -367,7 +385,7 @@ impl NebulaWorkspace {
                 active_pane,
             });
         }
-        Session::new(active_out, tabs)
+        session
     }
 }
 
