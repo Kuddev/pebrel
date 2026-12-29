@@ -24,6 +24,7 @@ impl TerminalView {
         if self.origin != origin || self.cell_width != cell_width || self.line_height != line_height
         {
             self.shell_pointer.invalidate();
+            self.cancel_touch();
             self.finish_application_mouse(None);
         }
         self.origin = origin;
@@ -38,6 +39,7 @@ impl TerminalView {
             self.viewports.observe(content.width.as_f32(), content.height.as_f32(), &metrics);
         if change.is_some() {
             self.shell_pointer.invalidate();
+            self.cancel_touch();
             // Release using the last valid cell before a resize changes its meaning.
             self.finish_application_mouse(None);
         }

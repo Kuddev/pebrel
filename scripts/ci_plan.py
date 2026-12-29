@@ -43,6 +43,35 @@ NON_PR_EVENTS = frozenset(
     {"push", "merge_group", "workflow_dispatch", "workflow_call", "schedule"}
 )
 
+# These modules carry negotiated graphics and input across host adapters.
+# Match the Rust module file and its children, even when neither contains cfg.
+SHARED_TERMINAL_MODULES = (
+    "pebrel_terminal/src/event",
+    "pebrel_terminal/src/event_loop",
+    "pebrel_terminal/src/osc_cwd",
+    "pebrel_terminal/src/inline_content",
+    "pebrel_terminal/src/inline_image",
+    "pebrel_terminal/src/kitty_graphics",
+    "pebrel_terminal/src/sixel",
+    "pebrel_terminal/src/render",
+    "pebrel_terminal/src/term/grid_content",
+    "pebrel_terminal/src/term/inline_image",
+    "pebrel_terminal/src/term/sixel",
+    "pebrel_terminal/src/term/input",
+    "pebrel_terminal/src/term/keyboard",
+    "pebrel_terminal/src/term/mouse",
+    "pebrel_app/src/gpui_shell/terminal",
+    "pebrel_app/src/input",
+    "pebrel_app/src/product_input",
+    "pebrel_app/src/window_context/runtime",
+    "pebrel_app/src/runtime_api/command",
+    "pebrel_app/src/runtime_api/shortcuts",
+    "pebrel_app/src/runtime_api/terminal_read",
+    "pebrel_app/src/runtime_api/mobile_bridge",
+    "pebrel_app/src/runtime_api/mobile_screen",
+    "mobile/link/src/endpoint/runtime",
+)
+
 
 class PlanError(ValueError):
     """An event cannot be converted into a safe CI plan."""
@@ -123,8 +152,23 @@ def _source_platforms(source: str) -> set[str]:
     return selected
 
 
+def _shared_terminal_path(path: str) -> bool:
+    if path in {
+        "pebrel_app/src/runtime_api.rs",
+        "pebrel_app/src/mobile_connection.rs",
+        "mobile/protocol/bridge-policy.json",
+    }:
+        return True
+    if not path.endswith((".rs", ".glsl")):
+        return False
+    module = path.rsplit(".", 1)[0]
+    if any(part == "tests" or part.endswith("_tests") for part in module.split("/")):
+        return False
+    return any(module == root or module.startswith(root + "/") for root in SHARED_TERMINAL_MODULES)
+
+
 def select_pr_platforms(paths: Sequence[str]) -> set[str]:
-    """Use Linux for ordinary changes; add native hosts at platform boundaries."""
+    """Add native hosts for platform adapters and shared terminal contracts."""
     selected: set[str] = set()
     for path in paths:
         if not path or path.startswith("/") or "\\" in path or ".." in path.split("/"):
@@ -148,7 +192,7 @@ def select_pr_platforms(paths: Sequence[str]) -> set[str]:
             selected.update(("windows-2022", "windows-11-arm"))
         elif any(part.startswith(("macos", "darwin", "appkit", "cocoa")) or part == "unix" for part in parts) or name.endswith((".m", ".mm", ".metal")):
             selected.update(DEVELOPMENT_MACS)
-        elif "platform" in parts or "tty" in parts:
+        elif "platform" in parts or "tty" in parts or _shared_terminal_path(path):
             return set(DEVELOPMENT_RUNNERS)
         elif not path.startswith(("pebrel_", "scripts/", "mobile/", "assets/", "locales/", "extra/", "tools/")):
             # 新的顶层代码区域没有经过分类时扩大验证，不默认为安全。

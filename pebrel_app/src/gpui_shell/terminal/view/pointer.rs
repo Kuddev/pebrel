@@ -5,6 +5,13 @@ use gpui_component::WindowExt as _;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tests;
 
+/// Overlay 滚动条的拇指宽度、最小高度与命中放宽量（逻辑 px；旧壳
+/// `scrollbar_geometry` 的 4/24/8 设备 px 在同一 DPI 语义下等值）。4px 的细条
+/// 不好抓，所以命中带比可见拇指左右各宽 `SLOP`。
+const SCROLLBAR_W: f32 = 4.0;
+const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+const SCROLLBAR_SLOP: f32 = 8.0;
+
 impl TerminalView {
     pub(in crate::gpui_shell::terminal) fn native_result_width(&self) -> Pixels {
         // 结果层不能遮住主滚动条及其真实命中余量。
@@ -511,10 +518,30 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let touch = self.touch_press(event, cx);
         self.shell_pointer.invalidate();
         self.cancel_pointer_gesture();
+        if touch && self.session.is_some() && !self.completion_popup_contains(event.position) {
+            self.update_scrollbar_hover(event.position, cx);
+            let grabs_bar = self.scrollbar_hovered && {
+                let (offset, history) = self.scroll_state();
+                self.scrollbar_grab(event.position, offset, history).is_some()
+            };
+            if !grabs_bar {
+                self.defer_touch(event, window, cx);
+                return;
+            }
+        }
+        self.commit_left_down(event, window, cx);
+    }
+
+    pub(super) fn commit_left_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle, cx);
-        self.pending_link_open = false;
         cx.emit(TerminalViewEvent::FocusRequested);
         if self.session.is_none() {
             return;
@@ -577,6 +604,15 @@ impl TerminalView {
             return;
         }
         self.begin_shell_pointer(event);
+        self.begin_selection(event, window, cx);
+    }
+
+    pub(super) fn begin_selection(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let (point, side) = self.grid_point(event.position);
         let ty = match event.click_count {
             1 => SelectionType::Simple,
@@ -719,6 +755,19 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.touch.is_some() {
+            self.finish_touch(event, window, cx);
+            return;
+        }
+        self.finish_left_up(event, window, cx);
+    }
+
+    pub(super) fn finish_left_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.finish_application_mouse(Some(event)) {
             cx.stop_propagation();
             return;
@@ -765,6 +814,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_touch() {
+            cx.stop_propagation();
+            return;
+        }
         self.shell_pointer.invalidate();
         if self.finish_application_mouse(Some(event)) {
             cx.stop_propagation();
@@ -904,6 +957,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_touch();
         window.focus(&self.focus_handle, cx);
         cx.emit(TerminalViewEvent::FocusRequested);
         if suggest::popup_dismiss(&mut self.suggest) {
@@ -956,6 +1010,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_touch();
         window.focus(&self.focus_handle, cx);
         cx.emit(TerminalViewEvent::FocusRequested);
         if suggest::popup_dismiss(&mut self.suggest) {
@@ -1040,6 +1095,16 @@ impl TerminalView {
         }
         let speed = cx.try_global::<Settings>().map_or(1.0, |settings| settings.scroll_speed);
         let lines = wheel_scroll_lines(&mut self.scroll_px, event.delta, self.line_height, speed);
+        self.scroll_terminal(event, lines, application_only, cx);
+    }
+
+    pub(super) fn scroll_terminal(
+        &mut self,
+        event: &ScrollWheelEvent,
+        lines: i32,
+        application_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         if lines == 0 {
             return;
         }
@@ -1151,7 +1216,7 @@ fn pi_wheel_paging_key(
 
 /// Preserve fractional deltas across events. Wheel speed must not rescale
 /// pixel-precise trackpad input, font zoom, or completion-list scrolling.
-fn wheel_scroll_lines(
+pub(super) fn wheel_scroll_lines(
     remainder: &mut f32,
     delta: gpui::ScrollDelta,
     line_height: Pixels,

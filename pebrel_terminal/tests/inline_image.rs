@@ -1,3 +1,6 @@
+#[path = "inline_image/readers.rs"]
+mod readers;
+
 use std::sync::{Arc, Mutex};
 
 use pebrel_terminal::Term;

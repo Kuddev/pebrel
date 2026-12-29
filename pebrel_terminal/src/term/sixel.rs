@@ -16,7 +16,8 @@ impl<T: EventListener> Term<T> {
                     return;
                 }
                 trace!("Reporting primary device attributes");
-                self.event_proxy.send_event(Event::PtyWrite("\x1b[?62;4c".into()));
+                self.event_proxy
+                    .send_event(Event::PtyWrite(crate::sixel::PRIMARY_DEVICE_ATTRIBUTES.into()));
             },
             Some('>') => {
                 trace!("Reporting secondary device attributes");
