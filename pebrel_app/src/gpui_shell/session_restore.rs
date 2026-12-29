@@ -20,17 +20,21 @@ fn direction_of(axis: SplitAxis) -> SplitDirection {
     }
 }
 
+type LeafData =
+    (String, Option<AgentSession>, Option<LaunchSession>, Option<String>, Option<String>);
+
 /// 运行时分屏树 → 持久化树。`leaf_data` 按 pane id 供叶数据（cwd + 快照
 /// 瞬间的 AI 会话）；比例转 permille 整数（自动保存的变化检测与文件 diff
 /// 不被 f32 序列化噪声绊倒，旧壳同因）。
 pub fn layout_from_tree(
     tree: &SplitTree<u64>,
-    leaf_data: &impl Fn(u64) -> (String, Option<AgentSession>, Option<LaunchSession>, Option<String>),
+    leaf_data: &impl Fn(u64) -> LeafData,
 ) -> LayoutSession {
     match tree {
         SplitTree::Leaf(id) => {
-            let (cwd, agent, launch, custom_name) = leaf_data(*id);
-            LayoutSession::Pane { cwd, agent, launch, custom_name }
+            let (cwd, agent, launch, custom_name, pty_identity) = leaf_data(*id);
+            let pane_id = pty_identity.as_ref().map(|_| *id);
+            LayoutSession::Pane { cwd, agent, launch, custom_name, pane_id, pty_identity }
         },
         SplitTree::Split { direction, ratio, first, second, .. } => LayoutSession::Split {
             axis: axis_of(*direction),
@@ -92,7 +96,9 @@ mod tests {
     #[test]
     fn layout_round_trips_structure_ratio_and_leaf_order() {
         let tree = sample_tree();
-        let layout = layout_from_tree(&tree, &|id| (format!("D:/pane-{id}"), None, None, None));
+        let layout = layout_from_tree(&tree, &|id| {
+            (format!("D:/pane-{id}"), None, None, None, (id != 3).then(|| format!("pty-{id}")))
+        });
         assert_eq!(layout.pane_count(), 3);
 
         let mut next = 10u64;
@@ -106,12 +112,15 @@ mod tests {
         let leaves = layout.leaves();
         assert!(matches!(
             leaves[0],
-            LayoutSession::Pane { cwd, .. } if cwd == "D:/pane-1"
+            LayoutSession::Pane { cwd, pane_id: Some(1), pty_identity: Some(identity), .. }
+                if cwd == "D:/pane-1" && identity == "pty-1"
         ));
         assert!(matches!(
             leaves[1],
-            LayoutSession::Pane { cwd, .. } if cwd == "D:/pane-2"
+            LayoutSession::Pane { cwd, pane_id: Some(2), pty_identity: Some(identity), .. }
+                if cwd == "D:/pane-2" && identity == "pty-2"
         ));
+        assert!(matches!(leaves[2], LayoutSession::Pane { pane_id: None, pty_identity: None, .. }));
 
         // 比例经 permille 往返，误差 ≤ 0.001。
         let LayoutSession::Split { ratio_permille, .. } = &layout else {
@@ -136,6 +145,7 @@ mod tests {
                     source: "claude".into(),
                     session_id: Some("abc-1".into()),
                 }),
+                None,
                 None,
                 None,
             )

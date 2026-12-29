@@ -56,6 +56,13 @@ def run_backend(backend: str, output: Path) -> None:
         if result.returncode:
             print('\n'.join(log_path.read_text(encoding='utf-8', errors='replace').splitlines()[-80:]))
             raise RuntimeError(f'{backend} native fixture failed: {result.returncode}')
+        # The native fixture above exercises visibility in one process. Exercise
+        # a real process boundary once, on X11, with its own disposable profile.
+        if backend == 'x11':
+            subprocess.run(
+                native_commands()[2] + ['--test', 'session_host_crash', '--', '--nocapture'],
+                env={**environment, 'PEBREL_TEST_HOST_CRASH': '1'}, timeout=300, check=True,
+            )
         report = json.loads((output / 'result.json').read_text(encoding='utf-8'))
         if report['backend'] != backend:
             raise RuntimeError(f'Expected {backend}, actually tested {report["backend"]}')

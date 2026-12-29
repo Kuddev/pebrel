@@ -90,14 +90,15 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
     let observe = matches!(request, Request::Attach { observe: true, .. });
     let result = match request {
         Request::List => {
-            let ids: Vec<_> = sessions
+            let (ids, scopes): (Vec<_>, BTreeMap<_, _>) = sessions
                 .lock()
                 .unwrap()
                 .panes
                 .iter()
-                .map(|(&id, pane)| (id, pane.identity.clone()))
-                .collect();
-            return send(socket, &ids);
+                .map(|(&id, pane)| ((id, pane.identity.clone()), (id, pane.gui_pid)))
+                .unzip();
+            send(socket, &ids)?;
+            return send(socket, &scopes);
         },
         Request::Create { id, identity, size, options, history, keyboard_protocol, waking } => {
             let wake = if waking {
@@ -187,7 +188,8 @@ fn create(
     let sender = worker.channel();
     let _ = sender.send(Msg::CellMetrics(size));
     let _ = publisher.input.set(sender.clone());
-    let pane = Arc::new(Pane { pid, identity, term, publisher });
+    let gui_pid = options.env.get(crate::agent_env::PROCESS_ENV).and_then(|pid| pid.parse().ok());
+    let pane = Arc::new(Pane { pid, gui_pid, identity, term, publisher });
     // Register before starting the reader, including for immediate-exit children.
     let subscription = Subscription::subscribe(pane.clone(), key, false)?;
     let handle = worker.try_spawn()?;

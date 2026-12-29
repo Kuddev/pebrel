@@ -247,6 +247,12 @@ pub fn run_shell(
         }
     }
     if runtime_server.is_some() && !instance::explicitly_requested() {
+        // Never cold-launch saved commands if a live host could not be queried.
+        if let Err(error) = crate::session_host::initialize() {
+            crate::tray::shutdown();
+            crate::platform::startup::report_error(&error, true);
+            return;
+        }
         crate::mobile_connection::resume_saved();
     }
     let _runtime_server = runtime_server;
@@ -331,6 +337,7 @@ pub fn run_shell(
             open(cx, Vec::new());
         }
     });
+    crate::session_host::drain();
     crate::tray::shutdown();
     crate::ai_hook::shutdown();
     crate::directory_history::shutdown();

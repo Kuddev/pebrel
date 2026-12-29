@@ -239,7 +239,7 @@ impl NebulaWorkspace {
                 }
                 view.cwd.clone()
             };
-            (cwd, None, Some(launch), pane.custom_name.clone())
+            (cwd, None, Some(launch), pane.custom_name.clone(), None)
         });
         let duplicate = TabSession {
             cwd: String::new(),

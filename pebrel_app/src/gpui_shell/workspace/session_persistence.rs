@@ -281,6 +281,8 @@ mod tests {
     fn sample_session() -> Session {
         let mut tab = TabSession::single("D:/work".into(), Some("Workspace".into()), None);
         tab.layout = Some(LayoutSession::Pane {
+            pane_id: None,
+            pty_identity: None,
             custom_name: None,
             launch: None,
             cwd: tab.cwd.clone(),

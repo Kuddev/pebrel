@@ -16,6 +16,8 @@ fn workspace() -> Session {
             .map(|index| {
                 let mut tab = TabSession::single(format!("E:/fixture/{index}"), None, None);
                 tab.layout = Some(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: None,
                     launch: None,
                     cwd: tab.cwd.clone(),

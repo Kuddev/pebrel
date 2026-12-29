@@ -3,6 +3,16 @@ use super::*;
 use crate::i18n::Message;
 use gpui::SharedString;
 
+// Scheduling alone must not change the meaning of Close for an individual tab.
+static INSTALL_ON_RESTART: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn on_app_shutdown() {
+    if INSTALL_ON_RESTART.load(std::sync::atomic::Ordering::Acquire) {
+        crate::session_host::detach_for_update();
+    }
+}
+
 pub(crate) fn quit_all(cx: &mut App) {
     request_quit(None, cx);
 }
@@ -21,7 +31,9 @@ pub(crate) fn schedule_update(
         .session_persistence
         .update_windows()
         .map_err(|error| error.to_string())?;
-    crate::update_download::handoff::schedule(asset, &windows)
+    crate::update_download::handoff::schedule(asset, &windows)?;
+    INSTALL_ON_RESTART.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
 }
 
 fn request_quit(update: Option<crate::update_check::UpdateAsset>, cx: &mut App) {
@@ -126,6 +138,9 @@ fn request_quit(update: Option<crate::update_check::UpdateAsset>, cx: &mut App) 
                     abort_update(&error, cx);
                     return;
                 }
+                // Only a committed installation turns subsequent UI teardown
+                // into detach. A cancelled/failed update keeps normal Close.
+                crate::session_host::detach_for_update();
             }
             finish_quit_all(cx);
         });
@@ -241,6 +256,7 @@ fn documents_unchanged(approved: &ApprovedDrafts, cx: &App) -> bool {
 }
 
 fn finish_quit_all(cx: &mut App) {
+    on_app_shutdown();
     prune_entries(cx);
     for entry in cx.global::<WindowRegistry>().entries.clone() {
         let workspace = entry.workspace.clone();

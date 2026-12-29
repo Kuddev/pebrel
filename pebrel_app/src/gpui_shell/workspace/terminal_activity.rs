@@ -39,13 +39,22 @@ impl NebulaWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> TerminalPane {
-        let pane_id = self.next_pane_id;
-        self.next_pane_id = self.next_pane_id.saturating_add(1);
+        let pane_id = live_recovery::allocate(&mut self.next_pane_id, cx);
         let view = cx.new(|cx| TerminalView::start(pane_id, grid, launch, None, env, window, cx));
-        let subscription = cx.subscribe_in(&view, window, Self::on_terminal_event);
+        let pane = Self::subscribe_pane(pane_id, view, window, cx);
         if let Some(command) = command {
-            view.update(cx, |view, cx| view.run_command(command, cx));
+            pane.view.update(cx, |view, cx| view.run_command(command, cx));
         }
+        pane
+    }
+
+    pub(super) fn subscribe_pane(
+        pane_id: u64,
+        view: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TerminalPane {
+        let subscription = cx.subscribe_in(&view, window, Self::on_terminal_event);
         TerminalPane {
             id: pane_id,
             custom_name: None,

@@ -256,6 +256,8 @@ impl WindowContext {
     ) -> session::LayoutSession {
         match layout {
             Layout::Leaf(id) => session::LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: None,
                 launch: None,
                 cwd: pane_cwd(*id),
@@ -354,6 +356,8 @@ mod tests {
     #[test]
     fn failed_split_cannot_route_an_incompatible_launch_to_a_local_shell() {
         let leaf = |agent, launch| session::LayoutSession::Pane {
+            pane_id: None,
+            pty_identity: None,
             cwd: "/shared".into(),
             custom_name: None,
             agent,
@@ -410,6 +414,8 @@ mod tests {
     #[test]
     fn failed_split_cannot_lend_its_conversation_to_a_sibling_with_the_same_cwd() {
         let leaf = |id: Option<&str>| session::LayoutSession::Pane {
+            pane_id: None,
+            pty_identity: None,
             cwd: "/shared".into(),
             custom_name: None,
             launch: None,

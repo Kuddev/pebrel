@@ -10,6 +10,7 @@ use crate::platform::session_host as transport;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
 use std::net::TcpStream;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,8 +25,12 @@ const HELPER: &str = "--pebrel-session-host-v1";
 static DIRECTORY: OnceLock<Directory> = OnceLock::new();
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
+type Survivors = BTreeMap<u64, (Endpoint, String)>;
+type ProcessScopes = BTreeMap<u64, Option<NonZeroU32>>;
+
 struct Directory {
-    survivors: Mutex<BTreeMap<u64, (Endpoint, String)>>,
+    survivors: Mutex<Survivors>,
+    scopes: ProcessScopes,
     identities: Mutex<BTreeMap<u64, String>>,
     current: Mutex<Option<Endpoint>>,
 }
@@ -43,19 +48,33 @@ pub(crate) fn run_helper() -> Option<io::Result<()>> {
     (std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(HELPER))).then(server::run)
 }
 
-fn inventory() -> io::Result<BTreeMap<u64, (Endpoint, String)>> {
+fn inventory() -> io::Result<Survivors> {
+    Ok(inventory_with_scopes()?.0)
+}
+
+// Older hosts close after the first List frame. Older clients read only that frame.
+fn read_inventory(mut input: impl BufRead) -> io::Result<Vec<(u64, String, Option<NonZeroU32>)>> {
+    let ids: Vec<(u64, String)> = receive(&mut input)?;
+    let mut scopes =
+        if input.fill_buf()?.is_empty() { ProcessScopes::new() } else { receive(input)? };
+    Ok(ids.into_iter().map(|(id, token)| (id, token, scopes.remove(&id).flatten())).collect())
+}
+
+fn inventory_with_scopes() -> io::Result<(Survivors, ProcessScopes)> {
     let mut panes = BTreeMap::new();
+    let mut scopes = ProcessScopes::new();
     for endpoint in transport::discover(&root()?)? {
         let stream = endpoint.connect()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         send(&stream, &Request::List)?;
-        for (id, identity) in receive::<Vec<(u64, String)>>(&stream)? {
+        for (id, identity, process) in read_inventory(io::BufReader::new(stream))? {
             if panes.insert(id, (endpoint.clone(), identity)).is_some() {
                 return Err(io::Error::other("ambiguous session host identity"));
             }
+            scopes.insert(id, process);
         }
     }
-    Ok(panes)
+    Ok((panes, scopes))
 }
 
 /// Only called by the primary Runtime owner, before entering the GPUI loop.
@@ -66,10 +85,11 @@ pub(crate) fn initialize() -> io::Result<()> {
     {
         return Ok(());
     }
-    let survivors = inventory()?;
+    let (survivors, scopes) = inventory_with_scopes()?;
     let identities = survivors.iter().map(|(&id, (_, identity))| (id, identity.clone())).collect();
     let _ = DIRECTORY.set(Directory {
         survivors: Mutex::new(survivors),
+        scopes,
         identities: Mutex::new(identities),
         current: Mutex::new(None),
     });
@@ -82,6 +102,11 @@ pub(crate) fn recoverable_ids() -> Vec<u64> {
 
 pub(crate) fn has_live(id: u64) -> bool {
     DIRECTORY.get().is_some_and(|d| d.survivors.lock().unwrap().contains_key(&id))
+}
+
+/// Startup IDs stay reserved after attach. Some(None) means a survivor with unknown scope.
+pub(crate) fn original_process_id(id: u64) -> Option<Option<NonZeroU32>> {
+    DIRECTORY.get()?.scopes.get(&id).copied()
 }
 
 /// This opaque pane incarnation is not an attachment credential. A stale
@@ -144,4 +169,24 @@ fn launch() -> io::Result<Endpoint> {
         drop(image);
     })?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_preserves_legacy_ids_and_matches_processes_by_pane() {
+        let mut wire = Vec::new();
+        let ids = vec![(9_u64, "nine".to_owned()), (2, "two".to_owned())];
+        send(&mut wire, &ids).unwrap();
+        let legacy = read_inventory(&wire[..]).unwrap();
+        assert_eq!(legacy[0], (9, "nine".into(), None));
+        send(&mut wire, &ProcessScopes::from([(2, NonZeroU32::new(41)), (9, None)])).unwrap();
+        assert_eq!(receive::<Vec<(u64, String)>>(&wire[..]).unwrap(), ids);
+        let scoped = read_inventory(&wire[..]).unwrap();
+        assert_eq!(scoped[0], legacy[0]);
+        assert_eq!(scoped[1], (2, "two".into(), NonZeroU32::new(41)));
+        assert!(read_inventory(&wire[..wire.len() - 1]).is_err());
+    }
 }
