@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 mod application_mouse;
 mod shell_pointer;
+mod touchscreen;
 
 struct Probe {
     terminal: Entity<TerminalView>,

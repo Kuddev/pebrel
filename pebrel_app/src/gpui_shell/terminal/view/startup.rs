@@ -559,6 +559,8 @@ impl TerminalView {
             copy_on_select,
             last_report_point: None,
             application_mouse: None,
+            touch: None,
+            drag_to_scroll: false,
             cursor_visible: true,
             cursor_animation: Default::default(),
             cursor_blink_epoch: 0,

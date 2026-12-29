@@ -38,6 +38,7 @@ mod startup_command;
 #[cfg(all(test, feature = "gpui-test-support"))]
 pub(super) mod startup_tests;
 mod tab_identity;
+mod touch;
 mod typography;
 mod wheel_zoom;
 
@@ -75,13 +76,6 @@ use crate::gpui_shell::config::Settings;
 use crate::gpui_shell::prelude::{ActiveTheme as _, Colorize as _};
 use crate::{config::UiConfig, font_install::REQUIRED_FONT_FAMILY};
 use typography::mono_font;
-
-/// Overlay 滚动条的拇指宽度、最小高度与命中放宽量（逻辑 px；旧壳
-/// `scrollbar_geometry` 的 4/24/8 设备 px 在同一 DPI 语义下等值）。4px 的细条
-/// 不好抓，所以命中带比可见拇指左右各宽 `SLOP`。
-const SCROLLBAR_W: f32 = 4.0;
-const SCROLLBAR_MIN_THUMB: f32 = 24.0;
-const SCROLLBAR_SLOP: f32 = 8.0;
 
 /// 拖选越过网格上/下边界后的自动回滚：tick 间隔与「每远离 20px 加一行」的
 /// 速度分档取自旧壳 `SELECTION_SCROLLING_INTERVAL` / `SELECTION_SCROLLING_STEP`
@@ -495,6 +489,9 @@ pub struct TerminalView {
     /// 鼠标模式下最后上报的单元格：move 事件按"进入新单元格"去重。
     last_report_point: Option<TermPoint>,
     application_mouse: Option<application_mouse::Gesture>,
+    touch: Option<touch::Contact>,
+    /// Explicit per-pane fallback for remote clients which send only mouse events.
+    drag_to_scroll: bool,
     /// GPUI 没有旧壳 scheduler 的 `BlinkCursor` 事件，视图自己只维护可见相位；
     /// 光标是否允许闪烁仍由共享 `Term::cursor_style()` 裁定。
     cursor_visible: bool,
@@ -1980,6 +1977,7 @@ impl TerminalView {
         .detach();
         let focus = reader.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
+        self.cancel_touch();
         self.answer_reader = Some(reader);
         cx.notify();
     }

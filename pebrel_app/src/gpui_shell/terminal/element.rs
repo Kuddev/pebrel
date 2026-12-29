@@ -62,7 +62,8 @@ impl TerminalElement {
             if phase == DispatchPhase::Capture
                 && view
                     .update(cx, |view, cx| {
-                        view.move_application_mouse(event)
+                        view.move_touch(event, cx)
+                            || view.move_application_mouse(event)
                             || view.move_completion_popup_scrollbar(event, cx)
                     })
                     .unwrap_or(false)

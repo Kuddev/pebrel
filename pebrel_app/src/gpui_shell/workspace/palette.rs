@@ -76,6 +76,30 @@ impl NebulaWorkspace {
                 cx.notify();
             },
             WorkspacePaletteAction::Shared(action) => self.run_palette_action(action, window, cx),
+            WorkspacePaletteAction::SetDragToScroll(enabled) => {
+                self.dismiss_palette_state();
+                if let Some(view) = self.tabs.get(self.active).and_then(WorkspaceTab::focused_view)
+                {
+                    view.update(cx, |view, cx| {
+                        view.set_drag_to_scroll(enabled);
+                        cx.notify();
+                    });
+                    let language = crate::gpui_shell::config::ui_language(cx);
+                    let result = if enabled {
+                        crate::i18n::Message::TouchScrollEnabled
+                    } else {
+                        crate::i18n::Message::TouchScrollDisabled
+                    };
+                    crate::gpui_shell::toast::toast(
+                        window,
+                        cx,
+                        crate::display::ToastKind::Info,
+                        language.text(result),
+                    );
+                }
+                self.focus_active(window, cx);
+                cx.notify();
+            },
             WorkspacePaletteAction::LayoutRecipes => {
                 self.dismiss_palette_state();
                 self.open_layout_recipes(window, cx);
@@ -205,7 +229,25 @@ impl NebulaWorkspace {
                 })
                 .collect();
             rows.push(recipes::palette_row(language));
-            if self.tabs.get(self.active).and_then(WorkspaceTab::focused_view).is_some() {
+            if let Some(view) = self.tabs.get(self.active).and_then(WorkspaceTab::focused_view) {
+                let enable = !view.read(cx).drag_to_scroll();
+                let label = language.text(if enable {
+                    crate::i18n::Message::TouchScrollEnable
+                } else {
+                    crate::i18n::Message::TouchScrollDisable
+                });
+                rows.push(WorkspacePaletteRow {
+                    group_order: 0,
+                    group: language.text(crate::i18n::Message::TouchScrollGroup).to_owned(),
+                    label: label.to_owned(),
+                    subtitle: None,
+                    hint: String::new(),
+                    hint_style: WorkspacePaletteHintStyle::Metadata,
+                    search: format!("{label} touch drag scroll tablet remote desktop 触屏 触摸 拖动 滚动 远程 平板"),
+                    action: WorkspacePaletteAction::SetDragToScroll(enable),
+                    hover_actions: Vec::new(),
+                    icon: None,
+                });
                 for (commands, message) in [
                     (false, crate::i18n::Message::TerminalReadingOpen),
                     (true, crate::i18n::Message::TerminalReadingChoose),
