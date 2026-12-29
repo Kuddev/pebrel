@@ -6,10 +6,12 @@ settings. It registers the `pebrel` command and a `--gpui` Start menu shortcut.
 
 ## Current artifact
 
-The checked-in manifest targets **v1.9.1**, using the published x64 / ARM64 ZIP
-names and SHA256 digests returned by GitHub. Scoop verifies downloaded bytes
-against the manifest. This repository's new installation-channel handling is a
-source change for the next product release, not part of the old v1.9.1 binaries.
+The checked-in manifest targets **v2.7.2**, using the published x64 and ARM64
+ZIP names and SHA256 digests. The [native Windows acceptance run](https://github.com/Kuddev/pebrel-packages/actions/runs/52430174010)
+checked both architectures: a running 1.9.1 instance prevented replacement,
+then upgrading after exit, a fresh install and removal succeeded. It checked
+the Scoop marker, shortcut, CLI, PE architectures and retention of a settings
+sentinel. The same manifest is [published in the bucket](https://github.com/Kuddev/scoop-bucket/commit/897d28a).
 
 Test the local manifest from a regular PowerShell session:
 
