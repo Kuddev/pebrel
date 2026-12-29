@@ -9,7 +9,7 @@ pub mod document;
 
 pub const MAX_ANSWER_BYTES: usize = 128 * 1024;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AssistantAnswer {
     Complete(Arc<str>),
     Missing,

@@ -182,11 +182,16 @@ fn shell_survives_owner_crash_until_explicit_close() {
     send("start");
     let before = format!("BEFORE_{pid}");
     expect_text(&before);
-    wait_for("session checkpoint", || {
+    let checkpoint = || {
         let saved: Value =
             serde_json::from_slice(&fs::read(root.join("session.json")).ok()?).ok()?;
-        (saved["clean_exit"] == false && saved["tabs"][0].is_object()).then_some(())
-    });
+        let leaf = &saved["tabs"][0]["layout"];
+        (saved["clean_exit"] == false
+            && leaf["pane_id"] == id
+            && leaf["pty_identity"].as_str().is_some_and(|s| !s.is_empty()))
+        .then(|| leaf.clone())
+    };
+    let original = wait_for("live PTY checkpoint", checkpoint);
     ui.start_kill().unwrap();
     assert!(!wait_for("UI crash", || ui.try_wait().unwrap()).success());
     assert!(!root.join("done").exists());
@@ -195,8 +200,26 @@ fn shell_survives_owner_crash_until_explicit_close() {
         (fs::read_to_string(root.join("done")).ok()?.trim() == pid.to_string()).then_some(())
     });
 
+    // Query the service with no GPUI owner. A restarted command in the new
+    // window cannot produce this observation or recover the original history.
+    let inspect = |args: &[&str]| {
+        let command = pebrel(root).arg("session").args(args).output();
+        let result = runtime.block_on(timeout(Duration::from_secs(10), command)).unwrap().unwrap();
+        assert!(result.status.success());
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(inspect(&["list"]), serde_json::json!([id]));
+    let observed = inspect(&["watch", &pane, "--once"]);
+    assert_eq!(observed["pid"], pid);
+    assert!(observed["history"].as_u64().unwrap() > 0);
     let (mut restored, _) = launch(Some(id));
     wait_for("original shell", || procs().filter(|p| *p == pid));
+    assert_eq!(inspect(&["list"]), serde_json::json!([id]));
+    wait_for("reattached checkpoint", || {
+        let leaf = checkpoint()?;
+        (leaf["pty_identity"] == original["pty_identity"] && leaf["launch"] == original["launch"])
+            .then_some(())
+    });
     let history = expect_text(&format!("DETACHED_{pid}"));
     assert!(history["result"]["history_available"].as_u64().unwrap() > 0);
     assert!(history["result"]["text"].as_str().unwrap().contains(&before));

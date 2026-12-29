@@ -1,0 +1,126 @@
+use pebrel_terminal::event::VoidListener;
+use pebrel_terminal::event_loop::StreamProcessor;
+use pebrel_terminal::index::Point;
+
+use super::super::transport::status;
+use super::*;
+
+fn pane() -> (Arc<Pane>, mpsc::Receiver<Msg>) {
+    let size = WindowSize { num_cols: 16, num_lines: 2, cell_width: 8, cell_height: 16 };
+    let publisher = Publisher::new(size);
+    let (tx, rx) = EventLoopSender::standalone().unwrap();
+    assert!(publisher.input.set(tx).is_ok());
+    let term = Arc::new(FairMutex::new(Term::new(Default::default(), &size, publisher.clone())));
+    (Arc::new(Pane { pid: 42, gui_pid: None, identity: "test".into(), term, publisher }), rx)
+}
+
+fn feed(pane: &Pane, parser: &mut StreamProcessor, bytes: &[u8]) {
+    let mut term = pane.term.lock();
+    parser.feed(&mut term, &pane.publisher, bytes);
+    pane.publisher.stream_change(StreamChange::Output(bytes, parser.sync_bytes_count()));
+}
+
+#[test]
+fn reconnect_rejects_stale_input_and_close_even_before_old_writer_drops() {
+    let (pane, rx) = pane();
+    let mut old = Subscription::subscribe(pane.clone(), 1, false).unwrap();
+    Subscription::disconnect(&pane, old.key);
+    let new = Subscription::subscribe(pane.clone(), 2, false).unwrap();
+    let publisher = &pane.publisher;
+    assert!(!publisher.control(old.key, |tx| tx.relay_input(b"old".to_vec(), None).is_ok()));
+    assert!(!publisher.control(old.key, |tx| tx.send(Msg::Shutdown).is_ok()));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(old.checkpoint(&mut Vec::new()).unwrap_err().kind(), io::ErrorKind::NotConnected);
+    drop(old);
+
+    assert!(publisher.control(new.key, |tx| tx.relay_input(b"new".to_vec(), None).is_ok()));
+    assert!(publisher.control(new.key, |tx| tx.send(Msg::Shutdown).is_ok()));
+    assert!(matches!(rx.try_recv(), Ok(Msg::Input(bytes)) if bytes.as_ref() == b"new"));
+    assert!(matches!(rx.try_recv(), Ok(Msg::Shutdown)));
+}
+
+#[test]
+fn observers_share_output_with_one_exclusive_controller() {
+    let (pane, rx) = pane();
+    let first = Subscription::subscribe(pane.clone(), 1, true).unwrap();
+    let owner = Subscription::subscribe(pane.clone(), 2, false).unwrap();
+    let second = Subscription::subscribe(pane.clone(), 3, true).unwrap();
+    let denied = Subscription::subscribe(pane.clone(), 4, false);
+    assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+
+    for observer in [&first, &second] {
+        assert!(!pane.publisher.control(observer.key, |tx| tx.send(Msg::Shutdown).is_ok()));
+    }
+    assert!(pane.publisher.control(owner.key, |tx| tx.relay_input(vec![42], None).is_ok()));
+    assert!(matches!(rx.try_recv(), Ok(Msg::Input(bytes)) if bytes.as_ref() == [42]));
+    feed(&pane, &mut StreamProcessor::default(), b"shared");
+    for peer in [&first, &owner, &second] {
+        let frame = peer.rx.try_recv().unwrap();
+        assert!(matches!(frame.0, Output::Bytes));
+        assert_eq!(&*frame.1, b"shared");
+    }
+}
+
+#[test]
+fn authenticated_hooks_are_controller_only_and_not_replayed_on_attach() {
+    let (pane, _) = pane();
+    let mut owner = Subscription::subscribe(pane.clone(), 1, false).unwrap();
+    let observer = Subscription::subscribe(pane.clone(), 2, true).unwrap();
+    pane.publisher.hook(b"before".to_vec(), false);
+    assert!(owner.rx.try_recv().is_err());
+    owner.enable_hooks(true);
+    pane.publisher.send_event(Event::AiHookEnvelope(b"guest".to_vec()));
+    pane.publisher.hook(b"local".to_vec(), false);
+    for remote in [true, false] {
+        let packet = owner.rx.try_recv().unwrap();
+        assert!(matches!(packet.0, Output::Hook { remote: guest } if guest == remote));
+    }
+    assert!(observer.rx.try_recv().is_err());
+    drop(owner);
+    pane.publisher.hook(b"old".to_vec(), false);
+    let next = Subscription::subscribe(pane, 3, false).unwrap();
+    assert!(next.rx.try_recv().is_err());
+}
+
+#[test]
+fn saturated_subscriber_recovers_final_grid_parser_tail_and_exit_status() {
+    const BURST: usize = 256;
+    const RAW_STATUS: i64 = 0x0700;
+
+    let (pane, _rx) = pane();
+    let mut slow = Subscription::subscribe(pane.clone(), 1, true).unwrap();
+    let fast = Subscription::subscribe(pane.clone(), 2, false).unwrap();
+    let mut parser = StreamProcessor::default();
+    for _ in 0..BURST {
+        feed(&pane, &mut parser, b"\r.");
+        assert_eq!(&*fast.rx.try_recv().unwrap().1, b"\r.");
+    }
+    assert!((1..BURST).contains(&slow.rx.try_iter().count()));
+    assert!(matches!(slow.rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+
+    // The PTY worker reports child status before draining the final output.
+    pane.publisher.send_event(Event::ChildExit(status(RAW_STATUS)));
+    let tail = b"\rfinal\x1b[";
+    feed(&pane, &mut parser, tail);
+    pane.term.lock().exit();
+    assert_eq!(&*fast.rx.try_recv().unwrap().1, tail);
+
+    let mut wire = Vec::new();
+    slow.checkpoint(&mut wire).unwrap();
+    let mut input = wire.as_slice();
+    let Output::Snapshot { size, .. } = receive(&mut input).unwrap() else {
+        panic!("expected a final checkpoint");
+    };
+    let grid = read_block(&mut input, SNAPSHOT).unwrap();
+    let mut restored = Term::new(Default::default(), &size, VoidListener);
+    restored.restore_checkpoint(serde_json::from_slice(&grid).unwrap()).unwrap();
+    assert_eq!(restored.bounds_to_string(Point::default(), restored.grid().cursor.point), "final");
+    let prefix = read_block(&mut input, CHUNK + CONTROL).unwrap();
+    assert_eq!(prefix, [b"\r.".repeat(BURST), tail.to_vec()].concat());
+    assert!(input.is_empty());
+    for peer in [&fast, &slow] {
+        assert!(matches!(peer.rx.try_recv().unwrap().0, Output::ChildExit(RAW_STATUS)));
+        assert!(matches!(peer.rx.try_recv().unwrap().0, Output::Exit));
+        assert!(matches!(peer.rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+}

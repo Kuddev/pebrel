@@ -49,7 +49,22 @@ pub(crate) fn open_initial_window(
         let start_hidden = initial_window_hidden(&startup, &settings, launched_at_login);
         let mut ai_events = Some(ai_events);
         let mut shell_events = Some(shell_events);
-        for startup in live_recovery::startups(startup, settings.restore_session, cx) {
+        // A directory, shell or explicit command still gets its own new pane.
+        // If this launch became the primary owner after a crash, open surviving
+        // panes first, otherwise the first autosave would overwrite their layout.
+        let mut starts = if live_recovery::recovering(cx)
+            && !matches!(startup, WorkspaceStartup::RestoreOrDefault)
+        {
+            live_recovery::startups(
+                WorkspaceStartup::RestoreOrDefault,
+                settings.restore_session,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
+        starts.extend(live_recovery::startups(startup, settings.restore_session, cx));
+        for startup in starts {
             open_workspace_window_with_visibility(
                 cx,
                 startup,

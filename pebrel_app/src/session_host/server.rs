@@ -26,10 +26,33 @@ struct Registry {
 
 type Shared = Arc<Mutex<Registry>>;
 
+struct Hooks;
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        crate::ai_hook::shutdown();
+    }
+}
+
 pub(super) fn run() -> io::Result<()> {
     transport::isolate()?;
     tty::setup_env();
-    let server = transport::bind(&super::root()?)?;
+    let root = super::root()?;
+    let events = super::hooks::start()?;
+    let _hooks = Hooks;
+    let server = transport::bind(&root)?;
+    let registry = Shared::default();
+    let sessions = registry.clone();
+    thread::Builder::new().name("session-hooks".into()).spawn(move || {
+        for event in events {
+            let Some(id) = event.pane else { continue };
+            let pane = sessions.lock().unwrap().panes.get(&id).cloned();
+            if let Some(pane) = pane
+                && let Ok(bytes) = super::hooks::encode(&event)
+            {
+                pane.publisher.hook(bytes, false);
+            }
+        }
+    })?;
     let endpoint = server.endpoint();
     let listener = server.listen()?;
     let (tx, rx) = mpsc::sync_channel(32);
@@ -42,7 +65,6 @@ pub(super) fn run() -> io::Result<()> {
     })?;
     // Only the public id crosses the launch pipe, never a key or a command.
     writeln!(io::stdout().lock(), "{}", endpoint.id())?;
-    let registry = Shared::default();
     let mut key = 0u64;
     loop {
         let socket = match rx.recv_timeout(Duration::from_secs(10)) {
@@ -88,6 +110,7 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
     let request = receive(socket)?;
     let fresh = matches!(request, Request::Create { .. });
     let observe = matches!(request, Request::Attach { observe: true, .. });
+    let hooks = fresh || matches!(request, Request::Attach { observe: false, hooks: true, .. });
     let result = match request {
         Request::List => {
             let (ids, scopes): (Vec<_>, BTreeMap<_, _>) = sessions
@@ -122,14 +145,31 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
                 .get(&id)
                 .filter(|pane| pane.identity == identity)
                 .cloned();
-            pane.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-                .and_then(|pane| Subscription::subscribe(pane, key, observe))
+            pane.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|pane| {
+                // A new UI can win the runtime lock just before the OS
+                // delivers the old connection's EOF. Retry only attachment;
+                // never replay a launch or take input from a live controller.
+                let deadline = std::time::Instant::now() + Duration::from_millis(600);
+                loop {
+                    match Subscription::subscribe(pane.clone(), key, observe) {
+                        Err(error)
+                            if !observe
+                                && error.kind() == io::ErrorKind::WouldBlock
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(20));
+                        },
+                        result => break result,
+                    }
+                }
+            })
         },
     };
     let mut subscription = match result {
         Ok(subscription) => subscription,
         Err(error) => return send(socket, &Output::Failure(error.to_string())),
     };
+    subscription.enable_hooks(hooks);
     socket.set_read_timeout(None)?;
     let reader = socket.try_clone()?;
     let pane = subscription.pane.clone();
@@ -159,12 +199,13 @@ fn create(
     id: u64,
     identity: String,
     size: WindowSize,
-    options: tty::Options,
+    mut options: tty::Options,
     config: Config,
     key: u64,
     wake: Option<Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> io::Result<Subscription> {
     validate(size)?;
+    super::hooks::apply(&mut options)?;
     let mut state = sessions.lock().unwrap();
     if state.panes.contains_key(&id) {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -191,7 +232,8 @@ fn create(
     let gui_pid = options.env.get(crate::agent_env::PROCESS_ENV).and_then(|pid| pid.parse().ok());
     let pane = Arc::new(Pane { pid, gui_pid, identity, term, publisher });
     // Register before starting the reader, including for immediate-exit children.
-    let subscription = Subscription::subscribe(pane.clone(), key, false)?;
+    let mut subscription = Subscription::subscribe(pane.clone(), key, false)?;
+    subscription.enable_hooks(true);
     let handle = worker.try_spawn()?;
     let registry = sessions.clone();
     if let Err(error) = thread::Builder::new().name("session-reaper".into()).spawn(move || {

@@ -53,7 +53,7 @@ pub(crate) fn connect<T: EventListener + Send + 'static>(
     let token = options.env.get(crate::ai_hook::remote::TOKEN_ENV).cloned();
     let request = if let Some((_, identity)) = &survivor {
         let _ = notifier.0.send(Msg::Resize(size));
-        Request::Attach { id, identity: identity.clone(), observe: false }
+        Request::Attach { id, identity: identity.clone(), observe: false, hooks: true }
     } else {
         let identity = crate::ai_hook::remote::new_token()?;
         directory.identities.lock().unwrap().insert(id, identity.clone());
@@ -136,19 +136,33 @@ pub(super) fn mirror<T: EventListener>(
     term: &FairMutex<Term<T>>,
     proxy: &T,
     pid: &AtomicU32,
-    token: Option<String>,
+    mut token: Option<String>,
     controller: Option<u64>,
     mut changed: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<()> {
     let mut input = BufReader::new(socket);
     let mut parser = StreamProcessor::default();
-    if let Some(token) = &token {
-        parser.set_remote_hook_token(token.clone());
-    }
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     loop {
         match receive(&mut input)? {
-            Output::Ready { pid: shell, size } => {
+            Output::Hook { remote } => {
+                let pane = controller.ok_or(io::ErrorKind::PermissionDenied)?;
+                let bytes = read_block(&mut input, CONTROL)?;
+                if remote {
+                    proxy.send_event(Event::AiHookEnvelope(bytes));
+                } else if let Ok(event) = super::hooks::decode(&bytes, pane) {
+                    super::notifications::enqueue(event);
+                }
+                continue;
+            },
+            Output::Ready { pid: shell, size, hooks } => {
+                if hooks {
+                    // Only the host can authenticate a surviving guest. Never
+                    // also parse the raw OSC token into a second event.
+                    token = None;
+                } else if let Some(token) = &token {
+                    parser.set_remote_hook_token(token.clone());
+                }
                 socket.set_read_timeout(None)?;
                 if let Some(id) = controller {
                     DIRECTORY.get().unwrap().survivors.lock().unwrap().remove(&id);

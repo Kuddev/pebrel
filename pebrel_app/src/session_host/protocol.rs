@@ -27,6 +27,8 @@ pub(super) enum Request {
         id: u64,
         identity: String,
         observe: bool,
+        #[serde(default)]
+        hooks: bool,
     },
 }
 
@@ -42,10 +44,25 @@ pub(super) enum Input {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Output {
-    Ready { pid: u32, size: WindowSize },
-    Snapshot { size: WindowSize, title: Option<String>, cwd: Option<String> },
+    Ready {
+        pid: u32,
+        size: WindowSize,
+        #[serde(default)]
+        hooks: bool,
+    },
+    Hook {
+        remote: bool,
+    },
+    Snapshot {
+        size: WindowSize,
+        title: Option<String>,
+        cwd: Option<String>,
+    },
     Bytes,
-    Resize { grid: WindowSize, pty: WindowSize },
+    Resize {
+        grid: WindowSize,
+        pty: WindowSize,
+    },
     Metrics(WindowSize),
     Realign(usize),
     Flush,

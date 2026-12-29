@@ -56,7 +56,7 @@ pub(super) enum SshPresentation {
 /// 视图层只有一种，SSH 不需要平行的第二套会话结构。
 #[derive(Clone)]
 pub struct EventProxy {
-    hosted: bool,
+    hosted_ui: Option<std::thread::ThreadId>,
     events: super::event_mailbox::EventSender,
     stages: UnboundedSender<SshPresentation>,
     remote_connection: Arc<std::sync::Mutex<Option<crate::ssh_session::PaneConnection>>>,
@@ -73,7 +73,7 @@ impl EventProxy {
         let (events, receiver) = super::event_mailbox::channel();
         let (stages, stage_receiver) = unbounded();
         let proxy = Self {
-            hosted: false,
+            hosted_ui: None,
             events,
             stages,
             remote_connection: Default::default(),
@@ -89,8 +89,11 @@ impl EventProxy {
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         // The headless parser answers queries even with no UI. A rendering
-        // mirror must not inject a second response into the shell.
-        if self.hosted && matches!(event, Event::PtyWrite(_) | Event::TextAreaSizeRequest(_)) {
+        // mirror must not inject a second response into the shell. Preserve
+        // notifications originating in GPUI (e.g. a live theme switch).
+        if matches!(event, Event::PtyWrite(_) | Event::TextAreaSizeRequest(_))
+            && self.hosted_ui.is_some_and(|ui| ui != std::thread::current().id())
+        {
             return;
         }
         self.events.send(event);
@@ -184,6 +187,10 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    pub(super) fn host_starting(&self) -> bool {
+        self.pending_pid.is_some()
+    }
+
     pub(super) fn accept_host_pid(&mut self) -> bool {
         if let Some(pid) = &self.pending_pid {
             self.shell_pid = pid.load(Ordering::Acquire);
@@ -348,12 +355,12 @@ pub fn spawn(
     scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> std::io::Result<SpawnedSession> {
     let (mut proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
-    proxy.hosted = crate::session_host::enabled();
+    proxy.hosted_ui = crate::session_host::enabled().then(|| std::thread::current().id());
     let native_prompt = proxy.events.native_prompt.clone();
     let remote_connection = proxy.remote_connection.clone();
     let term =
         Arc::new(FairMutex::new(Term::new(term_config.clone(), &window_size, proxy.clone())));
-    let (notifier, shell_pid, pending_pid) = if proxy.hosted {
+    let (notifier, shell_pid, pending_pid) = if proxy.hosted_ui.is_some() {
         let pid = Arc::new(AtomicU32::new(0));
         let wake = scrollback.map(Option::take);
         if let Some(Some(history)) = &wake {

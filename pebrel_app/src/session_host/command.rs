@@ -43,7 +43,12 @@ impl SessionCommand {
                 let socket = host.connect()?;
                 send(
                     &socket,
-                    &Request::Attach { id: pane, identity: identity.clone(), observe: true },
+                    &Request::Attach {
+                        id: pane,
+                        identity: identity.clone(),
+                        observe: true,
+                        hooks: false,
+                    },
                 )?;
                 let size =
                     WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
