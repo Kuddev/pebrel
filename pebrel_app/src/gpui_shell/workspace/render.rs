@@ -2,9 +2,19 @@
 use super::keyboard_bindings::MinimizeWindow;
 use super::*;
 
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) struct WorkspaceRenders(pub(super) std::cell::Cell<usize>);
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+impl gpui::Global for WorkspaceRenders {}
+
 impl Render for NebulaWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.spinner_visible.set(false);
+        #[cfg(all(test, feature = "gpui-test-support"))]
+        if let Some(count) = cx.try_global::<WorkspaceRenders>() {
+            count.0.set(count.0.get() + 1);
+        }
+        self.spinner_visible = false;
         let theme_transition = self.theme_transition.render(window, cx);
         crate::gpui_shell::theme::sync_component_focus_ring(window, cx);
         let foreground_frame = window.is_window_active();

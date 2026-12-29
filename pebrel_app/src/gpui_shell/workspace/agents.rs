@@ -153,27 +153,10 @@ impl SpinnerClock {
 }
 
 impl NebulaWorkspace {
-    /// A silent server can run for days. Only its first two revolutions may
-    /// wake the window. Afterwards the arc samples time on existing paints;
-    /// neither output nor another paint renews the animation budget.
-    pub(super) fn activity_spinner_frame(&self, ix: usize, cx: &Context<Self>) -> (f32, bool) {
-        const BURST: Duration = Duration::from_secs(2);
-        let Some(meta) = self.tab_meta.get(ix) else { return (0.0, false) };
-        let Some(pane) = self.tabs.get(ix).and_then(WorkspaceTab::focused_view) else {
-            return (0.0, false);
-        };
-        let now = cx.background_executor().now();
-        let started = match meta.running_since.get() {
-            Some((id, since)) if id == pane.entity_id() => since,
-            _ => {
-                meta.running_since.set(Some((pane.entity_id(), now)));
-                now
-            },
-        };
-        let animate = now.saturating_duration_since(started) < BURST;
+    /// One turn per second even after a long gap between ordinary paints.
+    pub(super) fn activity_spinner_phase(&self, now: std::time::Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.spinner_last);
-        let phase = (self.spinner_phase + elapsed.subsec_nanos() as f32 * 1e-9).fract();
-        (phase, animate)
+        (self.spinner_phase + elapsed.subsec_nanos() as f32 * 1e-9).fract()
     }
 
     pub(super) fn arm_activity_spinner_frame(
@@ -182,7 +165,7 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) {
         if self.spinner_clock.pending.is_some()
-            || !self.spinner_visible.get()
+            || !self.spinner_visible
             || self.spinner_offscreen(window)
         {
             return;
@@ -195,25 +178,30 @@ impl NebulaWorkspace {
         self.spinner_clock.pending = Some(cx.spawn_in(window, async move |workspace, cx| {
             timer.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                if !workspace.spinner_visible || workspace.spinner_offscreen(window) {
                     workspace.spinner_clock.stop();
                     return;
                 }
                 let owner = cx.weak_entity();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner.update(cx, |workspace, cx| {
-                        if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+                        if !workspace.spinner_visible || workspace.spinner_offscreen(window) {
                             workspace.spinner_clock.stop();
                             return;
                         }
-                        workspace.spinner_clock.pending = None;
                         let now = cx.background_executor().now();
-                        let delta = now.saturating_duration_since(workspace.spinner_last);
+                        let phase = workspace.activity_spinner_phase(now);
+                        // A normal paint arms one check. Only retained inline arcs
+                        // need another tick; native or missing sprites need none.
+                        if !window.advance_svg_rotations(phase) {
+                            workspace.spinner_clock.stop();
+                            return;
+                        }
+                        workspace.spinner_phase = phase;
                         workspace.spinner_last = now;
-                        workspace.spinner_phase =
-                            (workspace.spinner_phase + delta.as_secs_f32()).rem_euclid(1.0);
+                        workspace.spinner_clock.pending = None;
                         workspace.spinner_clock.cadence.presented(now);
-                        cx.notify();
+                        workspace.arm_activity_spinner_frame(window, cx);
                     });
                 });
             });

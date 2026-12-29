@@ -303,6 +303,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Entity<NebulaWorkspace>, Vec<Entity<TerminalView>>, Vec<Receiver<Msg>>, VisualTestContext)
     {
+        cx.set_assets(crate::gpui_shell::assets::NebulaAssets);
         cx.update(|cx| {
             crate::gpui_shell::init(cx, Default::default());
             windowing::initialize(cx, crate::runtime_api::RuntimeHub::new());
@@ -399,19 +400,24 @@ mod tests {
         cx: &mut VisualTestContext,
     ) {
         let before: Vec<_> = terminals.iter().map(|terminal| painted(terminal, cx).count).collect();
+        cx.update(|_, cx| cx.set_global(render::WorkspaceRenders(Cell::new(0))));
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(workspace.spinner_visible.get(), "a real running badge must be painted");
+            assert!(workspace.spinner_visible, "a real running badge must be painted");
             workspace.spinner_phase
         });
         for _ in 0..8 {
-            cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                assert!(window.simulate_next_frame(cx) > 0);
-            });
-            draw(cx);
+            assert_eq!(spinner_tick(cx), 1);
         }
-        assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_ne!(workspace.spinner_phase, phase);
+            assert_eq!(
+                cx.global::<render::WorkspaceRenders>().0.get(),
+                0,
+                "inline rotation must not redraw workspace"
+            );
+        });
+        // An unrelated ordinary redraw must still reuse the cached terminal subtree.
+        draw(cx);
         let after: Vec<_> = terminals.iter().map(|terminal| painted(terminal, cx).count).collect();
         assert_eq!(after, before, "spinner frames must reuse actual terminal paint");
     }
@@ -426,26 +432,28 @@ mod tests {
     fn spinner_tick(cx: &mut VisualTestContext) -> usize {
         cx.executor().advance_clock(Duration::from_nanos(1_000_000_000 / 60));
         cx.run_until_parked();
+        // GPUI flushes dirty windows automatically. Never force a draw here:
+        // the next inline update must come from the retained arc alone.
         let callbacks = cx.update(|window, cx| window.simulate_next_frame(cx));
-        draw(cx);
+        cx.run_until_parked();
         callbacks
     }
 
     #[track_caller]
     fn assert_spinner_running(workspace: &Entity<NebulaWorkspace>, cx: &mut VisualTestContext) {
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(workspace.spinner_visible.get());
+            assert!(workspace.spinner_visible);
             workspace.spinner_phase
         });
         assert_eq!(spinner_tick(cx), 1, "visible badges share one workspace frame callback");
         assert_ne!(workspace.read_with(cx, |workspace, _| workspace.spinner_phase), phase);
-        assert_eq!(spinner_tick(cx), 1, "actual paint must renew frame demand");
+        assert_eq!(spinner_tick(cx), 1, "a retained inline arc must renew frame demand");
     }
 
     #[track_caller]
     fn assert_spinner_stopped(workspace: &Entity<NebulaWorkspace>, cx: &mut VisualTestContext) {
         let phase = workspace.read_with(cx, |workspace, _| {
-            assert!(!workspace.spinner_visible.get());
+            assert!(!workspace.spinner_visible);
             workspace.spinner_phase
         });
         // The last visible paint may already have queued one callback. It must
@@ -931,7 +939,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 5], cx);
-        // Start the measured command after the fixture's one-second startup delay.
+        // Stop the initial clock before injecting the software adapter policy.
         for terminal in &terminals {
             terminal.update(&mut window, |view, cx| {
                 view.running_program = None;
@@ -986,7 +994,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn quiet_running_tabs_stop_requesting_frames_without_finishing(cx: &mut TestAppContext) {
+    fn quiet_running_tabs_keep_rotating_without_workspace_redraws(cx: &mut TestAppContext) {
         use crate::runtime_api::RuntimeTaskState;
 
         let (workspace, terminals, _receivers, mut window) = open_painted_workspace(&[1; 5], cx);
@@ -1001,20 +1009,16 @@ mod tests {
         }
         draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
-        window.executor().advance_clock(Duration::from_secs(3));
+        let before = workspace.read_with(&window, |ws, _| ws.spinner_phase);
+        window.executor().advance_clock(Duration::from_millis(3250));
         window.run_until_parked();
-        spinner_tick(&mut window);
-        assert_spinner_stopped(&workspace, &mut window);
-        let phase = |cx: &mut VisualTestContext| {
-            workspace.update(cx, |ws, cx| {
-                assert_eq!(ws.tab_presentation(0, cx, false).activity, SidebarActivity::Running);
-                let (phase, animate) = ws.activity_spinner_frame(0, cx);
-                assert!(!animate);
-                phase
-            })
-        };
-        let before = phase(&mut window);
-        window.executor().advance_clock(Duration::from_millis(250));
+        assert_eq!(window.update(|window, cx| window.simulate_next_frame(cx)), 1);
+        workspace.read_with(&window, |ws, cx| {
+            assert_eq!(ws.tab_presentation(0, cx, false).activity, SidebarActivity::Running);
+            let turns = (ws.spinner_phase - before).rem_euclid(1.0);
+            assert!((turns - 0.25).abs() < 0.001, "expected a quarter turn, got {turns}");
+        });
+        assert_spinner_reuses_terminal_paint(&workspace, &terminals[..1], &mut window);
         terminals[0].update(&mut window, |view, cx| {
             feed(view, b"\r\x1b[2Klistening");
             view.remote_files_test_event(Event::Wakeup, cx);
@@ -1022,19 +1026,17 @@ mod tests {
         });
         draw(&mut window);
         assert!(painted(&terminals[0], &mut window).text.contains("listening"));
-        assert_ne!(phase(&mut window), before, "natural paints must advance the arc");
-        for _ in 0..6 {
-            assert_eq!(spinner_tick(&mut window), 0, "paints cannot renew spinner demand");
-        }
-        // Another command gets its own bounded burst without restarting the quiet one.
+        assert_spinner_running(&workspace, &mut window);
+        // One shared clock survives the second badge disappearing, not the last.
         set_busy(1, true, &mut window);
         draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
         set_busy(1, false, &mut window);
         draw(&mut window);
-        assert_spinner_stopped(&workspace, &mut window);
+        assert_spinner_running(&workspace, &mut window);
         set_busy(0, false, &mut window);
         draw(&mut window);
+        assert_spinner_stopped(&workspace, &mut window);
         set_busy(0, true, &mut window);
         draw(&mut window);
         assert_spinner_running(&workspace, &mut window);
