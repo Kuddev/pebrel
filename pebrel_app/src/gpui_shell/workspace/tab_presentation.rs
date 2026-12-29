@@ -24,8 +24,6 @@ pub(super) struct TabMeta {
     pub(super) launch: Option<crate::session::LaunchSession>,
     /// 后台 tab 响过 BEL（旧壳 `has_bell`）。激活即清。
     pub(super) has_bell: bool,
-    /// First presentation of this pane's running state, independent of hover and scrolling.
-    pub(super) running_since: std::cell::Cell<Option<(gpui::EntityId, std::time::Instant)>>,
     pub(super) sidebar_created: Option<std::time::Instant>,
     pub(super) sidebar_selected: Option<std::time::Instant>,
     pub(super) sidebar_divider: bool,

@@ -221,7 +221,7 @@ impl NebulaWorkspace {
                 let middle_owner = hover_group.clone();
                 let close_owner = hover_group.clone();
                 let cross_window_drag = self.cross_window_drag_payload(ix, cx);
-                let resting_status = self.tab_activity_badge(ix, activity, active, cx).or_else(|| {
+                let resting_status = self.tab_activity_badge(activity, active, cx).or_else(|| {
                     shell_tag.map(|tag| {
                         Self::shell_status_label(tag, metadata_family.clone(), label_px * 0.8, shell_ink)
                             .into_any_element()

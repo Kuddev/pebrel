@@ -650,8 +650,8 @@ pub struct NebulaWorkspace {
     spinner_last: std::time::Instant,
     /// One pending timer or queued vsync per window, shared by all badges.
     spinner_clock: agents::SpinnerClock,
-    /// 上一次 render 是否画出了仍需主动请求帧的运行徽章。静默期只随已有帧绘制。
-    spinner_visible: std::cell::Cell<bool>,
+    /// The latest workspace paint included at least one visible running arc.
+    spinner_visible: bool,
     /// 系统关闭按钮可能连续送来多次 should-close；确认框在场时只保留一份。
     window_close_confirm_open: bool,
     window_close_pending: bool,
@@ -736,7 +736,6 @@ impl NebulaWorkspace {
                 }
                 if workspace.spinner_window_active != active {
                     workspace.spinner_window_active = active;
-                    workspace.spinner_last = cx.background_executor().now();
                     cx.notify();
                 }
             });
@@ -869,7 +868,7 @@ impl NebulaWorkspace {
             spinner_phase: 0.0,
             spinner_last: cx.background_executor().now(),
             spinner_clock: agents::SpinnerClock::for_window(window),
-            spinner_visible: std::cell::Cell::new(false),
+            spinner_visible: false,
             window_close_confirm_open: false,
             window_close_pending: false,
             window_hidden: false,
