@@ -2,6 +2,7 @@
 //! survivors before building windows. Fresh PTYs share a helper launched by this
 //! UI, so a new version never sends new launch options to an old executable.
 mod client;
+mod command;
 mod hooks;
 mod notifications;
 mod protocol;
@@ -20,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub(crate) use client::{connect, drain};
+pub(crate) use command::SessionCommand;
 pub(crate) use notifications::drain_hooks;
 use protocol::{Request, receive, send};
 use transport::Endpoint;

@@ -310,6 +310,8 @@ impl WindowIdentity {
 /// Available CLI subcommands.
 #[derive(Subcommand, Debug)]
 pub enum Subcommands {
+    #[cfg(feature = "gpui-shell")]
+    Session(crate::session_host::SessionCommand),
     /// Start a native AI agent with process-local Pebrel prompt predictions.
     Predict(crate::prompt_suggestions::launcher::Options),
     /// Render Markdown, JSON tables, or Git progress in the current terminal.

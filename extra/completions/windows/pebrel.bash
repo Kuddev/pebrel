@@ -49,6 +49,9 @@ _pebrel() {
             pebrel,prepare-wsl-hooks)
                 cmd="pebrel__prepare__wsl__hooks"
                 ;;
+            pebrel,session)
+                cmd="pebrel__session"
+                ;;
             pebrel,setup-ai)
                 cmd="pebrel__setup__ai"
                 ;;
@@ -379,6 +382,9 @@ _pebrel() {
             pebrel__help,prepare-wsl-hooks)
                 cmd="pebrel__help__prepare__wsl__hooks"
                 ;;
+            pebrel__help,session)
+                cmd="pebrel__help__session"
+                ;;
             pebrel__help,setup-ai)
                 cmd="pebrel__help__setup__ai"
                 ;;
@@ -574,6 +580,12 @@ _pebrel() {
             pebrel__help__plugin,uninstall)
                 cmd="pebrel__help__plugin__uninstall"
                 ;;
+            pebrel__help__session,list)
+                cmd="pebrel__help__session__list"
+                ;;
+            pebrel__help__session,watch)
+                cmd="pebrel__help__session__watch"
+                ;;
             pebrel__help__tab,close)
                 cmd="pebrel__help__tab__close"
                 ;;
@@ -718,6 +730,24 @@ _pebrel() {
             pebrel__plugin__help,uninstall)
                 cmd="pebrel__plugin__help__uninstall"
                 ;;
+            pebrel__session,help)
+                cmd="pebrel__session__help"
+                ;;
+            pebrel__session,list)
+                cmd="pebrel__session__list"
+                ;;
+            pebrel__session,watch)
+                cmd="pebrel__session__watch"
+                ;;
+            pebrel__session__help,help)
+                cmd="pebrel__session__help__help"
+                ;;
+            pebrel__session__help,list)
+                cmd="pebrel__session__help__list"
+                ;;
+            pebrel__session__help,watch)
+                cmd="pebrel__session__help__watch"
+                ;;
             pebrel__tab,close)
                 cmd="pebrel__tab__close"
                 ;;
@@ -815,7 +845,7 @@ _pebrel() {
 
     case "${cmd}" in
         pebrel)
-            opts="-q -v -e -T -o -h -V --print-events --ref-test --embed --gpui --launched-at-login --new-instance --config-file --daemon --working-directory --shell --hold --command --title --class --option --help --version [DIRECTORY] predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
+            opts="-q -v -e -T -o -h -V --print-events --ref-test --embed --gpui --launched-at-login --new-instance --config-file --daemon --working-directory --shell --hold --command --title --class --option --help --version [DIRECTORY] session predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2962,7 +2992,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__help)
-            opts="predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
+            opts="session predict view ctl env window tab pane agent migrate config plugin theme notify-test prepare-wsl-hooks setup-ai ssh help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3944,6 +3974,48 @@ _pebrel() {
         pebrel__help__prepare__wsl__hooks)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__session)
+            opts="list watch"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__session__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__session__watch)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -4941,6 +5013,104 @@ _pebrel() {
         pebrel__prepare__wsl__hooks)
             opts="-h --help [ARGS]..."
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session)
+            opts="-h --help list watch help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__help)
+            opts="list watch help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__help__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__help__watch)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__list)
+            opts="-h --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__session__watch)
+            opts="-h --once --help <PANE>"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
