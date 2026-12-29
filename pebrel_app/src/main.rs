@@ -129,6 +129,8 @@ mod scientific_corpus;
 mod scrollbar;
 mod serial_session;
 mod session;
+#[cfg(feature = "gpui-shell")]
+mod session_host;
 mod shell_command;
 mod shell_detect;
 mod ssh;
@@ -202,6 +204,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(code);
     }
 
+    #[cfg(feature = "gpui-shell")]
+    if let Some(result) = session_host::run_helper() {
+        return Ok(result?);
+    }
     boot_trace("main enter");
 
     // When linked with the windows subsystem windows won't automatically attach
@@ -291,6 +297,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(Subcommands::Predict(options)) => {
             std::process::exit(prompt_suggestions::launcher::run(options))
         },
+        #[cfg(feature = "gpui-shell")]
+        Some(Subcommands::Session(command)) => command.run()?,
         Some(Subcommands::Ctl(options)) => runtime_api::run_cli(options)?,
         // Resource-verb commands are thin aliases over `ctl`, speaking the same
         // serialized protocol (see `runtime_api::shortcuts`).
