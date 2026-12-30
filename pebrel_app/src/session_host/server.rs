@@ -34,9 +34,12 @@ impl Drop for Hooks {
 }
 
 pub(super) fn run() -> io::Result<()> {
+    run_at(super::root()?)
+}
+
+pub(super) fn run_at(root: std::path::PathBuf) -> io::Result<()> {
     transport::isolate()?;
     tty::setup_env();
-    let root = super::root()?;
     let events = super::hooks::start()?;
     let _hooks = Hooks;
     let server = transport::bind(&root)?;

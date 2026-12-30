@@ -1,0 +1,185 @@
+//! Real PTYs, no display server. The desktop test separately checks the GPUI
+//! wiring. Each client runs in a new process to exercise discovery from scratch.
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::time::Instant;
+
+use pebrel_terminal::Term;
+use pebrel_terminal::event::{Notify, VoidListener, WindowSize};
+use pebrel_terminal::event_loop::Msg;
+use pebrel_terminal::grid::Dimensions;
+use pebrel_terminal::index::{Column, Point};
+use pebrel_terminal::sync::FairMutex;
+use pebrel_terminal::tty;
+
+use super::*;
+
+const ROLE: &str = "PEBREL_LIFETIME_TEST_ROLE";
+const PARTICIPANT: &str = "session_host::process_tests::participant";
+const PANE: u64 = (1 << 32) + 7;
+
+// A foreground command with no dependencies on a login profile. It cannot
+// finish the gated work before the test driver has actually killed the client.
+const SHELL: &str = r#"
+echo before-crash
+while [ ! -f release ]; do sleep 0.05; done
+i=0; while [ "$i" -lt 80 ]; do echo row-$i; i=$((i+1)); done
+echo detached-output
+echo finished > progress
+read -r input
+echo reply-$input
+read -r input
+"#;
+const CMD: &str = r#"@echo off
+echo before-crash
+:waiting
+if exist release goto released
+ping -n 2 127.0.0.1 >nul
+goto waiting
+:released
+for /L %%i in (0,1,79) do echo row-%%i
+echo detached-output
+echo finished>progress
+set /p input=
+echo reply-%input%
+set /p input=
+"#;
+
+fn wait_for<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(value) = poll() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timeout: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct Process(Child);
+
+impl Process {
+    fn start(root: &Path, role: &str) -> Self {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", PARTICIPANT, "--nocapture", "--test-threads=1"])
+            .env(ROLE, role)
+            .env("PEBREL_CONFIG_DIR", root)
+            .env("NEBULA_CONFIG_DIR", root)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        Self(crate::platform::process::hidden_command(&mut cmd).spawn().unwrap())
+    }
+
+    fn success(&mut self) {
+        assert!(wait_for("client exit", || self.0.try_wait().unwrap()).success());
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[test]
+fn participant() {
+    let Ok(role) = std::env::var(ROLE) else { return };
+    let root = std::env::current_dir().unwrap();
+    if role == "host" {
+        server::run_at(root).unwrap();
+        return;
+    }
+    let endpoint = transport::discover(&root).unwrap().pop().unwrap();
+    initialize_at(&root, Some(endpoint)).unwrap();
+    let fresh = role == "owner";
+    assert_eq!(has_live(PANE), !fresh);
+    let (program, args) = if !fresh {
+        ("must-not-relaunch", vec![])
+    } else if transport::CONPTY {
+        ("cmd.exe", vec!["/d", "/q", "/c", "work.cmd"])
+    } else {
+        ("/bin/sh", vec!["work.sh"])
+    };
+    let mut options = tty::Options::default();
+    options.shell =
+        Some(tty::Shell::new(program.into(), args.into_iter().map(String::from).collect()));
+    options.working_directory = Some(root);
+    options.env.insert(crate::ai_hook::PANE_ENV.into(), PANE.to_string());
+    options.env.insert(crate::agent_env::PROCESS_ENV.into(), std::process::id().to_string());
+    let size = WindowSize { num_lines: 12, num_cols: 80, cell_width: 8, cell_height: 16 };
+    let config =
+        pebrel_terminal::term::Config { conpty_resize: transport::CONPTY, ..Default::default() };
+    let term = Arc::new(FairMutex::new(Term::new(config.clone(), &size, VoidListener)));
+    let pid = Arc::new(AtomicU32::new(0));
+    let input =
+        connect(size, options, &config, term.clone(), VoidListener, pid.clone(), None).unwrap();
+    let screen = || {
+        let term = term.lock();
+        term.bounds_to_string(
+            Point::new(term.topmost_line(), Column(0)),
+            Point::new(term.bottommost_line(), term.last_column()),
+        )
+    };
+    let shell = wait_for("shell PID", || NonZeroU32::new(pid.load(Ordering::Acquire)));
+    let marker = format!("{shell}:{}", identity(PANE).unwrap());
+    if fresh {
+        wait_for("initial output", || screen().contains("before-crash").then_some(()));
+        fs::write("identity.tmp", &marker).unwrap();
+        fs::rename("identity.tmp", "ready").unwrap();
+        wait_for::<()>("driver to kill owner", || None);
+    }
+    assert_eq!(fs::read_to_string("ready").unwrap(), marker);
+    wait_for("detached output", || screen().contains("detached-output").then_some(()));
+    assert!(screen().contains("before-crash"));
+    assert!(term.lock().history_size() > 0);
+    if role == "update" {
+        input.notify(b"still-running\r".to_vec());
+        wait_for("same shell accepted input", || {
+            screen().contains("reply-still-running").then_some(())
+        });
+        detach_for_update();
+    } else {
+        assert_eq!(role, "close");
+        assert!(screen().contains("reply-still-running"));
+    }
+    input.0.send(Msg::Shutdown).unwrap();
+    drain();
+}
+
+#[test]
+fn killed_controller_and_update_keep_one_interactive_pty_until_close() {
+    let root = transport::test_profile();
+    let root = root.path();
+    fs::write(root.join("work.sh"), SHELL).unwrap();
+    fs::write(root.join("work.cmd"), CMD.replace('\n', "\r\n")).unwrap();
+    let mut host = Process::start(root, "host");
+    wait_for("host publication", || {
+        assert!(host.0.try_wait().unwrap().is_none(), "host died during startup");
+        transport::discover(root).unwrap().pop()
+    });
+    let mut owner = Process::start(root, "owner");
+    wait_for("owner ready", || {
+        assert!(owner.0.try_wait().unwrap().is_none(), "owner exited before test");
+        root.join("ready").is_file().then_some(())
+    });
+    owner.0.kill().unwrap();
+    assert!(!owner.0.wait().unwrap().success());
+    fs::write(root.join("release"), "ok").unwrap();
+    wait_for("detached work", || {
+        (fs::read_to_string(root.join("progress")).ok()?.trim() == "finished").then_some(())
+    });
+    Process::start(root, "update").success();
+    Process::start(root, "close").success();
+    wait_for("explicit retirement", || inventory_at(root).unwrap().0.is_empty().then_some(()));
+    // Let the real idle timer and hook shutdown run, rather than killing an
+    // empty host and leaving a stale rendezvous or hook socket behind.
+    host.success();
+    assert!(transport::discover(root).unwrap().is_empty());
+}
