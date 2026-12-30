@@ -334,7 +334,25 @@ impl<T: EventListener> Term<T> {
     /// Replace a mirror's state atomically without sending events.
     /// The next stream byte must follow the checkpoint at a parser boundary.
     pub fn restore_checkpoint(&mut self, checkpoint: Checkpoint) -> io::Result<()> {
-        let cp = checkpoint;
+        Self::prepare_checkpoint(checkpoint)?(self);
+        Ok(())
+    }
+
+    /// Reconstruct both grids before taking the rendering lock. Old scrollback
+    /// can contain millions of cells; release it only after unlocking as well.
+    pub fn restore_shared_checkpoint(
+        target: &crate::sync::FairMutex<Self>,
+        checkpoint: Checkpoint,
+    ) -> io::Result<()> {
+        let install = Self::prepare_checkpoint(checkpoint)?;
+        let retired = install(&mut target.lock());
+        drop(retired);
+        Ok(())
+    }
+
+    fn prepare_checkpoint(
+        cp: Checkpoint,
+    ) -> io::Result<impl FnOnce(&mut Self) -> (Grid<Cell>, Grid<Cell>)> {
         let (lines, columns) = (cp.lines, cp.columns);
         if !(MIN_COLUMNS..=u16::MAX as usize).contains(&columns)
             || !(MIN_SCREEN_LINES..=u16::MAX as usize).contains(&lines)
@@ -365,38 +383,41 @@ impl<T: EventListener> Term<T> {
             if cp.mode.contains(TermMode::ALT_SCREEN) { (0, cp.history) } else { (cp.history, 0) };
         let (grid, keyboard) = cp.active.decode(lines, columns, active)?;
         let (inactive_grid, inactive_keyboard) = cp.inactive.decode(lines, columns, inactive)?;
-        (self.input_end, self.input_cluster) = resume_input(&grid, cp.consecutive);
-        self.grid = grid;
-        self.inactive_grid = inactive_grid;
-        self.keyboard_mode_stack = keyboard;
-        self.inactive_keyboard_mode_stack = inactive_keyboard;
-        self.config.scrolling_history = cp.history;
-        self.config.kitty_keyboard = cp.kitty_keyboard;
-        self.config.conpty_resize = cp.conpty_resize;
-        self.mode = cp.mode;
-        self.mouse_input_generation = cp.mouse_input_generation;
-        self.tabs.tabs = cp.tabs;
-        self.scroll_region = cp.region;
-        self.colors = colors;
-        self.cursor_style = cursor_style;
-        self.cursor_blinking_override = cp.blinking;
-        self.title = cp.title;
-        self.title_stack = cp.titles;
-        self.preview_pty_size = None;
-        self.presentation_origin = None;
-        self.selection = None;
-        self.vi_mode_cursor = Default::default();
-        self.pending_images = Default::default();
-        self.pty_startup = Default::default();
-        self.program_statuses = Default::default();
-        self.reading.invalidate();
-        self.reading.prompt_marks.clear();
-        self.reading.prompt_active = false;
-        self.reading.prompt_input = None;
-        self.reading.prompt_edited = false;
-        self.cancel_redraw_anchor();
-        self.damage.resize(columns, lines);
-        Ok(())
+        let input = resume_input(&grid, cp.consecutive);
+        Ok(move |term: &mut Self| {
+            (term.input_end, term.input_cluster) = input;
+            let old = std::mem::replace(&mut term.grid, grid);
+            let inactive = std::mem::replace(&mut term.inactive_grid, inactive_grid);
+            term.keyboard_mode_stack = keyboard;
+            term.inactive_keyboard_mode_stack = inactive_keyboard;
+            term.config.scrolling_history = cp.history;
+            term.config.kitty_keyboard = cp.kitty_keyboard;
+            term.config.conpty_resize = cp.conpty_resize;
+            term.mode = cp.mode;
+            term.mouse_input_generation = cp.mouse_input_generation;
+            term.tabs.tabs = cp.tabs;
+            term.scroll_region = cp.region;
+            term.colors = colors;
+            term.cursor_style = cursor_style;
+            term.cursor_blinking_override = cp.blinking;
+            term.title = cp.title;
+            term.title_stack = cp.titles;
+            term.preview_pty_size = None;
+            term.presentation_origin = None;
+            term.selection = None;
+            term.vi_mode_cursor = Default::default();
+            term.pending_images = Default::default();
+            term.pty_startup = Default::default();
+            term.program_statuses = Default::default();
+            term.reading.invalidate();
+            term.reading.prompt_marks.clear();
+            term.reading.prompt_active = false;
+            term.reading.prompt_input = None;
+            term.reading.prompt_edited = false;
+            term.cancel_redraw_anchor();
+            term.damage.resize(columns, lines);
+            (old, inactive)
+        })
     }
 }
 

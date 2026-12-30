@@ -1192,7 +1192,7 @@ struct LocalMessage {
 enum Destination {
     Pty(Sender<LocalMessage>),
     Standalone(Sender<Msg>),
-    Relay(Sender<(Msg, Option<MouseBatch>)>),
+    Relay(Arc<dyn Fn(Msg, Option<MouseBatch>) -> Result<(), EventLoopSendError> + Send + Sync>),
 }
 
 #[derive(Clone)]
@@ -1213,7 +1213,17 @@ impl EventLoopSender {
 
     /// Retain local-PTY mouse negotiation across a split-process transport.
     pub fn relay(tx: Sender<(Msg, Option<MouseBatch>)>) -> io::Result<Self> {
-        Ok(Self { sender: Destination::Relay(tx), poller: Arc::new(Poller::new()?) })
+        Self::relay_with(move |msg, guard| {
+            tx.send((msg, guard)).map_err(|e| EventLoopSendError::Send(mpsc::SendError(e.0.0)))
+        })
+    }
+
+    /// A transport can record cancellation synchronously before queuing a
+    /// message. This callback runs on the caller thread and must not block.
+    pub fn relay_with(
+        post: impl Fn(Msg, Option<MouseBatch>) -> Result<(), EventLoopSendError> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self { sender: Destination::Relay(Arc::new(post)), poller: Arc::new(Poller::new()?) })
     }
 
     pub fn relay_input(
@@ -1233,11 +1243,7 @@ impl EventLoopSender {
             Destination::Pty(sender) => sender
                 .send(LocalMessage { msg, mouse })
                 .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
-            Destination::Relay(sender) => {
-                return sender
-                    .send((msg, mouse))
-                    .map_err(|e| EventLoopSendError::Send(mpsc::SendError(e.0.0)));
-            },
+            Destination::Relay(post) => return post(msg, mouse),
             Destination::Standalone(sender) => {
                 sender.send(msg).map_err(EventLoopSendError::Send)?
             },

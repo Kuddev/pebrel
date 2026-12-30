@@ -62,6 +62,23 @@ fn observers_share_output_with_one_exclusive_controller() {
 }
 
 #[test]
+fn observers_cannot_starve_a_restarted_controller() {
+    let (pane, _) = pane();
+    let readers: Vec<_> = (0..MAX_OBSERVERS as u64)
+        .map(|key| Subscription::subscribe(pane.clone(), key, true).unwrap())
+        .collect();
+    assert!(Subscription::subscribe(pane.clone(), 100, true).is_err());
+    let owner = Subscription::subscribe(pane.clone(), 101, false).unwrap();
+    assert!(Subscription::subscribe(pane.clone(), 102, false).is_err());
+    drop(owner);
+    assert!(Subscription::subscribe(pane.clone(), 103, true).is_err());
+    let next = Subscription::subscribe(pane.clone(), 104, false).unwrap();
+    assert!(pane.publisher.control(next.key, |_| true));
+    drop(readers);
+    assert!(Subscription::subscribe(pane, 105, true).is_ok());
+}
+
+#[test]
 fn authenticated_hooks_are_controller_only_and_not_replayed_on_attach() {
     let (pane, _) = pane();
     let mut owner = Subscription::subscribe(pane.clone(), 1, false).unwrap();

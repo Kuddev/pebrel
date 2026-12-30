@@ -20,6 +20,22 @@ fn mirror(host: &Term<VoidListener>) -> Term<VoidListener> {
 }
 
 #[test]
+fn shared_mirror_installs_one_validated_state_and_rejects_invalid_replacements() {
+    let mut host = Term::new(Config::default(), &TermSize::new(60, 9), VoidListener);
+    StreamProcessor::default().feed(&mut host, &VoidListener, "旧命令\r\n\x1b[?1049h界".as_bytes());
+    let target = crate::sync::FairMutex::new(Term::new(
+        Config::default(),
+        &TermSize::new(2, 1),
+        VoidListener,
+    ));
+    Term::restore_shared_checkpoint(&target, host.checkpoint()).unwrap();
+    let mut invalid = host.checkpoint();
+    invalid.inactive.rows.clear();
+    assert!(Term::restore_shared_checkpoint(&target, invalid).is_err());
+    assert_eq!(wire(&target.lock()), wire(&host));
+}
+
+#[test]
 fn alternate_resume_preserves_both_screens_history_and_cursor_templates() {
     let config = Config { scrolling_history: 4, kitty_keyboard: true, ..Default::default() };
     let mut host = Term::new(config, &TermSize::new(8, 3), VoidListener);

@@ -54,24 +54,34 @@ impl SessionCommand {
                     WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
                 let term = FairMutex::new(Term::new(Default::default(), &size, VoidListener));
                 let pid = AtomicU32::new(0);
-                super::client::mirror(&socket, &term, &VoidListener, &pid, None, None, || {
-                    let term = term.lock();
-                    let cursor = term.grid().cursor.point;
-                    let screen = term.bounds_to_string(
-                        Point::new(Line(0), Column(0)),
-                        Point::new(term.bottommost_line(), term.last_column()),
-                    );
-                    let frame = serde_json::json!({
-                        "pane": pane, "pid": pid.load(Ordering::Acquire),
-                        "cols": term.columns(), "rows": term.screen_lines(),
-                        "cursor": [cursor.line.0, cursor.column.0],
-                        "alternate": term.mode().contains(TermMode::ALT_SCREEN),
-                        "history": term.history_size(), "screen": screen,
-                    });
-                    writeln!(out, "{frame}")?;
-                    out.flush()?;
-                    Ok(!once)
-                })
+                super::client::mirror(
+                    &socket,
+                    &term,
+                    &VoidListener,
+                    &pid,
+                    None,
+                    None,
+                    true,
+                    || Ok(()),
+                    || {
+                        let term = term.lock();
+                        let cursor = term.grid().cursor.point;
+                        let screen = term.bounds_to_string(
+                            Point::new(Line(0), Column(0)),
+                            Point::new(term.bottommost_line(), term.last_column()),
+                        );
+                        let frame = serde_json::json!({
+                            "pane": pane, "pid": pid.load(Ordering::Acquire),
+                            "cols": term.columns(), "rows": term.screen_lines(),
+                            "cursor": [cursor.line.0, cursor.column.0],
+                            "alternate": term.mode().contains(TermMode::ALT_SCREEN),
+                            "history": term.history_size(), "screen": screen,
+                        });
+                        writeln!(out, "{frame}")?;
+                        out.flush()?;
+                        Ok(!once)
+                    },
+                )
             },
         }
     }
