@@ -12,6 +12,10 @@ use pebrel_terminal::sync::FairMutex;
 
 use super::protocol::*;
 
+// A full set of observers must never prevent the desktop from reclaiming
+// keyboard ownership after a crash. Include stalled readers in this limit.
+const MAX_OBSERVERS: usize = 15;
+
 #[cfg(test)]
 mod tests;
 
@@ -180,7 +184,11 @@ pub(super) struct Subscription {
 impl Subscription {
     pub(super) fn subscribe(pane: Arc<Pane>, key: u64, observe: bool) -> io::Result<Self> {
         let mut state = pane.publisher.state.lock().unwrap();
-        if state.ended || state.peers.len() >= 16 || (!observe && state.owner.is_some()) {
+        let observers = state.peers.len() - usize::from(state.owner.is_some());
+        if state.ended
+            || (observe && observers >= MAX_OBSERVERS)
+            || (!observe && state.owner.is_some())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "session unavailable or already controlled",
