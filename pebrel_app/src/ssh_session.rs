@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(feature = "legacy-shell")]
 use crate::event::EventProxy;
-use crate::platform::tcp::AddressFamily;
+use crate::platform::tcp::{AddressFamily, SourceBinding};
 use crate::proxy_test::{ProxyTestFailure, ProxyTestOutcome, ProxyTestResult, ProxyTestRoute};
 
 mod agent;
@@ -47,7 +47,7 @@ mod remote_os;
 mod resume;
 mod route;
 mod sftp;
-pub(crate) use config::parse_resolved_config;
+pub(crate) use config::{implicit_port_is_default, parse_resolved_config};
 pub(crate) use forward::{LocalForward, open_local_forward};
 pub(crate) use integration::setup_cli as setup_ai_cli;
 pub use pane_connection::PaneConnection;
@@ -172,6 +172,7 @@ pub struct SshDestination {
     pub host: String,
     pub port: u16,
     address_family: AddressFamily,
+    source_binding: Option<SourceBinding>,
     forward_agent: bool,
     identity_files: Vec<PathBuf>,
     proxy_jump: Option<String>,
@@ -203,6 +204,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            source_binding: None,
             forward_agent: false,
             identity_files: Vec::new(),
             proxy_jump: None,
@@ -274,6 +276,7 @@ impl SshDestination {
             host,
             port,
             address_family: AddressFamily::Any,
+            source_binding: None,
             forward_agent: false,
             identity_files: default_identity_files(),
             proxy_jump: None,
@@ -441,7 +444,8 @@ fn ssh_config_command(target: &str, config: Option<&Path>) -> Command {
 }
 
 fn expand_home(value: &str) -> PathBuf {
-    let value = value.trim_matches(|character| matches!(character, '"' | '\''));
+    // Both OpenSSH's expansion and the fallback tokenizer already removed
+    // syntactic quotes. Any remaining apostrophe is part of the path.
     if value == "~" {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             return PathBuf::from(home);
@@ -920,6 +924,7 @@ async fn open_transport(
                     &destination.host,
                     destination.port,
                     destination.address_family,
+                    destination.source_binding.as_ref(),
                 ),
             )
             .await?;

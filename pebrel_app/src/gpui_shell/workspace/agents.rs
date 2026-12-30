@@ -129,32 +129,83 @@ fn window_minimized(_window: &Window) -> bool {
     false
 }
 
-impl NebulaWorkspace {
-    pub(super) fn arm_activity_spinner_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
-        const PERIOD_SECS: f32 = 1.0;
+mod cadence;
 
-        if self.spinner_frame_pending.get()
-            || !self.spinner_visible.get()
+pub(super) struct SpinnerClock {
+    cadence: cadence::FrameCadence,
+    pending: Option<gpui::Task<()>>,
+}
+
+impl SpinnerClock {
+    pub(super) fn for_window(window: &Window) -> Self {
+        // GPUI can query the native driver here. Never do this on a frame or per tab.
+        Self::for_renderer(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated))
+    }
+
+    pub(super) fn for_renderer(software: bool) -> Self {
+        Self { cadence: cadence::FrameCadence::for_renderer(software), pending: None }
+    }
+
+    fn stop(&mut self) {
+        self.pending = None;
+        self.cadence.reset();
+    }
+}
+
+impl NebulaWorkspace {
+    /// One turn per second even after a long gap between ordinary paints.
+    pub(super) fn activity_spinner_phase(&self, now: std::time::Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.spinner_last);
+        (self.spinner_phase + elapsed.subsec_nanos() as f32 * 1e-9).fract()
+    }
+
+    pub(super) fn arm_activity_spinner_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spinner_clock.pending.is_some()
+            || !self.spinner_visible
             || self.spinner_offscreen(window)
         {
             return;
         }
-        self.spinner_frame_pending.set(true);
-        let workspace = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.spinner_frame_pending.set(false);
-                if !workspace.spinner_visible.get() || workspace.spinner_offscreen(window) {
+        // on_next_frame wakes the platform even without a dirty view. Wait
+        // before queuing it, not inside a display-rate callback loop.
+        let executor = cx.background_executor().clone();
+        let delay = self.spinner_clock.cadence.delay(executor.now());
+        let timer = executor.timer(delay);
+        self.spinner_clock.pending = Some(cx.spawn_in(window, async move |workspace, cx| {
+            timer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                if !workspace.spinner_visible || workspace.spinner_offscreen(window) {
+                    workspace.spinner_clock.stop();
                     return;
                 }
-                let now = cx.background_executor().now();
-                let delta = now.saturating_duration_since(workspace.spinner_last);
-                workspace.spinner_last = now;
-                workspace.spinner_phase =
-                    (workspace.spinner_phase + delta.as_secs_f32() / PERIOD_SECS).rem_euclid(1.0);
-                cx.notify();
+                let owner = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner.update(cx, |workspace, cx| {
+                        if !workspace.spinner_visible || workspace.spinner_offscreen(window) {
+                            workspace.spinner_clock.stop();
+                            return;
+                        }
+                        let now = cx.background_executor().now();
+                        let phase = workspace.activity_spinner_phase(now);
+                        // A normal paint arms one check. Only retained inline arcs
+                        // need another tick; native or missing sprites need none.
+                        if !window.advance_svg_rotations(phase) {
+                            workspace.spinner_clock.stop();
+                            return;
+                        }
+                        workspace.spinner_phase = phase;
+                        workspace.spinner_last = now;
+                        workspace.spinner_clock.pending = None;
+                        workspace.spinner_clock.cadence.presented(now);
+                        workspace.arm_activity_spinner_frame(window, cx);
+                    });
+                });
             });
-        });
+        }));
     }
 
     /// 转圈没有观众只有两种情况：托盘隐藏（Nebula 自己记账）和最小化。

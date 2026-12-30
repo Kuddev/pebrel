@@ -102,6 +102,61 @@ fn expanded_alias_preserves_address_family() {
 }
 
 #[test]
+fn bind_address_survives_expansion_and_respects_the_first_matching_host() {
+    for source in ["127.0.0.2", "::1", "localhost"] {
+        let text = format!(
+            "Host office\n User deploy\n HostName mesh.test\n IdentityFile none\n \
+             BindAddress={source}\nHost *\n BindAddress 127.0.0.3\n"
+        );
+        let fallback = resolve_from_ssh_config_text("office", &text).unwrap().unwrap();
+        let expanded = format!("user deploy\nhostname mesh.test\nbindaddress {source}\n");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(super::SourceBinding::Address(source.to_owned())));
+        assert_eq!(fallback, target);
+    }
+    let plain = parse_resolved_config("office", "user deploy\nhostname mesh.test\n").unwrap();
+    assert!(plain.source_binding.is_none());
+}
+
+#[test]
+fn bind_interface_keeps_alias_spaces_and_defers_to_an_explicit_address() {
+    use super::SourceBinding;
+    let config = "Host office\n User dev\n HostName mesh.test\n IdentityFile none\n BindInterface \"Work VPN\"\nHost *\n BindInterface other\n";
+    let expanded = "user dev\nhostname mesh.test\nbindinterface Work VPN\n";
+    let fallback = resolve_from_ssh_config_text("office", config).unwrap().unwrap();
+    assert_eq!(fallback, parse_resolved_config("office", expanded).unwrap());
+    assert_eq!(fallback.source_binding, Some(SourceBinding::Interface("Work VPN".into())));
+    for settings in
+        ["BindAddress 127.0.0.2\nBindInterface other", "BindInterface other\nBindAddress 127.0.0.2"]
+    {
+        let expanded = format!("user dev\nhostname mesh.test\n{settings}\nBindAddress 127.0.0.3");
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(SourceBinding::Address("127.0.0.2".into())));
+    }
+}
+
+#[test]
+fn expanded_interface_and_identity_are_literals_not_another_config_line() {
+    use super::SourceBinding;
+    for alias in ["Team's VPN", "Work  Mesh", "Lab #3", "公司 VPN", "Work\tVPN"] {
+        let path = "C:/Users/Team's  Lab #3/test-key'";
+        let config = format!(
+            "Host office\n User dev\n HostName mesh.test\n BindInterface \"{alias}\" # note\n IdentityFile \"{path}\" # note\n"
+        );
+        let expanded = format!(
+            "user dev\r\nhostname mesh.test\r\nbindinterface {alias}\r\nidentityfile {path}\r\n"
+        );
+        let target = parse_resolved_config("office", &expanded).unwrap();
+        assert_eq!(target.source_binding, Some(SourceBinding::Interface(alias.into())));
+        assert_eq!(target.identity_files, [PathBuf::from(path)]);
+        assert_eq!(target, resolve_from_ssh_config_text("office", &config).unwrap().unwrap());
+    }
+    let custom =
+        "user dev\nhostname mesh.test\nforwardagent yes\nidentityagent /tmp/user's agent\n";
+    assert!(!parse_resolved_config("office", custom).unwrap().forward_agent);
+}
+
+#[test]
 fn fallback_alias_uses_the_first_matching_address_family() {
     for family in ["inet", "inet6", "any"] {
         let text = format!(
@@ -121,7 +176,7 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
     let config = directory.path().join("config");
     std::fs::write(
         &config,
-        "Host rain\n HostName 192.0.2.30\n User root\n IdentityFile \"D:\\keys\\key one.pem\"\n",
+        "Host rain\n HostName 192.0.2.30\n User root\n IdentityFile \"D:\\keys\\key one.pem\"\n IdentityFile \"D:\\Team's  Lab #3\\sample.pem\"\n",
     )
     .unwrap();
     let output = super::ssh_config_command("rain", Some(&config)).output().unwrap();
@@ -129,7 +184,10 @@ fn system_openssh_expands_alias_and_windows_identity_from_the_selected_file() {
     let target = parse_resolved_config("rain", &String::from_utf8_lossy(&output.stdout)).unwrap();
     assert_eq!(target.host, "192.0.2.30");
     assert_eq!(target.user, "root");
-    assert_eq!(target.identity_files, vec![PathBuf::from(r"D:\keys\key one.pem")]);
+    assert_eq!(
+        target.identity_files,
+        [PathBuf::from(r"D:\keys\key one.pem"), PathBuf::from(r"D:\Team's  Lab #3\sample.pem")]
+    );
 }
 
 #[test]

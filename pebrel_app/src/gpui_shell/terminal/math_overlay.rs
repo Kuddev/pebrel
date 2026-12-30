@@ -8,8 +8,7 @@
 //! 普通拖选保留公式与投影，选区始终指向底层源码。Vi、矩形和语义选择
 //! 继续显示源码，以保留它们按源列编辑的语义。备用屏幕程序可能把光标留在静态内容末行，因此不能把
 //! 那一行当作正在编辑而排除。围栏过滤与前景色走同一条
-//! `scan_visible(..., rendered_cells)`
-//! 合同：从 term 网格构造等价 cell 列表（`bg_alpha` = 非默认 ANSI 背景或
+//! `scan_visible` 合同：只为候选公式所在的可见行构造等价 cell 列表（`bg_alpha` = 非默认 ANSI 背景或
 //! 反色），不再把空切片丢进去再另用 `bg_runs` 事后过滤。
 
 use std::{ops::Range, sync::Arc};
@@ -251,12 +250,10 @@ impl MathOverlay {
             pebrel_terminal::term::point_to_viewport_from(origin, term.grid().cursor.point).filter(
                 |point| point.line < size.screen_lines() && point.column.0 < size.columns(),
             );
-        let rendered_cells = scan_cells_from_term(term, size, default_foreground);
-        let overlays = terminal_math::scan_visible(
-            &mut self.state,
+        let overlays = self.state.scan_visible_with_cells(
             term,
             size,
-            &rendered_cells,
+            |rows| scan_cells_from_term(term, origin, size.columns(), rows, default_foreground),
             alt_screen,
             cursor,
             default_foreground,
@@ -450,17 +447,18 @@ pub(crate) fn grid_size_info(
 /// 背景为 1。空格+默认背景跳过，与旧壳 `is_empty` 一致。
 fn scan_cells_from_term<T: EventListener>(
     term: &Term<T>,
-    size: &SizeInfo,
+    origin: Line,
+    columns: usize,
+    rows: &[bool],
     default_foreground: Rgb,
 ) -> Vec<RenderableCell> {
     let grid = term.grid();
-    let origin = term.viewport_origin_for(size.screen_lines());
-    let columns = size.columns().min(grid.columns());
-    let screen_lines = size
-        .screen_lines()
-        .min(((grid.bottommost_line() - origin).0.max(0) as usize).saturating_add(1));
+    let columns = columns.min(grid.columns());
     let mut cells = Vec::new();
-    for row in 0..screen_lines {
+    for (row, &needed) in rows.iter().enumerate() {
+        if !needed {
+            continue;
+        }
         let line = origin + row as i32;
         for column in 0..columns {
             let cell = &grid[line][Column(column)];
@@ -750,12 +748,57 @@ mod tests {
     #[test]
     fn scan_cells_keep_backslash_and_skip_default_background_spaces() {
         let term = term_with(16, 3, &[r"\[x\]", "tail"]);
-        let size = grid_size_info(16, 3, 8.0, 16.0);
-        let cells = scan_cells_from_term(&term, &size, Rgb::new(255, 255, 255));
+        let cells = scan_cells_from_term(&term, Line(0), 16, &[true; 3], Rgb::new(255, 255, 255));
         let row0: String =
             cells.iter().filter(|cell| cell.point.line == 0).map(|cell| cell.character).collect();
         assert_eq!(row0, r"\[x\]");
         assert!(cells.iter().all(|cell| cell.bg_alpha == 0.0));
+    }
+
+    #[test]
+    fn fallback_cell_budget_tracks_visible_formula_rows_not_viewport_area() {
+        let dense = "a".repeat(200);
+        let mut lines = vec![dense.as_str(); 50];
+        lines[4] = "$a$";
+        lines[17] = "$x$ $y$ tail";
+        lines[49] = "$b$";
+        let term = term_with(200, 50, &lines);
+        let size = grid_size_info(200, 50, 8.0, 16.0);
+        let cursor = Some(Point::new(49, Column(0)));
+        let fg = Rgb::new(255, 255, 255);
+        let mut overlay = MathOverlay::default();
+        let hidden = overlay.state.scan_visible_with_cells(
+            &term,
+            &size,
+            |_| panic!("excluded and active rows must not trigger a fallback scan"),
+            false,
+            cursor,
+            fg,
+            |row| row != 4 && row != 17,
+        );
+        assert!(hidden.is_empty());
+
+        let mut materialized = 0;
+        let visible = overlay.state.scan_visible_with_cells(
+            &term,
+            &size,
+            |rows| {
+                // Two formulas share one row. Preserve its suffix, but do not
+                // visit the other 9,800 cells for renderer style resolution.
+                assert_eq!(rows.iter().filter(|&&needed| needed).count(), 1);
+                assert!(rows[17]);
+                let cells = scan_cells_from_term(&term, Line(0), 200, rows, fg);
+                materialized = cells.len();
+                assert!(cells.iter().all(|cell| cell.point.line == 17));
+                cells
+            },
+            false,
+            cursor,
+            fg,
+            |row| row != 4,
+        );
+        assert_eq!(visible.len(), 2);
+        assert_eq!(materialized, 10);
     }
 
     #[test]

@@ -83,6 +83,55 @@ fn registered_clis_keep_native_ids_in_their_own_split_across_saves() {
 }
 
 #[test]
+fn isolated_codex_tabs_keep_their_own_threads_and_never_replay_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut tabs = Vec::new();
+    for index in 1..=9 {
+        let id = format!("0199a213-c2a4-7cf5-8f6b-{index:012x}");
+        let cwd = format!("/project-{index}");
+        let mut tab = TabSession::single(cwd.clone(), None, None);
+        let command = format!("codex --no-daemon -p team{index} resume --last");
+        tab.layout = Some(LayoutSession::Pane {
+            cwd,
+            custom_name: None,
+            launch: None,
+            agent: Some(AgentSession {
+                launch_options: submitted_launch_options(&command),
+                codex_profile: None,
+                permission_mode: None,
+                source: "codex".into(),
+                session_id: Some(id.clone()),
+                session_file: Some(format!("/sessions/rollout-date-{id}.jsonl")),
+            }),
+        });
+        tabs.push(tab);
+    }
+    let mut session = Session::new(2, tabs);
+    for _ in 0..2 {
+        save_to(&path, &session).unwrap();
+        session = load_from(&path).unwrap();
+        assert_eq!(session.tabs.len(), 9);
+        for tab in &session.tabs {
+            let Some(LayoutSession::Pane { cwd, agent: Some(agent), .. }) = &tab.layout else {
+                panic!("expected a saved terminal")
+            };
+            let index = cwd.strip_prefix("/project-").unwrap().parse::<usize>().unwrap();
+            let id = format!("0199a213-c2a4-7cf5-8f6b-{index:012x}");
+            assert_eq!(
+                agent.resume_command().unwrap(),
+                format!("codex --no-daemon -p team{index} resume {id}")
+            );
+            assert_eq!(
+                agent.codex_picker_command().unwrap(),
+                format!("codex --no-daemon -p team{index} resume")
+            );
+        }
+        session.tabs.reverse();
+    }
+}
+
+#[test]
 fn live_recovery_cases_cover_the_registered_cli_entry_points() {
     use std::collections::BTreeMap;
     let cases: BTreeMap<String, Vec<String>> =

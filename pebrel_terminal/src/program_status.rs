@@ -48,21 +48,35 @@ pub enum Report {
     Replace(Record),
 }
 
+#[derive(Debug)]
+struct Entry {
+    record: Record,
+    /// Assigned on entry to done and retained until acknowledgement or replacement by another state.
+    done_generation: Option<u64>,
+}
+
 /// Oldest update first. Reading a record does not refresh its lifetime or LRU.
 #[derive(Debug, Default)]
 pub struct Records {
-    entries: VecDeque<Record>,
+    entries: VecDeque<Entry>,
     seen: bool,
+    last_done_generation: u64,
 }
 
 impl Records {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Record> {
-        self.entries.iter()
+        self.entries.iter().map(|entry| &entry.record)
     }
 
     /// OSC 9;4 must not overwrite richer reports, even after an explicit clear.
     pub fn seen(&self) -> bool {
         self.seen
+    }
+
+    /// Newest unacknowledged completion still present, independent of LRU updates.
+    /// Clearing a subtree can expose an older generation.
+    pub fn latest_done_generation(&self) -> Option<u64> {
+        self.entries.iter().filter_map(|entry| entry.done_generation).max()
     }
 
     pub fn app_for<'a>(&'a self, record: &'a Record) -> Option<&'a str> {
@@ -72,11 +86,8 @@ impl Records {
         let mut id = record.id.as_str();
         while !id.is_empty() {
             id = id.rsplit_once('/').map_or("", |(parent, _)| parent);
-            if let Some(app) = self
-                .entries
-                .iter()
-                .find(|entry| entry.id == id)
-                .and_then(|entry| entry.app.as_deref())
+            if let Some(app) =
+                self.iter().find(|entry| entry.id == id).and_then(|entry| entry.app.as_deref())
             {
                 return Some(app);
             }
@@ -92,23 +103,35 @@ impl Records {
         match report {
             Report::Clear(id) => {
                 let count = self.entries.len();
-                self.entries.retain(|entry| {
+                self.entries.retain(|Entry { record, .. }| {
                     !(id.is_empty()
-                        || entry.id == id
-                        || entry.id.strip_prefix(&id).is_some_and(|tail| tail.starts_with('/')))
+                        || record.id == id
+                        || record.id.strip_prefix(&id).is_some_and(|tail| tail.starts_with('/')))
                 });
                 first || count != self.entries.len()
             },
             Report::Replace(record) => {
-                if self.entries.back() == Some(&record) {
+                if self.entries.back().is_some_and(|entry| entry.record == record) {
                     return first;
                 }
-                if let Some(index) = self.entries.iter().position(|entry| entry.id == record.id) {
-                    self.entries.remove(index);
-                } else if self.entries.len() == MAX_RECORDS {
+                let previous = self
+                    .entries
+                    .iter()
+                    .position(|entry| entry.record.id == record.id)
+                    .and_then(|index| self.entries.remove(index))
+                    .and_then(|entry| entry.done_generation);
+                let done_generation = match (record.state, previous) {
+                    (State::Done, None) => {
+                        self.last_done_generation = self.last_done_generation.wrapping_add(1);
+                        Some(self.last_done_generation)
+                    },
+                    (State::Done, generation) => generation,
+                    _ => None,
+                };
+                if self.entries.len() == MAX_RECORDS {
                     self.entries.pop_front();
                 }
-                self.entries.push_back(record);
+                self.entries.push_back(Entry { record, done_generation });
                 true
             },
             Report::Query => unreachable!(),
@@ -117,15 +140,16 @@ impl Records {
 
     pub(crate) fn command_ended(&mut self) -> bool {
         let count = self.entries.len();
-        self.entries.retain(|entry| matches!(entry.state, State::Done | State::Error));
+        self.entries.retain(|entry| matches!(entry.record.state, State::Done | State::Error));
         count != self.entries.len()
     }
 
     pub(crate) fn acknowledge_results(&mut self) -> bool {
         let mut changed = false;
-        for entry in &mut self.entries {
-            if matches!(entry.state, State::Done | State::Error) && !entry.result_acknowledged {
-                entry.result_acknowledged = true;
+        for Entry { record, done_generation } in &mut self.entries {
+            if matches!(record.state, State::Done | State::Error) && !record.result_acknowledged {
+                record.result_acknowledged = true;
+                *done_generation = None;
                 changed = true;
             }
         }
@@ -133,8 +157,9 @@ impl Records {
     }
 
     pub(crate) fn reset(&mut self) -> bool {
+        // RIS and a new report can share a read. Keep generations distinct across reset.
         let changed = self.seen;
-        *self = Self::default();
+        *self = Self { last_done_generation: self.last_done_generation, ..Self::default() };
         changed
     }
 }

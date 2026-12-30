@@ -17,6 +17,8 @@ use crate::scrollbar::{self, OverlayScrollbar};
 use pebrel_settings::DensityName;
 
 use super::NebulaWorkspace;
+mod wheel;
+pub(super) use wheel::TabWheel;
 
 pub(super) fn tab_row_height(density: DensityName) -> f32 {
     match density {
@@ -85,7 +87,7 @@ pub(super) fn reveal_index(ix: usize, scroll: usize, show: usize) -> usize {
     }
 }
 
-/// 旧壳 `sidebar_wheel`：一次手势一行，符号与 winit 的 `-signum` 一致。
+/// 内容向上移动时窗口索引增加，与主终端的滚动方向一致。
 pub(super) fn wheel_rows(delta_y: f32) -> i32 {
     if delta_y > 0.0 {
         -1
@@ -132,7 +134,7 @@ impl NebulaWorkspace {
     fn tabs_window(&self, want: usize) -> TabsWindow {
         let show = visible_count(
             want,
-            self.tabs_viewport_h,
+            f32::from(self.tabs_list_bounds.size.height),
             self.tab_row_pitch(),
             tab_row_gap(self.density),
         );
@@ -147,6 +149,7 @@ impl NebulaWorkspace {
     }
 
     pub(super) fn reveal_active_tab(&mut self, cx: &gpui::App) {
+        self.tabs_wheel.reset_steps();
         self.mark_sidebar_tab_selected();
         let rows = self.sidebar_tab_rows(cx);
         let window = self.tabs_window(rows.len());
@@ -168,8 +171,8 @@ impl NebulaWorkspace {
         let viewport =
             rows_h(window.show, self.tab_row_pitch(), tab_row_gap(self.density)).max(1.0);
         let content = rows_h(window.want, self.tab_row_pitch(), tab_row_gap(self.density));
-        let width = self.tabs_list_width.max(1.0);
-        let height = self.tabs_viewport_h.max(viewport);
+        let width = f32::from(self.tabs_list_bounds.size.width).max(1.0);
+        let height = f32::from(self.tabs_list_bounds.size.height).max(viewport);
         scrollbar::overlay_scrollbar(
             (0.0, 0.0, width, height),
             viewport,
@@ -181,8 +184,8 @@ impl NebulaWorkspace {
 
     fn local_tabs_point(&self, position: Point<Pixels>) -> (f32, f32) {
         (
-            f32::from(position.x - self.tabs_list_origin.x),
-            f32::from(position.y - self.tabs_list_origin.y),
+            f32::from(position.x - self.tabs_list_bounds.origin.x),
+            f32::from(position.y - self.tabs_list_bounds.origin.y),
         )
     }
 
@@ -212,8 +215,10 @@ impl NebulaWorkspace {
         true
     }
 
-    fn end_tabs_scrollbar_drag(&mut self) -> bool {
-        self.tabs_scroll_grab.take().is_some()
+    pub(super) fn end_tabs_scrollbar_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(_) = self.tabs_scroll_grab.take() else { return false };
+        cx.notify();
+        true
     }
 
     fn on_tabs_wheel(
@@ -222,8 +227,11 @@ impl NebulaWorkspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta_y = f32::from(event.delta.pixel_delta(px(self.tab_row_pitch())).y);
-        let rows = wheel_rows(delta_y);
+        cx.stop_propagation();
+        if self.tabs_scroll_grab.is_some() {
+            return;
+        }
+        let rows = self.tabs_wheel.step(event, self.tab_row_pitch());
         if rows == 0 {
             return;
         }
@@ -232,8 +240,9 @@ impl NebulaWorkspace {
         if next != self.tabs_scroll {
             self.tabs_scroll = next;
             cx.notify();
+        } else {
+            self.tabs_wheel.reset_steps();
         }
-        cx.stop_propagation();
     }
 
     /// 列表槽：恒定右沟槽 + 覆盖 thumb + 滚轮。`items` 已是可见窗口。
@@ -247,6 +256,7 @@ impl NebulaWorkspace {
         let dragging = self.tabs_scroll_grab.is_some();
         let show_thumb = bar.is_some() && (self.tabs_list_hot || dragging);
         let workspace = cx.entity().downgrade();
+        let wheel = self.tabs_wheel.clone();
         let thumb_color = {
             let theme = cx.theme();
             let alpha = if dragging {
@@ -281,7 +291,7 @@ impl NebulaWorkspace {
                             this.remember_tabs_list_bounds(bounds, cx);
                         });
                     },
-                    |_, _, _, _| {},
+                    move |bounds, _, window, _| wheel.listen(bounds, window),
                 )
                 .absolute()
                 .size_full(),
@@ -315,17 +325,14 @@ impl NebulaWorkspace {
     }
 
     fn remember_tabs_list_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let h = f32::from(bounds.size.height);
-        let w = f32::from(bounds.size.width);
-        let origin = bounds.origin;
-        let height_changed = (self.tabs_viewport_h - h).abs() > 0.5;
-        let width_changed = (self.tabs_list_width - w).abs() > 0.5;
-        self.tabs_list_origin = origin;
-        if !height_changed && !width_changed {
+        let previous = self.tabs_list_bounds;
+        self.tabs_list_bounds = bounds;
+        if f32::from(bounds.size.height - previous.size.height).abs() <= 0.5
+            && f32::from(bounds.size.width - previous.size.width).abs() <= 0.5
+        {
             return;
         }
-        self.tabs_viewport_h = h;
-        self.tabs_list_width = w;
+        self.tabs_wheel.reset_steps();
         self.tabs_scroll = self.tabs_window(self.sidebar_tab_rows(cx).len()).scroll;
         cx.notify();
     }
@@ -350,9 +357,7 @@ impl NebulaWorkspace {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        if this.end_tabs_scrollbar_drag() {
-                            cx.notify();
-                        }
+                        this.end_tabs_scrollbar_drag(cx);
                     }),
                 )
                 .into_any_element(),

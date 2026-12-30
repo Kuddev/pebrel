@@ -81,15 +81,22 @@ fn bounded_exchange(
     request: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    const MAX_RESPONSE: usize = 256 * 1024;
+    exchange_line(endpoint, request, timeout, 256 * 1024, "plugin response exceeds 256 KiB")
+}
+
+fn exchange_line(
+    endpoint: &Endpoint,
+    request: &[u8],
+    timeout: Duration,
+    max_response: usize,
+    too_large: &'static str,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let deadline = Instant::now() + timeout;
     let remaining = || {
         deadline
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
-            .ok_or_else(|| {
-                IoError::new(std::io::ErrorKind::TimedOut, "plugin runtime request timed out")
-            })
+            .ok_or_else(|| IoError::new(std::io::ErrorKind::TimedOut, "runtime request timed out"))
     };
     let mut stream =
         TcpStream::connect_timeout(&endpoint_addr(endpoint), remaining()?.min(CONNECT_TIMEOUT))?;
@@ -119,12 +126,8 @@ fn bounded_exchange(
         }
         let newline = buffer[..count].iter().position(|byte| *byte == b'\n');
         let end = newline.unwrap_or(count);
-        if bytes.len() + end > MAX_RESPONSE {
-            return Err(CliError::new(
-                "runtime_response_too_large",
-                "plugin response exceeds 256 KiB",
-            )
-            .into());
+        if bytes.len() + end > max_response {
+            return Err(CliError::new("runtime_response_too_large", too_large).into());
         }
         bytes.extend_from_slice(&buffer[..end]);
         if newline.is_some() {
@@ -138,7 +141,32 @@ fn read_response(
     request: &ApiRequest,
     timeout: Duration,
 ) -> Result<ApiResponse, Box<dyn Error>> {
-    let stream = client_stream(&endpoint, &request, Some(timeout))?;
+    if request.method == "window.capture" {
+        // A complete JSON line is the reply. A resident peer can keep its
+        // socket open; EOF is not part of the capture protocol.
+        let mut command = serde_json::to_vec(request)?;
+        command.push(b'\n');
+        let bytes = exchange_line(
+            endpoint,
+            &command,
+            timeout,
+            capture::MAX_REPLY as usize - 1,
+            "capture response exceeds 72 MiB",
+        )
+        .map_err(|error| {
+            if error.downcast_ref::<CliError>().is_some_and(|err| {
+                matches!(err.code(), "runtime_no_response" | "runtime_response_too_large")
+            }) {
+                return Box::<dyn Error>::from(CliError::new(
+                    "invalid_response",
+                    "incomplete or oversized capture",
+                ));
+            }
+            error
+        })?;
+        return decode_plugin_response(request, &bytes);
+    }
+    let stream = client_stream(endpoint, request, Some(timeout))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     if line.is_empty() {
@@ -249,6 +277,11 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
             let response = request_once("runtime.snapshot", json!({}), timeout)?;
             print_response(&response, options.pretty)
         },
+        CliCommand::Screenshot { window, output, before, promo, changes, highlight, english } => {
+            let request =
+                capture::Request { window_id: window, promo, changes, highlight, english };
+            capture::save(request, output, before, timeout, options.pretty)
+        },
         CliCommand::Orchestrate { spec, file } => {
             let source = match (spec, file) {
                 (Some(spec), None) => spec,
@@ -272,6 +305,49 @@ fn run_cli_inner(options: ControlOptions) -> Result<(), Box<dyn Error>> {
                 params,
                 timeout.saturating_add(Duration::from_secs(1)),
             )?;
+            print_response(&response, options.pretty)
+        },
+        CliCommand::Request(source) => {
+            let bytes = source.read(MAX_REQUEST_BYTES + 1)?;
+            if bytes.len() > MAX_REQUEST_BYTES {
+                return Err(
+                    CliError::new("request_too_large", "request body exceeds 128 KiB").into()
+                );
+            }
+            let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
+                .map_err(|_| CliError::new("invalid_params", "expected one JSON object"))?;
+            let (Some(Value::String(method)), Some(params @ Value::Object(_))) =
+                (body.remove("method"), body.remove("params"))
+            else {
+                return Err(
+                    CliError::new("invalid_params", "expected method and object params").into()
+                );
+            };
+            if !body.is_empty() || method.trim().is_empty() || method == "events.subscribe" {
+                return Err(
+                    CliError::new("invalid_params", "expected a single-response request").into()
+                );
+            }
+            let endpoint = read_endpoint().ok_or_else(|| {
+                CliError::new("runtime_unavailable", "no resident Pebrel runtime found")
+            })?;
+            let request = ApiRequest::new(endpoint.token.clone(), &method, params);
+            let mut frame = serde_json::to_vec(&request)?;
+            frame.push(b'\n');
+            if frame.len() > MAX_REQUEST_BYTES {
+                return Err(
+                    CliError::new("request_too_large", "request frame exceeds 128 KiB").into()
+                );
+            }
+            let response = exchange_line(
+                &endpoint,
+                &frame,
+                timeout,
+                capture::MAX_REPLY as usize - 1,
+                "runtime response exceeds 72 MiB",
+            )
+            .and_then(|bytes| decode_plugin_response(&request, &bytes))
+            .map_err(|error| input_transport_error(&method, error))?;
             print_response(&response, options.pretty)
         },
         CliCommand::Agents { window } => {
@@ -857,6 +933,34 @@ mod output_tests {
                 decode_plugin_response(&request, &serde_json::to_vec(&invalid).unwrap()).is_err()
             );
         }
+    }
+
+    #[test]
+    fn capture_finishes_at_newline_without_waiting_for_disconnect() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint =
+            Endpoint { port: listener.local_addr().unwrap().port(), token: "fixture".into() };
+        let request = ApiRequest::new("fixture".into(), "window.capture", json!({"window_id":1}));
+        let response = ApiResponse::success(&request.id, json!({"data":"x".repeat(300 * 1024)}));
+        let mut bytes = serde_json::to_vec(&response).unwrap();
+        bytes.push(b'\n');
+        let (release, hold) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut command = String::new();
+            BufReader::new(&mut stream).read_line(&mut command).unwrap();
+            assert!(command.ends_with('\n'));
+            for chunk in bytes.chunks(8131) {
+                stream.write_all(chunk).unwrap();
+            }
+            hold.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        let result = read_response(&endpoint, &request, Duration::from_secs(5));
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), response);
     }
 
     #[test]

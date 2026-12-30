@@ -6,6 +6,7 @@
 //! transport workers only validate, wait, and serialize.
 
 mod agent_api;
+pub(crate) mod capture;
 mod cli;
 mod command;
 pub(crate) mod conversation;
@@ -111,7 +112,7 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_AGENT_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ApiRequest {
     pub protocol: String,
@@ -121,6 +122,16 @@ pub struct ApiRequest {
     pub method: String,
     #[serde(default = "empty_object")]
     pub params: Value,
+}
+
+// The raw envelope contains both the bearer token and unvalidated parameters.
+impl fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiRequest")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ApiRequest {

@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(restored.connection_destination("copy-b"), source.destination);
         let csv = restored.export_csv();
         let mut imported = SshProfiles::default();
-        imported.import_missing(&super::exchange::parse_csv(&csv).unwrap()).unwrap();
+        imported.import_missing(&super::exchange::parse_csv(&csv).unwrap(), &[]).unwrap();
         assert_eq!(imported.connection_destination("copy-b"), source.destination);
         assert_eq!(imported.organization("copy-c"), &organization);
         assert_eq!(

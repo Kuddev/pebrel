@@ -19,6 +19,24 @@ pub(crate) mod appimage;
 #[cfg(all(feature = "gpui-shell", feature = "video-background"))]
 pub(crate) mod background_media;
 pub mod capabilities;
+
+/// Only a clipboard generation already offering text can be retried. A zero
+/// sequence means that the caller cannot establish ownership of the snapshot.
+#[cfg(windows)]
+pub(crate) fn clipboard_text_sequence() -> Option<u32> {
+    use windows_sys::Win32::System::DataExchange::{
+        GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    };
+    const CF_UNICODETEXT: u32 = 13;
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    (sequence != 0 && unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0)
+        .then_some(sequence)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn clipboard_text_sequence() -> Option<u32> {
+    None
+}
 pub mod credentials;
 pub mod dirs;
 pub(crate) mod distribution;
@@ -41,6 +59,8 @@ pub(crate) mod launch_directory;
 pub(crate) mod local_paths;
 pub mod notifications;
 pub(crate) mod pi_session;
+#[cfg(feature = "gpui-shell")]
+pub(crate) mod pointer;
 pub(crate) mod private_file;
 #[cfg(windows)]
 mod privileged_storage;

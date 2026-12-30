@@ -90,11 +90,12 @@ fn normalize_bind_key(address: &str) -> String {
     }
 }
 
-/// Parse `RemoteForward [bind_address:]port host:hostport` from two tokens
-/// (as emitted by `ssh -G` or `ssh_config_tokens`).
-/// Returns `None` for Unix domain socket paths or malformed entries.
-pub(super) fn push_tokens(list: &mut Vec<RemoteForwardSpec>, tokens: &[String]) {
-    if let [bind_spec, target_spec] = tokens
+/// Parse `RemoteForward [bind_address:]port host:hostport` from `ssh -G`.
+/// Keep the exact two-field requirement; other lines are not TCP forwards.
+pub(super) fn push_resolved(list: &mut Vec<RemoteForwardSpec>, value: &str) {
+    let mut fields = value.split_ascii_whitespace();
+    if let (Some(bind_spec), Some(target_spec), None) =
+        (fields.next(), fields.next(), fields.next())
         && let Some(spec) = parse_remote_forward_tokens(bind_spec, target_spec)
         && !list.contains(&spec)
     {
@@ -399,6 +400,8 @@ port 22
 remoteforward 7890 [127.0.0.1]:7897
 remoteforward [::1]:8443 [::1]:443
 remoteforward 7890 [127.0.0.1]:7897
+remoteforward 9999 [::1]:2222 extra
+remoteforward 8888
 ";
         let resolved = super::super::parse_resolved_config("devbox", output).unwrap();
         assert_eq!(resolved.remote_forwards.len(), 2);

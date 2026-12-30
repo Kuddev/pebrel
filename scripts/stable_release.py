@@ -57,6 +57,8 @@ def expected_asset_names(version: str) -> tuple[str, ...]:
     # 已发布的 2.1.1 及更早资产集合保持不变；后续移动发布带上配套离线中转包。
     if include_android and version_parts >= (2, 1, 2):
         names += (f"Pebrel-v{version}-relay-manual.tar.gz",)
+    if version_parts >= (2, 7, 3):
+        names += (f"Pebrel-v{version}-linux-x64-preview.rpm",)
     # The old-name installer was retired from 1.7.0; retain historical manifests.
     if version_parts < (1, 7, 0):
         names += (f"NebulaTerminal-{version}-windows-x64-setup.exe",)
@@ -102,6 +104,8 @@ def _check_magic(path: Path) -> None:
         raise StableReleaseError(f"AppImage is not an ELF executable: {path.name}")
     if path.suffix == ".deb" and header != b"!<arch>\n":
         raise StableReleaseError(f"Debian package has an invalid ar header: {path.name}")
+    if path.suffix == ".rpm" and not header.startswith(b"\xed\xab\xee\xdb"):
+        raise StableReleaseError(f"RPM package has an invalid magic number: {path.name}")
     if path.name.endswith(".tar.gz") and not header.startswith(b"\x1f\x8b"):
         raise StableReleaseError(f"tar.gz has an invalid gzip header: {path.name}")
     if path.suffix == ".dmg" and trailer != b"koly":

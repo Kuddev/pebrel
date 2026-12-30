@@ -363,6 +363,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_bash_profiles_keep_the_git_for_windows_mark() {
+        use crate::shell_detect::{ShellArtwork, shell_artwork};
+
+        let git = shell_artwork("git-bash").unwrap();
+        assert!(matches!(git, ShellArtwork::Color(_)));
+        for id in ["GitBash", "profile:git-bash|work", "profile:GitBash|local"] {
+            assert_eq!(shell_artwork(id), Some(git), "{id}");
+        }
+        for id in ["bash", "profile:bash|work"] {
+            let bash = shell_artwork(id).unwrap();
+            assert_eq!(bash == git, cfg!(windows), "{id}");
+        }
+        let (rgba, ..) = render_shell_artwork(git, [0; 3], 44).unwrap();
+        for color in [[255, 128, 128], [141, 211, 95], [128, 179, 255], [255, 230, 128]] {
+            assert!(rgba.chunks_exact(4).any(|p| p[3] == 255 && p[..3] == color), "{color:?}");
+        }
+    }
+
+    #[test]
     fn shell_brand_artwork_renders_from_vectors_at_each_scale() {
         use crate::shell_detect::{ShellArtwork, shell_artwork};
 
@@ -393,7 +412,8 @@ mod tests {
         let light_ink = [220, 226, 236];
         for id in ids {
             let artwork = shell_artwork(id).expect(id);
-            let colored = matches!(id, "pwsh" | "powershell" | "cmd");
+            let colored = matches!(id, "pwsh" | "powershell" | "cmd" | "git-bash")
+                || (cfg!(windows) && id == "bash");
             assert_eq!(colored, matches!(artwork, ShellArtwork::Color(_)));
             for target in [15, 22, 23, 33, 44] {
                 let (rgba, width, height) = render_shell_artwork(artwork, dark_ink, target)

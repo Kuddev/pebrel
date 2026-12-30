@@ -158,6 +158,10 @@ impl NebulaWorkspace {
             return;
         }
         match &dispatch.command {
+            RuntimeCommand::CaptureWindow(_) => dispatch.respond(Err(ApiError::new(
+                "capture_unavailable",
+                "window.capture needs the native window registry",
+            ))),
             RuntimeCommand::NewWindow { .. } => {
                 dispatch.respond(Err(ApiError::new(
                     "runtime_unavailable",
@@ -237,6 +241,10 @@ impl NebulaWorkspace {
                 serde_json::to_value(self.publish_runtime_snapshot(window, cx))
                     .map_err(|error| ApiError::new("serialization_failed", error.to_string()))
             },
+            RuntimeCommand::CaptureWindow(_) => Err(ApiError::new(
+                "capture_unavailable",
+                "window.capture needs the native window registry",
+            )),
             RuntimeCommand::NewWindow { .. } => Err(ApiError::new(
                 "runtime_unavailable",
                 "window.create is handled by the process-level window dispatcher",
@@ -298,7 +306,7 @@ impl NebulaWorkspace {
                     cx,
                 )
             },
-            RuntimeCommand::NewTab { window_id, cwd, host_cwd, shell_id, command } => {
+            RuntimeCommand::NewTab { window_id, cwd, host_cwd, shell_id, command, env, .. } => {
                 self.runtime_window_requested(*window_id)?;
                 // 带 shell 的请求（右键「在 Pebrel 中打开（Ubuntu）」并入驻留实例）
                 // 必须走 add_terminal_with：add_terminal_at 只认目录，会把 shell
@@ -310,7 +318,7 @@ impl NebulaWorkspace {
                     command.as_ref(),
                     cx,
                 )?;
-                let pane_id = self.add_terminal_with(launch, directory, None, window, cx);
+                let pane_id = self.add_terminal_with_env(launch, directory, None, env, window, cx);
                 self.runtime_result(
                     json!({ "window_id": self.runtime_window_id, "pane_id": pane_id }),
                     window,

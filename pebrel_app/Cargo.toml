@@ -1,7 +1,7 @@
 [package]
 name = "pebrel"
 default-run = "pebrel"
-version = "2.7.0"
+version = "2.7.2"
 license = "GPL-3.0-or-later"
 description = "Pebrel — a GPU-accelerated terminal emulator"
 readme = "README.md"
@@ -22,15 +22,15 @@ bench = false
 
 [dependencies.pebrel_terminal]
 path = "../pebrel_terminal"
-version = "2.7.0"
+version = "2.7.2"
 
 [dependencies.pebrel_config_derive]
 path = "../pebrel_config_derive"
-version = "2.7.0"
+version = "2.7.2"
 
 [dependencies.pebrel_config]
 path = "../pebrel_config"
-version = "2.7.0"
+version = "2.7.2"
 
 # 可选：GPUI UI 层（feature = "gpui-shell"，模块 src/gpui_shell/）。
 # GPUI/component 的版本和 Git 来源由根 Cargo.toml 统一精确固定。
@@ -79,7 +79,7 @@ optional = true
 
 [dependencies.pebrel-completions]
 path = "../pebrel-completions"
-version = "2.7.0"
+version = "2.7.2"
 
 [dependencies]
 anyhow = { version = "=1.0.104", optional = true }
@@ -170,12 +170,17 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 naga = { version = "=29.0.4", optional = true, features = ["wgsl-in", "glsl-in", "wgsl-out", "hlsl-out"] }
 gif = { version = "=0.14.2", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies.x11rb]
+version = "=0.13.2"
+features = ["composite"]
+optional = true
+
 [target.'cfg(target_os = "linux")'.dependencies.libloading]
 version = "0.8.9"
 optional = true
 
 [build-dependencies]
-pebrel-settings = { path = "../pebrel_settings", version = "2.7.0" }
+pebrel-settings = { path = "../pebrel_settings", version = "2.7.2" }
 gl_generator = { version = "0.14.0", optional = true }
 serde = "1"
 serde_json = "1"
@@ -299,6 +304,10 @@ windows-sys = { version = "0.59", features = [
     # RtlGetVersion：系统 backdrop 只从 Windows 11 build 22621 起可用，
     # 不能依赖会受兼容清单影响的旧版本查询 API。
     "Wdk_System_SystemServices",
+    # Resolve a configured SSH interface alias and select it on a direct TCP socket.
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_System_Registry",
     "Win32_System_Console",
     # Named pipe server for nebula-hook (AI-CLI turn events). IO/Security
@@ -361,6 +370,7 @@ nightly = []
 # GPUI UI 层（产品代码在 src/gpui_shell/），也是默认与正式发布 UI。
 # `--gpui` 作为兼容参数保留；旧壳只存在于显式 `legacy-shell` 构建。
 gpui-shell = [
+    "dep:x11rb",
     "dep:sysinfo",
     "dep:gpui",
     "dep:gpui_platform",

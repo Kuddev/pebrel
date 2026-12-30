@@ -98,7 +98,7 @@ pebrel window close 3                            # 关闭空闲窗口
 pebrel tab new --cwd ./project --command claude   # 在新标签中直接启动命令
 pebrel tab new --window 3 --cwd ./project --command claude --resume
 pebrel tab rename 2 tests --window 3             # 按窗口内零基索引重命名 tab
-pebrel tab color 2 #ff5500 --window 3            # 实时设置 tab 颜色（传 none 恢复主题默认）
+pebrel tab color 2 "#ff5500" --window 3          # 实时设置 tab 颜色（传 none 恢复主题默认）
 pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 ```
 
@@ -115,6 +115,40 @@ pebrel tab move 2 0 --window 3                   # 同一窗口内移动 tab
 `--window <id>` 始终指定已有窗口，ID 无效会失败而不新建标签。没有驻留 Runtime 时
 返回 `runtime_unavailable`。成功响应确认标签已创建，并提供 `window_id`、`pane_id`
 和快照，不表示程序已完成；启动错误沿用终端的失败状态与诊断保留机制。
+
+外部启动器可用 `pebrel ctl request --stdin` 一次提交 `tab.new`，让当前活动的普通窗口
+直接运行程序。CLI 从标准输入读取一个 UTF-8 JSON 对象（`method` 和 `params`），
+读到 EOF 后补上请求 ID 和本机认证信息，经 loopback 发送。也可用 `--file <path>`，
+二者必须且只能选一个。正文和最终协议帧各自受 128 KiB 限制。含密钥时请通过管道
+写入标准输入，避免把正文放入命令行、命令历史或临时文件。此入口只处理单次响应，
+不支持 `events.subscribe`；等待型请求请将 CLI 的 `--timeout-ms` 设得长于服务端等待时间。
+
+```json
+{
+  "method": "tab.new",
+  "params": {
+    "window_target": "focused_existing",
+    "cwd": "C:/work/project",
+    "argv": ["provider-launcher", "--resume"],
+    "env": {"PROVIDER_TOKEN": "<supplied through stdin>"}
+  }
+}
+```
+
+成功时 `action` 标明新标签所在的窗口和窗格，`snapshot` 如下简写。返回值不包含请求中的环境覆盖。
+
+```json
+{
+  "protocol": "nebula.runtime",
+  "version": 1,
+  "id": "request-1",
+  "ok": true,
+  "result": {
+    "action": {"window_id": 12, "pane_id": 48},
+    "snapshot": {}
+  }
+}
+```
 
 `pane` 与 `agent` 分成两个资源不只是为了好读——它们走的是**不同**的协议方法。Agent 路径带
 generation 绑定（Codex 退出重开后不会把任务投给新会话），pane 路径没有这层保护。用两个资源名把
@@ -145,6 +179,12 @@ Agent 投递时，状态结束不能单独证明某一条请求已完成。`sett
 放在同一次 PTY 写入中；终端启用 bracketed paste 时同时使用粘贴包络。它不依赖首次
 屏幕重绘或固定延时来推断输入已经接收。普通 shell 保留回显屏障，`--no-submit` 不附加
 边界键或 Enter。此处的提交只说明已交给 PTY 输入链路，不是服务端模型请求成功的保证。
+
+对当前占据前台的 Pi（`pane.prompt`、`agent.prompt` / `agent send`、`agent.delegate`），
+在终端已启用 bracketed paste 时会将单行非空文本作为粘贴块写入，避免逐字符输入触发
+编辑器补全弹窗吞掉回车。`--no-submit` 仅写入文本，不附加提交键；需要提交时仍沿用
+回显屏障并按当前键盘协议发送一次 Enter（不附加 Right）。未启用 bracketed paste 时
+保持原生文本输入，也不放宽 Prompt 的单行、控制字符和大小限制。
 
 `agent send` 与 `agent delegate` 的结果合同不同：前者只负责投递（可选同步等待），后者从
 `PEBREL_PANE_ID` 记录调用 Agent 的位置和会话身份，登记并提交成功后立即返回。目标 Agent 的
@@ -205,8 +245,9 @@ Pane ID 当前在 Window 内稳定，而不是进程内全局唯一。存在多�
 | `agent.wait` | 等待同一 Agent generation 的状态跃迁；被替换/退出即明确失败 | `agent`, `generation`, `state`, `timeout_ms`, `after_seq?` |
 | `window.create` | 创建新窗口 | `cwd?`, `shell?` |
 | `window.close` | 关闭空闲窗口；忙碌 Pane 返回显式确认错误 | `window_id?` |
+| `window.capture` | 读取一个 GPUI 窗口的真实 PNG，可附带当前版本更新条目 | `window_id?`, `promo?`, `changes?`, `highlight?`, `english?` |
 | `window.focus` | 聚焦窗口或 Pane | `window_id?`, `pane_id?` |
-| `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `cwd?`, `host_cwd?`, `shell?`, `argv?` |
+| `tab.new` | 创建标签（默认 Shell、指定 Shell 或直接程序） | `window_id?`, `window_target?`, `cwd?`, `host_cwd?`, `shell?`, `argv?`, `env?` |
 | `tab.close` | 按窗口内零基索引关闭空闲 Tab | `window_id?`, `tab_index` |
 | `tab.rename` | 设置或清除 Tab 自定义名称 | `window_id?`, `tab_index`, `name` |
 | `tab.color` | 实时设置 Tab 自定义颜色（`#rrggbb`），传 `none` 或 `null` 恢复主题默认 | `window_id?`, `tab_index`, `color` |
@@ -251,6 +292,48 @@ id 解析不出来时请求以 `invalid_shell` 失败，**不会**回落到默�
 
 `host_cwd` 是 CLI 为 Windows 歧义路径捕获的绝对宿主路径，提供时须同时有非空 `cwd`。驻留端先解析实际默认 Shell、导入 profile 或直接程序：WSL 使用 `cwd`，其他程序使用 `host_cwd`。旧 Runtime 会拒绝这个附加字段；没有该字段的请求保持原行为。
 
+`window_target: "focused_existing"` 与 `window_id`、`host_cwd` 均互斥。Runtime 在分发请求时
+只匹配 GPUI 当前活动的普通窗口，即使设置了 `use_new` 也直接在该窗口选中新标签。
+没有匹配时返回 `no_window`，包括仅有后台普通窗口、活动窗口是快速终端的情况。
+不会按最近使用顺序回退，也不会创建窗口。需要指定后台窗口时可用 `window_id`。
+
+`env` 是仅用于本次本机 PTY 启动的字符串映射，最多 64 项，键和值合计最多 16,384 个
+UTF-8 字节。名称不得为空或含 `=`、NUL，值允许空字符串但不得含 NUL。Windows 按
+ASCII 大小写折叠检查重名。覆盖在 profile 环境之后应用，Pebrel 保留身份、端点、
+集成变量及其兼容别名，并在最后注入窗格身份。复制、恢复、独立的 `pane.exec` 与 Git
+命令不继承这层覆盖。管理员启动交接协议不接受 `env`。`WSLENV` 和登录 Shell
+集成路径由 Pebrel 保留。传给 Windows 进程的变量不会因此自动加入 WSL 来宾转发列表。
+
+Pebrel 不把覆盖值写入启动身份、会话、快照、回执或诊断日志。子进程及其后代仍可能
+读取或输出这些值，本机有权限的进程也能检查环境。`argv` 会作为启动身份保存，切勿
+把密钥放入其中，也不要在命令文本中展开密钥。
+
+先通过 `runtime.describe.features` 探测 `tab.new.window_target.focused_existing` 和
+`tab.new.env`。旧 Runtime 会拒绝未知字段。对 `no_window` 或 `runtime_unavailable`，
+客户端可自行决定是否启动独立实例。超时或断线时请求可能已执行，直接重发可能重复启动。
+
+**Windows 批处理。** 显式启动 `cmd.exe /d /s /c` 时，若三个开关后只有一个命令文本参数，
+Pebrel 将其原样交给 cmd 解析。cmd 会在双引号内展开 `%NAME%`。路径可能包含成对的
+百分号时，可将带引号的可信命令放在一个专用环境变量中，最后一个参数只写变量引用，
+不再加引号。下例让文件名里的 `%BATCH_EXPANSION%` 保持字面含义。
+
+```json
+{
+  "method": "tab.new",
+  "params": {
+    "window_target": "focused_existing",
+    "cwd": "C:/work tree",
+    "argv": ["cmd.exe", "/d", "/s", "/c", "%PROVIDER_COMMAND%"],
+    "env": {
+      "PROVIDER_COMMAND": "\"C:\\work tree\\provider %BATCH_EXPANSION% 启动.cmd\" \"two words\""
+    }
+  }
+}
+```
+
+此方式仍使用 cmd 语法，不能把任意外部输入直接拼成命令。需要字面参数时优先直接
+启动可执行文件。批处理的环境变量不会随标签恢复，不能依靠复制标签重放这次启动。
+
 `pane.paste` 专用于确实需要保留换行的输入：只接受 UTF-8，限制 32 KiB，拒绝 ESC、NUL
 与危险控制字符，并要求目标终端已启用 bracketed-paste。SSH Pane 明确拒绝本地文件/文本
 转发。资源 CLI 可从字面文本、`--stdin` 或 `--from-file` 读取，但协议边界始终只接收验证后的
@@ -260,6 +343,37 @@ Windows 本地 PowerShell 的终端剪贴板操作可委托给当前 PSReadLine 
 该能力只用于用户剪贴板操作及其广播接收端，不能作为 Runtime API 目标已开启
 bracketed paste 的证明；`pane.paste` 和 `agent.paste` 仍遵循上述协议校验。
 详见[剪贴板能力边界](../architecture/notes/pebrel_app/gpui_shell/terminal/view/2026-10-23-powershell-clipboard-paste.md)。
+
+## 原生窗口出片
+
+先用 `pebrel ctl describe` 确认 `capabilities` 含 `window.capture`。`snapshot` 返回的是结构信息，
+`window.capture` 才读取可见 Pebrel 窗口的实际像素。它不会切换标签、聚焦、执行命令或拍摄整个桌面。
+有多个可见窗口时必须显式传入 `--window`，编号来自 `pebrel ctl snapshot`。不要在截图中展示敏感内容；
+窗口内可见的其他分屏、弹窗、路径和命令均可能入图，不会自动脱敏或上传。
+
+```sh
+pebrel ctl screenshot -o before.png
+pebrel ctl screenshot --window 1 --changes -o after.png --pretty
+pebrel ctl screenshot --window 1 --before before.png --promo -o comparison.png
+pebrel ctl screenshot --window 1 --highlight 2 -o release.png
+```
+
+`shot` 是 `screenshot` 的别名。省略 `-o` 会在调用者的当前目录创建带窗口号、时间戳的新 PNG。
+不覆盖已有文件。`--before` 只在 CLI 本地读取已有 PNG，按左旧右新并排展示；建议自行复现相同的
+主题、尺寸、命令和工作区，不会自动安装或切换旧版。`--promo` 在截图外围加上品牌和运行版本号。
+`--changes` 返回运行版本内置的更新条目，`--highlight N` 将第 N 条印在图上（从 1 开始，自动加品牌，
+过长时在图上省略，回执保留完整条目）。默认为中文，`--english` 选择英文。条目是发布说明，不是自动
+从画面推断的变化；请先展示与条目相符的功能，再请求截图。
+
+原始 v1 请求的 `method` 为 `window.capture`，例如 `params: {"window_id":1,"changes":true,"highlight":2}`。
+返回 `window_id`、`tab_id`、`version`、`width`、`height`、`format: "png"` 和 `png_base64`，按需返回
+`changes` 数组和 `highlight` 文本。Runtime 不接受输出路径、原生句柄或基线文件；CLI 保存成功后以
+`path`、`bytes` 替代图像数据。图像不进入订阅或普通快照，插件和移动端权限不变。
+
+原生像素每边最多 4096，BGRA 最多 32 MiB；排版后最多 1200 万像素。Windows 使用客户端区域，macOS
+捕获指定窗口（可能需要系统授权），Linux 支持 X11；原生 Wayland 不降级为桌面截图。目标不存在、
+窗口不唯一、平台不支持、不可见或捕获期间换页分别返回 `target_not_found`、`ambiguous_window`、
+`capture_unsupported`、`capture_unavailable` 或 `capture_changed`。同时只处理一个请求（`capture_busy`）。
 
 ## 单请求编排
 

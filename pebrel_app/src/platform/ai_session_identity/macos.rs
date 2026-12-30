@@ -29,20 +29,15 @@ pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
     let output = run_probe_output(command)?;
     // 子进程可能在 lsof 执行期间退出；第二次快照禁止把过期的描述符归属用于恢复。
     let live = candidates()?;
-    let mut records = String::new();
+    let mut probe = RolloutProbe::default();
     let deadline = Instant::now() + PROBE_TIMEOUT;
-    for (pid, fd, path) in open_rollouts(&output, &pids)? {
+    for (pid, _, path) in open_rollouts(&output, &pids)? {
         if !live.contains(&pid) || Instant::now() >= deadline {
             return None;
         }
-        let Ok(first) = read_first_line(Path::new(&path)) else { continue };
-        use std::fmt::Write as _;
-        let _ = writeln!(records, "{pid}\t{fd}\t{path}\t{first}");
-        if records.len() > MAX_PROBE_OUTPUT {
-            return None;
-        }
+        probe.read_local(Path::new(&path), &path)?;
     }
-    parse_probe_context(&records)
+    probe.finish()
 }
 
 #[cfg(target_os = "macos")]
@@ -139,7 +134,7 @@ fn open_rollouts(bytes: &[u8], allowed: &HashSet<u32>) -> Option<Vec<(u32, u32, 
             if !path.starts_with('/')
                 || path.chars().any(char::is_control)
                 || !file.components().any(|part| part.as_os_str() == "sessions")
-                || rollout_id(file).is_none()
+                || crate::session::codex_rollout_id(path).is_none()
             {
                 continue;
             }

@@ -74,6 +74,38 @@ fn heal_all() {
     }
 }
 
+fn needs_reconciliation(event: &notify::Event) -> bool {
+    use notify::EventKind;
+    use notify::event::{AccessKind, AccessMode};
+    // Opening the preferences or a provider config is part of every check.
+    // On inotify, counting these as changes schedules another check forever.
+    // Retain close-after-write, unknown changes and backend rescan requests.
+    if event.need_rescan() {
+        return true;
+    }
+    if matches!(
+        event.kind,
+        EventKind::Access(
+            AccessKind::Open(_) | AccessKind::Read | AccessKind::Close(AccessMode::Read)
+        )
+    ) {
+        return false;
+    }
+    event.paths.is_empty()
+        || event.paths.iter().any(|path| {
+            path.file_name().is_some_and(|name| {
+                name == "settings.json"
+                    || name == "config.toml"
+                    || name == "hooks.json"
+                    || name == "pebrel.js"
+                    || name == "pebrel.ts"
+                    || name == "pebrel.json"
+                    || name == "pebrel_settings.txt"
+                    || name == "nebula_settings.txt"
+            })
+        })
+}
+
 fn config_guard(tx: mpsc::SyncSender<()>, rx: mpsc::Receiver<()>, stop: Arc<AtomicBool>) {
     use notify::{RecursiveMode, Watcher};
     use std::sync::mpsc::RecvTimeoutError;
@@ -82,22 +114,7 @@ fn config_guard(tx: mpsc::SyncSender<()>, rx: mpsc::Receiver<()>, stop: Arc<Atom
     // 配置事件只代表需要重读；合并成一个信号，避免繁忙目录堆积整批事件。
     let mut watcher =
         match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            let relevant = result.as_ref().map_or(true, |event| {
-                event.paths.is_empty()
-                    || event.paths.iter().any(|path| {
-                        path.file_name().is_some_and(|name| {
-                            name == "settings.json"
-                                || name == "config.toml"
-                                || name == "hooks.json"
-                                || name == "pebrel.js"
-                                || name == "pebrel.ts"
-                                || name == "pebrel.json"
-                                || name == "pebrel_settings.txt"
-                                || name == "nebula_settings.txt"
-                        })
-                    })
-            });
-            if relevant {
+            if result.as_ref().map_or(true, needs_reconciliation) {
                 let _ = tx.try_send(());
             }
         }) {
@@ -138,6 +155,83 @@ fn config_guard(tx: mpsc::SyncSender<()>, rx: mpsc::Receiver<()>, stop: Arc<Atom
         // 定时一轮兼顾启动后新安装的 Agent，以及未能建立 watcher 的目录。
         if !stop.load(Ordering::Acquire) {
             heal_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, Flag, ModifyKind, RemoveKind, RenameMode,
+    };
+    use notify::{Event, EventKind, RecursiveMode, Watcher};
+
+    #[test]
+    fn provider_reads_are_quiet_but_writes_and_atomic_replacements_recheck() {
+        for file in [
+            "pebrel_settings.txt",
+            "nebula_settings.txt",
+            "config.toml",
+            "hooks.json",
+            "settings.json",
+            "pebrel.js",
+            "pebrel.ts",
+            "pebrel.json",
+        ] {
+            let event = |kind| Event::new(kind).add_path(file.into());
+            for access in [
+                AccessKind::Open(AccessMode::Any),
+                AccessKind::Read,
+                AccessKind::Close(AccessMode::Read),
+            ] {
+                assert!(!needs_reconciliation(&event(EventKind::Access(access))));
+            }
+            for kind in [
+                EventKind::Create(CreateKind::Any),
+                EventKind::Remove(RemoveKind::Any),
+                EventKind::Access(AccessKind::Close(AccessMode::Write)),
+                EventKind::Modify(ModifyKind::Any),
+            ] {
+                assert!(needs_reconciliation(&event(kind)));
+            }
+            let rename = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path("tmp".into())
+                .add_path(file.into());
+            assert!(needs_reconciliation(&rename));
+        }
+        let other = Event::new(EventKind::Any).add_path("other.json".into());
+        assert!(!needs_reconciliation(&other));
+        assert!(needs_reconciliation(&other.set_flag(Flag::Rescan)));
+        assert!(needs_reconciliation(&Event::new(EventKind::Any)));
+    }
+
+    #[test]
+    fn inotify_reconciliation_read_does_not_schedule_its_own_successor() {
+        if crate::platform::Platform::current() != crate::platform::Platform::Linux {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("pebrel_settings.txt");
+        std::fs::write(&config, "ai_hooks=1\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(tx).unwrap();
+        watcher.watch(root.path(), RecursiveMode::NonRecursive).unwrap();
+        // Queue the entire read before a separate write. IN_OPEN is a positive
+        // control: a disabled or broken watcher must not pass this regression.
+        std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, "ai_hooks=0\n").unwrap();
+        let mut opened = false;
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            if matches!(event.kind, EventKind::Access(AccessKind::Open(_))) {
+                assert!(!needs_reconciliation(&event));
+                opened = true;
+            }
+            if matches!(event.kind, EventKind::Access(AccessKind::Close(AccessMode::Write))) {
+                assert!(opened && needs_reconciliation(&event));
+                break;
+            }
         }
     }
 }

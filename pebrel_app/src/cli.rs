@@ -16,6 +16,7 @@ use crate::config::ui_config::Program;
 use crate::config::window::{Class, Identity};
 use crate::logging::LOG_TARGET_IPC_CONFIG;
 
+mod request;
 mod tab;
 pub use tab::*;
 
@@ -937,6 +938,30 @@ pub enum ControlCommand {
     Describe,
     /// Read the authoritative window, tab, pane, and task-state projection.
     Snapshot,
+    /// Capture a native Pebrel window as a PNG. The CLI creates a new file, never overwrites.
+    #[clap(visible_alias = "shot")]
+    Screenshot {
+        /// Required if more than one window is open.
+        #[clap(long)]
+        window: Option<u64>,
+        #[clap(short, long, value_hint = ValueHint::FilePath)]
+        output: Option<PathBuf>,
+        /// Compare with this earlier local screenshot, left to right.
+        #[clap(long, value_hint = ValueHint::FilePath)]
+        before: Option<PathBuf>,
+        /// Add a branded background and version label around the real pixels.
+        #[clap(long)]
+        promo: bool,
+        /// Include this build's release entries in the JSON receipt.
+        #[clap(long)]
+        changes: bool,
+        /// Print a numbered release entry on the image (one-based, implies --promo).
+        #[clap(long)]
+        highlight: Option<usize>,
+        /// Use the English release notes instead of Simplified Chinese.
+        #[clap(long)]
+        english: bool,
+    },
     /// Execute one typed multi-step terminal workflow in a single Runtime request.
     Orchestrate {
         /// Inline UTF-8 JSON object containing steps and on_error.
@@ -946,6 +971,8 @@ pub enum ControlCommand {
         #[clap(long, value_hint = ValueHint::FilePath, conflicts_with = "spec")]
         file: Option<PathBuf>,
     },
+    /// Send one JSON Runtime request from stdin or a file. Prefer stdin for secrets.
+    Request(request::RequestSource),
     /// List only panes Pebrel recognizes as AI agents, with semantic state and session identity.
     Agents {
         #[clap(long)]
@@ -1459,8 +1486,7 @@ impl DerefMut for ParsedOptions {
 mod tests {
     use super::*;
 
-    use std::fs::File;
-    use std::io::{Read, Write};
+    use std::fs;
 
     use clap::CommandFactory;
     use clap_complete::Shell;
@@ -1927,22 +1953,24 @@ mod tests {
         assert_eq!(value, None);
     }
 
+    // Keep verification and regeneration on the same command and shell list.
+    fn shell_completions() -> impl Iterator<Item = (&'static str, String)> {
+        let mut clap = Options::command();
+        [(Shell::Bash, "pebrel.bash"), (Shell::Fish, "pebrel.fish"), (Shell::Zsh, "_pebrel")]
+            .into_iter()
+            .map(move |(shell, name)| {
+                let mut generated = Vec::new();
+                clap_complete::generate(shell, &mut clap, "pebrel", &mut generated);
+                (name, String::from_utf8(generated).expect("UTF-8 shell completion"))
+            })
+    }
+
     #[test]
     fn completions() {
-        let mut clap = Options::command();
-
-        for (shell, file) in
-            &[(Shell::Bash, "pebrel.bash"), (Shell::Fish, "pebrel.fish"), (Shell::Zsh, "_pebrel")]
-        {
-            let mut generated = Vec::new();
-            clap_complete::generate(*shell, &mut clap, "pebrel", &mut generated);
-            let generated = String::from_utf8_lossy(&generated);
-
-            let mut completion = String::new();
-            let mut file = File::open(completion_directory().join(file)).unwrap();
-            file.read_to_string(&mut completion).unwrap();
-
-            assert_eq!(generated, completion);
+        let directory = completion_directory();
+        for (file, generated) in shell_completions() {
+            let completion = fs::read_to_string(directory.join(file)).unwrap();
+            assert_eq!(generated, completion, "stale completion: {file}");
         }
     }
 
@@ -1958,20 +1986,13 @@ mod tests {
     #[test]
     #[ignore = "maintenance command: rewrites checked-in shell completions"]
     fn regenerate_completions() {
-        let mut clap = Options::command();
         let directory = std::env::var_os("PEBREL_COMPLETION_OUTPUT")
             .or_else(|| std::env::var_os("NEBULA_COMPLETION_OUTPUT"))
             .map(PathBuf::from)
             .unwrap_or_else(completion_directory);
-        std::fs::create_dir_all(&directory).expect("create completion directory");
-        for (shell, file) in
-            &[(Shell::Bash, "pebrel.bash"), (Shell::Fish, "pebrel.fish"), (Shell::Zsh, "_pebrel")]
-        {
-            let mut generated = Vec::new();
-            clap_complete::generate(*shell, &mut clap, "pebrel", &mut generated);
-            File::create(directory.join(file))
-                .and_then(|mut file| file.write_all(&generated))
-                .expect("write generated completion");
+        fs::create_dir_all(&directory).expect("create completion directory");
+        for (file, generated) in shell_completions() {
+            fs::write(directory.join(file), generated).expect("write generated completion");
         }
     }
 }

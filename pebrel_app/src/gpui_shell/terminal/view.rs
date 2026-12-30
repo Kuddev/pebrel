@@ -38,6 +38,7 @@ mod startup_command;
 #[cfg(all(test, feature = "gpui-test-support"))]
 pub(super) mod startup_tests;
 mod tab_identity;
+mod touch;
 mod typography;
 mod wheel_zoom;
 
@@ -75,13 +76,6 @@ use crate::gpui_shell::config::Settings;
 use crate::gpui_shell::prelude::{ActiveTheme as _, Colorize as _};
 use crate::{config::UiConfig, font_install::REQUIRED_FONT_FAMILY};
 use typography::mono_font;
-
-/// Overlay 滚动条的拇指宽度、最小高度与命中放宽量（逻辑 px；旧壳
-/// `scrollbar_geometry` 的 4/24/8 设备 px 在同一 DPI 语义下等值）。4px 的细条
-/// 不好抓，所以命中带比可见拇指左右各宽 `SLOP`。
-const SCROLLBAR_W: f32 = 4.0;
-const SCROLLBAR_MIN_THUMB: f32 = 24.0;
-const SCROLLBAR_SLOP: f32 = 8.0;
 
 /// 拖选越过网格上/下边界后的自动回滚：tick 间隔与「每远离 20px 加一行」的
 /// 速度分档取自旧壳 `SELECTION_SCROLLING_INTERVAL` / `SELECTION_SCROLLING_STEP`
@@ -445,7 +439,7 @@ pub struct TerminalView {
     scrollbar_hovered: bool,
     scrollbar_visibility: pebrel_settings::ScrollbarVisibility,
     origin: Point<Pixels>,
-    cell_width: Pixels,
+    pub(super) cell_width: Pixels,
     pub(super) line_height: Pixels,
     cols: usize,
     rows: usize,
@@ -495,6 +489,9 @@ pub struct TerminalView {
     /// 鼠标模式下最后上报的单元格：move 事件按"进入新单元格"去重。
     last_report_point: Option<TermPoint>,
     application_mouse: Option<application_mouse::Gesture>,
+    touch: Option<touch::Contact>,
+    /// Explicit per-pane fallback for remote clients which send only mouse events.
+    drag_to_scroll: bool,
     /// GPUI 没有旧壳 scheduler 的 `BlinkCursor` 事件，视图自己只维护可见相位；
     /// 光标是否允许闪烁仍由共享 `Term::cursor_style()` 裁定。
     cursor_visible: bool,
@@ -521,7 +518,7 @@ pub struct TerminalView {
     last_output_frame: Option<std::time::Instant>,
     /// 在途的输出尾帧定时器（间隔内批次的补帧）。
     output_trailing_frame: Option<gpui::Task<()>>,
-    _cursor_blink_subscriptions: [gpui::Subscription; 3],
+    _cursor_blink_subscriptions: [gpui::Subscription; 4],
     _history_subscription: gpui::Subscription,
     /// 最近一次由设置页下发的默认样式。只在它真正变化时清理 shell 的
     /// DECSCUSR/DEC mode 12 覆盖，避免无关设置变更打断 vim 等程序光标。
@@ -548,9 +545,8 @@ pub struct TerminalView {
     /// （`mark_command_running`）——徽章说的是「最近那条失败了」，不是「这个
     /// pane 坏了」，后者是 `SidebarActivity::Failed`。
     last_command_failed: bool,
-    /// 进入 `Finished` 的时刻。`COMPLETION_FLASH` 之内画对勾，之后沉降为圆点
-    /// 两段式反馈先确认「刚成功」，再退化成「有结果没看」。
-    completed_at: Option<std::time::Instant>,
+    /// Presentation only: reading a completion does not consume the Agent or OSC result.
+    completion_badge: runtime::CompletionBadge,
     /// 上一次看门狗观察到的任务状态，用来认出「刚刚进入完成」这个边沿。
     last_task_state: Option<crate::runtime_api::RuntimeTaskState>,
     /// BEL 视觉闪烁：整 pane 盖一层前景 12%，约 150ms。
@@ -606,6 +602,10 @@ impl TerminalView {
         cx: &App,
     ) -> (Pixels, Pixels) {
         typography::startup_cell_metrics_at_scale(scale, cx)
+    }
+
+    pub(in crate::gpui_shell) fn output_visible(&self) -> bool {
+        self.output_visible
     }
 
     pub(super) fn effect_output_visible(&self) -> bool {
@@ -1044,6 +1044,14 @@ impl TerminalView {
             {
                 let mut term = session.term.lock();
                 if !bytes.is_empty() {
+                    if self.pending_runtime_submit.is_none()
+                        && program_status::acknowledges_agent_result(
+                            term.program_statuses(),
+                            self.running_program.as_deref(),
+                        )
+                    {
+                        self.agent_activity.acknowledge_program_result();
+                    }
                     status_acknowledged = term.acknowledge_program_status_results();
                     term.note_prompt_input(matches!(bytes.as_slice(), b"\r" | b"\n" | b"\x03"));
                 }
@@ -1776,9 +1784,17 @@ impl gpui::EntityInputHandler for TerminalView {
             self.unmark_text(window, cx);
             return;
         }
-        if self.answer_reader.is_some() || !self.focus_handle.is_focused(window) {
+        // The focus handle can remain selected while the native window is
+        // inactive. A delayed preedit cannot acquire ownership in that gap.
+        if self.answer_reader.is_some()
+            || !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
+        {
             return;
         }
+        // Starting preedit changes the insertion owner even if it is later
+        // cancelled and the PTY never receives a byte.
+        self.image_paste.clipboard_retry = None;
         if self.marked_text.as_deref() != Some(new_text) {
             self.marked_text = Some(new_text.to_owned());
             self.restart_cursor_blink(cx);
@@ -1969,6 +1985,7 @@ impl TerminalView {
         .detach();
         let focus = reader.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
+        self.cancel_touch();
         self.answer_reader = Some(reader);
         cx.notify();
     }

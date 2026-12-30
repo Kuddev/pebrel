@@ -7,12 +7,19 @@ application at startup.
 
 ## Linux Preview
 
-The 1.6.0 release provides three Linux x64 Preview packages.
+Choose a Linux x86_64 Preview package from the release assets. The available
+formats depend on the release version.
 
 - Debian/Ubuntu: install
   `Pebrel-v<version>-linux-x64-preview.deb` with
   `sudo apt install ./Pebrel-v<version>-linux-x64-preview.deb`.
   Remove it with `sudo apt remove pebrel`.
+- Fedora: when the release includes `Pebrel-v<version>-linux-x64-preview.rpm`,
+  verify the downloaded file against `SHA256SUMS`, then run
+  `sudo dnf install ./Pebrel-v<version>-linux-x64-preview.rpm` from the download
+  directory. Replace `<version>` with the release number. Install a newer local
+  RPM the same way. This is a download, not a DNF repository subscription.
+  Remove it with `sudo dnf remove pebrel`.
 - AppImage: make
   `Pebrel-v<version>-linux-x64-preview.AppImage` executable and
   run it directly. It does not register itself with the system package manager.

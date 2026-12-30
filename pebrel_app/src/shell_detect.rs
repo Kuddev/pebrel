@@ -158,7 +158,7 @@ pub(crate) fn linux_artwork(id: &str) -> Option<ShellArtwork> {
         .map(|(_, svg)| ShellArtwork::Monochrome(svg))
 }
 
-/// Only the native Windows shell marks retain their source colors.
+/// Windows shells, including Git for Windows, retain their source colors.
 pub(crate) fn shell_artwork(id: &str) -> Option<ShellArtwork> {
     use ShellArtwork::{Color, Monochrome};
 
@@ -174,8 +174,12 @@ pub(crate) fn shell_artwork(id: &str) -> Option<ShellArtwork> {
         "pwsh" => Color(include_bytes!("../../extra/shell-icons/powershell-core.svgz")),
         "powershell" | "ps" => Color(include_bytes!("../../extra/shell-icons/powershell.svgz")),
         "cmd" => Color(include_bytes!("../../extra/shell-icons/cmd.svgz")),
+        // The historic "bash" id is Git Bash only on Windows.
+        "bash" if !crate::platform::shell::bash_is_git_bash() => {
+            Monochrome(include_bytes!("../../extra/shell-icons/bash.svgz"))
+        },
         "bash" | "git-bash" | "gitbash" => {
-            Monochrome(include_bytes!("../../extra/shell-icons/git-bash.svgz"))
+            Color(include_bytes!("../../extra/shell-icons/git-bash.svgz"))
         },
         "fish" => Monochrome(include_bytes!("../../extra/shell-icons/fish.svgz")),
         "zsh" => Monochrome(include_bytes!("../../extra/shell-icons/zsh.svgz")),

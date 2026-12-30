@@ -29,6 +29,8 @@ mod fold;
 mod json;
 mod markdown;
 mod raw;
+mod repeat_badge;
+mod repeated;
 mod table;
 mod tools;
 mod viewport;
@@ -66,16 +68,30 @@ impl TerminalView {
             });
         }
         self.native_results.reconcile_retention(cx);
+        let repeat_cols = (automatic_command_views
+            && self.reading.panel.is_none()
+            && self
+                .running_program
+                .as_deref()
+                .and_then(crate::ai_agents::AgentKind::parse)
+                .is_none()
+            && self.cell_width > px(0.0))
+        .then(|| {
+            ((self.native_result_width() - px(repeat_badge::WIDTH + 6.0)).as_f32()
+                / self.cell_width.as_f32())
+            .floor() as usize
+        });
         self.native_results.sync(
             &mut session.term.lock(),
             self.grid_rows(),
             automatic_command_views,
+            repeat_cols,
             cx,
         );
         let placements = self.native_results.placements();
         let available_width = self.native_result_width();
         let parent = cx.entity().downgrade();
-        placements
+        let mut elements: Vec<_> = placements
             .into_iter()
             .map(|(surface, row, rows)| {
                 if fold::is_fold(&surface) {
@@ -124,7 +140,11 @@ impl TerminalView {
                     .child(entity)
                     .into_any_element()
             })
-            .collect()
+            .collect();
+        for (start, row, count, expanded) in self.native_results.badges() {
+            elements.push(repeat_badge::element(self, start, row, count, expanded, cx));
+        }
+        elements
     }
 }
 

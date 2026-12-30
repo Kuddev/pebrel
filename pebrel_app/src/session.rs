@@ -35,7 +35,9 @@ pub(crate) fn submitted_launch_options(command: &str) -> Option<launch_options::
 #[cfg(test)]
 mod recovery_tests;
 mod window_layout;
-pub(crate) use identity::{antigravity_presence_lock_id, codex_rollout_id, valid_uuid};
+pub(crate) use identity::{
+    antigravity_presence_lock_id, codex_metadata_id, codex_rollout_id, valid_uuid,
+};
 pub use window_layout::WindowLayout;
 pub(crate) use window_layout::combine_sessions;
 
@@ -143,11 +145,10 @@ impl AgentSession {
         if self.source != "codex" {
             return None;
         }
-        let profile = match &self.launch_options {
-            Some(options) => Some(options.codex_picker_profile()?),
-            None => self.codex_profile.as_deref(),
-        };
-        codex_profile::resume("codex resume".into(), profile)
+        if let Some(options) = &self.launch_options {
+            return options.codex_picker_command();
+        }
+        codex_profile::resume("codex resume".into(), self.codex_profile.as_deref())
     }
 
     /// 恢复时敲进 shell 的命令行；无法安全构造（未知来源、异形 id、codex
@@ -250,8 +251,8 @@ impl LayoutSession {
         }
     }
 
-    /// Depth-first leaves — the SAME order `rebuild_layout` spawns panes in,
-    /// so index i here pairs with the i-th live leaf after a restore.
+    /// Saved depth-first order, including leaves that might fail to spawn.
+    /// A partially restored live tree can have different leaf indices.
     pub fn leaves(&self) -> Vec<&LayoutSession> {
         fn walk<'tree>(node: &'tree LayoutSession, out: &mut Vec<&'tree LayoutSession>) {
             match node {

@@ -36,6 +36,178 @@ fn input(receiver: &std::sync::mpsc::Receiver<Msg>) -> Vec<u8> {
 }
 
 #[gpui::test]
+fn busy_text_clipboard_retries_only_the_original_paste(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let (view, window, receiver) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let text = "语音输入 / voice ".repeat(128);
+    for case in [
+        "completed-command",
+        "available",
+        "busy",
+        "late-release",
+        "tracking-change",
+        "bracketed",
+        "alternate",
+        "replaced",
+        "changed-during-read",
+        "typed",
+        "superseded",
+        "new-command",
+        "cancelled-preedit",
+        "replacement-session",
+    ] {
+        let mut replacement = None;
+        let reads = Rc::new(Cell::new(0));
+        let sequence = Rc::new(Cell::new(1));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let version = sequence.clone();
+                let changed = sequence.clone();
+                let count = reads.clone();
+                let text = text.clone();
+                view.paste_with(
+                    window,
+                    cx,
+                    move || Some(version.get()),
+                    move |_| {
+                        count.set(count.get() + 1);
+                        if count.get() == 1
+                            || case == "busy"
+                            || (case == "late-release" && count.get() < 5)
+                        {
+                            return None;
+                        }
+                        if case == "changed-during-read" {
+                            changed.set(2);
+                        }
+                        Some(ClipboardItem::new_string(text.clone()))
+                    },
+                );
+                match case {
+                    "tracking-change" => feed(view, b"\x1b[?1003h"),
+                    "bracketed" => feed(view, b"\x1b[?2004h"),
+                    "alternate" => feed(view, b"\x1b[?1049h"),
+                    "replaced" => sequence.set(2),
+                    "completed-command" => {
+                        assert!(view.command_started.is_none());
+                        view.process_event(TermEvent::CommandStart, cx);
+                        assert!(view.command_started.is_some());
+                        view.process_event(
+                            TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+                            cx,
+                        );
+                        assert!(view.command_started.is_none());
+                    },
+                    "new-command" => view.command_started = Some(std::time::Instant::now()),
+                    "cancelled-preedit" => {
+                        use gpui::EntityInputHandler as _;
+                        view.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                        view.unmark_text(window, cx);
+                    },
+                    "replacement-session" => {
+                        replacement = Some(view.install_completion_test_session());
+                    },
+                    "typed" => view.write_input(b"x".to_vec(), cx),
+                    "superseded" => view.paste_with(
+                        window,
+                        cx,
+                        || None,
+                        |_| Some(ClipboardItem::new_string("second".into())),
+                    ),
+                    _ => {},
+                }
+            });
+        });
+        window.run_until_parked();
+        for delay in [10, 25, 55, 45, 100] {
+            window.executor().advance_clock(Duration::from_millis(delay));
+            window.run_until_parked();
+        }
+        let (expected, count) = match case {
+            "available" | "tracking-change" => (text.as_str(), 2),
+            "late-release" => (text.as_str(), 5),
+            "changed-during-read" => ("", 2),
+            "busy" => ("", 5),
+            "typed" => ("x", 1),
+            "superseded" => ("second", 1),
+            _ => ("", 1),
+        };
+        assert_eq!(reads.get(), count, "{case}");
+        assert_eq!(input(&receiver), expected.as_bytes(), "{case}");
+        view.update(window, |view, _| feed(view, b"\x1b[?1049l\x1b[?2004l\x1b[?1003l"));
+        if let Some(replacement) = replacement {
+            assert!(input(&replacement).is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn late_clipboard_wakes_share_the_original_deadline_without_burst_reads(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let (view, window, receiver) = open(cx);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    let text = "语音识别 / sample 🧪 ".repeat(512);
+    for (delay, available_at, expected_retries, deliver) in [
+        // Dispatch after 30 ms: relative intervals used to put the final
+        // attempt beyond the existing 150 ms deadline.
+        (30_u64, 125_u64, 4, true),
+        (110, 125, 2, true),
+        (110, 151, 2, false),
+        (151, 125, 0, false),
+    ] {
+        // GPUI services intermediate timers during advance_clock. Delay
+        // dispatch itself instead of pretending an armed timer woke late.
+        let started = window.update(|_, cx| cx.background_executor().now());
+        window.executor().advance_clock(Duration::from_millis(delay));
+        window.run_until_parked();
+        let available = Rc::new(Cell::new(delay >= available_at));
+        let reads = Rc::new(Cell::new(0));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let available = available.clone();
+                let reads = reads.clone();
+                let text = text.clone();
+                view.retry_busy_text(
+                    window,
+                    cx,
+                    started,
+                    7,
+                    || Some(7),
+                    move |_| {
+                        reads.set(reads.get() + 1);
+                        available.get().then(|| ClipboardItem::new_string(text.clone()))
+                    },
+                );
+            });
+        });
+        window.run_until_parked();
+        if available_at > delay {
+            window.executor().advance_clock(Duration::from_millis(available_at - delay));
+            window.run_until_parked();
+            assert!(input(&receiver).is_empty());
+            available.set(true);
+        }
+        window.executor().advance_clock(Duration::from_millis(250));
+        window.run_until_parked();
+        assert_eq!(reads.get(), expected_retries, "delay {delay}, released {available_at}");
+        assert_eq!(
+            input(&receiver),
+            if deliver { text.as_bytes() } else { &[] },
+            "delay {delay}, released {available_at}"
+        );
+    }
+}
+
+#[gpui::test]
 fn confirmed_text_is_not_written_or_broadcast_after_held_session_exit(cx: &mut TestAppContext) {
     let (view, window, receiver) = open(cx);
     let events = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -86,6 +258,41 @@ fn repeated_image_pastes_deliver_readable_png_paths_to_one_pane(cx: &mut TestApp
         assert_eq!(image::load_from_memory(&data).unwrap().to_rgba8(), pixels);
         assert!(paths.insert(path), "each paste owns its temporary file");
     }
+}
+
+#[gpui::test]
+fn expired_upload_cannot_discard_the_next_prompts_queued_image(cx: &mut TestAppContext) {
+    let (view, window, receiver) = open(cx);
+    let paste =
+        |color, view: &mut TerminalView, window: &mut Window, cx: &mut Context<TerminalView>| {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba(color));
+            image::DynamicImage::ImageRgba8(pixels)
+                .write_to(&mut encoded, image::ImageFormat::Png)
+                .unwrap();
+            let clip = gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded.into_inner());
+            cx.write_to_clipboard(ClipboardItem::new_image(&clip));
+            view.paste(window, cx);
+        };
+    let current = [21, 47, 89, 255];
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            feed(view, b"\x1b[?2004l");
+            paste([1, 2, 3, 255], view, window, cx);
+            view.process_event(TermEvent::CommandStart, cx);
+            paste([4, 5, 6, 255], view, window, cx);
+            view.process_event(
+                TermEvent::CommandDone { exit_code: Some(0), empty_prompt_zone: false },
+                cx,
+            );
+            paste(current, view, window, cx);
+            assert_eq!(view.image_paste.queued_count(), 2);
+        });
+    });
+    window.run_until_parked();
+    let path = String::from_utf8(input(&receiver)).unwrap();
+    assert_eq!(image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0, current);
+    view.read_with(window, |view, _| assert_eq!(view.image_paste.queued_count(), 0));
 }
 
 #[gpui::test]

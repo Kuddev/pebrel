@@ -205,14 +205,23 @@ _pebrel() {
             pebrel__ctl,rename-tab)
                 cmd="pebrel__ctl__rename__tab"
                 ;;
+            pebrel__ctl,request)
+                cmd="pebrel__ctl__request"
+                ;;
             pebrel__ctl,resize-pane)
                 cmd="pebrel__ctl__resize__pane"
                 ;;
             pebrel__ctl,run)
                 cmd="pebrel__ctl__run"
                 ;;
+            pebrel__ctl,screenshot)
+                cmd="pebrel__ctl__screenshot"
+                ;;
             pebrel__ctl,send-key)
                 cmd="pebrel__ctl__send__key"
+                ;;
+            pebrel__ctl,shot)
+                cmd="pebrel__ctl__screenshot"
                 ;;
             pebrel__ctl,snapshot)
                 cmd="pebrel__ctl__snapshot"
@@ -307,11 +316,17 @@ _pebrel() {
             pebrel__ctl__help,rename-tab)
                 cmd="pebrel__ctl__help__rename__tab"
                 ;;
+            pebrel__ctl__help,request)
+                cmd="pebrel__ctl__help__request"
+                ;;
             pebrel__ctl__help,resize-pane)
                 cmd="pebrel__ctl__help__resize__pane"
                 ;;
             pebrel__ctl__help,run)
                 cmd="pebrel__ctl__help__run"
+                ;;
+            pebrel__ctl__help,screenshot)
+                cmd="pebrel__ctl__help__screenshot"
                 ;;
             pebrel__ctl__help,send-key)
                 cmd="pebrel__ctl__help__send__key"
@@ -481,11 +496,17 @@ _pebrel() {
             pebrel__help__ctl,rename-tab)
                 cmd="pebrel__help__ctl__rename__tab"
                 ;;
+            pebrel__help__ctl,request)
+                cmd="pebrel__help__ctl__request"
+                ;;
             pebrel__help__ctl,resize-pane)
                 cmd="pebrel__help__ctl__resize__pane"
                 ;;
             pebrel__help__ctl,run)
                 cmd="pebrel__help__ctl__run"
+                ;;
+            pebrel__help__ctl,screenshot)
+                cmd="pebrel__help__ctl__screenshot"
                 ;;
             pebrel__help__ctl,send-key)
                 cmd="pebrel__help__ctl__send__key"
@@ -1299,7 +1320,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl)
-            opts="-h --pretty --timeout-ms --help describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
+            opts="-h --pretty --timeout-ms --help describe snapshot screenshot shot orchestrate request agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1759,7 +1780,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl__help)
-            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
+            opts="describe snapshot screenshot orchestrate request agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2136,6 +2157,20 @@ _pebrel() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        pebrel__ctl__help__request)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         pebrel__ctl__help__resize__pane)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -2151,6 +2186,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__ctl__help__run)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__ctl__help__screenshot)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2562,6 +2611,39 @@ _pebrel() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        pebrel__ctl__request)
+            opts="-h --stdin --file --pretty --timeout-ms --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --file)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                --timeout-ms)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         pebrel__ctl__resize__pane)
             opts="-h --window --pane --ratio --pretty --timeout-ms --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -2608,6 +2690,77 @@ _pebrel() {
                     return 0
                     ;;
                 --command)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --timeout-ms)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__ctl__screenshot)
+            opts="-o -h --window --output --before --promo --changes --highlight --english --pretty --timeout-ms --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --window)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                -o)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                --before)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                --highlight)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2963,7 +3116,7 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__ctl)
-            opts="describe snapshot orchestrate agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait"
+            opts="describe snapshot screenshot orchestrate request agents agent-start agent-fork agent-get agent-prompt agent-paste agent-read agent-wait subscribe new-window close-window focus new-tab close-tab rename-tab color-tab move-tab split close-pane notify-pane zoom-pane resize-pane prompt paste read procs send-key run exec-pane wait"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3326,6 +3479,20 @@ _pebrel() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        pebrel__help__ctl__request)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         pebrel__help__ctl__resize__pane)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -3341,6 +3508,20 @@ _pebrel() {
             return 0
             ;;
         pebrel__help__ctl__run)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        pebrel__help__ctl__screenshot)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

@@ -184,6 +184,227 @@ fn runtime_tab_launch_executes_literal_arguments_in_the_requested_directory(
     fixture.verify(record);
 }
 
+fn fixture_params(fixture: &command_launch_tests::LaunchFixture) -> Value {
+    let argv: Vec<_> = std::iter::once(fixture.program.program().to_owned())
+        .chain(fixture.program.args().iter().cloned())
+        .collect();
+    json!({"cwd":fixture.directory, "argv":argv, "env":{"RUNTIME_TAB_TEST_TOKEN":"runtime-secret-fixture"}})
+}
+
+#[gpui::test]
+fn focused_existing_selects_only_active_regular_window_and_env_reaches_child(
+    cx: &mut TestAppContext,
+) {
+    if isolated("focused_existing_selects_only_active_regular_window_and_env_reaches_child") {
+        return;
+    }
+    configure("use_new");
+    cx.background_executor.allow_parking();
+    initialize_test(cx);
+    let fixture = command_launch_tests::LaunchFixture::new();
+    let mut params = fixture_params(&fixture);
+    params["window_target"] = json!("focused_existing");
+    let (first, first_workspace, second, other_workspace) = cx.update(|cx| {
+        assert_eq!(deliver(params.clone(), cx).unwrap_err().code, "no_window");
+        let (first, first_workspace) = open_test_window(cx, 0);
+        let (second, other_workspace) = open_test_window(cx, 0);
+        let (_, quick) = open_workspace_window(
+            cx,
+            WorkspaceStartup::Empty,
+            None,
+            None,
+            false,
+            WindowRole::QuickTerminal,
+        )
+        .unwrap();
+        let quick_handle = quick.read(cx).window_handle;
+        quick_handle.update(cx, |_, window, _| window.activate_window()).unwrap();
+        assert_eq!(cx.active_window(), Some(quick_handle));
+        assert_eq!(deliver(params.clone(), cx).unwrap_err().code, "no_window");
+        assert!(quick.read(cx).tabs.is_empty());
+        let entry = entry_by_id(first, cx).unwrap();
+        entry.handle.update(cx, |_, window, _| window.activate_window()).unwrap();
+        (first, first_workspace, second, other_workspace)
+    });
+    cx.run_until_parked();
+    let (view, context, cwd) = cx.update(|cx| {
+        let entry = entry_by_id(first, cx).unwrap();
+        first_workspace.update(cx, |ws, cx| ws.set_window_hidden(true, cx));
+        assert_eq!(deliver(params.clone(), cx).unwrap_err().code, "no_window");
+        assert!(first_workspace.read(cx).tabs.is_empty());
+        first_workspace.update(cx, |ws, cx| ws.set_window_hidden(false, cx));
+        // The MRU order may lag the platform's active handle.
+        entry_by_id(second, cx)
+            .unwrap()
+            .handle
+            .update(cx, |_, window, cx| mark_active(second, window, cx))
+            .unwrap();
+        assert_eq!(cx.active_window(), Some(entry.handle));
+        let result = deliver(params, cx).unwrap();
+        assert_eq!(result["action"]["window_id"], first);
+        assert!(!result.to_string().contains("runtime-secret-fixture"));
+        assert!(other_workspace.read(cx).tabs.is_empty());
+        assert_eq!(cx.global::<WindowRegistry>().entries.len(), 3);
+        let workspace = first_workspace.read(cx);
+        let view = workspace.tabs[workspace.active].focused_view().unwrap();
+        assert_eq!(result["action"]["pane_id"], view.read(cx).pane_id);
+        let (context, cwd) = workspace.runtime_exec_context(view.read(cx).pane_id, cx).unwrap();
+        (view.clone(), context, cwd)
+    });
+    let record = fixture.wait_for_record();
+    command_launch_tests::stop_reader(cx, &view);
+    assert_eq!(record.as_ref().unwrap()["received_overlay"], true);
+    fixture.verify(record);
+
+    // Later pane.exec and Git commands inherit the base profile only.
+    let argv: Vec<_> = std::iter::once(fixture.program.program().to_owned())
+        .chain(fixture.program.args().iter().cloned())
+        .collect();
+    for context in [context.clone(), context.for_git()] {
+        let result =
+            crate::runtime_exec::execute(context, cwd.clone(), argv.clone(), 10_000, 4096).unwrap();
+        assert_eq!(result["success"], true);
+        assert!(!result.to_string().contains("runtime-secret-fixture"));
+        let record = fixture.wait_for_record().unwrap();
+        assert_eq!(record["received_overlay"], false);
+        fixture.verify(Some(record));
+    }
+}
+
+#[gpui::test]
+fn runtime_tab_env_is_one_shot_on_new_windows_duplicate_and_restore(cx: &mut TestAppContext) {
+    if isolated("runtime_tab_env_is_one_shot_on_new_windows_duplicate_and_restore") {
+        return;
+    }
+    cx.background_executor.allow_parking();
+    initialize_test(cx);
+    let fixture = command_launch_tests::LaunchFixture::new();
+    let verify = |cx: &mut TestAppContext, view, expected: bool| {
+        let record = fixture.wait_for_record();
+        command_launch_tests::stop_reader(cx, &view);
+        assert_eq!(record.as_ref().unwrap()["received_overlay"], expected);
+        fixture.verify(record);
+    };
+    for behavior in ["use_any_existing", "use_new"] {
+        configure(behavior);
+        let (entry, workspace, view, saved) = cx.update(|cx| {
+            let before = cx.global::<WindowRegistry>().entries.len();
+            let result = deliver(fixture_params(&fixture), cx).unwrap();
+            assert_eq!(cx.global::<WindowRegistry>().entries.len(), before + 1);
+            let entry = entry_by_id(result["action"]["window_id"].as_u64().unwrap(), cx).unwrap();
+            let workspace = entry.workspace.upgrade().unwrap();
+            let view = workspace.read(cx).tabs[0].focused_view().unwrap().clone();
+            // Keep this short-lived fixture available as the source of the copy.
+            view.update(cx, |view, _| view.hold_on_exit());
+            let snapshot = workspace.read(cx).snapshot_session(cx);
+            let path = fixture.directory.join("saved-session.json");
+            crate::session::save_to(&path, &snapshot).unwrap();
+            let contents = std::fs::read_to_string(&path).unwrap();
+            assert!(!contents.contains("runtime-secret-fixture"));
+            assert!(!contents.contains("RUNTIME_TAB_TEST_TOKEN"));
+            let saved = crate::session::load_from(&path).unwrap();
+            (entry, workspace, view, saved)
+        });
+        verify(cx, view, true);
+        if behavior == "use_new" {
+            for duplicate in [true, false] {
+                let view = cx.update(|cx| {
+                    entry
+                        .handle
+                        .update(cx, |_, window, cx| {
+                            workspace.update(cx, |workspace, cx| {
+                                let count = workspace.tabs.len();
+                                if duplicate {
+                                    workspace.duplicate_tab(0, window, cx);
+                                } else {
+                                    assert!(workspace.restore_tab(
+                                        &saved.tabs[0],
+                                        false,
+                                        window,
+                                        cx
+                                    ));
+                                }
+                                assert_eq!(workspace.tabs.len(), count + 1);
+                                workspace.tabs[count].focused_view().unwrap().clone()
+                            })
+                        })
+                        .unwrap()
+                });
+                verify(cx, view, false);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn runtime_cmd_launches_the_intended_batch_file_through_conpty(cx: &mut TestAppContext) {
+    if isolated("runtime_cmd_launches_the_intended_batch_file_through_conpty") {
+        return;
+    }
+    configure("use_any_existing");
+    cx.background_executor.allow_parking();
+    initialize_test(cx);
+    let root = crate::platform::profile_test_isolation::root();
+    for indirect in [false, true] {
+        // An immediately exiting batch can close the last tab and its window.
+        let (id, workspace) = cx.update(|cx| open_test_window(cx, 0));
+        let directory = root.join(format!("batch cwd with spaces 项目 {indirect}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        let name = if indirect {
+            "provider %BATCH_EXPANSION% 启动.cmd"
+        } else {
+            "provider 100% 启动.cmd"
+        };
+        let batch = directory.join(name);
+        let marker = directory.join("result.txt");
+        std::fs::write(
+            &batch,
+            "@echo off\r\n>pending.txt echo intended %1 %2\r\nren pending.txt result.txt\r\n",
+        )
+        .unwrap();
+        for decoy in ["provider.cmd", "provider decoy 启动.cmd"] {
+            std::fs::write(directory.join(decoy), "@echo off\r\n>decoy.txt echo wrong\r\n")
+                .unwrap();
+        }
+        // cmd expands a literal %NAME% even inside quotes. Expand the entire
+        // trusted command once instead, without re-expanding its contents.
+        let quoted = format!(r#""{}" "two words" "say ""hi""""#, batch.display());
+        let (tail, env) = if indirect {
+            (
+                "%PROVIDER_COMMAND%".to_owned(),
+                json!({"PROVIDER_COMMAND":quoted,"BATCH_EXPANSION":"decoy"}),
+            )
+        } else {
+            (format!(r#""{quoted}""#), json!({}))
+        };
+        let view = cx.update(|cx| {
+            let result = deliver(
+                json!({
+                    "window_id":id, "cwd":directory, "env":env,
+                    "argv":["cmd.exe", "/d", "/s", "/c", tail]
+                }),
+                cx,
+            )
+            .unwrap();
+            assert_eq!(result["action"]["window_id"], id);
+            let workspace = workspace.read(cx);
+            workspace.tabs[workspace.active].focused_view().unwrap().clone()
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let decoy = directory.join("decoy.txt");
+        while !marker.exists() && !decoy.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        command_launch_tests::stop_reader(cx, &view);
+        assert!(!decoy.exists(), "cmd ran the expanded or truncated filename");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap().trim(),
+            r#"intended "two words" "say ""hi""""#
+        );
+    }
+}
+
 pub(super) fn imported_profile(
     directory: &std::path::Path,
     name: &str,

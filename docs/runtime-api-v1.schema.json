@@ -70,6 +70,7 @@
             "agent.wait",
             "window.create",
             "window.close",
+            "window.capture",
             "window.focus",
             "tab.new",
             "tab.close",
@@ -325,6 +326,10 @@
               }
             }
           }
+        },
+        {
+          "if": {"properties": {"method": {"const": "window.capture"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/window_capture_params"}}}
         },
         {
           "if": {
@@ -845,6 +850,17 @@
         "null"
       ],
       "minimum": 0
+    },
+    "window_capture_params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_id": {"type": ["integer", "null"], "minimum": 1},
+        "promo": {"type": "boolean"},
+        "changes": {"type": "boolean"},
+        "highlight": {"type": ["integer", "null"], "minimum": 1},
+        "english": {"type": "boolean"}
+      }
     },
     "window_params": {
       "type": "object",
@@ -1539,6 +1555,18 @@
         "window_id": {
           "$ref": "#/$defs/nullable_window_id"
         },
+        "window_target": {
+          "type": ["string", "null"],
+          "enum": ["focused_existing", null],
+          "description": "Selects only the active regular window. If none is active, Runtime returns no_window. Mutually exclusive with window_id and host_cwd."
+        },
+        "env": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {"minLength": 1, "pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"type": "string", "pattern": "^[^\\u0000]*$"},
+          "description": "Transient environment overlay for this PTY process only. Names and values cannot contain NUL, Pebrel-owned names are reserved, and combined UTF-8 name/value bytes are limited to 16384."
+        },
         "cwd": {
           "type": [
             "string",
@@ -1568,7 +1596,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Direct PTY program argv, mutually exclusive with shell. No shell expansion; server validates a non-empty program, rejects NUL and enforces a 32768-byte aggregate limit."
+          "description": "Direct PTY program argv, mutually exclusive with shell. No implicit shell. An explicitly invoked shell interprets its own command text. The server validates a non-empty program, rejects NUL and enforces a 32768-byte aggregate limit."
         }
       },
       "additionalProperties": false,
@@ -1589,6 +1617,18 @@
       "allOf": [
         {
           "if": {
+            "required": ["window_target"],
+            "properties": {"window_target": {"type": "string"}}
+          },
+          "then": {
+            "properties": {
+              "window_id": {"type": "null"},
+              "host_cwd": {"type": "null"}
+            }
+          }
+        },
+        {
+          "if": {
             "required": [
               "host_cwd"
             ],
@@ -1603,7 +1643,14 @@
               "cwd"
             ],
             "properties": {
-              "cwd": {
+              "env": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {"minLength": 1, "pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"type": "string", "pattern": "^[^\\u0000]*$"},
+          "description": "Transient environment overlay for this PTY process only. Names and values cannot contain NUL, Pebrel-owned names are reserved, and combined UTF-8 name/value bytes are limited to 16384."
+        },
+        "cwd": {
                 "type": "string",
                 "minLength": 1,
                 "pattern": "^/([^/]|$)"

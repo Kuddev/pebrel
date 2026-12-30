@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub enum RuntimeCommand {
     Snapshot,
+    CaptureWindow(capture::Request),
     Conversation {
         window_id: u64,
         pane_id: u64,
@@ -30,6 +31,7 @@ pub enum RuntimeCommand {
     },
     NewTab {
         window_id: Option<u64>,
+        window_target: Option<WindowTarget>,
         cwd: Option<PathBuf>,
         /// Caller-resolved native interpretation of an ambiguous Windows path.
         host_cwd: Option<PathBuf>,
@@ -37,6 +39,7 @@ pub enum RuntimeCommand {
         shell_id: Option<String>,
         /// Literal PTY command; mutually exclusive with an explicit shell id.
         command: Option<crate::config::ui_config::Program>,
+        env: crate::profile_environment::ProfileEnvironment,
     },
     CloseTab {
         window_id: Option<u64>,
@@ -217,14 +220,63 @@ struct WindowParams {
     shell: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowTarget {
+    FocusedExisting,
+}
+
+// Bound the map before profile validation (which checks case-insensitive duplicates).
+// Never include serde's rendering of a malformed value in a Runtime error.
+fn tab_environment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::profile_environment::ProfileEnvironment, D::Error> {
+    use serde::de::Error as _;
+    let values = std::collections::BTreeMap::<String, String>::deserialize(deserializer)
+        .map_err(|_| D::Error::custom("env must be an object with string values"))?;
+    if values.len() > 64 || values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > 16 * 1024
+    {
+        return Err(D::Error::custom("env exceeds 64 entries or 16384 UTF-8 bytes"));
+    }
+    // Runtime overlays must not replace metadata or its legacy aliases. Keep
+    // existing profile files readable even when they contain one of these keys.
+    let reserved = [
+        "PREDICTION_ENDPOINT",
+        "PREDICTION_TOKEN",
+        "NATIVE_RESULTS",
+        "PANE_REMOTE",
+        "BASH_LOGIN_INIT",
+        "CONFIG_FILE",
+        "GPUI_CONFIG",
+    ];
+    for name in values.keys() {
+        let canonical = if crate::platform::environment::names_case_insensitive() {
+            name.to_ascii_uppercase()
+        } else {
+            name.clone()
+        };
+        if canonical == "WSLENV"
+            || canonical.split_once('_').is_some_and(|(prefix, suffix)| {
+                matches!(prefix, "PEBREL" | "NEBULA") && reserved.contains(&suffix)
+            })
+        {
+            return Err(D::Error::custom("env contains a reserved Pebrel variable"));
+        }
+    }
+    crate::profile_environment::ProfileEnvironment::from_pairs(values).map_err(D::Error::custom)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewTabParams {
     window_id: Option<u64>,
+    window_target: Option<WindowTarget>,
     cwd: Option<PathBuf>,
     host_cwd: Option<PathBuf>,
     shell: Option<String>,
     argv: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "tab_environment")]
+    env: crate::profile_environment::ProfileEnvironment,
 }
 
 #[derive(Debug, Deserialize)]
@@ -490,6 +542,7 @@ impl RuntimeCommand {
     pub(super) fn from_request(request: &ApiRequest) -> Result<Self, ApiError> {
         match request.method.as_str() {
             "runtime.snapshot" => Ok(Self::Snapshot),
+            "window.capture" => capture::Request::parse(&request.params).map(Self::CaptureWindow),
             "conversation.read"
             | "conversation.send"
             | "conversation.choose"
@@ -510,6 +563,16 @@ impl RuntimeCommand {
             },
             "tab.new" => {
                 let params: NewTabParams = parse_params(&request.params)?;
+                if params.window_id.is_some() && params.window_target.is_some() {
+                    return Err(ApiError::invalid_params(
+                        "window_id and window_target are mutually exclusive",
+                    ));
+                }
+                if params.window_target.is_some() && params.host_cwd.is_some() {
+                    return Err(ApiError::invalid_params(
+                        "host_cwd cannot be combined with window_target",
+                    ));
+                }
                 for (name, directory) in
                     [("cwd", params.cwd.as_ref()), ("host_cwd", params.host_cwd.as_ref())]
                 {
@@ -551,10 +614,12 @@ impl RuntimeCommand {
                     .transpose()?;
                 Ok(Self::NewTab {
                     window_id: params.window_id,
+                    window_target: params.window_target,
                     cwd: params.cwd,
                     host_cwd: params.host_cwd,
                     shell_id: params.shell,
                     command,
+                    env: params.env,
                 })
             },
             "tab.close" => {

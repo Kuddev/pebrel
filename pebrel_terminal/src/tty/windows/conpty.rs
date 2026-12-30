@@ -216,17 +216,22 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
 
     // Prime the side-loaded OpenConsole's startup handshake: at boot it sends
     // a DA1 query and holds parts of its init until the terminal answers.
-    // Pre-writing the VT100 DA1 response into the input pipe — before the
+    // Pre-writing our normal DA1 response into the input pipe — before the
     // host is even spawned, so it's the first thing it reads — makes the
     // handshake instant instead of a per-pane wait; the same trick
     // Microsoft's own ConPTY tests use. ONLY for the bundled host: the
     // in-box ConPTY may not consume an unsolicited report and would leak
-    // `ESC[?61c` into the shell as typed input.
+    // the reply into the shell as typed input.
     if api.sideloaded {
         use std::io::Write;
-        conin.write_all(b"\x1b[?61c")?;
+        conin.write_all(crate::sixel::PRIMARY_DEVICE_ATTRIBUTES.as_bytes())?;
         crate::pty_trace("DA1 response primed");
     }
+
+    // Start both fallible workers before creating a console or child. If either
+    // fails, dropping our local pipe ends is sufficient to release the other.
+    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY)?;
+    let mut conout = UnblockedReader::new(conout, PIPE_CAPACITY)?;
 
     // Create the Pseudo Console, using the pipes. Win32 input mode (0x4) is
     // an OpenConsole-era flag: the bundled host always understands it, while
@@ -274,7 +279,6 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         return Err(Error::other(format!("CreatePseudoConsole failed: HRESULT {result:#x}")));
     }
 
-    let mut conout = UnblockedReader::new(conout, PIPE_CAPACITY);
     // Declared after conout so every error closes the host while its reader
     // still exists. Spawn failures need the same drain-before-close order as Pty.
     let conpty = Conpty { handle: pty_handle, api };
@@ -285,8 +289,6 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
             return Err(error);
         },
     };
-    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
-
     Ok(Pty::new(conpty, conout, conin, child_watcher))
 }
 
@@ -432,11 +434,7 @@ fn convert_custom_env(
         if previous_key.as_ref().is_some_and(|previous| {
             compare_environment_names(previous, &variable.key_wide) == Ordering::Equal
         }) {
-            warn!(
-                "Omitting environment variable pair with duplicate key: '{}={}'",
-                variable.key.to_string_lossy(),
-                variable.value.to_string_lossy()
-            );
+            warn!("Omitting duplicate environment key: '{}'", variable.key.to_string_lossy());
             continue;
         }
         add_windows_env_key_value_to_block(&mut converted_block, &variable.key, &variable.value);
@@ -557,6 +555,24 @@ mod runtime_asset_tests {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("conpty.dll"), b"dll").unwrap();
         std::fs::write(dir.join("OpenConsole.exe"), b"host").unwrap();
+    }
+
+    #[test]
+    fn refused_pipe_threads_fail_before_creating_a_shell() {
+        let size = crate::event::WindowSize {
+            num_cols: 80,
+            num_lines: 24,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut options = crate::tty::Options::default();
+        options.shell = Some(crate::tty::Shell::new("pebrel-missing-shell.exe".into(), vec![]));
+        for name in ["nebula-tty-reader-thread", "nebula-tty-writer-thread"] {
+            crate::thread::REFUSE_NEXT.set(Some(name));
+            let error = super::new(&options, size).err().expect("thread refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+            assert_eq!(crate::thread::REFUSE_NEXT.get(), None);
+        }
     }
 
     #[test]

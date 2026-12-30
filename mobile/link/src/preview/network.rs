@@ -3,6 +3,9 @@ use std::{
     net::{IpAddr, UdpSocket},
 };
 
+#[cfg(windows)]
+mod windows;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanAddress {
     pub address: IpAddr,
@@ -17,6 +20,9 @@ pub fn addresses() -> io::Result<Vec<LanAddress>> {
         socket.connect("192.0.2.1:9").ok()?;
         Some(socket.local_addr().ok()?.ip())
     });
+    #[cfg(windows)]
+    let mut values = windows::addresses(preferred)?;
+    #[cfg(not(windows))]
     let mut values: Vec<_> = if_addrs::get_if_addrs()?
         .into_iter()
         .filter_map(|interface| {
@@ -34,16 +40,18 @@ pub fn addresses() -> io::Result<Vec<LanAddress>> {
 
 fn sort_addresses(values: &mut Vec<LanAddress>) {
     // 默认路由通常指向 Wi-Fi；手机换网后，二维码中的 Tailnet 地址仍可直连。
-    values.sort_by_key(|entry| {
-        (
-            !is_tailnet(entry.address),
-            !entry.preferred,
-            entry.address.is_ipv6(),
-            entry.name.clone(),
-            entry.address,
-        )
+    // Two adapters may share an address without being adjacent in name
+    // order. Retain its highest-ranked alias, then restore display order.
+    // Both sorts are in-place and borrow the names instead of cloning them.
+    let rank = |entry: &LanAddress| {
+        (!is_tailnet(entry.address), !entry.preferred, entry.address.is_ipv6())
+    };
+    values.sort_unstable_by(|a, b| {
+        (a.address, !a.preferred, &a.name).cmp(&(b.address, !b.preferred, &b.name))
     });
     values.dedup_by_key(|entry| entry.address);
+    values
+        .sort_unstable_by(|a, b| (rank(a), &a.name, a.address).cmp(&(rank(b), &b.name, b.address)));
 }
 
 fn is_tailnet(address: IpAddr) -> bool {
@@ -86,6 +94,21 @@ mod tests {
         assert_eq!(addresses[0].address, "100.64.1.2".parse::<IpAddr>().unwrap());
         assert_eq!(addresses[1].address, "fd7a:115c:a1e0::2".parse::<IpAddr>().unwrap());
         assert_eq!(addresses[2].address, "192.168.1.2".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn a_shared_address_keeps_only_its_first_ranked_alias() {
+        let mut values =
+            vec![entry("10.0.0.2", false), entry("10.0.0.1", false), entry("10.0.0.2", false)];
+        for (entry, name) in values.iter_mut().zip(["A", "B", "C"]) {
+            entry.name = name.into();
+        }
+        let mut preferred = values.clone();
+        preferred[2].preferred = true;
+        sort_addresses(&mut values);
+        assert_eq!(values.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        sort_addresses(&mut preferred);
+        assert_eq!(preferred.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["C", "B"]);
     }
 
     #[test]

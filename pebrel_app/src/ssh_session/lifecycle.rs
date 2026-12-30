@@ -622,9 +622,11 @@ fn resize_grid<H: SshEventHost>(
 ) {
     let mut term = terminal.lock();
     let Some(size) = grid_resize_target(&term, pty_size, preview) else { return };
-    term.resize(size);
+    term.resize_with_pty(size, pty_size);
     drop(term);
-    stream.resize(size);
+    if preview.is_none() {
+        stream.resize(pty_size);
+    }
     event_proxy.send_event(TerminalEvent::Wakeup);
 }
 
@@ -650,6 +652,13 @@ async fn pump_stream<H: SshEventHost>(
     let mut writing: Option<Pin<Box<dyn Future<Output = Result<(), SessionError>> + Send>>> = None;
     loop {
         let sync_deadline = stream.next_sync_timeout();
+        // Check before selecting so continuously ready traffic cannot defer an expired watchdog.
+        if let Some(deadline) = sync_deadline
+            && deadline <= tokio::time::Instant::now().into_std()
+        {
+            handle_sync_deadline(channel, stream, terminal, event_proxy, deadline);
+            continue;
+        }
         tokio::select! {
             result = async { writing.as_mut().expect("pending write").await }, if writing.is_some() => {
                 result?;
@@ -691,10 +700,7 @@ async fn pump_stream<H: SshEventHost>(
                 },
                 _ => {},
             },
-            _ = wait_for_sync(sync_deadline), if sync_deadline.is_some() => {
-                stream.stop_sync(&mut *terminal.lock());
-                event_proxy.send_event(TerminalEvent::Wakeup);
-            },
+            _ = wait_for_sync(sync_deadline), if sync_deadline.is_some() => continue,
             _ = async { tokio::time::sleep_until(eof_deadline.expect("EOF deadline exists")).await }, if eof_deadline.is_some() => {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "SSH connection ended without an exit status").into());
             },
@@ -702,36 +708,65 @@ async fn pump_stream<H: SshEventHost>(
     }
 }
 
-/// Match the local PTY's bounded reads: consume queued output under one grid
-/// lock and publish once. A packet boundary is not a terminal frame boundary.
+fn handle_sync_deadline<H: SshEventHost>(
+    channel: &mut ShellChannel,
+    stream: &mut StreamProcessor,
+    terminal: &FairMutex<Term<H>>,
+    event_proxy: &H,
+    deadline: std::time::Instant,
+) {
+    if stream.next_sync_timeout() != Some(deadline) {
+        return;
+    }
+    // A queued end marker may finish the frame and start another in the same bounded batch.
+    let committed = match channel.ready_message() {
+        Some(message @ (ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. })) => {
+            feed_ready_output(channel, message, stream, terminal, event_proxy)
+        },
+        Some(control) => {
+            channel.pending.push_front(control);
+            false
+        },
+        None => false,
+    };
+    // A repeated begin marker can renew VTE's deadline without committing
+    // the expired frame. Only an actual commit earns a new watchdog period.
+    if !committed && stream.next_sync_timeout().is_some() {
+        stream.stop_sync(&mut *terminal.lock());
+        event_proxy.send_event(TerminalEvent::Wakeup);
+    }
+}
+
+/// Drain ready output under one grid lock and wake at most once per batch.
 fn feed_ready_output<H: SshEventHost>(
     channel: &mut ShellChannel,
     mut message: ChannelMsg,
     stream: &mut StreamProcessor,
     terminal: &FairMutex<Term<H>>,
     event_proxy: &H,
-) {
+) -> bool {
     const MAX_BYTES: usize = 64 * 1024;
     const MAX_MESSAGES: usize = 128;
-    let mut bytes = 0;
+    let mut wire_bytes = 0;
+    let mut parser_input_bytes = 0;
     let mut messages = 0;
     {
         let mut terminal = terminal.lock();
         loop {
             match message {
                 ChannelMsg::Data { data } => {
-                    bytes += data.len();
+                    wire_bytes += data.len();
                     messages += 1;
                     let filtered = match &mut channel.identity_input {
                         Some(filter) => filter.feed(data.as_ref()),
                         None => std::borrow::Cow::Borrowed(data.as_ref()),
                     };
-                    stream.feed(&mut terminal, event_proxy, &filtered);
+                    parser_input_bytes += stream.feed(&mut terminal, event_proxy, &filtered);
                 },
                 ChannelMsg::ExtendedData { data, .. } => {
-                    bytes += data.len();
+                    wire_bytes += data.len();
                     messages += 1;
-                    stream.feed(&mut terminal, event_proxy, data.as_ref());
+                    parser_input_bytes += stream.feed(&mut terminal, event_proxy, data.as_ref());
                 },
                 // Preserve EOF, exit status and other control messages in order.
                 control => {
@@ -739,14 +774,20 @@ fn feed_ready_output<H: SshEventHost>(
                     break;
                 },
             }
-            if bytes >= MAX_BYTES || messages >= MAX_MESSAGES {
+            if wire_bytes >= MAX_BYTES || messages >= MAX_MESSAGES {
                 break;
             }
             let Some(next) = channel.ready_message() else { break };
             message = next;
         }
     }
-    event_proxy.send_event(TerminalEvent::Wakeup);
+    // As on the local PTY, compare the held DEC 2026 tail with the actual
+    // parser input after identity filtering and image marker insertion.
+    let committed = stream.sync_bytes_count() < parser_input_bytes;
+    if committed {
+        event_proxy.send_event(TerminalEvent::Wakeup);
+    }
+    committed
 }
 
 async fn wait_for_sync(deadline: Option<std::time::Instant>) {

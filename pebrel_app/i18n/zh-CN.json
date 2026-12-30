@@ -24,6 +24,8 @@
     "diff_limit": "此差异超过显示限额，可查看完整保留的原文。",
     "fold_expand": "已省略 {count} 行 · 展开",
     "fold_collapse": "收起中间 {count} 行",
+    "repeat_expand": "展开 {count} 条重复日志",
+    "repeat_collapse": "收起 {count} 条重复日志",
     "view": "视图",
     "raw": "原文",
     "no_output": "没有输出",
@@ -109,6 +111,13 @@
     "apply_codex": "应用到 Codex",
     "save": "保存修改",
     "models_fetched": "已拉取 {count} 个模型，保存后生效。"
+  },
+  "touch_scroll": {
+    "group": "远程桌面",
+    "enable": "在当前窗格开启拖动滚动",
+    "disable": "在当前窗格关闭拖动滚动",
+    "enabled": "当前窗格已开启拖动滚动，长按可选字。",
+    "disabled": "当前窗格已恢复鼠标拖选。"
   },
   "terminal_reading": {
     "options": "查找选项",

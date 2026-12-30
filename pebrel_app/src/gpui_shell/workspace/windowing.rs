@@ -9,6 +9,7 @@ pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_wi
 
 mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
+mod screenshot;
 mod startup;
 pub(crate) use startup::open_initial_window;
 use startup::{initial_startup, runtime_window_startup};
@@ -121,8 +122,19 @@ mod transfer_tests;
 pub(crate) enum WorkspaceStartup {
     RestoreOrDefault,
     RestoreUpdate(crate::session::Session),
-    NewTerminal { cwd: Option<PathBuf> },
-    LaunchTerminal { cwd: Option<PathBuf>, launch: crate::session::LaunchSession, hold: bool },
+    NewTerminal {
+        cwd: Option<PathBuf>,
+    },
+    LaunchTerminal {
+        cwd: Option<PathBuf>,
+        launch: crate::session::LaunchSession,
+        hold: bool,
+    },
+    RuntimeTab {
+        cwd: Option<PathBuf>,
+        launch: crate::session::LaunchSession,
+        env: crate::profile_environment::ProfileEnvironment,
+    },
     Empty,
 }
 
@@ -183,6 +195,7 @@ fn runtime_window_policy(command: &RuntimeCommand) -> RuntimeWindowPolicy {
         RuntimeCommand::Focus { .. } => RuntimeWindowPolicy::Focus,
         RuntimeCommand::NewWindow { .. } => RuntimeWindowPolicy::CreateWithoutActivation,
         RuntimeCommand::Snapshot
+        | RuntimeCommand::CaptureWindow(_)
         | RuntimeCommand::Conversation { .. }
         | RuntimeCommand::Tab { .. }
         | RuntimeCommand::CloseWindow { .. }
@@ -236,9 +249,13 @@ pub(crate) struct CrossWindowTabDrag {
     source: WeakEntity<NebulaWorkspace>,
     source_window_id: u64,
     pane_id: u64,
+    preview: Option<WeakEntity<TabDragPreview>>,
 }
 
 impl CrossWindowTabDrag {
+    pub(super) fn owns_live_preview(&self) -> bool {
+        self.preview.as_ref().and_then(|preview| preview.upgrade()).is_some()
+    }
     pub(crate) fn source_window_id(&self) -> u64 {
         self.source_window_id
     }
@@ -487,6 +504,7 @@ fn open_runtime_tab_window(
     shell_id: Option<String>,
     command: Option<crate::config::ui_config::Program>,
     host_cwd: Option<PathBuf>,
+    env: crate::profile_environment::ProfileEnvironment,
 ) -> Result<(u64, u64), ApiError> {
     let (launch, cwd) = super::shell_launch::runtime_tab_launch(
         cwd,
@@ -495,7 +513,7 @@ fn open_runtime_tab_window(
         command.as_ref(),
         cx,
     )?;
-    open_runtime_startup(cx, WorkspaceStartup::LaunchTerminal { cwd, launch, hold: false })
+    open_runtime_startup(cx, WorkspaceStartup::RuntimeTab { cwd, launch, env })
 }
 
 fn open_runtime_startup(cx: &mut App, startup: WorkspaceStartup) -> Result<(u64, u64), ApiError> {
@@ -731,10 +749,24 @@ fn entry_with_pane(pane_id: u64, cx: &mut App) -> Option<WindowEntry> {
 }
 
 fn route_entry(command: &RuntimeCommand, cx: &mut App) -> Result<WindowEntry, ApiError> {
+    if matches!(command, RuntimeCommand::NewTab { window_target: Some(_), .. }) {
+        prune_entries(cx);
+        let active = cx.active_window();
+        return cx
+            .global::<WindowRegistry>()
+            .entries
+            .iter()
+            .find(|entry| entry.role == WindowRole::Regular && active == Some(entry.handle))
+            .cloned()
+            .ok_or_else(|| ApiError::new("no_window", "there is no active regular Pebrel window"));
+    }
     let runtime_hub = cx.global::<WindowRegistry>().runtime_hub.clone();
     let (window_id, pane_id) = match command {
         RuntimeCommand::Conversation { window_id, pane_id, .. } => {
             (Some(*window_id), Some(*pane_id))
+        },
+        RuntimeCommand::CaptureWindow(request) => {
+            return screenshot::resolve(request.window_id, cx);
         },
         RuntimeCommand::Tab { window_id, .. } => (Some(*window_id), None),
         RuntimeCommand::Focus { window_id, pane_id }
@@ -958,27 +990,6 @@ fn dispatch_runtime(dispatch: Arc<RuntimeDispatch>, cx: &mut App) {
             dispatch.respond(response);
             return;
         },
-        RuntimeCommand::NewTab { window_id: None, cwd, host_cwd, shell_id, command }
-            if pebrel_settings::RuntimeSettings::load().windowing_behavior
-                == pebrel_settings::WindowingBehaviorName::UseNew =>
-        {
-            let response = open_runtime_tab_window(
-                cx,
-                cwd.clone(),
-                shell_id.clone(),
-                command.clone(),
-                host_cwd.clone(),
-            )
-            .map(|(window_id, pane_id)| {
-                let snapshot = publish_runtime_snapshot(cx);
-                json!({
-                    "action": { "window_id": window_id, "pane_id": pane_id },
-                    "snapshot": snapshot
-                })
-            });
-            dispatch.respond(response);
-            return;
-        },
         _ => {},
     }
 
@@ -1008,37 +1019,45 @@ fn dispatch_runtime(dispatch: Arc<RuntimeDispatch>, cx: &mut App) {
         return;
     }
 
-    let entry = match route_entry(&dispatch.command, cx) {
-        Ok(entry) => entry,
-        Err(_error)
-            if matches!(dispatch.command, RuntimeCommand::NewTab { window_id: None, .. }) =>
-        {
-            let RuntimeCommand::NewTab { cwd, host_cwd, shell_id, command, .. } = &dispatch.command
-            else {
-                unreachable!()
+    let entry = match &dispatch.command {
+        RuntimeCommand::NewTab {
+            window_id: None,
+            window_target: None,
+            cwd,
+            host_cwd,
+            shell_id,
+            command,
+            env,
+        } => {
+            let behavior = pebrel_settings::RuntimeSettings::load().windowing_behavior;
+            let existing = (behavior != pebrel_settings::WindowingBehaviorName::UseNew)
+                .then(|| select_mru_window(behavior, cx))
+                .flatten();
+            let Some(entry) = existing else {
+                let response = open_runtime_tab_window(
+                    cx, cwd.clone(), shell_id.clone(), command.clone(), host_cwd.clone(), env.clone(),
+                )
+                .map(|(window_id, pane_id)| {
+                    let snapshot = publish_runtime_snapshot(cx);
+                    json!({ "action": { "window_id": window_id, "pane_id": pane_id }, "snapshot": snapshot })
+                });
+                dispatch.respond(response);
+                return;
             };
-            let response = open_runtime_tab_window(
-                cx,
-                cwd.clone(),
-                shell_id.clone(),
-                command.clone(),
-                host_cwd.clone(),
-            )
-            .map(|(window_id, pane_id)| {
-                let snapshot = publish_runtime_snapshot(cx);
-                json!({
-                    "action": { "window_id": window_id, "pane_id": pane_id },
-                    "snapshot": snapshot
-                })
-            });
-            dispatch.respond(response);
-            return;
+            entry
         },
-        Err(error) => {
-            dispatch.respond(Err(error));
-            return;
+        command => match route_entry(command, cx) {
+            Ok(entry) => entry,
+            Err(error) => {
+                dispatch.respond(Err(error));
+                return;
+            },
         },
     };
+    if let RuntimeCommand::CaptureWindow(request) = &dispatch.command {
+        screenshot::start(entry, request.clone(), dispatch.clone(), cx);
+        return;
+    }
     if super::runtime_tabs::dispatch_read(&dispatch, &entry.workspace, cx) {
         return;
     }
@@ -1049,6 +1068,11 @@ fn dispatch_runtime(dispatch: Arc<RuntimeDispatch>, cx: &mut App) {
     let workspace = entry.workspace.clone();
     let result = entry.handle.update(cx, move |_, window, cx| {
         let result = workspace.update(cx, |workspace, cx| {
+            if matches!(command, RuntimeCommand::NewTab { window_target: Some(_), .. })
+                && (workspace.window_hidden || !window.is_window_active())
+            {
+                return Err(ApiError::new("no_window", "the regular window is not focused"));
+            }
             apply_runtime_window_policy(window_policy, workspace, window);
             workspace.execute_runtime_command(&command, window, cx)
         });
@@ -1532,14 +1556,37 @@ impl NebulaWorkspace {
             source: cx.entity().downgrade(),
             source_window_id: self.runtime_window_id,
             pane_id: *focused,
+            preview: None,
         })
     }
 
     pub(crate) fn cross_window_drag_preview(
-        _payload: &CrossWindowTabDrag,
+        payload: &CrossWindowTabDrag,
+        window: &mut Window,
         cx: &mut App,
     ) -> Entity<TabDragPreview> {
-        cx.new(|_| TabDragPreview)
+        let preview = cx.new(|_| TabDragPreview);
+        // GPUI consumes the threshold-crossing move before the row's parent
+        // sees it. Bind this preview even if our own drag is still pending.
+        let attached = payload.source.update(cx, |source, _| {
+            let owner = source.tab_drag.as_mut().and_then(|d| d.cross_window.as_mut());
+            let Some(owner) = owner.filter(|owner| owner.pane_id == payload.pane_id) else {
+                return false;
+            };
+            owner.preview = Some(preview.downgrade());
+            true
+        });
+        if !attached.unwrap_or(false) {
+            // A delayed move can arrive after an already cancelled press.
+            // GPUI installs the drag only after this callback returns.
+            let stale = preview.downgrade();
+            window.defer(cx, move |window, cx| {
+                if stale.upgrade().is_some() {
+                    cx.stop_active_drag(window);
+                }
+            });
+        }
+        preview
     }
 
     pub(crate) fn schedule_move_tab_to_new_window(&self, ix: usize, cx: &mut Context<Self>) {
@@ -1839,10 +1886,12 @@ mod tests {
             RuntimeCommand::CloseWindow { window_id: Some(1) },
             RuntimeCommand::NewTab {
                 window_id: Some(1),
+                window_target: None,
                 cwd: None,
                 host_cwd: None,
                 shell_id: None,
                 command: None,
+                env: Default::default(),
             },
             RuntimeCommand::CloseTab { window_id: Some(1), tab_index: 0 },
             RuntimeCommand::RenameTab {

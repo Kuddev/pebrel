@@ -125,7 +125,8 @@ impl NebulaWorkspace {
             SidebarActivity::Idle => return None,
             SidebarActivity::Running => {
                 let (track, head) = crate::gpui_shell::theme::sidebar_spinner_colors(cx, active);
-                Self::spinner(self.spinner_phase, track, head, cx.weak_entity()).into_any_element()
+                let phase = self.activity_spinner_phase(cx.background_executor().now());
+                Self::spinner(phase, track, head, cx.weak_entity()).into_any_element()
             },
             SidebarActivity::Paused => symbol(IconName::Pause, theme.warning),
             SidebarActivity::Done => {
@@ -157,35 +158,39 @@ impl NebulaWorkspace {
                 // 两处 status 容器的 hover 都用 invisible()：GPUI 的 Hidden
                 // 分支跳过子元素 paint，根本不会走到这里。折叠/滚动则由
                 // 当前 content mask 裁定；不要改成仍会调用 paint 的 opacity(0)。
-                if bounds.intersect(&window.content_mask().bounds).is_empty() {
-                    return;
-                }
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.spinner_visible.set(true);
-                    workspace.arm_activity_spinner_frame(window, cx);
-                });
                 // SVG mask 按宽度等比栅格化；吸附后仍须保持物理像素正方形，
                 // 否则 16×17 的边界会让实际 sprite 中心与旋转中心错开。
                 let side = window.pixel_snap(bounds.size.width.min(bounds.size.height));
                 let origin =
                     window.pixel_snap_point(bounds.center() - gpui::point(side / 2.0, side / 2.0));
                 let bounds = Bounds::new(origin, size(side, side));
-                let center = bounds.center();
-                let scale = window.scale_factor();
-                let transform = gpui::TransformationMatrix::unit()
-                    .translate(center.scale(scale))
-                    .rotate(gpui::radians(phase * std::f32::consts::TAU))
-                    .translate(center.scale(-scale));
-                for (path, matrix, color) in [
-                    ("icons/nebula-spinner-track.svg", gpui::TransformationMatrix::unit(), track),
-                    ("icons/nebula-spinner-arc.svg", transform, head),
-                ] {
-                    if let Err(error) =
-                        window.paint_svg(bounds, path.into(), None, matrix, color.into(), cx)
-                    {
-                        log::warn!("cannot draw activity spinner: {error}");
-                    }
+                if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    return;
                 }
+                if let Err(error) = window.paint_svg(
+                    bounds,
+                    "icons/nebula-spinner-track.svg".into(),
+                    None,
+                    gpui::TransformationMatrix::unit(),
+                    track.into(),
+                    cx,
+                ) {
+                    log::warn!("cannot draw activity spinner track: {error}");
+                }
+                if let Err(error) = window.paint_rotating_svg(
+                    bounds,
+                    "icons/nebula-spinner-arc.svg".into(),
+                    head.into(),
+                    phase,
+                    cx,
+                ) {
+                    log::warn!("cannot draw activity spinner arc: {error}");
+                    return;
+                }
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.spinner_visible = true;
+                    workspace.arm_activity_spinner_frame(window, cx);
+                });
             },
         )
         .size(px(12.0))
@@ -315,7 +320,11 @@ impl NebulaWorkspace {
                     pane_count,
                     local_administrator,
                 } = self.tab_presentation(ix, cx, dark);
-                let hover_group: SharedString = format!("sidebar-tab-hover-{ix}").into();
+                // GPUI retains a pending press under the row's element ID.
+                // A tab taking the same slot must start with fresh input state.
+                let hover_group: SharedString = self.tab_control_id(ix).unwrap_or_default().to_owned().into();
+                let middle_owner = hover_group.clone();
+                let close_owner = hover_group.clone();
                 let cross_window_drag = self.cross_window_drag_payload(ix, cx);
                 // 用户明确设置过的标签色：行左侧一条竖光条（上下各留 7、宽 2.5，
                 // 与旧壳 strip 同源）。默认标签不占这层视觉层级。
@@ -347,10 +356,10 @@ impl NebulaWorkspace {
                     _ => (false, 0.0),
                 };
                 let row = h_flex()
-                .id(("sidebar-tab", ix))
+                .id((hover_group.clone(), ix))
                 .debug_selector(move || format!("sidebar-tab-{ix}"))
-                .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, text| row.tooltip(move |window, cx| {
-                    tab_presentation::tooltip(text.clone(), window, cx)
+                .when_some(tooltip.filter(|_| self.tab_menu.is_none()), |row, hint| row.tooltip(move |window, cx| {
+                    tab_presentation::tooltip(hint.text(cx), window, cx)
                 }))
                 .group(hover_group.clone())
                 .relative()
@@ -418,7 +427,7 @@ impl NebulaWorkspace {
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.request_close_tab(ix, window, cx);
+                        this.close_presented_tab(ix, &middle_owner, window, cx);
                     }),
                 )
                 .on_double_click(cx.listener(move |this, _, window, cx| {
@@ -543,7 +552,7 @@ impl NebulaWorkspace {
                                             .child(Icon::new(IconName::Close).size(px(14.0)))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.request_close_tab(ix, window, cx);
+                                                this.close_presented_tab(ix, &close_owner, window, cx);
                                             })),
                                     ),
                             )
@@ -560,8 +569,8 @@ impl NebulaWorkspace {
                     }),
                 )
                 .when_some(cross_window_drag, |row, payload| {
-                    row.on_drag(payload, |payload, _, _, cx| {
-                        NebulaWorkspace::cross_window_drag_preview(payload, cx)
+                    row.on_drag(payload, |payload, _, window, cx| {
+                        NebulaWorkspace::cross_window_drag_preview(payload, window, cx)
                     })
                 });
                 if dragged {

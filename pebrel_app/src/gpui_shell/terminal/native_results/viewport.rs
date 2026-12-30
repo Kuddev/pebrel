@@ -58,11 +58,16 @@ impl Projection {
         }
         source + extra
     }
-    fn source(&self, visual: f64) -> f64 {
+    fn source(&self, mut visual: f64) -> f64 {
         let mut extra = 0.0;
         for slot in &self.slots {
             let start = slot.start as f64 + extra;
-            if visual <= start {
+            // Pointer and paint coordinates round to viewport-relative f32.
+            // A fractional block above a fold can round its edge down.
+            if slot.height == 0.0 && (visual - self.top) as f32 == (start - self.top) as f32 {
+                visual = start;
+            }
+            if visual < start || (visual == start && slot.height > 0.0) {
                 break;
             }
             if visual < start + slot.height {
@@ -121,9 +126,34 @@ pub(in crate::gpui_shell::terminal) struct Views {
     sources: Vec<(Weak<Surface>, u64, i64)>,
     expanded_folds: std::collections::HashSet<u64>,
     fold_anchor: Option<f64>,
+    repeats: super::repeated::Repeats,
 }
 
 impl Views {
+    pub fn badges(&self) -> Vec<(i64, f32, i64, bool)> {
+        let p = self.projection.borrow();
+        if !p.active {
+            return Vec::new();
+        }
+        self.repeats
+            .groups
+            .iter()
+            .filter_map(|run| {
+                let row = p.visual((run.start + run.stride - 1) as f64) - p.top;
+                (row + 1.0 > 0.0 && row < p.screen as f64)
+                    .then(|| (run.start, row as f32, run.count, self.repeats.expanded(run.start)))
+            })
+            .collect()
+    }
+
+    pub fn toggle_repeat(&mut self, start: i64) {
+        let p = self.projection.borrow();
+        if p.active && self.repeats.groups.iter().any(|run| run.start == start) {
+            self.fold_anchor = Some(p.source(p.top));
+            self.repeats.toggle(start);
+        }
+    }
+
     pub fn fold_expanded(&self, id: u64) -> bool {
         self.expanded_folds.contains(&id)
     }
@@ -183,6 +213,7 @@ impl Views {
         term: &mut Term<EventProxy>,
         screen: usize,
         automatic_command_views: bool,
+        repeat_cols: Option<usize>,
         cx: &gpui::App,
     ) {
         let floor = (term.grid().scrolled_out() + term.history_size()) as i64;
@@ -199,6 +230,7 @@ impl Views {
         if source_layout_changed {
             self.epoch = Some(term.reading_epoch());
             self.sources.clear();
+            self.repeats = Default::default();
             // 只在重排/新增锚点时重建稀疏索引，普通滚轮不扫描历史或重建 Markdown。
             for row in term.topmost_line().0..=term.bottommost_line().0 {
                 if let Some(marker) = term.grid()[Line(row)].leading_inline_marker()
@@ -256,7 +288,9 @@ impl Views {
             (start <= projection.top && projection.top < start + slot.height)
                 .then_some((slot.id, projection.top - start))
         });
-        let had_slots = !projection.slots.is_empty();
+        // Alternate-screen and mouse modes suspend projection, not the
+        // primary document's scroll anchor. Expanded groups have no slots.
+        let had_slots = projection.active || !projection.slots.is_empty();
         let follow = !had_slots
             || projection.visual(projection.bottom as f64)
                 - projection.screen as f64
@@ -300,6 +334,28 @@ impl Views {
                 Some(Slot { id: source.id, start: *start, rows, height, hide_source: true })
             })
             .collect();
+        if let Some(cols) = repeat_cols.filter(|cols| *cols > 0) {
+            self.repeats.update(term, floor, cols);
+        } else {
+            self.repeats.groups.clear();
+        }
+        for run in &self.repeats.groups {
+            if !self.repeats.expanded(run.start) {
+                // The original first record stays in the VT grid, including its
+                // soft wraps. Its suffix consumes exactly zero visual rows.
+                let start = run.start + run.stride;
+                projection.slots.push(Slot {
+                    id: u64::MAX,
+                    start,
+                    rows: (run.end() - start) as u16,
+                    height: 0.0,
+                    hide_source: true,
+                });
+            }
+        }
+        if !self.repeats.groups.is_empty() && !self.sources.is_empty() {
+            projection.slots.sort_unstable_by_key(|slot| slot.start);
+        }
         projection.floor = floor;
         projection.first = first;
         // 跟随实际内容末尾，不能把光标后的空白屏幕算成输出并将结果挤出视口。
@@ -310,8 +366,9 @@ impl Views {
         let live_end = last_content.max(term.grid().cursor.point.line.0.max(0) as usize + 1);
         projection.bottom = floor + live_end as i64;
         projection.screen = screen;
-        projection.active = !projection.slots.is_empty();
+        projection.active = !projection.slots.is_empty() || !self.repeats.groups.is_empty();
         if !projection.active {
+            self.fold_anchor = None;
             term.set_presentation_origin(None);
             if had_slots && follow && !external_scroll {
                 term.scroll_display(pebrel_terminal::grid::Scroll::Bottom);
@@ -444,6 +501,26 @@ mod tests {
             assert_eq!(scrolled.origin.y, original.origin.y - px(20.0));
             assert_eq!(scrolled.size, original.size);
         }
+    }
+
+    #[test]
+    fn zero_height_repeats_hit_the_next_source_even_at_the_exact_boundary() {
+        let p = Projection {
+            slots: vec![
+                Slot { id: 42, start: 1, rows: 1, height: 2.5, hide_source: true },
+                Slot { id: u64::MAX, start: 4, rows: 22, height: 0.0, hide_source: true },
+            ],
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(p.row(26.0), 5.5);
+        assert_eq!(p.source_row(5.5), 26.0);
+        assert_eq!(p.source_row(5.25), 3.75);
+        assert_eq!(p.source_row(5.75), 26.25);
+        assert!(p.covers(4) && p.covers(25) && !p.covers(26));
+        let mut fractional = p;
+        fractional.slots[0].height = 2.1;
+        assert_eq!(fractional.source_row(fractional.row(26.0)), 26.0);
     }
 
     #[test]

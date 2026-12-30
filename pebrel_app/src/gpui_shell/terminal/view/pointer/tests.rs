@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 mod application_mouse;
 mod shell_pointer;
+mod touchscreen;
 
 struct Probe {
     terminal: Entity<TerminalView>,
@@ -48,8 +49,9 @@ fn open(cx: &mut TestAppContext) -> (Entity<Probe>, VisualTestContext) {
     });
     let mut output = None;
     let (_, window) = cx.add_window_view(|window, cx| {
+        let mut attempted = false;
         let terminal = cx.new(|cx| {
-            TerminalView::new(
+            TerminalView::start_with_local_spawn(
                 1,
                 (80, 24),
                 super::super::TerminalLaunch::Local {
@@ -61,10 +63,18 @@ fn open(cx: &mut TestAppContext) -> (Entity<Probe>, VisualTestContext) {
                     )),
                     shell_name: None,
                 },
+                None,
+                &Default::default(),
                 window,
                 cx,
+                |_, _, _, _, _| {
+                    attempted = true;
+                    Err(std::io::ErrorKind::NotFound.into())
+                },
             )
         });
+        assert!(attempted, "pointer tests must use the injected local launch");
+        assert!(terminal.read(cx).session.is_none());
         let input = cx.new(|cx| InputState::new(window, cx));
         input.read(cx).focus_handle(cx).focus(window, cx);
         let view = cx.new(|cx| {
