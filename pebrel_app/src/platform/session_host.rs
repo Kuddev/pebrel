@@ -377,10 +377,13 @@ fn receive(mut stream: &TcpStream, deadline: Instant) -> io::Result<[u8; 32]> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::profile as test_profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn profile() -> tempfile::TempDir {
+    pub(crate) fn profile() -> tempfile::TempDir {
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));

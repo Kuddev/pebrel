@@ -5,6 +5,8 @@ mod client;
 mod command;
 mod hooks;
 mod notifications;
+#[cfg(test)]
+mod process_tests;
 mod protocol;
 mod publisher;
 mod server;
@@ -66,9 +68,13 @@ fn read_inventory(mut input: impl BufRead) -> io::Result<Vec<(u64, String, Optio
 }
 
 fn inventory_with_scopes() -> io::Result<(Survivors, ProcessScopes)> {
+    inventory_at(&root()?)
+}
+
+fn inventory_at(root: &std::path::Path) -> io::Result<(Survivors, ProcessScopes)> {
     let mut panes = BTreeMap::new();
     let mut scopes = ProcessScopes::new();
-    for endpoint in transport::discover(&root()?)? {
+    for endpoint in transport::discover(root)? {
         let stream = endpoint.connect()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         send(&stream, &Request::List)?;
@@ -90,13 +96,17 @@ pub(crate) fn initialize() -> io::Result<()> {
     {
         return Ok(());
     }
-    let (survivors, scopes) = inventory_with_scopes()?;
+    initialize_at(&root()?, None)
+}
+
+fn initialize_at(root: &std::path::Path, current: Option<Endpoint>) -> io::Result<()> {
+    let (survivors, scopes) = inventory_at(root)?;
     let identities = survivors.iter().map(|(&id, (_, identity))| (id, identity.clone())).collect();
     let _ = DIRECTORY.set(Directory {
         survivors: Mutex::new(survivors),
         scopes,
         identities: Mutex::new(identities),
-        current: Mutex::new(None),
+        current: Mutex::new(current),
     });
     Ok(())
 }
