@@ -319,8 +319,22 @@ impl NebulaWorkspace {
         let language = workspace_ui_language();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let owner = owner.clone();
+            let path = row.path.clone();
             let row = row.clone();
             menu.item(
+                gpui_component::menu::PopupMenuItem::new(language.text(Message::FilesCopyPath))
+                    .icon(IconName::Copy)
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                        crate::gpui_shell::toast::toast(
+                            window,
+                            cx,
+                            crate::display::ToastKind::Success,
+                            language.text(Message::EditorClipboardCopied),
+                        );
+                    }),
+            )
+            .item(
                 gpui_component::menu::PopupMenuItem::new(language.text(Message::RemoteRename))
                     .on_click(move |_, window, cx| {
                         if let Some(owner) = owner.upgrade() {

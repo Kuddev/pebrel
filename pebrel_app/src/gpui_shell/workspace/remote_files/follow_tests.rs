@@ -388,6 +388,48 @@ fn select_remote_rows(fixture: &mut Fixture) {
 }
 
 #[gpui::test]
+fn remote_copy_path_uses_the_clicked_row_and_preserves_the_transfer_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open(cx);
+    let directory = "/srv/Alpha 中";
+    listed(&mut fixture, directory);
+    select_remote_rows(&mut fixture);
+    fixture.window.simulate_keystrokes("ctrl-c");
+    fixture.window.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    });
+
+    let folder = "/srv/Alpha 中/data set";
+    {
+        let mut store = fixture.stores[0].lock().unwrap();
+        store.extra_files.push("data set".into());
+        store.kinds.insert(folder.into(), SftpEntryKind::Directory);
+    }
+    click(&mut fixture, "remote-files-refresh");
+    listed(&mut fixture, directory);
+    let window = &mut fixture.window;
+    let file = "/srv/Alpha 中/listing.txt";
+    for (selector, keys, expected) in [
+        ("remote-row-/srv/Alpha 中/data set", "escape", "unchanged"),
+        ("remote-row-/srv/Alpha 中/data set", "down enter", folder),
+        ("remote-row-/srv/Alpha 中/listing.txt", "down enter", file),
+    ] {
+        let row = window.debug_bounds(selector).unwrap().center();
+        window.simulate_mouse_down(row, MouseButton::Right, gpui::Modifiers::default());
+        window.simulate_mouse_up(row, MouseButton::Right, gpui::Modifiers::default());
+        window.simulate_keystrokes(keys);
+        assert_eq!(window.read_from_clipboard().unwrap().text().as_deref(), Some(expected));
+    }
+    fixture.workspace.read_with(window, |workspace, _| {
+        let browser = &workspace.remote_browser;
+        assert!(browser.context_menu.is_none());
+        assert!(browser.rename.is_none());
+        assert_eq!(browser.clipboard.as_ref().unwrap().entries[0].path, file);
+    });
+}
+
+#[gpui::test]
 fn remote_delete_cancel_and_confirm_use_the_selection(cx: &mut TestAppContext) {
     let mut fixture = open(cx);
     let path = "/srv/Alpha 中";
