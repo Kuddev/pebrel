@@ -9,6 +9,7 @@ mod notifications;
 mod process_tests;
 mod protocol;
 mod publisher;
+mod registry;
 mod server;
 use crate::platform::session_host as transport;
 

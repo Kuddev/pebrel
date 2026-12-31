@@ -21,8 +21,6 @@ mod tests;
 
 pub(super) struct Pane {
     pub(super) pid: u32,
-    pub(super) gui_pid: Option<std::num::NonZeroU32>,
-    pub(super) identity: String,
     pub(super) term: Arc<FairMutex<Term<Publisher>>>,
     pub(super) publisher: Publisher,
 }

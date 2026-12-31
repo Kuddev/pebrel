@@ -7,13 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
-use pebrel_terminal::Term;
 use pebrel_terminal::event::{Notify, VoidListener, WindowSize};
 use pebrel_terminal::event_loop::Msg;
 use pebrel_terminal::grid::Dimensions;
 use pebrel_terminal::index::{Column, Point};
 use pebrel_terminal::sync::FairMutex;
-use pebrel_terminal::tty;
+use pebrel_terminal::{Term, tty};
 
 use super::*;
 
@@ -98,28 +97,12 @@ fn participant() {
     }
     let endpoint = transport::discover(&root).unwrap().pop().unwrap();
     initialize_at(&root, Some(endpoint)).unwrap();
+    if let Some(stage) = role.strip_prefix("group-") {
+        return group_client(&root, stage);
+    }
     let fresh = role == "owner";
     assert_eq!(has_live(PANE), !fresh);
-    let (program, args) = if !fresh {
-        ("must-not-relaunch", vec![])
-    } else if transport::CONPTY {
-        ("cmd.exe", vec!["/d", "/q", "/c", "work.cmd"])
-    } else {
-        ("/bin/sh", vec!["work.sh"])
-    };
-    let mut options = tty::Options::default();
-    options.shell =
-        Some(tty::Shell::new(program.into(), args.into_iter().map(String::from).collect()));
-    options.working_directory = Some(root);
-    options.env.insert(crate::ai_hook::PANE_ENV.into(), PANE.to_string());
-    options.env.insert(crate::agent_env::PROCESS_ENV.into(), std::process::id().to_string());
-    let size = WindowSize { num_lines: 12, num_cols: 80, cell_width: 8, cell_height: 16 };
-    let config =
-        pebrel_terminal::term::Config { conpty_resize: transport::CONPTY, ..Default::default() };
-    let term = Arc::new(FairMutex::new(Term::new(config.clone(), &size, VoidListener)));
-    let pid = Arc::new(AtomicU32::new(0));
-    let input =
-        connect(size, options, &config, term.clone(), VoidListener, pid.clone(), None).unwrap();
+    let (term, pid, input) = open_pane(root, PANE, fresh);
     let screen = || {
         let term = term.lock();
         term.bounds_to_string(
@@ -151,6 +134,125 @@ fn participant() {
     }
     input.0.send(Msg::Shutdown).unwrap();
     drain();
+}
+
+type Client =
+    (Arc<FairMutex<Term<VoidListener>>>, Arc<AtomicU32>, pebrel_terminal::event_loop::Notifier);
+
+fn open_pane(root: PathBuf, id: u64, fresh: bool) -> Client {
+    let (program, args) = if !fresh {
+        ("must-not-relaunch", vec![])
+    } else if transport::CONPTY {
+        ("cmd.exe", vec!["/d", "/q", "/c", "work.cmd"])
+    } else {
+        ("/bin/sh", vec!["work.sh"])
+    };
+    let mut options = tty::Options::default();
+    options.shell =
+        Some(tty::Shell::new(program.into(), args.into_iter().map(String::from).collect()));
+    options.working_directory = Some(root);
+    options.env.insert(crate::ai_hook::PANE_ENV.into(), id.to_string());
+    options.env.insert(crate::agent_env::PROCESS_ENV.into(), std::process::id().to_string());
+    let size = WindowSize { num_lines: 12, num_cols: 80, cell_width: 8, cell_height: 16 };
+    let config =
+        pebrel_terminal::term::Config { conpty_resize: transport::CONPTY, ..Default::default() };
+    let term = Arc::new(FairMutex::new(Term::new(config.clone(), &size, VoidListener)));
+    let pid = Arc::new(AtomicU32::new(0));
+    let input =
+        connect(size, options, &config, term.clone(), VoidListener, pid.clone(), None).unwrap();
+    (term, pid, input)
+}
+
+fn group_client(root: &Path, stage: &str) {
+    let fresh = stage == "owner";
+    let ids = (PANE + u64::from(stage == "finish"))..(PANE + 4);
+    if !fresh {
+        assert_eq!(recoverable_ids(), ids.clone().collect::<Vec<_>>());
+    }
+    // Start every connection before waiting on any one of them.
+    let clients: Vec<_> = ids
+        .map(|id| {
+            let cwd = root.join(id.to_string());
+            (id, open_pane(cwd, id, fresh))
+        })
+        .collect();
+    for (id, (term, pid, input)) in &clients {
+        let cwd = root.join(id.to_string());
+        let pid = wait_for("group shell PID", || NonZeroU32::new(pid.load(Ordering::Acquire)));
+        let marker = format!("{pid}:{}", identity(*id).unwrap());
+        let contains = |text: &str| {
+            let term = term.lock();
+            term.bounds_to_string(
+                Point::new(term.topmost_line(), Column(0)),
+                Point::new(term.bottommost_line(), term.last_column()),
+            )
+            .contains(text)
+        };
+        if fresh {
+            wait_for("initial group output", || contains("before-crash").then_some(()));
+            fs::write(cwd.join("identity"), marker).unwrap();
+        } else {
+            assert_eq!(fs::read_to_string(cwd.join("identity")).unwrap(), marker);
+            wait_for("group detached output", || contains("detached-output").then_some(()));
+            assert!(contains("before-crash"));
+            assert!(term.lock().history_size() > 0);
+            let reply = format!("reply-{id}");
+            if stage == "restart" {
+                input.notify(format!("{id}\r").into_bytes());
+                wait_for("individual shell input", || contains(&reply).then_some(()));
+            } else {
+                assert!(contains(&reply));
+            }
+        }
+    }
+    if fresh {
+        fs::write(root.join("ready"), "ok").unwrap();
+        wait_for::<()>("group controller crash", || None);
+    }
+    let mut remaining = clients.into_iter();
+    if stage == "restart" {
+        // Close one tab, then install an update with its three siblings alive.
+        let (_, (_, _, first)) = remaining.next().unwrap();
+        first.0.send(Msg::Shutdown).unwrap();
+        detach_for_update();
+    }
+    for (_, (_, _, input)) in remaining {
+        input.0.send(Msg::Shutdown).unwrap();
+    }
+    drain();
+}
+
+#[test]
+fn four_tasks_survive_controller_death_and_only_explicitly_closed_panes_retire() {
+    let profile = transport::test_profile();
+    let root = profile.path();
+    let panes: Vec<_> = (PANE..PANE + 4).map(|id| root.join(id.to_string())).collect();
+    for cwd in &panes {
+        fs::create_dir(cwd).unwrap();
+        fs::write(cwd.join("work.sh"), SHELL).unwrap();
+        fs::write(cwd.join("work.cmd"), CMD.replace('\n', "\r\n")).unwrap();
+    }
+    let mut host = Process::start(root, "host");
+    wait_for("group host", || transport::discover(root).unwrap().pop());
+    let mut owner = Process::start(root, "group-owner");
+    wait_for("all four panes ready", || {
+        assert!(owner.0.try_wait().unwrap().is_none());
+        root.join("ready").is_file().then_some(())
+    });
+    owner.0.kill().unwrap();
+    assert!(!owner.0.wait().unwrap().success());
+    for cwd in &panes {
+        fs::write(cwd.join("release"), "ok").unwrap();
+    }
+    wait_for("all four workloads without UI", || {
+        panes.iter().all(|cwd| cwd.join("progress").is_file()).then_some(())
+    });
+    Process::start(root, "group-restart").success();
+    wait_for("one explicit close", || (inventory_at(root).unwrap().0.len() == 3).then_some(()));
+    Process::start(root, "group-finish").success();
+    wait_for("last three closes", || inventory_at(root).unwrap().0.is_empty().then_some(()));
+    host.success();
+    assert!(transport::discover(root).unwrap().is_empty());
 }
 
 #[test]

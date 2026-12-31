@@ -11,7 +11,7 @@ fn pane() -> (Arc<Pane>, mpsc::Receiver<Msg>) {
     let (tx, rx) = EventLoopSender::standalone().unwrap();
     assert!(publisher.input.set(tx).is_ok());
     let term = Arc::new(FairMutex::new(Term::new(Default::default(), &size, publisher.clone())));
-    (Arc::new(Pane { pid: 42, gui_pid: None, identity: "test".into(), term, publisher }), rx)
+    (Arc::new(Pane { pid: 42, term, publisher }), rx)
 }
 
 fn feed(pane: &Pane, parser: &mut StreamProcessor, bytes: &[u8]) {
