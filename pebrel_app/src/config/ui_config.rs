@@ -39,8 +39,8 @@ use crate::config::window::WindowConfig;
 #[rustfmt::skip]
 pub const DEFAULT_HINT_REGEX: &str = "(?:\
     (?m:^[a-z0-9_.-]+@[a-z0-9_.-]+:/[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s`]*[$#])|\
-    \"(?:[a-z]:[/\\\\]|\\\\\\\\|~[/\\\\])[^\u{0000}-\u{001F}\u{007F}-\u{009F}\"\\r\\n]+\"|\
-    '(?:[a-z]:[/\\\\]|\\\\\\\\|~[/\\\\])[^\u{0000}-\u{001F}\u{007F}-\u{009F}'\\r\\n]+'|\
+    \"(?:[a-z]:[/\\\\]|\\\\\\\\|~[/\\\\])[^\u{0000}-\u{001F}\u{007F}-\u{009F}\"\\r\\n]*\"|\
+    '(?:[a-z]:[/\\\\]|\\\\\\\\|~[/\\\\])[^\u{0000}-\u{001F}\u{007F}-\u{009F}'\\r\\n]*'|\
     \\[[^\u{0000}-\u{001F}\u{007F}-\u{009F}\r\n\\]]+\\]\\((?:[^\u{0000}-\u{001F}\u{007F}-\u{009F}\r\n()]|\\([^\u{0000}-\u{001F}\u{007F}-\u{009F}\r\n()]*\\))+\\)|\
     (ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file:|git://|ssh:|ftp://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s{-}\\^⟨⟩`，。；：！？、\\\\]+|\
     (?:(?-u:\\b)[a-z]:[/\\\\]|\\\\\\\\)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>\"\\s{-}\\^⟨⟩`*?:，。；：！？、]+|\
@@ -544,6 +544,18 @@ pub struct HintMouse {
 pub struct LazyRegex(Arc<Mutex<LazyRegexVariant>>);
 
 impl LazyRegex {
+    /// Compile and identify the grammar under one lock. Continuations are an
+    /// extension of the built-in mouse hints, never of user-provided regexes.
+    pub(crate) fn with_hint_pattern<T>(
+        &self,
+        f: impl FnOnce(&mut RegexSearch, bool) -> T,
+    ) -> Option<T> {
+        let mut variant = self.0.lock().unwrap_or_else(|lock| lock.into_inner());
+        let builtin = matches!(&*variant,
+            LazyRegexVariant::Pattern(s) | LazyRegexVariant::Compiled(s, _) if s == DEFAULT_HINT_REGEX);
+        variant.compiled().map(|regex| f(regex, builtin))
+    }
+
     /// Execute a function with the compiled regex DFAs as parameter.
     pub fn with_compiled<T, F>(&self, f: F) -> Option<T>
     where

@@ -3,14 +3,7 @@
 use super::*;
 use pebrel_terminal::term::cell::Flags;
 
-const MAX_TABLE_ROWS: usize = 32;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TableLink {
-    pub fragments: Vec<Match>,
-    pub target: String,
-    pub complete: bool,
-}
+use super::wrapped::MAX_ROWS;
 
 struct CellText {
     bounds: Match,
@@ -78,7 +71,7 @@ fn continuation<T>(term: &Term<T>, line: Line, left: usize) -> bool {
     })
 }
 
-pub(super) fn at<T>(term: &Term<T>, point: Point) -> Option<TableLink> {
+pub(super) fn at<T>(term: &Term<T>, point: Point) -> Option<FragmentedLink> {
     // Like `hyperlink_at`: a hover point can lead the grid by a column/row during a resize.
     let grid = term.grid();
     if point.column.0 >= grid.columns() || point.line.0 >= grid.screen_lines() as i32 {
@@ -93,7 +86,7 @@ pub(super) fn at<T>(term: &Term<T>, point: Point) -> Option<TableLink> {
     if anchor.0 > left + 2 {
         return None;
     }
-    for _ in 0..MAX_TABLE_ROWS {
+    for _ in 0..MAX_ROWS {
         if web_url(&first.text) {
             break;
         }
@@ -110,8 +103,11 @@ pub(super) fn at<T>(term: &Term<T>, point: Point) -> Option<TableLink> {
     if !web_url(&first.text) {
         return None;
     }
-    let mut link =
-        TableLink { fragments: vec![first.bounds.clone()], target: first.text, complete: true };
+    let mut link = FragmentedLink {
+        fragments: vec![first.bounds.clone()],
+        target: first.text,
+        complete: true,
+    };
     let mut last = first.bounds;
     loop {
         let next_line = last.end().line + 1;
@@ -126,7 +122,7 @@ pub(super) fn at<T>(term: &Term<T>, point: Point) -> Option<TableLink> {
             break;
         }
         // 到限额仍有续行就放弃重建，不能把一个看似合法的前缀当作完整目标。
-        if link.fragments.len() == MAX_TABLE_ROWS || link.target.len() + next.text.len() > 65_536 {
+        if link.fragments.len() == MAX_ROWS || link.target.len() + next.text.len() > 65_536 {
             link.complete = false;
             break;
         }
