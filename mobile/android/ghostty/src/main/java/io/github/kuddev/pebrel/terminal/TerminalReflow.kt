@@ -1,7 +1,7 @@
 package io.github.kuddev.pebrel.terminal
 
 /** 手机阅读投影：仅重排不可变单元格，不回写桌面 PTY，不重新解释 ANSI。 */
-internal fun reflowTerminal(source: TerminalFrame, columns: Int): TerminalFrame {
+internal fun reflowTerminal(source: TerminalFrame, columns: Int, cursorAnchored: Boolean): TerminalFrame {
     require(columns >= 2)
     if (columns >= source.columns) return source
     val result = ArrayList<TerminalRow?>()
@@ -40,7 +40,9 @@ internal fun reflowTerminal(source: TerminalFrame, columns: Int): TerminalFrame 
                 column += width
             }
         }
-        if (source.cursorVisible && y == source.cursorY) extent = maxOf(extent, source.cursorX + 1)
+        // Keep wrapped trailing spaces through hide/show; meta[4] alone controls cursor paint.
+        val cursorRow = cursorAnchored && y == source.cursorY
+        if (cursorRow) extent = maxOf(extent, source.cursorX + 1)
         var column = 0
         while (column < extent) {
             val offset = column * 6
@@ -48,7 +50,7 @@ internal fun reflowTerminal(source: TerminalFrame, columns: Int): TerminalFrame 
             if (width == 0) { column++; continue }
             if (x + width > columns) finish(wrapped = true)
             if (x == 0) rowSourceOffset = y * source.columns + column
-            if (source.cursorVisible && y == source.cursorY && source.cursorX in column until column + width) {
+            if (cursorRow && source.cursorX in column until column + width) {
                 cursorX = x + source.cursorX - column
                 cursorY = result.size
             }

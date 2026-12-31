@@ -53,6 +53,8 @@ class TerminalSnapshotView(context: Context) : View(context) {
     private var composingText = ""
     private var followInputCursor = false
     private var followOutput = true
+    // A known cursor cell still occupies its place in the grid while a TUI hides it to repaint.
+    private var cursorAnchored = false
     private var renderedFrame: TerminalFrame? = null
     private var projectedSource: TerminalFrame? = null
     private var projectedColumns = 0
@@ -126,9 +128,13 @@ class TerminalSnapshotView(context: Context) : View(context) {
     var frame: TerminalFrame? = null
         set(value) {
             if (field === value) return
-            val follow = field == null || followOutput
+            val prior = field
+            val follow = prior == null || followOutput
             val previous = renderedFrame
-            val previousSourceColumns = field?.columns
+            val sameCursorCell = cursorAnchored && prior != null && value != null &&
+                prior.columns == value.columns && prior.rows.size == value.rows.size &&
+                prior.history == value.history && prior.cursorX == value.cursorX && prior.cursorY == value.cursorY
+            cursorAnchored = value?.cursorVisible == true || sameCursorCell
             field = value
             // 选择固定在用户看到的投影帧上；退出选择后才恢复到最新输出。
             if (selection.active && value != null) { invalidate(); return }
@@ -145,7 +151,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
             val history = renderedFrame?.history
             if (!follow && oldHistory != null && history != null &&
                 !oldHistory.applicationScroll && !history.applicationScroll &&
-                previousSourceColumns == value?.columns) {
+                prior?.columns == value?.columns) {
                 // 用原网格坐标保住阅读锚点，手机换行后不能把投影行当成桌面行。
                 val oldRow = (offsetY / cellHeight).toInt().coerceIn(0, previous.rows.lastIndex)
                 val columns = value!!.columns
@@ -157,10 +163,11 @@ class TerminalSnapshotView(context: Context) : View(context) {
                     ?: (relative / columns).toInt()
                 offsetY = row.coerceAtLeast(0) * cellHeight + offsetY % cellHeight
             }
-            // 桌面网格包含光标下方的空白；从网格底部回跳会把真实输出顶出屏幕。
-            // 首帧从顶部开始，只在当前视口装不下光标时滚动，不修改任何终端行。
-            if (follow && value?.cursorVisible != true) offsetY = maxY()
-            if (height > 0 && (follow || followInputCursor)) revealCursor(followInputCursor)
+            // A cursor visibility change is not a request to scroll. A real move,
+            // phone reflow above the cursor, or explicit input can still reveal it.
+            val moved = !sameCursorCell || previous?.cursorY != renderedFrame?.cursorY
+            if (follow && !cursorAnchored) offsetY = maxY()
+            if (height > 0 && (followInputCursor || (follow && moved))) revealCursor(followInputCursor)
             constrainOffsets()
             invalidate()
         }
@@ -207,12 +214,13 @@ class TerminalSnapshotView(context: Context) : View(context) {
         if (projectedSource === source && projectedColumns == columns) return
         projectedSource = source
         projectedColumns = columns
-        renderedFrame = if (source != null && columns > 0) reflowTerminal(source, columns) else source
+        renderedFrame = if (source != null && columns > 0) reflowTerminal(source, columns, cursorAnchored) else source
     }
 
     private fun maxY() = max(0f, ((selection.frame ?: renderedFrame)?.rows?.size ?: 0) * cellHeight - visibleHeight)
     private fun revealCursor(horizontal: Boolean) {
-        val frame = renderedFrame?.takeIf { it.cursorVisible } ?: return
+        if (!cursorAnchored) return
+        val frame = renderedFrame ?: return
         val y = frame.cursorY * cellHeight
         if (y < offsetY) offsetY = y
         else if (y + cellHeight > offsetY + visibleHeight) offsetY = y + cellHeight - visibleHeight
@@ -268,7 +276,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         selection.clear()
         metrics()
         reproject()
-        if (followOutput && frame?.cursorVisible != true) offsetY = maxY()
+        if (followOutput && !cursorAnchored) offsetY = maxY()
         if (followOutput || followInputCursor) revealCursor(followInputCursor)
         constrainOffsets()
     }
@@ -549,7 +557,7 @@ class TerminalSnapshotView(context: Context) : View(context) {
         metrics(); reproject()
         offsetX = 0f; offsetY = 0f
         followOutput = true
-        if (frame?.cursorVisible != true) offsetY = maxY()
+        if (!cursorAnchored) offsetY = maxY()
         revealCursor(false)
         invalidate(); reportZoom(false)
     }
