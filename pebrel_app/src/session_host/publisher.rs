@@ -3,7 +3,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufWriter, Write};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use pebrel_terminal::Term;
 use pebrel_terminal::event::{Event, EventListener, StreamChange, WindowSize};
@@ -29,6 +30,7 @@ pub(super) struct Pane {
 pub(super) struct Publisher {
     pub(super) input: Arc<OnceLock<EventLoopSender>>,
     state: Arc<Mutex<State>>,
+    checkpoint_ready: Arc<Condvar>,
 }
 
 struct Frame(Output, Box<[u8]>);
@@ -76,7 +78,11 @@ impl Publisher {
             sync: 0,
             ended: false,
         };
-        Self { input: Default::default(), state: Arc::new(Mutex::new(state)) }
+        Self {
+            input: Default::default(),
+            state: Arc::new(Mutex::new(state)),
+            checkpoint_ready: Default::default(),
+        }
     }
 
     /// Validate the writer generation and post the message under the same lock
@@ -104,6 +110,7 @@ impl Publisher {
         let mut state = self.state.lock().unwrap();
         if !state.ended {
             state.ended = true;
+            self.checkpoint_ready.notify_all();
             if let Some(status) = state.exit_status {
                 state.publish(Output::ChildExit(status), &[]);
             }
@@ -122,10 +129,13 @@ impl EventListener for Publisher {
             StreamChange::Output(bytes, pending) => {
                 // Retain a small parser warm-up suffix plus any uncommitted
                 // synchronized frame. Never replay it into the visible grid.
-                let limit = CHUNK + state.sync.max(pending).min(CONTROL);
+                let limit = CHUNK + pending.min(CONTROL);
                 state.tail.extend(bytes);
                 let excess = state.tail.len().saturating_sub(limit);
                 state.tail.drain(..excess);
+                if state.sync > CONTROL && pending <= CONTROL {
+                    self.checkpoint_ready.notify_all();
+                }
                 state.sync = pending;
                 return state.publish(Output::Bytes, bytes);
             },
@@ -140,6 +150,9 @@ impl EventListener for Publisher {
             },
             StreamChange::Realign(row) => Output::Realign(row),
             StreamChange::Flush => {
+                if state.sync > CONTROL {
+                    self.checkpoint_ready.notify_all();
+                }
                 state.sync = 0;
                 state.tail.clear();
                 Output::Flush
@@ -215,16 +228,34 @@ impl Subscription {
             state.deliver_hooks = false;
         }
         state.peers.remove(&key);
+        if state.sync > CONTROL {
+            pane.publisher.checkpoint_ready.notify_all();
+        }
     }
 
     fn checkpoint(&mut self, stream: &mut impl Write) -> io::Result<()> {
-        let (header, grid, prefix) = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let publisher = &self.pane.publisher;
+        let (header, grid, prefix) = loop {
             let term = self.pane.term.lock();
             let mut state = self.pane.publisher.state.lock().unwrap();
             if !state.peers.contains_key(&self.key)
                 || (!self.observe && state.owner != Some(self.key))
             {
                 return Err(io::ErrorKind::NotConnected.into());
+            }
+            // VTE can buffer almost 2 MiB before it commits a synchronized
+            // redraw. If its opener no longer fits the v1 suffix, wait for
+            // the terminator or the PTY's watchdog rather than warm a parser
+            // with half a frame. Never hold the terminal lock while waiting.
+            if state.sync > CONTROL && !state.ended {
+                drop(term);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                drop(publisher.checkpoint_ready.wait_timeout(state, remaining).unwrap());
+                continue;
             }
             let (tx, rx) = mpsc::sync_channel(128);
             self.rx = rx;
@@ -241,9 +272,15 @@ impl Subscription {
                 title: state.title.clone(),
                 cwd: state.cwd.clone(),
             };
-            (header, term.checkpoint(), state.tail.make_contiguous().to_vec())
+            let prefix = if state.sync > CONTROL {
+                Vec::new()
+            } else {
+                state.tail.make_contiguous().to_vec()
+            };
+            drop(state);
+            break (header, term.checkpoint(), prefix);
         };
-        let encoded = serde_json::to_vec(&grid)?;
+        let encoded = encode(&grid, SNAPSHOT)?;
         send(&mut *stream, &header)?;
         write_block(&mut *stream, &encoded, SNAPSHOT)?;
         write_block(&mut *stream, &prefix, CHUNK + CONTROL)?;

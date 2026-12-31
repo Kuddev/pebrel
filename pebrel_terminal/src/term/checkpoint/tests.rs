@@ -169,6 +169,29 @@ fn short_colored_rows_omit_padding_and_share_styles() {
 }
 
 #[test]
+fn competing_combining_styles_share_the_same_long_osc8_target() {
+    let mut host = Term::new(Config::default(), &TermSize::new(120, 4), VoidListener);
+    let mut stream = StreamProcessor::default();
+    let url = format!("https://example.org/{}", "x".repeat(4096));
+    let open = format!("\x1b]8;id=shared;{url}\x07");
+    stream.feed(&mut host, &VoidListener, open.as_bytes());
+    let line = format!("{}\r\n", "e\u{301}e\u{300}".repeat(50));
+    for _ in 0..400 {
+        stream.feed(&mut host, &VoidListener, line.as_bytes());
+    }
+    // With 40,000 copies, the URI alone exceeds the transport's 128 MiB.
+    let snapshot = host.checkpoint();
+    assert_eq!(snapshot.active.styles.len(), 2);
+    assert!(serde_json::to_vec(&snapshot).unwrap().len() < 1024 * 1024);
+    let restored = mirror(&host);
+    for col in [0, 1, 98, 99] {
+        let cell = &restored.grid[Line(-1)][Column(col)];
+        assert_eq!(cell.hyperlink().unwrap().uri(), url);
+        assert_eq!(cell.zerowidth(), Some(&[if col % 2 == 0 { '\u{301}' } else { '\u{300}' }][..]));
+    }
+}
+
+#[test]
 fn dense_ansi_history_json_budget() {
     let mut host = Term::new(Config::default(), &TermSize::new(200, 2), VoidListener);
     let mut stream = StreamProcessor::default();

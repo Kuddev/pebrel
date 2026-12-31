@@ -2,12 +2,13 @@
 //! framing, parser state and ordering. No PTY bytes are replayed on restore.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use super::cell::{Cell, Flags};
+use super::cell::{Cell, Flags, Hyperlink};
 use super::color::{self, Colors};
 use super::{
     EventListener, KEYBOARD_MODE_STACK_MAX_DEPTH, MIN_COLUMNS, MIN_SCREEN_LINES,
@@ -114,13 +115,39 @@ fn color_key(color: Color) -> u32 {
 #[derive(Default)]
 struct Palette {
     styles: Vec<Cell>,
-    cache: HashMap<(u32, u32, Flags, bool), u32>,
+    cache: HashMap<(u32, u32, Flags, u64), u32>,
+    last_link: Option<(Hyperlink, u64)>,
 }
 
 impl Palette {
+    fn extras(&mut self, style: &Cell) -> u64 {
+        if style.extra.is_none() {
+            return 0;
+        }
+        // An OSC 8 URI can span thousands of differently accented cells. Hash
+        // its shared payload only once per contiguous link, not once per glyph.
+        let mut key = DefaultHasher::new();
+        if let Some(link) = style.hyperlink() {
+            let digest = match &self.last_link {
+                Some((previous, digest)) if previous == &link => *digest,
+                _ => {
+                    let mut hasher = DefaultHasher::new();
+                    link.hash(&mut hasher);
+                    let digest = hasher.finish();
+                    self.last_link = Some((link, digest));
+                    digest
+                },
+            };
+            digest.hash(&mut key);
+        }
+        style.zerowidth().hash(&mut key);
+        style.underline_color().map(color_key).hash(&mut key);
+        key.finish()
+    }
+
     fn index(&mut self, style: &Cell) -> u32 {
-        // Check extras on a hit without hashing arbitrary links or combining tails.
-        let key = (color_key(style.fg), color_key(style.bg), style.flags, style.extra.is_some());
+        // Always compare the full cell: a cache collision must not change content.
+        let key = (color_key(style.fg), color_key(style.bg), style.flags, self.extras(style));
         if let Some(&index) = self.cache.get(&key)
             && self.styles[index as usize] == *style
         {

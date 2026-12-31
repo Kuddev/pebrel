@@ -100,6 +100,66 @@ fn authenticated_hooks_are_controller_only_and_not_replayed_on_attach() {
 }
 
 #[test]
+fn oversized_synchronized_update_never_installs_a_truncated_parser_prefix() {
+    use pebrel_terminal::term::TermMode;
+    use std::time::Duration;
+
+    for timeout in [false, true] {
+        let (pane, _) = pane();
+        let mut parser = StreamProcessor::default();
+        feed(&pane, &mut parser, b"primary\x1b[?2026h\x1b[?1049h\x1b[HTUI");
+        let chunk = vec![b'\r'; CHUNK - 1];
+        for _ in 0..19 {
+            feed(&pane, &mut parser, &chunk);
+        }
+        assert!(parser.sync_bytes_count() > CHUNK + CONTROL);
+        let mut observer = Subscription::subscribe(pane.clone(), 2, true).unwrap();
+        let (started, starting) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut wire = Vec::new();
+            started.send(()).unwrap();
+            observer.checkpoint(&mut wire).unwrap();
+            finished.send(wire).unwrap();
+        });
+        starting.recv().unwrap();
+        // A valid cut is impossible before the terminator or the host watchdog.
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        if timeout {
+            let mut term = pane.term.lock();
+            parser.stop_sync(&mut term);
+            pane.publisher.stream_change(StreamChange::Flush);
+        } else {
+            feed(&pane, &mut parser, b"\x1b[?2026l");
+        }
+        let wire = result.recv_timeout(Duration::from_secs(3)).unwrap();
+        reader.join().unwrap();
+        let mut input = wire.as_slice();
+        let Output::Snapshot { size, .. } = receive(&mut input).unwrap() else { panic!() };
+        let grid = read_block(&mut input, SNAPSHOT).unwrap();
+        let prefix = read_block(&mut input, CHUNK + CONTROL).unwrap();
+        assert!(prefix.len() <= CHUNK);
+        let mut client = Term::new(Default::default(), &size, VoidListener);
+        client.restore_checkpoint(serde_json::from_slice(&grid).unwrap()).unwrap();
+        assert!(client.mode().contains(TermMode::ALT_SCREEN));
+        assert_eq!(client.grid()[Point::default()].c, 'T');
+        let mut live = StreamProcessor::default();
+        let mut scratch = Term::new(Default::default(), &size, VoidListener);
+        live.feed(&mut scratch, &VoidListener, &prefix);
+        let back = b"\x1b[?1049l!";
+        feed(&pane, &mut parser, back);
+        live.feed(&mut client, &VoidListener, back);
+        assert_eq!(
+            serde_json::to_vec(&client.checkpoint()).unwrap(),
+            serde_json::to_vec(&pane.term.lock().checkpoint()).unwrap()
+        );
+    }
+}
+
+#[test]
 fn saturated_subscriber_recovers_final_grid_parser_tail_and_exit_status() {
     const BURST: usize = 256;
     const RAW_STATUS: i64 = 0x0700;

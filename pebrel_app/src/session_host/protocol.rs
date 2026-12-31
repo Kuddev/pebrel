@@ -92,8 +92,33 @@ pub(super) fn read_block(mut stream: impl Read, max: usize) -> io::Result<Vec<u8
     Ok(data)
 }
 
+/// Enforce the same frame budget while encoding, before an oversized value
+/// can grow an unbounded temporary buffer or emit an incomplete frame.
+pub(super) fn encode(value: &impl Serialize, max: usize) -> io::Result<Vec<u8>> {
+    struct Limited {
+        data: Vec<u8>,
+        max: usize,
+    }
+    impl Write for Limited {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > self.max - self.data.len() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "session frame too large"));
+            }
+            self.data.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut buffer = Limited { data: Vec::new(), max };
+    serde_json::to_writer(&mut buffer, value)?;
+    Ok(buffer.data)
+}
+
 pub(super) fn send(stream: impl Write, value: &impl Serialize) -> io::Result<()> {
-    write_block(stream, &serde_json::to_vec(value)?, CONTROL)
+    write_block(stream, &encode(value, CONTROL)?, CONTROL)
 }
 
 pub(super) fn receive<T: DeserializeOwned>(stream: impl Read) -> io::Result<T> {
@@ -103,6 +128,17 @@ pub(super) fn receive<T: DeserializeOwned>(stream: impl Read) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoded_size_is_checked_including_escaping_before_publishing_the_length() {
+        let text = "\n界\u{0}";
+        let encoded = serde_json::to_vec(text).unwrap();
+        assert_eq!(encode(&text, encoded.len()).unwrap(), encoded);
+        assert!(encode(&text, encoded.len() - 1).is_err());
+        let mut wire = Vec::new();
+        assert!(send(&mut wire, &"a".repeat(CONTROL)).is_err());
+        assert!(wire.is_empty());
+    }
 
     #[test]
     fn blocks_do_not_cross_boundaries_or_trust_lengths() {

@@ -145,7 +145,7 @@ pub(crate) fn connect<T: EventListener + Send + 'static>(
             }
             send(&socket, &request)?;
             if let Some(history) = wake {
-                let encoded = serde_json::to_vec(&history)?;
+                let encoded = encode(&history, SNAPSHOT)?;
                 write_block(&socket, &encoded, SNAPSHOT)?;
             }
             drop(request);
