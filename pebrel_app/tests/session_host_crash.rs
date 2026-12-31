@@ -192,6 +192,23 @@ fn shell_survives_owner_crash_until_explicit_close() {
         .then(|| leaf.clone())
     };
     let original = wait_for("live PTY checkpoint", checkpoint);
+
+    // A simultaneous -e process has no Runtime ownership. Its command must
+    // run, but neither its autosave nor shutdown may replace our checkpoint.
+    let mut secondary = pebrel(root);
+    secondary.arg("--gpui").arg("--working-directory").arg(root).arg("-e");
+    if cfg!(windows) {
+        secondary.args(["cmd.exe", "/d", "/c", "echo started>secondary"]);
+    } else {
+        secondary.args(["/bin/sh", "-c", "echo started > secondary"]);
+    }
+    let status =
+        runtime.block_on(timeout(Duration::from_secs(20), secondary.status())).unwrap().unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(root.join("secondary")).unwrap().trim(), "started");
+    assert_eq!(checkpoint().unwrap()["pty_identity"], original["pty_identity"]);
+    assert_eq!(procs(), Some(pid));
+
     ui.start_kill().unwrap();
     assert!(!wait_for("UI crash", || ui.try_wait().unwrap()).success());
     assert!(!root.join("done").exists());

@@ -1,9 +1,8 @@
 //! Headless owner of the PTYs. Connection loss never implies Close.
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -16,15 +15,8 @@ use pebrel_terminal::tty::{self, EventedPty as _};
 
 use super::protocol::*;
 use super::publisher::{Pane, Publisher, Subscription};
+use super::registry::{Registration, Registry, Shared};
 use super::transport;
-
-#[derive(Default)]
-struct Registry {
-    panes: BTreeMap<u64, Arc<Pane>>,
-    connections: usize,
-}
-
-type Shared = Arc<Mutex<Registry>>;
 
 struct Hooks;
 impl Drop for Hooks {
@@ -48,7 +40,7 @@ pub(super) fn run_at(root: std::path::PathBuf) -> io::Result<()> {
     thread::Builder::new().name("session-hooks".into()).spawn(move || {
         for event in events {
             let Some(id) = event.pane else { continue };
-            let pane = sessions.lock().unwrap().panes.get(&id).cloned();
+            let pane = sessions.lock().unwrap().live(id);
             if let Some(pane) = pane
                 && let Ok(bytes) = super::hooks::encode(&event)
             {
@@ -77,7 +69,7 @@ pub(super) fn run_at(root: std::path::PathBuf) -> io::Result<()> {
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let state = registry.lock().unwrap();
-                if state.connections == 0 && state.panes.is_empty() {
+                if state.empty() {
                     return Ok(());
                 }
                 continue;
@@ -114,15 +106,9 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
     let fresh = matches!(request, Request::Create { .. });
     let observe = matches!(request, Request::Attach { observe: true, .. });
     let hooks = fresh || matches!(request, Request::Attach { observe: false, hooks: true, .. });
-    let result = match request {
+    let (id, result) = match request {
         Request::List => {
-            let (ids, scopes): (Vec<_>, BTreeMap<_, _>) = sessions
-                .lock()
-                .unwrap()
-                .panes
-                .iter()
-                .map(|(&id, pane)| ((id, pane.identity.clone()), (id, pane.gui_pid)))
-                .unzip();
+            let (ids, scopes) = sessions.lock().unwrap().list();
             send(socket, &ids)?;
             return send(socket, &scopes);
         },
@@ -150,17 +136,10 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
                 conpty_resize: super::transport::CONPTY,
                 ..Default::default()
             };
-            create(sessions, id, identity, size, options, config, key, wake)
+            (id, create(sessions, id, identity, size, options, config, key, wake))
         },
         Request::Attach { id, identity, .. } => {
-            let pane = sessions
-                .lock()
-                .unwrap()
-                .panes
-                .get(&id)
-                .filter(|pane| pane.identity == identity)
-                .cloned();
-            pane.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|pane| {
+            let attachment = Registry::attach(sessions, id, &identity).and_then(|pane| {
                 // A new UI can win the runtime lock just before the OS
                 // delivers the old connection's EOF. Retry only attachment;
                 // never replay a launch or take input from a live controller.
@@ -177,7 +156,8 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
                         result => break result,
                     }
                 }
-            })
+            });
+            (id, attachment)
         },
     };
     let mut subscription = match result {
@@ -190,8 +170,9 @@ fn serve(sessions: &Shared, key: u64, socket: &TcpStream) -> io::Result<()> {
     let pane = subscription.pane.clone();
     let connected = Arc::new(AtomicBool::new(true));
     let active = connected.clone();
+    let registry = sessions.clone();
     thread::Builder::new().name("session-input".into()).spawn(move || {
-        let _ = input(&reader, &pane, key, observe);
+        let _ = input(&reader, &pane, key, observe, || Registry::close(&registry, id, &pane));
         active.store(false, Ordering::Release);
         Subscription::disconnect(&pane, key);
         let _ = reader.shutdown(Shutdown::Both);
@@ -220,14 +201,12 @@ fn create(
     wake: Option<Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> io::Result<Subscription> {
     validate(size)?;
+    let gui_pid = options.env.get(crate::agent_env::PROCESS_ENV).and_then(|pid| pid.parse().ok());
+    let registration = Registration::reserve(sessions, id, identity, gui_pid)?;
     super::hooks::apply(&mut options)?;
-    let mut state = sessions.lock().unwrap();
-    if state.panes.contains_key(&id) {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
     let publisher = Publisher::new(size);
     let term = Arc::new(FairMutex::new(Term::new(config, &size, publisher.clone())));
-    let pty = if let Some(saved) = wake {
+    let mut pty = if let Some(saved) = wake {
         let pty = tty::new_with_required_directory(&options, size, 0)?;
         if let Some(history) = saved {
             term.lock().seed_scrollback(history);
@@ -236,6 +215,9 @@ fn create(
     } else {
         tty::new(&options, size, 0)?
     };
+    // The reaper is long-lived even after clients disappear. Bound shutdown
+    // only when the PTY itself is dropped, never when its controller detaches.
+    pty.set_hangup_grace(Duration::from_secs(2));
     let pid = pty.child_pid().unwrap_or_default();
     let mut worker = EventLoop::new(term.clone(), publisher.clone(), pty, true, false)?;
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
@@ -244,28 +226,32 @@ fn create(
     let sender = worker.channel();
     let _ = sender.send(Msg::CellMetrics(size));
     let _ = publisher.input.set(sender.clone());
-    let gui_pid = options.env.get(crate::agent_env::PROCESS_ENV).and_then(|pid| pid.parse().ok());
-    let pane = Arc::new(Pane { pid, gui_pid, identity, term, publisher });
+    let pane = Arc::new(Pane { pid, term, publisher });
     // Register before starting the reader, including for immediate-exit children.
     let mut subscription = Subscription::subscribe(pane.clone(), key, false)?;
     subscription.enable_hooks(true);
+    registration.publish(pane);
     let handle = worker.try_spawn()?;
-    let registry = sessions.clone();
     if let Err(error) = thread::Builder::new().name("session-reaper".into()).spawn(move || {
-        drop(handle.join());
-        let removed = registry.lock().unwrap().panes.remove(&id);
-        if let Some(pane) = removed {
-            pane.publisher.finish();
-        }
+        // The joined loop owns the OS PTY. Never keep an inert pane visible
+        // while the backend waits for a child or tears down ConPTY.
+        let retired = handle.join();
+        registration.retire();
+        drop(retired);
     }) {
         let _ = sender.send(Msg::Shutdown);
         return Err(error);
     }
-    state.panes.insert(id, pane);
     Ok(subscription)
 }
 
-fn input(mut socket: &TcpStream, pane: &Pane, key: u64, observe: bool) -> io::Result<()> {
+fn input(
+    mut socket: &TcpStream,
+    pane: &Pane,
+    key: u64,
+    observe: bool,
+    close: impl FnOnce(),
+) -> io::Result<()> {
     if observe {
         let _ = socket.read(&mut [0]);
         return Ok(());
@@ -286,7 +272,9 @@ fn input(mut socket: &TcpStream, pane: &Pane, key: u64, observe: bool) -> io::Re
             Input::Metrics(size) => Msg::CellMetrics(validate(size)?),
             Input::Detach => break,
             Input::Close => {
-                pane.publisher.control(key, |tx| tx.send(Msg::Shutdown).is_ok());
+                if pane.publisher.control(key, |tx| tx.send(Msg::Shutdown).is_ok()) {
+                    close();
+                }
                 break;
             },
         };

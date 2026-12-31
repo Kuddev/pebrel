@@ -101,6 +101,7 @@ fn get_pw_entry(buf: &mut [i8; 1024]) -> Result<Passwd<'_>> {
 
 pub struct Pty {
     child: Child,
+    hangup_grace: Option<std::time::Duration>,
     file: File,
     signals: UnixStream,
     sig_id: SigId,
@@ -324,29 +325,47 @@ fn spawn_from_fd(
                 set_nonblocking(master_fd)?;
             }
 
-            Ok(Pty { child, file: File::from(master), signals, sig_id })
+            Ok(Pty { child, hangup_grace: None, file: File::from(master), signals, sig_id })
         },
-        Err(err) => Err(Error::new(
-            err.kind(),
-            format!(
-                "Failed to spawn command '{}': {}",
-                builder.get_program().to_string_lossy(),
-                err
-            ),
-        )),
+        Err(err) => {
+            // Failed opens never construct a Pty whose Drop would remove the
+            // process-wide SIGCHLD registration in a persistent host.
+            unregister_signal(sig_id);
+            Err(Error::new(
+                err.kind(),
+                format!(
+                    "Failed to spawn command '{}': {}",
+                    builder.get_program().to_string_lossy(),
+                    err
+                ),
+            ))
+        },
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // Make sure the PTY is terminated properly.
-        unsafe {
-            libc::kill(self.child.id() as i32, libc::SIGHUP);
-        }
-
-        // Clear signal-hook handler.
         unregister_signal(self.sig_id);
-
+        // next_child_event may already have reaped the child. Never signal a
+        // numeric PID after it has become eligible for reuse.
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
+        // SAFETY: the child is still owned and unreaped; no other thread waits for it.
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGHUP) };
+        if let Some(grace) = self.hangup_grace {
+            // A shell ignoring HUP can wait on the still-open master forever.
+            // Only the direct child of this retired PTY is ours to terminate.
+            let start = std::time::Instant::now();
+            while matches!(self.child.try_wait(), Ok(None)) {
+                let remaining = grace.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    let _ = self.child.kill();
+                    break;
+                }
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+            }
+        }
         let _ = self.child.wait();
     }
 }
@@ -411,6 +430,10 @@ impl EventedReadWrite for Pty {
 }
 
 impl EventedPty for Pty {
+    fn set_hangup_grace(&mut self, grace: std::time::Duration) {
+        self.hangup_grace = Some(grace);
+    }
+
     #[inline]
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         // See if there has been a SIGCHLD.
@@ -475,6 +498,40 @@ impl ToWinsize for WindowSize {
 unsafe fn set_nonblocking(fd: c_int) -> Result<()> {
     let res = unsafe { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) };
     if res == 0 { Ok(()) } else { Err(Error::last_os_error()) }
+}
+
+#[test]
+fn retired_pty_bounds_cleanup_of_a_child_ignoring_hangup() {
+    use std::time::{Duration, Instant};
+
+    let config = Options {
+        shell: Some(crate::tty::Shell::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), "trap '' HUP; printf ready; exec sleep 10".into()],
+        )),
+        ..Default::default()
+    };
+    let size = WindowSize { num_cols: 40, num_lines: 12, cell_width: 8, cell_height: 16 };
+    let mut pty = new(&config, size, 0).unwrap();
+    pty.set_hangup_grace(Duration::from_millis(50));
+    let start = Instant::now();
+    let mut ready = [0; 5];
+    let mut offset = 0;
+    while offset < ready.len() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        match pty.file.read(&mut ready[offset..]) {
+            Ok(0) => panic!("child exited before ready"),
+            Ok(len) => offset += len,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            },
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(ready, *b"ready");
+    let start = Instant::now();
+    drop(pty);
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

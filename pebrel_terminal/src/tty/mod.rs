@@ -174,6 +174,11 @@ pub trait EventedPty: EventedReadWrite {
         None
     }
 
+    /// Limit the SIGHUP grace period on backends that wait for a child on drop.
+    /// Keeping a PTY open without a client does not start this timer. ConPTY
+    /// instead owns teardown through its native pseudoconsole handle.
+    fn set_hangup_grace(&mut self, _grace: std::time::Duration) {}
+
     /// Whether this host already received a response to its startup DA1 query.
     fn bringup_da1_primed(&self) -> bool {
         false

@@ -163,7 +163,11 @@ pub fn run_shell(
         None
     };
     // 管理员重复启动先交给已有拥有者；不能提前消耗“下次启动安装”的预约。
-    if !instance::explicitly_requested()
+    // A separate -e/--hold command may run beside a resident. It is not a
+    // request to replace the installation or consume the resident's next boot.
+    if initial_command.is_none()
+        && !hold
+        && !instance::explicitly_requested()
         && crate::platform::CAPABILITIES.self_update_install
         && crate::update_download::handoff::apply_scheduled()
     {
@@ -261,6 +265,9 @@ pub fn run_shell(
         }
         crate::mobile_connection::resume_saved();
     }
+    // Elevated sessions have their own protected store and ownership lock.
+    // A normal secondary command must not restore or checkpoint the resident.
+    let owns_workspace = runtime_server.is_some() || _elevated_handover.is_some();
     let _runtime_server = runtime_server;
     let _acrylic = crate::platform::acrylic::RunGuard::default();
     let _ai_config_guard = crate::ai_hook::spawn_config_guard();
@@ -305,7 +312,7 @@ pub fn run_shell(
         {
             cx.activate(true);
         }
-        workspace::windowing::initialize(cx, runtime_hub);
+        workspace::windowing::initialize_for_launch(cx, runtime_hub, owns_workspace);
         let open = move |cx: &mut App, folders| {
             workspace::windowing::open_initial_window(
                 cx,
