@@ -1,56 +1,5 @@
 {
-  "base": "v2.7.1",
-  "main": "6345e5ef84a5cb77d584e2c0203969f38e389e43",
-  "fixes": [
-    {
-      "id": "ssh-buffered-output-wakes",
-      "commit": "d1979db5d345dc9c434e21cbafc410d98370d09e",
-      "verification": "32 buffered SSH batches cause no interim wakeups. The committed frame still wakes the display. https://github.com/Kuddev/pebrel/actions/runs/52139471296/job/161225200650"
-    },
-    {
-      "id": "ssh-expired-frame-queued-end",
-      "commit": "936ba488228b2409122dd3d5536a8df7bd284751",
-      "verification": "Queued split frame endings take precedence over expiry without flushing a newer frame or postponing recovery indefinitely. https://github.com/Kuddev/pebrel/actions/runs/52139471296/job/161225200650"
-    },
-    {
-      "id": "math-context-cold-history",
-      "commit": "69cd6f050586f68c51f28f63008eb8b0b2f5ee23",
-      "verification": "The viewport still recognizes a clipped display formula while probed history remains packed. https://github.com/Kuddev/pebrel/actions/runs/52139470856/job/161225113476"
-    },
-    {
-      "id": "codex-foreground-pane-alias",
-      "commit": "1d13f6e2cf1ea2692a7544fbb3c5cb4d0e9a5b12",
-      "verification": "Linux and guest probes reject a stale alias, distinguish missing and empty scope, and ignore embedded newlines in other entries. https://github.com/Kuddev/pebrel/actions/runs/52154081972/job/161271977556"
-    },
-    {
-      "id": "sleep-snapshot-cold-history",
-      "commit": "439854961af86c72da097fce89e204457f1484c2",
-      "verification": "A complete or truncated sleep snapshot leaves 128 compressed source rows packed and restores wide and combining characters. https://github.com/Kuddev/pebrel/actions/runs/52194118195/job/161400737057"
-    },
-    {
-      "id": "alternate-first-frame-preview",
-      "commit": "eaa3e3846615e632c8911956b0399b3a478ac055",
-      "verification": "A status write and scrolling region following alternate entry in 1-byte, 7-byte and whole SSH reads use the actual PTY dimensions. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584544"
-    },
-    {
-      "id": "pty-commit-before-preview",
-      "commit": "da579af22852f75aef292256df058df3293f47b0",
-      "verification": "The child sees its committed 16-column geometry during a queued 10-column preview, including the first alternate-screen frame. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584544"
-    },
-    {
-      "id": "wininet-ssh-ip-literals",
-      "commit": "be30d80b1cbc9411c6c0aa22628b8b34acbf121c",
-      "verification": "Windows system proxy bypass tests distinguish exact IPv4 rules from DNS suffixes and accept equivalent IPv6 spellings. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584528"
-    },
-    {
-      "id": "paste-command-roundtrip",
-      "commit": "edcc1e269f995be214aa049600d6ee701bac2e5d",
-      "verification": "A busy clipboard retry cannot write into the next prompt after a short command completes; valid retries still work. https://github.com/Kuddev/pebrel/actions/runs/52200915123/job/161422525943"
-    },
-    {
-      "id": "image-queue-command-ownership",
-      "commit": "98684092a2b50c19d74d790f6c407719082680d5",
-      "verification": "A delayed image completion discards expired input, preserving the distinct image queued at the next prompt. https://github.com/Kuddev/pebrel/actions/runs/52200915123/job/161422525943"
-    }
-  ]
+  "base": "v2.7.3",
+  "main": "f8e206780736dbdc1386d1eabf615bc6677f5fb8",
+  "fixes": []
 }
