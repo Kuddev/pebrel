@@ -3,6 +3,15 @@
 use super::super::live_recovery;
 use super::*;
 
+pub(crate) fn initialize_for_launch(
+    cx: &mut App,
+    runtime_hub: crate::runtime_api::RuntimeHub,
+    owns_workspace: bool,
+) {
+    super::initialize(cx, runtime_hub);
+    cx.global_mut::<WindowRegistry>().session_persistence.bind_owner(owns_workspace);
+}
+
 pub(crate) fn open_initial_window(
     cx: &mut App,
     ai_events: std::sync::mpsc::Receiver<crate::ai_hook::AiHookEvent>,
@@ -15,10 +24,10 @@ pub(crate) fn open_initial_window(
     desktop_folders: Vec<PathBuf>,
 ) {
     let mut folders = desktop_folders.into_iter();
-    if !hold
-        && !crate::platform::startup::instance::explicitly_requested()
-        && let Some(mut sessions) = crate::update_download::handoff::restore_ticket()
-    {
+    // Ticket consumption increments the recovery attempt count. Never even
+    // request one when another process owns the shared PTYs and autosave.
+    let restore = !hold && cx.global::<WindowRegistry>().session_persistence.owns_workspace();
+    if restore && let Some(mut sessions) = crate::update_download::handoff::restore_ticket() {
         live_recovery::reconcile(&mut sessions, cx);
         if let Err(error) = open_update_windows(sessions, Some(ai_events), Some(shell_events), cx) {
             log::error!("Could not reopen updated workspace: {}", error.message);
@@ -38,11 +47,7 @@ pub(crate) fn open_initial_window(
                 },
             }
         } else {
-            initial_startup(
-                initial_cwd,
-                initial_command,
-                crate::platform::startup::instance::explicitly_requested() || hold,
-            )
+            initial_startup(initial_cwd, initial_command, !restore)
         };
         let startup = startup.with_hold(hold, cx);
         let settings = pebrel_settings::RuntimeSettings::load();
@@ -89,7 +94,7 @@ pub(crate) fn open_initial_window(
     // The Runtime can accept subscriptions during boot. Publish once after
     // all initial windows are registered, including when startup stays quiet.
     publish_runtime_snapshot(cx);
-    if !hold && !crate::platform::startup::instance::explicitly_requested() {
+    if restore {
         open_updated_release_notes(cx);
     }
 }

@@ -505,10 +505,10 @@ fn retired_pty_bounds_cleanup_of_a_child_ignoring_hangup() {
     use std::time::{Duration, Instant};
 
     let config = Options {
-        shell: Some(crate::tty::Shell::new("/bin/sh".into(), vec![
-            "-c".into(),
-            "trap '' HUP; printf ready; exec sleep 10".into(),
-        ])),
+        shell: Some(crate::tty::Shell::new(
+            "/bin/sh".into(),
+            vec!["-c".into(), "trap '' HUP; printf ready; exec sleep 10".into()],
+        )),
         ..Default::default()
     };
     let size = WindowSize { num_cols: 40, num_lines: 12, cell_width: 8, cell_height: 16 };

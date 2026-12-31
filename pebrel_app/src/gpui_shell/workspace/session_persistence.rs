@@ -35,6 +35,16 @@ impl Default for SessionPersistence {
 }
 
 impl SessionPersistence {
+    /// A private --new-instance never acquires the shared workspace, even
+    /// when it successfully starts a private Runtime for its own child panes.
+    pub(super) fn bind_owner(&mut self, owns_workspace: bool) {
+        self.transient |= !owns_workspace;
+    }
+
+    pub(super) fn owns_workspace(&self) -> bool {
+        !self.transient
+    }
+
     pub(super) fn has_durable_current_snapshot(&self) -> bool {
         self.saved.is_some() && self.saved == self.latest
     }
@@ -190,6 +200,31 @@ mod shutdown_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_command_never_replays_or_overwrites_the_owners_session() {
+        let mut state = SessionPersistence { transient: false, ..SessionPersistence::default() };
+        state.bind_owner(false);
+        assert!(!state.owns_workspace());
+        for reason in [SaveReason::Checkpoint, SaveReason::WindowClose, SaveReason::Quit] {
+            state
+                .save_with_sinks(
+                    Some(sample_session()),
+                    reason,
+                    |_| panic!("secondary command wrote the resident session"),
+                    |_| panic!("secondary command replaced the scheduled update"),
+                )
+                .unwrap();
+        }
+        assert!(!state.has_durable_current_snapshot());
+        let mut independent =
+            SessionPersistence { transient: true, ..SessionPersistence::default() };
+        independent.bind_owner(true);
+        assert!(!independent.owns_workspace());
+        let mut primary = SessionPersistence { transient: false, ..SessionPersistence::default() };
+        primary.bind_owner(true);
+        assert!(primary.owns_workspace());
+    }
 
     #[test]
     fn explicit_independent_instances_remain_unsaved_in_both_privilege_scopes() {

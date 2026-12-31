@@ -11,8 +11,8 @@ mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
 mod screenshot;
 mod startup;
-pub(crate) use startup::open_initial_window;
 use startup::{initial_startup, runtime_window_startup};
+pub(crate) use startup::{initialize_for_launch, open_initial_window};
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod linux_native_tests;
 pub(super) mod startup_geometry;
