@@ -478,6 +478,51 @@ fn link_gesture_opens_regex_files_and_osc8_with_or_without_mouse_reporting(
 }
 
 #[gpui::test]
+fn wrapped_link_clicks_and_dashes_exclude_code_quotes_and_layout_spaces(cx: &mut TestAppContext) {
+    use pebrel_terminal::grid::Dimensions as _;
+    let (view, mut window, receiver) = link_fixture(cx, b"");
+    let first = view.update(&mut window, |view, cx| {
+        let columns = view.session.as_ref().unwrap().term.lock().columns();
+        let prefix = "https://example.org/";
+        let first = format!("{prefix}{}", "a".repeat(columns - prefix.len() - 2));
+        let wire =
+            format!("\x1b[?1003h\x1b[?1006h  {first}\r\n  /src/main.rs\r\ndisk_usage('E:/').free");
+        super::super::startup_tests::feed(view, wire.as_bytes());
+        cx.notify();
+        first
+    });
+    draw(&mut window);
+    let line_height = view.read_with(&window, |view, _| {
+        let term = view.session.as_ref().unwrap().term.lock();
+        let dashes = crate::gpui_shell::terminal::osc_links::dashed_cells(
+            &term,
+            &view.hint_config,
+            term.screen_lines(),
+            term.columns(),
+        );
+        assert!((2..14).all(|col| dashes.contains_key(&(1, col))));
+        assert!((12..15).all(|col| dashes.contains_key(&(2, col))));
+        for point in [(1, 0), (1, 1), (1, 14), (2, 11), (2, 15)] {
+            assert!(!dashes.contains_key(&point), "unexpected dash at {point:?}");
+        }
+        view.line_height
+    });
+    let full = format!("{first}/src/main.rs");
+    for (row, col, target) in [(0, 4, full.as_str()), (1, 5, full.as_str()), (2, 12, "E:/")] {
+        let mut position = cell(&view, &window, col);
+        position.y += line_height * row as f32;
+        window.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()))
+        });
+        window.simulate_mouse_move(position, None, link_modifiers());
+        window.simulate_mouse_down(position, MouseButton::Left, link_modifiers());
+        window.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        assert_eq!(clipboard(&mut window).as_deref(), Some(target));
+    }
+    assert_eq!(input_bytes(&receiver), b"");
+}
+
+#[gpui::test]
 fn plain_click_and_wrong_modifier_do_not_open_links(cx: &mut TestAppContext) {
     let (view, mut window, _) = link_fixture(cx, b"https://example.com");
     let position = cell(&view, &window, 1);
