@@ -51,8 +51,44 @@ fn list(mut query: impl FnMut(&mut [i32]) -> i32) -> Result<Vec<i32>, String> {
     }
 }
 
+/// Keep full BSD data mandatory for foreground checks. The login program
+/// may expose only a short identity during credential or executable changes;
+/// that is sufficient for tree membership, never for authorizing input.
+fn short_row(pid: i32) -> Option<ProcessRow> {
+    // SAFETY: proc_bsdshortinfo contains only integers and byte arrays.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let bytes = size_of::<libc::proc_bsdshortinfo>() as i32;
+    // SAFETY: check both record length and PID before using any attributes.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdshortinfo).cast(),
+            bytes,
+        )
+    };
+    if read != bytes || info.pbsi_pid != pid as u32 || info.pbsi_status == libc::SZOMB {
+        return None;
+    }
+    let name = info.pbsi_comm.map(|v| v as u8);
+    let name = name.split(|&v| v == 0).next()?;
+    if name.is_empty() {
+        return None;
+    }
+    Some(ProcessRow {
+        pid: info.pbsi_pid,
+        parent: info.pbsi_ppid,
+        executable: String::from_utf8_lossy(name).into_owned(),
+        created: 0,
+    })
+}
+
 fn row(pid: i32) -> Option<ProcessRow> {
-    let info = process_info(pid.try_into().ok()?)?;
+    if pid <= 0 {
+        return None;
+    }
+    let Some(info) = process_info(pid as u32) else { return short_row(pid) };
     if info.pbi_status == libc::SZOMB {
         return None;
     }
@@ -72,7 +108,7 @@ fn row(pid: i32) -> Option<ProcessRow> {
     };
     let executable = executable.split(|&b| b == 0).next()?;
     if executable.is_empty() {
-        return None;
+        return short_row(pid);
     }
     Some(ProcessRow {
         pid: info.pbi_pid,
@@ -80,6 +116,25 @@ fn row(pid: i32) -> Option<ProcessRow> {
         executable: String::from_utf8_lossy(executable).into_owned(),
         created: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
     })
+}
+
+/// During login/exec a process can temporarily lack a readable executable.
+/// Only an explicit query for an absent root retries. Use a whole snapshot
+/// per attempt, never splice unrelated generations or substitute a descendant.
+pub(super) fn resample_login_root(
+    root: u32,
+    mut native: impl FnMut() -> Result<Vec<ProcessRow>, String>,
+    bsd: impl FnOnce() -> Result<Vec<ProcessRow>, String>,
+    mut pause: impl FnMut(std::time::Duration),
+) -> Result<Vec<ProcessRow>, String> {
+    for ms in [20, 80, 200] {
+        pause(std::time::Duration::from_millis(ms));
+        let rows = native()?;
+        if rows.iter().any(|row| row.pid == root) {
+            return Ok(rows);
+        }
+    }
+    bsd()
 }
 
 pub(super) fn snapshot() -> Result<Vec<ProcessRow>, String> {
@@ -98,6 +153,44 @@ pub(super) fn snapshot() -> Result<Vec<ProcessRow>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_root_resampling_cannot_manufacture_or_mix_processes() {
+        let row = |pid| ProcessRow { pid, parent: 1, executable: "shell".into(), created: 1 };
+        let mut samples = [vec![row(10)], vec![row(7)]].into_iter();
+        let rows = resample_login_root(
+            7,
+            || Ok(samples.next().unwrap()),
+            || panic!("unnecessary fallback"),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, 7);
+        let mut waited = std::time::Duration::ZERO;
+        let rows = resample_login_root(
+            7,
+            || Ok(vec![row(10)]),
+            || Ok(vec![row(11)]),
+            |delay| waited += delay,
+        )
+        .unwrap();
+        assert_eq!(waited.as_millis(), 300);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, 11);
+        assert!(crate::process_tree::descendants_from_rows(7, rows).is_err());
+    }
+
+    #[test]
+    fn short_records_preserve_kernel_parentage_but_never_invent_a_birth_time() {
+        let pid = std::process::id();
+        let info = process_info(pid).unwrap();
+        let short = short_row(pid as i32).unwrap();
+        assert_eq!((short.pid, short.parent), (pid, info.pbi_ppid));
+        assert!(!short.executable.is_empty());
+        assert_eq!(short.created, 0);
+        assert!(row(-1).is_none());
+    }
 
     #[test]
     fn a_growing_pid_list_is_retried_and_incomplete_counts_fail_closed() {

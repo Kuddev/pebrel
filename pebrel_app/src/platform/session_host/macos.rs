@@ -135,6 +135,29 @@ mod tests {
         assert_eq!(process_created(host.0.id()).unwrap(), Some(created));
         assert!(!running_copies(&ui).unwrap().contains(&host.0.id()));
 
+        // The copied image is gone by the time the first real window sends
+        // Create. Exercise the same default login path as packaged boot, not
+        // just authentication against an otherwise empty listener.
+        let mut client = Host(
+            Command::new(&ui)
+                .args(["--exact", "session_host::process_tests::participant", "--nocapture"])
+                .env("PEBREL_LIFETIME_TEST_ROLE", "default-shell")
+                .env("PEBREL_CONFIG_DIR", root)
+                .env("NEBULA_CONFIG_DIR", root)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = client.0.try_wait().unwrap() {
+                assert!(status.success(), "default login shell was not queryable");
+                break;
+            }
+            assert!(Instant::now() < deadline, "default-shell client timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let deadline = Instant::now() + Duration::from_secs(20);
         while host.0.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "empty host failed to retire");
