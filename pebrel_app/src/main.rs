@@ -129,6 +129,8 @@ mod scientific_corpus;
 mod scrollbar;
 mod serial_session;
 mod session;
+#[cfg(feature = "gpui-shell")]
+mod session_host;
 mod shell_command;
 mod shell_detect;
 mod ssh;
@@ -202,6 +204,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(code);
     }
 
+    #[cfg(feature = "gpui-shell")]
+    if let Some(result) = session_host::run_helper() {
+        return Ok(result?);
+    }
     boot_trace("main enter");
 
     // When linked with the windows subsystem windows won't automatically attach
