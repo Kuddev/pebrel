@@ -907,9 +907,7 @@ impl<T> Term<T> {
                 point.column = cmp::min(point.column + 1, self.last_column());
             },
             Direction::Left if flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) => {
-                if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    point.column -= 1;
-                }
+                point.column = self.grid[point.line].wide_start(point.column);
 
                 let prev = point.sub(self, Boundary::Grid, 1);
                 if self.grid[prev].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {

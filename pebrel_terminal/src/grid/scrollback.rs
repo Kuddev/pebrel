@@ -24,7 +24,7 @@ impl Grid<Cell> {
         }
     }
 
-    fn visible_history(&self) -> Range<usize> {
+    pub(super) fn visible_history(&self) -> Range<usize> {
         self.display_offset().saturating_sub(self.screen_lines())..self.display_offset()
     }
 

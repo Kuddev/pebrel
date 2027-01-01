@@ -2,8 +2,9 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use super::*;
-use crate::event::{Event, VoidListener};
+use crate::event::{Event, VoidListener, WindowSize};
 use crate::event_loop::StreamProcessor;
+use crate::grid::Scroll;
 use crate::term::{Config, TermDamage, test::TermSize};
 
 fn wire(term: &Term<VoidListener>) -> Vec<u8> {
@@ -153,6 +154,126 @@ fn negotiated_mouse_reports_keep_the_hosts_generation() {
 }
 
 #[test]
+fn attach_during_grid_preview_restores_pty_before_alternate_repaint() {
+    let pty = WindowSize { num_cols: 16, num_lines: 6, cell_width: 9, cell_height: 18 };
+    let preview = WindowSize { num_cols: 10, num_lines: 4, ..pty };
+    let mut host = Term::new(Config::default(), &pty, VoidListener);
+    let mut stream = StreamProcessor::default();
+    stream.feed(&mut host, &VoidListener, b"shell\x1b[?1002h");
+    host.resize_with_pty(preview, pty);
+    let mut client = mirror(&host);
+    let generation = host.mouse_input_generation();
+    assert_eq!((client.columns(), client.screen_lines()), (10, 4));
+    assert_eq!(client.mouse_input_generation(), generation);
+
+    let repaint = b"\x1b[?1049h\x1b[6;15HS";
+    stream.feed(&mut host, &VoidListener, repaint);
+    let mut live = StreamProcessor::default();
+    for byte in repaint.chunks(1) {
+        live.feed(&mut client, &VoidListener, byte);
+    }
+    assert_eq!((client.columns(), client.screen_lines()), (16, 6));
+    assert_eq!(client.grid[Line(5)][Column(14)].c, 'S');
+    assert_eq!(client.mouse_input_generation(), generation + 2);
+    assert_eq!(client.mouse_input_generation(), host.mouse_input_generation());
+    assert!(client.preview_pty_size.is_none());
+    assert_eq!(wire(&client), wire(&host));
+}
+
+#[test]
+fn invalid_preview_geometry_is_rejected_before_installation() {
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 3), VoidListener);
+    let before = wire(&term);
+    for (num_cols, num_lines, alt) in
+        [(1, 4, false), (9, 0, false), (8, 3, false), (4096, 2049, false), (10, 4, true)]
+    {
+        let mut cp = term.checkpoint();
+        cp.mode.set(TermMode::ALT_SCREEN, alt);
+        cp.preview_pty_size =
+            Some(WindowSize { num_cols, num_lines, cell_width: 8, cell_height: 16 });
+        assert_eq!(term.restore_checkpoint(cp).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(wire(&term), before);
+    }
+}
+
+#[test]
+fn edited_wide_halves_survive_attach_and_later_overwrites() {
+    for (edit, column, flag) in [
+        ("界文\x1b[2G\x1b[@", 2, Flags::WIDE_CHAR_SPACER),
+        ("界文\r\x1b[P", 0, Flags::WIDE_CHAR_SPACER),
+        ("界文\x1b[2G\x1b[P", 0, Flags::WIDE_CHAR),
+        ("123456界\r\x1b[@", 7, Flags::WIDE_CHAR),
+        ("❤\u{fe0f}\x1b[2G\x1b[P", 0, Flags::WIDE_CHAR),
+    ] {
+        let mut host = Term::new(Config::default(), &TermSize::new(8, 2), VoidListener);
+        let mut stream = StreamProcessor::default();
+        stream.feed(&mut host, &VoidListener, b"x\r\n");
+        stream.feed(&mut host, &VoidListener, edit.as_bytes());
+        assert!(host.grid[Line(1)][Column(column)].flags.contains(flag));
+        let mut client = mirror(&host);
+        assert_eq!(client.grid[Line(1)], host.grid[Line(1)], "{edit:?}");
+        if column == 0 && flag == Flags::WIDE_CHAR_SPACER {
+            let start = Point::new(Line(1), Column(0));
+            assert_eq!(client.bounds_to_string(start, Point::new(Line(1), Column(7))), "文");
+            assert_eq!(client.expand_wide(start, crate::index::Direction::Left), start);
+        }
+        let overwrite = b"\rabc";
+        stream.feed(&mut host, &VoidListener, overwrite);
+        StreamProcessor::default().feed(&mut client, &VoidListener, overwrite);
+        assert_eq!(client.grid[Line(1)], host.grid[Line(1)], "{edit:?}");
+    }
+}
+
+#[test]
+fn unpaired_offsets_must_identify_distinct_explicit_halves() {
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 2), VoidListener);
+    StreamProcessor::default().feed(&mut term, &VoidListener, "界x".as_bytes());
+    let before = wire(&term);
+    for offsets in [vec![0, 0], vec![1, 0], vec![MAX_CELLS as u32]] {
+        let mut cp = term.checkpoint();
+        cp.active.unpaired = offsets;
+        assert!(serde_json::from_slice::<Checkpoint>(&serde_json::to_vec(&cp).unwrap()).is_err());
+    }
+    // Neither half of a NUL pair, a narrow glyph, nor omitted padding is an orphan.
+    for offset in [0, 1, 2, 3, 16] {
+        let mut cp = term.checkpoint();
+        cp.active.unpaired = vec![offset];
+        assert_eq!(term.restore_checkpoint(cp).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(wire(&term), before);
+    }
+    let mut cp = term.checkpoint();
+    cp.active.rows[0] = "a\0x".into();
+    assert_eq!(term.restore_checkpoint(cp).unwrap_err().kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn stale_continuation_cannot_shrink_a_truncated_wide_glyph() {
+    let mut term = Term::new(Config::default(), &TermSize::new(4, 2), VoidListener);
+    let mut stream = StreamProcessor::default();
+    stream.feed(&mut term, &VoidListener, "ab♈\r\x1b[@".as_bytes());
+    let mut cp = term.checkpoint();
+    cp.active.cursor.point.column = Column(3);
+    cp.active.cursor.wrap = true;
+    cp.consecutive = true;
+    term.restore_checkpoint(cp).unwrap();
+    assert!(term.input_end.is_none());
+    stream.feed(&mut term, &VoidListener, "\u{fe0e}".as_bytes());
+    assert!(term.grid[Line(0)][Column(3)].flags.contains(Flags::WIDE_CHAR));
+}
+
+#[test]
+fn v1_wide_pairs_stay_compact_without_optional_fields() {
+    let mut host = Term::new(Config::default(), &TermSize::new(8, 2), VoidListener);
+    StreamProcessor::default().feed(&mut host, &VoidListener, "中文界".as_bytes());
+    let json: serde_json::Value = serde_json::from_slice(&wire(&host)).unwrap();
+    assert!(json.get("preview_pty_size").is_none());
+    assert!(json["active"].get("unpaired").is_none());
+    assert_eq!(json["active"]["rows"][0], "中\0文\0界\0");
+    assert_eq!(host.checkpoint().active.runs, [(6, 0)]);
+    assert_eq!(mirror(&host).grid[Line(0)], host.grid[Line(0)]);
+}
+
+#[test]
 fn short_colored_rows_omit_padding_and_share_styles() {
     let mut host = Term::new(Config::default(), &TermSize::new(120, 5), VoidListener);
     let mut stream = StreamProcessor::default();
@@ -189,6 +310,52 @@ fn competing_combining_styles_share_the_same_long_osc8_target() {
         assert_eq!(cell.hyperlink().unwrap().uri(), url);
         assert_eq!(cell.zerowidth(), Some(&[if col % 2 == 0 { '\u{301}' } else { '\u{300}' }][..]));
     }
+}
+
+#[test]
+fn restore_keeps_only_the_scrolled_viewport_and_live_rows_dense() {
+    let config = Config { scrolling_history: MAX_HISTORY, ..Default::default() };
+    let mut term = Term::new(config, &TermSize::new(150, 2), VoidListener);
+    let mut cp = term.checkpoint();
+    cp.active.rows = vec!["x".into(); MAX_HISTORY + 2];
+    cp.active.rows[0] = "a".into();
+    cp.active.rows[MAX_HISTORY - 1] = "b".into();
+    cp.active.rows[MAX_HISTORY] = "c".into();
+    cp.active.runs.push(((MAX_HISTORY + 2) as u32, 0));
+    cp.active.styles.push(Cell::default());
+    cp.active.offset = 4;
+    cp.active.scrolled_out = 17;
+    term.restore_checkpoint(cp).unwrap();
+
+    let grid = term.grid();
+    assert_eq!(grid.history_size(), MAX_HISTORY);
+    assert_eq!((grid.display_offset(), grid.scrolled_out()), (4, 17));
+    for n in grid.topmost_line().0..2 {
+        let dense = matches!(n, -4 | -3 | 0 | 1);
+        assert_eq!(grid[Line(n)].dense_capacity(), if dense { 150 } else { 0 }, "line {n}");
+    }
+    for (n, expected) in [(-100_000, 'a'), (-1, 'b'), (0, 'c'), (1, 'x')] {
+        assert_eq!(grid[Line(n)][Column(0)].c, expected);
+        assert_eq!(grid[Line(n)][Column(149)], Cell::default());
+    }
+}
+
+#[test]
+fn compact_history_still_charges_default_padding_and_rejects_overwide_rows() {
+    let mut term = Term::new(Config::default(), &TermSize::new(256, 2), VoidListener);
+    let mut cp = term.checkpoint();
+    cp.history = MAX_HISTORY;
+    cp.active.rows.resize(MAX_CELLS / 256 - 1, String::new());
+    assert_eq!(term.restore_checkpoint(cp.clone()).unwrap_err().kind(), ErrorKind::InvalidData);
+    cp.active.rows.pop();
+    term.restore_checkpoint(cp.clone()).unwrap();
+    assert_eq!(term.history_size(), MAX_CELLS / 256 - 4);
+    cp.active.scrolled_out = 1;
+    cp.active.rows[1] = "x".repeat(257);
+    cp.active.styles.push(Cell::default());
+    cp.active.runs.push((257, 0));
+    assert_eq!(term.restore_checkpoint(cp).unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(term.grid().scrolled_out(), 0);
 }
 
 #[test]

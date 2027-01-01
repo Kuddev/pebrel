@@ -6,11 +6,64 @@ use crate::grid::{Grid, GridCell as _, Row};
 /// A compact, in-memory copy of terminal output for a replacement PTY.
 /// Each row stores just the prefix through its last non-default cell.
 #[derive(Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Scrollback {
     columns: usize,
     rows: Vec<Vec<Cell>>,
     truncated: bool,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Scrollback {
+    fn deserialize<D: serde::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        // A short row omits default padding. Its encoded byte count does not
+        // bound the memory needed to reconstruct a full-width reflow grid.
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "Scrollback")]
+        struct Wire {
+            columns: usize,
+            #[serde(deserialize_with = "read_rows")]
+            rows: Vec<Vec<Cell>>,
+            truncated: bool,
+        }
+        let Wire { columns, rows, truncated } = Wire::deserialize(source)?;
+        if !(crate::term::MIN_COLUMNS..=usize::from(u16::MAX)).contains(&columns)
+            || rows.len() > crate::term::checkpoint::MAX_CELLS / columns
+            || rows.iter().any(|row| row.len() > columns)
+        {
+            return Err(serde::de::Error::custom("invalid scrollback geometry"));
+        }
+        Ok(Self { columns, rows, truncated })
+    }
+}
+
+#[cfg(feature = "serde")]
+fn read_rows<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Vec<Cell>>, D::Error> {
+    struct Rows;
+    impl<'de> serde::de::Visitor<'de> for Rows {
+        type Value = Vec<Vec<Cell>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("terminal scrollback rows")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut input: A,
+        ) -> Result<Self::Value, A::Error> {
+            // Output preceding the live prompt can include the current screen.
+            let max = crate::term::checkpoint::MAX_HISTORY + usize::from(u16::MAX);
+            let mut rows = Vec::new();
+            while let Some(row) = input.next_element::<Vec<Cell>>()? {
+                if rows.len() >= max || row.len() > usize::from(u16::MAX) {
+                    return Err(serde::de::Error::custom("scrollback exceeds terminal limits"));
+                }
+                rows.push(row);
+            }
+            Ok(rows)
+        }
+    }
+    source.deserialize_seq(Rows)
 }
 
 impl Scrollback {
@@ -242,6 +295,30 @@ mod tests {
         source.nebula_add_prompt_mark();
         source.nebula_mark_prompt_input();
         source.capture_scrollback(2048).unwrap()
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn scrollback_wire_rejects_impossible_geometry_before_seeding() {
+        let encode = |columns, rows| {
+            serde_json::to_vec(&Scrollback { columns, rows, truncated: false }).unwrap()
+        };
+        for columns in [0, 1, usize::from(u16::MAX) + 1, usize::MAX] {
+            assert!(serde_json::from_slice::<Scrollback>(&encode(columns, vec![])).is_err());
+        }
+        let bad = encode(2, vec![vec![], vec![Cell::default(); 3]]);
+        assert!(serde_json::from_slice::<Scrollback>(&bad).is_err());
+        let sparse = encode(65_535, vec![vec![]; 257]);
+        assert!(serde_json::from_slice::<Scrollback>(&sparse).is_err());
+        let mut saved = two_saved_lines();
+        saved.truncated = true;
+        let json = serde_json::to_vec(&saved).unwrap();
+        let decoded: Scrollback = serde_json::from_slice(&json).unwrap();
+        assert!(decoded.was_truncated());
+        assert_eq!(serde_json::to_vec(&decoded).unwrap(), json);
+        let mut target = Term::new(Config::default(), &TermSize::new(8, 3), VoidListener);
+        target.install_scrollback(decoded);
+        assert!(target.history_size() >= 2);
     }
 
     #[test]
