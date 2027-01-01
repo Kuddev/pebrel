@@ -157,6 +157,23 @@
     "tip_waiting": "Pebrel — {count} 个 agent 等待输入",
     "tip_running": "Pebrel — {count} 个 agent 运行中"
   },
+  "cli_island": {
+    "window_title": "Pebrel CLI 状态",
+    "title": "CLI 任务",
+    "count": "{count} 个任务",
+    "terminal": "终端",
+    "running": "运行中",
+    "attention": "需要处理",
+    "waiting": "等待输入",
+    "failed": "失败",
+    "paused": "已暂停",
+    "completed": "已完成",
+    "done": "回合结束",
+    "ready": "就绪",
+    "pin": "固定",
+    "collapse": "收起",
+    "return_hint": "点击任务，返回对应终端"
+  },
   "notification": {
     "bell": "终端响铃",
     "turn_failed_reason": "请求失败：{error}",

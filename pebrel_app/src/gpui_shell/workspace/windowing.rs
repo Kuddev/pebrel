@@ -4,6 +4,7 @@
 //! `NebulaWorkspace`。所有外部启动和 runtime 命令先在这里选择窗口，再把
 //! 变更投递到对应 workspace，避免多个 receiver 竞争消费同一事件流。
 
+mod status_island;
 mod window_toggle;
 pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_window};
 
@@ -308,6 +309,7 @@ pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeH
         quick_size_dirty: None,
         _subscriptions: Vec::new(),
     });
+    status_island::initialize(cx);
 
     let quit_subscription = cx.on_app_quit(|cx| {
         persist_quick_size(cx);
@@ -328,7 +330,7 @@ pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeH
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            cx.update(autosave_tick);
+            cx.update(status_island::tick);
         }
     })
     .detach();

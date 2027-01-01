@@ -86,6 +86,8 @@ pub(crate) mod ssh_agent;
 mod ssh_config_probe_tests;
 pub(crate) mod ssh_key_path;
 pub mod startup;
+#[cfg(all(windows, feature = "gpui-shell"))]
+pub(crate) mod status_island;
 pub(crate) mod tcp;
 #[cfg(unix)]
 pub(crate) mod tray_native;

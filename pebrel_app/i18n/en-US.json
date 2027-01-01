@@ -157,6 +157,23 @@
     "tip_waiting": "Pebrel — agents waiting for input: {count}",
     "tip_running": "Pebrel — agents running: {count}"
   },
+  "cli_island": {
+    "window_title": "Pebrel CLI Status",
+    "title": "CLI activity",
+    "count": "Tasks: {count}",
+    "terminal": "Terminal",
+    "running": "Running",
+    "attention": "Needs attention",
+    "waiting": "Waiting for input",
+    "failed": "Failed",
+    "paused": "Paused",
+    "completed": "Completed",
+    "done": "Turn ended",
+    "ready": "Ready",
+    "pin": "Pin",
+    "collapse": "Collapse",
+    "return_hint": "Click a task to return to its terminal"
+  },
   "notification": {
     "bell": "Terminal bell",
     "turn_failed_reason": "Request failed: {error}",
