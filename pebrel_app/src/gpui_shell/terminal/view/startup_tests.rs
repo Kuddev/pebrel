@@ -140,9 +140,17 @@ fn open_at(
     cx: &mut TestAppContext,
     cwd: Option<std::path::PathBuf>,
 ) -> (Entity<TerminalView>, &mut VisualTestContext, Receiver<Msg>) {
+    open_with_runtime(cx, cwd, pebrel_settings::RuntimeSettings::load())
+}
+
+pub(super) fn open_with_runtime(
+    cx: &mut TestAppContext,
+    cwd: Option<std::path::PathBuf>,
+    runtime: pebrel_settings::RuntimeSettings,
+) -> (Entity<TerminalView>, &mut VisualTestContext, Receiver<Msg>) {
     cx.update(|cx| {
         gpui_component::init(cx);
-        cx.set_global(Settings::load(pebrel_settings::ThemeName::Nord));
+        cx.set_global(Settings::load_with_runtime(pebrel_settings::ThemeName::Nord, runtime));
     });
     let mut result = None;
     let (_, window) = cx.add_window_view(|window, cx| {

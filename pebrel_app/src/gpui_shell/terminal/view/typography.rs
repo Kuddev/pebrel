@@ -16,6 +16,42 @@ use crate::font_install::{REQUIRED_FONT_FAMILY, gpui_font_with_fallbacks};
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod native_tests;
 
+fn regular_font(settings: Option<&Settings>) -> Font {
+    match settings {
+        Some(settings) => mono_font(
+            &settings.font_family,
+            FontWeight(settings.font_weight),
+            FontStyle::Normal,
+            settings.ligatures,
+        ),
+        None => mono_font(REQUIRED_FONT_FAMILY, FontWeight::NORMAL, FontStyle::Normal, true),
+    }
+}
+
+/// New panes and settings reloads must select the same four faces.
+pub(super) fn build_fonts(settings: Option<&Settings>) -> [Font; 4] {
+    let [bold, italic, bold_italic] = match settings {
+        Some(settings) => [
+            settings.font_bold_family.as_str(),
+            settings.font_italic_family.as_str(),
+            settings.font_bold_italic_family.as_str(),
+        ],
+        None => [REQUIRED_FONT_FAMILY; 3],
+    };
+
+    let regular = regular_font(settings);
+    let weight = regular.weight;
+    let bold_weight = FontWeight(pebrel_settings::terminal_bold_weight(weight.0));
+    let ligatures = settings.is_none_or(|settings| settings.ligatures);
+
+    [
+        regular,
+        mono_font(bold, bold_weight, FontStyle::Normal, ligatures),
+        mono_font(italic, weight, FontStyle::Italic, ligatures),
+        mono_font(bold_italic, bold_weight, FontStyle::Italic, ligatures),
+    ]
+}
+
 /// Set every ligature feature explicitly, including the off case: platform
 /// defaults differ, and the Windows backend ignores an empty feature list.
 pub(super) fn mono_font(
@@ -93,14 +129,22 @@ pub(super) fn line_height_for_view(
 fn measure_cell_metrics(
     text_system: &WindowTextSystem,
     scale: f32,
-    family: &str,
-    font_size: Pixels,
-    mode: CellWidthModeName,
-    offset_x: f32,
-    offset_y: f32,
-    line_height_multiplier: Option<f32>,
+    cx: &App,
+    size: impl FnOnce(&Settings) -> f32,
 ) -> (Pixels, Pixels) {
-    let font = mono_font(family, FontWeight::NORMAL, FontStyle::Normal, false);
+    let settings = cx.try_global::<Settings>();
+    let (font_size, mode, offset_x, offset_y, line_height_multiplier) = match settings {
+        Some(settings) => (
+            px(size(settings)),
+            settings.cell_width_mode,
+            settings.font_offset_x,
+            settings.font_offset_y,
+            settings.theme_line_height,
+        ),
+        None => (px(15.0), CellWidthModeName::Compact, 0.0, 0.0, None),
+    };
+    // Some faces change advance with weight. Measure the same face as prepaint.
+    let font = regular_font(settings);
     let sample = text_system.shape_line(
         SharedString::new_static("M"),
         font_size,
@@ -127,67 +171,17 @@ fn measure_cell_metrics(
 }
 
 pub(super) fn cell_metrics(window: &Window, cx: &App) -> (Pixels, Pixels) {
-    let (family, font_size, mode, offset_x, offset_y, line_height_multiplier) =
-        match cx.try_global::<Settings>() {
-            Some(settings) => (
-                settings.font_family.as_str(),
-                settings.font_size_px,
-                settings.cell_width_mode,
-                settings.font_offset_x,
-                settings.font_offset_y,
-                settings.theme_line_height,
-            ),
-            None => (REQUIRED_FONT_FAMILY, 15.0, CellWidthModeName::Compact, 0.0, 0.0, None),
-        };
-    measure_cell_metrics(
-        window.text_system(),
-        window.scale_factor(),
-        family,
-        px(font_size),
-        mode,
-        offset_x,
-        offset_y,
-        line_height_multiplier,
-    )
+    measure_cell_metrics(window.text_system(), window.scale_factor(), cx, |s| s.font_size_px)
 }
 
 /// Startup sizing uses the configured base font, while a persisted terminal
 /// zoom only affects the live grid after the window has been created.
 pub(super) fn startup_cell_metrics(window: &Window, cx: &App) -> (Pixels, Pixels) {
-    measure_startup_cell_metrics(window.text_system(), window.scale_factor(), cx)
+    measure_cell_metrics(window.text_system(), window.scale_factor(), cx, |s| s.base_font_size_px)
 }
 
 /// The same font system and rounding rules can size a window before its HWND exists.
 pub(super) fn startup_cell_metrics_at_scale(scale: f32, cx: &App) -> (Pixels, Pixels) {
     let text_system = WindowTextSystem::new(cx.text_system().clone());
-    measure_startup_cell_metrics(&text_system, scale, cx)
-}
-
-fn measure_startup_cell_metrics(
-    text_system: &WindowTextSystem,
-    scale: f32,
-    cx: &App,
-) -> (Pixels, Pixels) {
-    let (family, font_size, mode, offset_x, offset_y, line_height_multiplier) =
-        match cx.try_global::<Settings>() {
-            Some(settings) => (
-                settings.font_family.as_str(),
-                settings.base_font_size_px,
-                settings.cell_width_mode,
-                settings.font_offset_x,
-                settings.font_offset_y,
-                settings.theme_line_height,
-            ),
-            None => (REQUIRED_FONT_FAMILY, 15.0, CellWidthModeName::Compact, 0.0, 0.0, None),
-        };
-    measure_cell_metrics(
-        text_system,
-        scale,
-        family,
-        px(font_size),
-        mode,
-        offset_x,
-        offset_y,
-        line_height_multiplier,
-    )
+    measure_cell_metrics(&text_system, scale, cx, |s| s.base_font_size_px)
 }

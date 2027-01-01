@@ -214,7 +214,7 @@
     "search": {
       "terms": {
         "application": "应用 更新 版本 支持",
-        "appearance": "连字 外观 主题 自定义 模板 导入 导出 字体 透明度 背景 背景模糊 模糊 语言 显示语言 终端效果 着色器 视频 动图 光标 平滑 动画 图标 调暗非活动窗格 分屏变暗 回滚 滚动 速度 历史 滚轮 缩放",
+        "appearance": "连字 外观 主题 自定义 模板 导入 导出 字体 透明度 背景 背景模糊 模糊 语言 显示语言 终端效果 着色器 视频 动图 光标 平滑 动画 图标 调暗非活动窗格 分屏变暗 回滚 滚动 速度 历史 滚轮 缩放 字体粗细 字重 粗体",
         "profiles": "配置文件 终端 补全 命令历史 清除历史 磁盘 保存 落盘 启动 环境变量 刷新 提醒 通知 弹窗 消息 右下角 ai消息通知 ai 消息通知 ai消息弹窗 ai 消息弹窗 铃声 时长 秒 常驻 自动关闭 命令输出 命令输出视图 命令输出自动渲染 自动结果视图 结构化视图 原始颜色",
         "providers": "供应商 服务商 模型 补齐 预测",
         "ssh": "主机 远程 连接",
@@ -423,6 +423,19 @@
       }
     },
     "font": {
+      "weight": "字体粗细",
+      "weight_description": "粗体字重在所选字重的基础上增加 300，最高为 900。可用字重取决于字体。",
+      "weight_warning": "900 是最大字重。粗体和常规文字可能看起来一样粗。",
+      "weight_theme": "跟随主题",
+      "weight_thin": "极细",
+      "weight_extra_light": "特细",
+      "weight_light": "细",
+      "weight_regular": "常规",
+      "weight_medium": "中等",
+      "weight_semibold": "半粗",
+      "weight_bold": "粗",
+      "weight_extra_bold": "特粗",
+      "weight_black": "极粗",
       "ligatures": "字体连字",
       "ligatures_description": "使用字体支持的连字显示 ->、!= 等字符组合，立即应用于已打开的终端。",
       "ligatures_on": "开启",

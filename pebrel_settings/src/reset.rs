@@ -17,6 +17,7 @@ const RESET_KEYS: &[&str] = &[
     "ui_font_family",
     "ui_font_size",
     "font_size",
+    "font_weight",
     "ctrl_wheel_font_zoom",
     "automatic_command_views",
     "ligatures",
@@ -301,6 +302,19 @@ mod tests {
         );
         assert!(!restored.contains("automatic_command_views="));
         assert!(restored.contains("custom=keep"));
+    }
+
+    #[test]
+    fn font_weight_round_trips_and_reset_restores_inheritance() {
+        let original = "custom=keep\n";
+        let saved = crate::apply_updates(original, &[("font_weight", "600".into())]);
+        let settings = RuntimeSettings::from_raw(&RawSettings::from_text(&saved));
+        assert_eq!(settings.font_weight, Some(600.0));
+
+        let restored = default_settings_text(&saved);
+        assert_eq!(restored, original);
+        let settings = RuntimeSettings::from_raw(&RawSettings::from_text(&restored));
+        assert_eq!(settings.font_weight, None);
     }
 
     #[test]

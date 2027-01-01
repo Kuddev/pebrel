@@ -76,8 +76,11 @@ impl TerminalView {
         crate::gpui_shell::font_loading::ensure_selected(cx);
         // 字体、调色板与终端启动配置来自用户配置（nebula.toml +
         // nebula_settings.txt，bootstrap 时装载为全局 Settings）。
+        let settings = cx.try_global::<Settings>();
+        let [font, font_bold, font_italic, font_bold_italic] = typography::build_fonts(settings);
+
+        let ligatures = settings.is_none_or(|settings| settings.ligatures);
         let (
-            families,
             font_size,
             cell_width_mode,
             font_offset_x,
@@ -86,14 +89,8 @@ impl TerminalView {
             palette,
             term_config,
             copy_on_select,
-        ) = match cx.try_global::<Settings>() {
+        ) = match settings {
             Some(settings) => (
-                [
-                    settings.font_family.clone(),
-                    settings.font_bold_family.clone(),
-                    settings.font_italic_family.clone(),
-                    settings.font_bold_italic_family.clone(),
-                ],
                 px(settings.font_size_px),
                 settings.cell_width_mode,
                 settings.font_offset_x,
@@ -104,7 +101,6 @@ impl TerminalView {
                 settings.copy_on_select,
             ),
             None => (
-                std::array::from_fn(|_| REQUIRED_FONT_FAMILY.to_owned()),
                 px(15.0),
                 CellWidthModeName::Compact,
                 0.0,
@@ -116,8 +112,6 @@ impl TerminalView {
                 true,
             ),
         };
-        let ligatures =
-            cx.try_global::<Settings>().map(|settings| settings.ligatures).unwrap_or(true);
         let default_cursor_style = term_config.default_cursor_style;
         let (cell_w, line_h) = Self::cell_metrics(window, cx);
         // 像素口径与 viewport 上报一致（设备 px），避免首帧一次像素级差异。
@@ -439,6 +433,15 @@ impl TerminalView {
                 .observe_global::<crate::gpui_shell::completion_history::ClearState>(|view, cx| {
                     view.invalidate_completion_history(cx);
                 }),
+            // Only the window hosting Settings reloads its panes. Other windows
+            // must keep their cached faces in sync with the global CJK faces.
+            _font_weight_subscription: cx.observe_global::<Settings>(|view, cx| {
+                let settings = cx.global::<Settings>();
+                if view.font.weight.0 != settings.font_weight {
+                    view.apply_fonts(settings);
+                    cx.notify();
+                }
+            }),
             native_results: Default::default(),
             character_art: Default::default(),
             pane_id,
@@ -451,15 +454,10 @@ impl TerminalView {
             answer_reader: None,
             reading: super::super::reading::ReadingState::default(),
             confirmation: super::super::confirmation::ConfirmationState::default(),
-            font: mono_font(&families[0], FontWeight::NORMAL, FontStyle::Normal, ligatures),
-            font_bold: mono_font(&families[1], FontWeight::BOLD, FontStyle::Normal, ligatures),
-            font_italic: mono_font(&families[2], FontWeight::NORMAL, FontStyle::Italic, ligatures),
-            font_bold_italic: mono_font(
-                &families[3],
-                FontWeight::BOLD,
-                FontStyle::Italic,
-                ligatures,
-            ),
+            font,
+            font_bold,
+            font_italic,
+            font_bold_italic,
             font_size,
             ligatures,
             cell_width_mode,

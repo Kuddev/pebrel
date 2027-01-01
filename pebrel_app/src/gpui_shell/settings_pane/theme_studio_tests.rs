@@ -90,6 +90,119 @@ fn ligature_menu_defaults_on_and_persists_keyboard_choices(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn font_weight_menu_commits_cancels_and_restores_theme_inheritance(cx: &mut TestAppContext) {
+    use crate::gpui_shell::config::Settings;
+    use crate::gpui_shell::terminal::view::{TerminalLaunch, TerminalView};
+
+    let _fixture_guard = lock_theme_studio();
+    let _settings_guard = SettingsBytesGuard::capture();
+    let mut definition = ThemeDefinition::from_builtin(ThemeName::Nord);
+    definition.typography.font_weight = Some(900);
+    let theme = crate::theme_library::from_definition(&definition).unwrap().to_value();
+    std::fs::create_dir_all(pebrel_settings::settings_dir()).unwrap();
+    std::fs::write(
+        pebrel_settings::settings_path(),
+        format!(
+            "{TEST_SETTINGS}language=en-US\ncustom_theme={theme}\nfont_family_cjk=Example CJK\n"
+        ),
+    )
+    .unwrap();
+    let (pane, mut window) = open_settings(cx);
+    // This pane belongs to another window, outside the settings owner's tab list.
+    cx.update(crate::gpui_shell::scientific_render::init);
+    let (terminal, other) = cx.add_window_view(|window, cx| {
+        TerminalView::new(
+            42,
+            (80, 24),
+            TerminalLaunch::Local {
+                cwd: None,
+                shell: Some(pebrel_terminal::tty::Shell::new(
+                    "pebrel-test-missing-shell-executable".into(),
+                    vec![],
+                )),
+                shell_name: None,
+            },
+            window,
+            cx,
+        )
+    });
+    let _receiver = terminal.update(other, |view, _| view.install_completion_test_session());
+    let check_other_window = |regular: f32, bold: f32| {
+        terminal.read_with(other, |view, cx| {
+            let latin = [&view.font, &view.font_bold, &view.font_italic, &view.font_bold_italic];
+            let cjk = cx.global::<Settings>().font_cjk.as_ref().unwrap();
+            assert_eq!(latin.map(|font| font.weight.0), [regular, bold, regular, bold]);
+            assert_eq!(latin.map(|font| font.weight), cjk.each_ref().map(|font| font.weight));
+        });
+    };
+    pane.update(&mut window, |pane, cx| {
+        pane.active_section = 1;
+        pane.active_nav_child = Some(NavChild::TerminalLook);
+        cx.notify();
+    });
+    draw(&mut window);
+    let selector = "settings-select-font_weight";
+    let bounds = window.debug_bounds(selector).expect("terminal font weight");
+    assert_eq!(bounds.size.width, px(SETTINGS_SELECT_WIDTH));
+    click_point(gpui::point(bounds.left() + px(6.0), bounds.center().y), &mut window);
+    for _ in 0..6 {
+        press("down", &mut window);
+    }
+    press("enter", &mut window);
+    assert_eq!(RuntimeSettings::load().font_weight, Some(600.0));
+    assert_eq!(window.read(|cx| cx.global::<Settings>().font_weight), 600.0);
+    check_other_window(600.0, 900.0);
+    let warning = "font-weight-warning";
+    assert!(window.debug_bounds(warning).is_none());
+
+    let selected = |pane: &Entity<SettingsPane>, window: &mut VisualTestContext| {
+        pane.read_with(window, |pane, cx| {
+            pane.select_of("font_weight").unwrap().read(cx).selected_value().unwrap().to_string()
+        })
+    };
+    let reopened = window.update(|window, cx| cx.new(|cx| SettingsPane::new(window, cx)));
+    assert_eq!(selected(&reopened, &mut window), "600 · Semibold");
+    click(selector, &mut window);
+    press("up", &mut window);
+    press("escape", &mut window);
+    assert_eq!(selected(&pane, &mut window), "600 · Semibold");
+    assert_eq!(RuntimeSettings::load().font_weight, Some(600.0));
+    check_other_window(600.0, 900.0);
+
+    click(selector, &mut window);
+    for _ in 0..3 {
+        press("down", &mut window);
+    }
+    press("enter", &mut window);
+    assert_eq!(RuntimeSettings::load().font_weight, Some(900.0));
+    let alert = window.debug_bounds(warning).expect("maximum weight warning");
+    assert!(alert.top() >= window.debug_bounds(selector).unwrap().bottom());
+    assert!(
+        alert.bottom() <= window.debug_bounds("nebula-switch-ctrl_wheel_font_zoom").unwrap().top()
+    );
+
+    click(selector, &mut window);
+    press("up", &mut window);
+    press("enter", &mut window);
+    assert_eq!(RuntimeSettings::load().font_weight, Some(800.0));
+    check_other_window(800.0, 900.0);
+    assert!(window.debug_bounds(warning).is_none());
+
+    click("setting-reset-Font weight", &mut window);
+    assert_eq!(RuntimeSettings::load().font_weight, None);
+    assert_eq!(window.read(|cx| cx.global::<Settings>().font_weight), 900.0);
+    check_other_window(900.0, 900.0);
+    assert_eq!(selected(&pane, &mut window), "Follow theme");
+    assert!(window.debug_bounds(warning).is_some());
+    assert!(window.debug_bounds("setting-reset-Font weight").is_none());
+
+    persist_keys(&[("font_weight", "550".into())]).unwrap();
+    let custom = window.update(|window, cx| cx.new(|cx| SettingsPane::new(window, cx)));
+    assert_eq!(selected(&custom, &mut window), "550");
+    assert_eq!(RuntimeSettings::load().font_weight, Some(550.0));
+}
+
+#[gpui::test]
 fn scrolling_controls_persist_dropdown_and_slider_without_changing_existing_history(
     cx: &mut TestAppContext,
 ) {
@@ -1208,9 +1321,15 @@ fn native_theme_picker_visual_review() {
     assert!(!config.join("pebrel_settings.txt").exists(), "use a fresh isolated config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&output).unwrap();
+    let weight_menu = matches!(mode.as_str(), "font-weight" | "font-weight-light");
+    let (theme, language) = match mode.as_str() {
+        "font-weight" => ("Nord", "en-US"),
+        "font-weight-light" => ("NordLight", "ja-JP"),
+        _ => ("Nord", "zh-CN"),
+    };
     std::fs::write(
         config.join("pebrel_settings.txt"),
-        "theme=Nord\nfollow_system_theme=0\nlanguage=zh-CN\nfont_size=14\n",
+        format!("theme={theme}\nfollow_system_theme=0\nlanguage={language}\nfont_size=14\n"),
     )
     .unwrap();
     gpui_platform::application().with_assets(crate::gpui_shell::NebulaAssets).run(move |cx| {
@@ -1231,7 +1350,9 @@ fn native_theme_picker_visual_review() {
                     let settings = cx.new(|cx| SettingsPane::new(window, cx));
                     settings.update(cx, |settings, cx| {
                         settings.active_section = 1;
-                        if mode != "appearance" {
+                        if weight_menu {
+                            settings.active_nav_child = Some(NavChild::TerminalLook);
+                        } else if mode != "appearance" {
                             settings.open_appearance_picker(true, window, cx);
                         }
                     });
@@ -1250,6 +1371,12 @@ fn native_theme_picker_visual_review() {
                     "editor" => pane.open_theme_editor(window, cx),
                     _ => {},
                 });
+                if weight_menu {
+                    let select = pane.read(cx).select_of("font_weight").unwrap();
+                    select.read(cx).focus_handle(cx).focus(window, cx);
+                    let _ = window.draw(cx);
+                    window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+                }
                 window.refresh();
             })
             .unwrap();

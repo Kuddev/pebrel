@@ -34,6 +34,11 @@
     "en_us": "English"
   },
   "settings": {
+    "search": {
+      "terms": {
+        "appearance": "字型粗細 字重 粗體"
+      }
+    },
     "opacity": {
       "title": "視窗背景不透明度",
       "description": "同步調整終端機與設定頁背景；數值越低越透明，文字不變。"
@@ -139,6 +144,19 @@
       "background_cover_description": "背景圖片會延伸到標題列、視窗按鈕、分頁和 SSH 側邊欄下方。對比不足的圖片可能讓控制項不易辨識；介面仍會維持最低不透明度。"
     },
     "font": {
+      "weight": "字型粗細",
+      "weight_description": "粗體字重會在所選字重上增加 300，最高為 900。可用字重依字型而定。",
+      "weight_warning": "900 是最大字重。粗體和一般文字看起來可能一樣粗。",
+      "weight_theme": "跟隨主題",
+      "weight_thin": "極細",
+      "weight_extra_light": "特細",
+      "weight_light": "細",
+      "weight_regular": "一般",
+      "weight_medium": "中等",
+      "weight_semibold": "半粗",
+      "weight_bold": "粗",
+      "weight_extra_bold": "特粗",
+      "weight_black": "極粗",
       "ligatures": "字型連字",
       "ligatures_description": "將 ->、!= 等字元組合顯示為字型支援的連字。變更會立即套用至已開啟的終端機。",
       "ligatures_on": "開啟",

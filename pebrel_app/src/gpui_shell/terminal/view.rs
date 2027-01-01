@@ -47,10 +47,10 @@ pub use runtime::InputOrigin;
 
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    Font, FontStyle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    UTF16Selection, Window, div, point, px,
+    Font, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollWheelEvent,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, UTF16Selection, Window, div,
+    point, px,
 };
 use gpui_component::Sizable as _;
 use pebrel_settings::CellWidthModeName;
@@ -72,10 +72,9 @@ use super::mouse_protocol;
 use super::session::{self, TerminalSession};
 use super::suggest;
 use super::{KEY_CONTEXT, TerminalBackTab, TerminalTab};
+use crate::config::UiConfig;
 use crate::gpui_shell::config::Settings;
 use crate::gpui_shell::prelude::{ActiveTheme as _, Colorize as _};
-use crate::{config::UiConfig, font_install::REQUIRED_FONT_FAMILY};
-use typography::mono_font;
 
 /// 拖选越过网格上/下边界后的自动回滚：tick 间隔与「每远离 20px 加一行」的
 /// 速度分档取自旧壳 `SELECTION_SCROLLING_INTERVAL` / `SELECTION_SCROLLING_STEP`
@@ -520,6 +519,7 @@ pub struct TerminalView {
     output_trailing_frame: Option<gpui::Task<()>>,
     _cursor_blink_subscriptions: [gpui::Subscription; 4],
     _history_subscription: gpui::Subscription,
+    _font_weight_subscription: gpui::Subscription,
     /// 最近一次由设置页下发的默认样式。只在它真正变化时清理 shell 的
     /// DECSCUSR/DEC mode 12 覆盖，避免无关设置变更打断 vim 等程序光标。
     default_cursor_style: CursorStyle,
@@ -1254,6 +1254,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn apply_fonts(&mut self, settings: &Settings) {
+        [self.font, self.font_bold, self.font_italic, self.font_bold_italic] =
+            typography::build_fonts(Some(settings));
+        self.ligatures = settings.ligatures;
+    }
+
     /// 热应用运行时设置（设置页改动后由宿主调用）。默认光标样式只更新
     /// `Term` 的 fallback；程序通过 DECSCUSR 设置的临时样式仍保持权威。
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
@@ -1262,12 +1268,6 @@ impl TerminalView {
         self.cursor_animation.reset();
         self.refresh_ssh_label();
         let Some(settings) = cx.try_global::<Settings>() else { return };
-        let families = [
-            settings.font_family.clone(),
-            settings.font_bold_family.clone(),
-            settings.font_italic_family.clone(),
-            settings.font_bold_italic_family.clone(),
-        ];
         let font_size = px(settings.font_size_px);
         let palette = Arc::new(settings.palette.clone());
         let copy_on_select = settings.copy_on_select;
@@ -1283,16 +1283,8 @@ impl TerminalView {
         self.completion_editor.invalidate();
         self.editor_query_task = None;
 
-        self.font =
-            mono_font(&families[0], FontWeight::NORMAL, FontStyle::Normal, settings.ligatures);
-        self.font_bold =
-            mono_font(&families[1], FontWeight::BOLD, FontStyle::Normal, settings.ligatures);
-        self.font_italic =
-            mono_font(&families[2], FontWeight::NORMAL, FontStyle::Italic, settings.ligatures);
-        self.font_bold_italic =
-            mono_font(&families[3], FontWeight::BOLD, FontStyle::Italic, settings.ligatures);
+        self.apply_fonts(settings);
         self.font_size = font_size;
-        self.ligatures = settings.ligatures;
         self.cell_width_mode = settings.cell_width_mode;
         self.font_offset_x = settings.font_offset_x;
         self.font_offset_y = settings.font_offset_y;

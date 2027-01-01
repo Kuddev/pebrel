@@ -2,6 +2,65 @@ use super::appearance_picker::AppearanceColors;
 use super::*;
 
 impl SettingsPane {
+    pub(super) fn font_weight_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::i18n::Message;
+
+        let language = crate::gpui_shell::config::ui_language(cx);
+        // Follow theme can reach the same limit without a saved override.
+        let weight = cx.global::<crate::gpui_shell::config::Settings>().font_weight;
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .child(self.select_row(
+                "font_weight",
+                language.text(Message::SettingsFontWeight),
+                language.text(Message::SettingsFontWeightDescription),
+                cx,
+            ))
+            .when(weight >= pebrel_settings::MAX_TERMINAL_FONT_WEIGHT, |row| {
+                let note = language.text(Message::SettingsFontWeightWarning);
+                row.child(
+                    div()
+                        .debug_selector(|| "font-weight-warning".to_owned())
+                        .px(px(design::CARD_PAD_X))
+                        .pb(px(self.row_padding_y()))
+                        .child(Alert::warning("font-weight-warning", note).small()),
+                )
+            })
+    }
+
+    pub(super) fn set_font_weight(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.try_persist(&[("font_weight", value.to_owned())], cx) {
+            let language = crate::gpui_shell::config::ui_language(cx);
+            crate::gpui_shell::toast::toast(
+                window,
+                cx,
+                crate::gpui_shell::toast::ToastKind::Warning,
+                language.format(
+                    crate::i18n::Message::SettingsSaveFailed,
+                    &[("error", &error.to_string())],
+                ),
+            );
+        }
+        self.sync_font_weight(window, cx);
+    }
+
+    pub(super) fn sync_font_weight(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(select) = self.select_of("font_weight") else { return };
+        let current = self.runtime.font_weight.map(|weight| weight.to_string()).unwrap_or_default();
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let (items, row) = select_options("font_weight", FONT_WEIGHT_VALUES, &current, language);
+        select.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            state.set_selected_index(Some(IndexPath::default().row(row)), window, cx);
+        });
+    }
+
     pub(super) fn finish_font_size_edit(
         &mut self,
         apply: bool,

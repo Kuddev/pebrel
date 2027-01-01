@@ -968,6 +968,7 @@ pub struct RuntimeSettings {
     /// **逻辑像素**（旧壳写盘语义：设置页 spinner 与 Ctrl+滚轮缩放持久化时
     /// 已除以 scale factor）。`None` = 跟随 nebula.toml 的 `font.size`（pt）。
     pub font_size_px: Option<f32>,
+    pub font_weight: Option<f32>,
     /// Ctrl+滚轮缩放终端字号。默认开启以保留既有行为；关闭时该手势被整体
     /// 消费：既不缩放，也不回落成普通滚动。不影响普通滚轮与键盘字号快捷键。
     pub ctrl_wheel_font_zoom: bool,
@@ -1125,6 +1126,13 @@ pub struct ThemeCardGeometry {
 
 /// 旧壳默认快速终端热键。
 pub const DEFAULT_QUICK_TERMINAL_HOTKEY: &str = "ctrl+`";
+pub const MAX_TERMINAL_FONT_WEIGHT: f32 = 900.0;
+
+/// Keep the usual 400/700 distance for ANSI bold until the heaviest weight.
+pub fn terminal_bold_weight(regular: f32) -> f32 {
+    (regular + 300.0).min(MAX_TERMINAL_FONT_WEIGHT)
+}
+
 pub const DEFAULT_BACKGROUND_IMAGE_OPACITY: f32 = 0.38;
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 230.0;
 pub const MIN_SIDEBAR_WIDTH: f32 = 170.0;
@@ -1180,6 +1188,10 @@ impl RuntimeSettings {
             ui_font_family: raw.value("ui_font_family").map(str::to_owned),
             ui_font_size_px: raw.f32("ui_font_size").map(|size| size.clamp(10.0, 24.0)),
             font_size_px: raw.f32("font_size").map(|size| size.clamp(4.0, 96.0)),
+            font_weight: raw
+                .f32("font_weight")
+                .filter(|weight| weight.is_finite())
+                .map(|weight| weight.clamp(100.0, MAX_TERMINAL_FONT_WEIGHT)),
             scrollbar_visibility: raw
                 .value("scrollbar_visibility")
                 .and_then(ScrollbarVisibility::from_settings)
@@ -1679,6 +1691,24 @@ mod tests {
         let enabled = apply_updates(&disabled, &[("ai_toasts", "1".to_owned())]);
         assert!(RuntimeSettings::from_raw(&RawSettings::from_text(&enabled)).ai_toasts);
         assert_eq!(enabled.matches("ai_toasts=").count(), 1);
+    }
+
+    #[test]
+    fn font_weight_ignores_invalid_values_and_clamps_finite_weights() {
+        for (text, expected) in [
+            ("", None),
+            ("font_weight=", None),
+            ("font_weight=invalid", None),
+            ("font_weight=NaN", None),
+            ("font_weight=inf", None),
+            ("font_weight=-inf", None),
+            ("font_weight=50", Some(100.0)),
+            ("font_weight=550", Some(550.0)),
+            ("font_weight=1000", Some(900.0)),
+        ] {
+            let settings = RuntimeSettings::from_raw(&RawSettings::from_text(text));
+            assert_eq!(settings.font_weight, expected, "{text:?}");
+        }
     }
 
     #[test]
