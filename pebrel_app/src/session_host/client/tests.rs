@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, TcpListener};
 
 use super::*;
+use crate::ai_hook::lifecycle::{AgentCheckpoint, HostedAgent};
 
 const SIZE: WindowSize = WindowSize { num_cols: 18, num_lines: 4, cell_width: 8, cell_height: 16 };
 
@@ -12,6 +13,120 @@ fn pair() -> (TcpStream, TcpStream) {
 
 fn ready(peer: &TcpStream) {
     send(peer, &Output::Ready { pid: 456, size: SIZE, hooks: true }).unwrap();
+}
+
+#[test]
+fn legacy_v1_snapshot_without_agent_preserves_terminal_metadata() {
+    let legacy = serde_json::json!({"Snapshot": {"size": SIZE, "title": "shell", "cwd": "/work"}});
+    let mut wire = Vec::new();
+    send(&mut wire, &legacy).unwrap();
+    let Output::Snapshot { size, title, cwd, agent } = receive(&wire[..]).unwrap() else {
+        panic!("expected a v1 snapshot");
+    };
+    assert_eq!(size.num_cols, SIZE.num_cols);
+    assert_eq!(title.as_deref(), Some("shell"));
+    assert_eq!(cwd.as_deref(), Some("/work"));
+    assert!(agent.is_none());
+    let observer = Output::Snapshot { size, title, cwd, agent: None };
+    assert_eq!(serde_json::to_value(observer).unwrap(), legacy);
+}
+
+fn checkpoint(pane: Option<u64>, pid: u32, session: &str) -> Option<AgentCheckpoint> {
+    let payload = serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": session});
+    let wire = format!("pebrel-hook/1 source=claude\n{payload}");
+    let mut event = crate::ai_hook::parse_remote_envelope(wire.as_bytes(), pane).unwrap();
+    event.agent_pid = Some(pid);
+    let mut host = HostedAgent::default();
+    assert!(host.observe(&event));
+    host.checkpoint()
+}
+
+fn handoff(shell: u32, pane: Option<u64>, snapshots: &[Option<&AgentCheckpoint>]) -> Attachment {
+    let (client, peer) = pair();
+    send(&peer, &Output::Ready { pid: shell, size: SIZE, hooks: true }).unwrap();
+    let term = FairMutex::new(Term::new(Config::default(), &SIZE, VoidListener));
+    let grid = encode(&term.lock().checkpoint(), SNAPSHOT).unwrap();
+    for &agent in snapshots {
+        let agent = agent.cloned().map(Box::new);
+        send(&peer, &Output::Snapshot { size: SIZE, title: None, cwd: None, agent }).unwrap();
+        write_block(&peer, &grid, SNAPSHOT).unwrap();
+        write_block(&peer, &[], CHUNK + CONTROL).unwrap();
+    }
+    send(&peer, &Output::Exit).unwrap();
+    let attachment = Attachment::default();
+    let mut frames = 0;
+    let changed = || {
+        assert_eq!(attachment.pid.load(Ordering::Acquire), shell);
+        frames += 1;
+        Ok(true)
+    };
+    mirror(&client, &term, &VoidListener, &attachment, None, pane, true, || Ok(()), changed)
+        .unwrap();
+    assert_eq!(frames, snapshots.len());
+    attachment
+}
+
+#[test]
+fn missing_pane_or_dead_agent_cannot_claim_a_shell() {
+    let shell = std::process::id();
+    assert!(checkpoint(None, shell, "unrouted").is_none());
+    let dead = checkpoint(Some(7711), u32::MAX, "exited").unwrap();
+    assert!(!dead.live_in(7711, shell));
+    for controller in [None, Some(7711)] {
+        assert!(handoff(shell, controller, &[Some(&dead)]).agent.get().is_none());
+    }
+}
+
+#[test]
+fn foreground_process_fixture() {
+    if std::env::var_os("PEBREL_TEST_LIVE_AGENT_CHILD").is_some() {
+        // Bound the lifetime even if the test driver dies before dropping its PTY.
+        thread::sleep(Duration::from_secs(15));
+    }
+}
+
+#[test]
+fn only_the_matching_controller_can_restore_a_live_agent_on_its_first_snapshot() {
+    use pebrel_terminal::tty::EventedPty as _;
+    use std::time::Instant;
+
+    // Run the test binary itself under a known executable name. The terminal,
+    // PID and job ownership are real; no user-installed provider is invoked.
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let mut options = tty::Options::default();
+    options.shell = Some(tty::Shell::new(
+        program.to_str().unwrap().into(),
+        vec!["--exact".into(), "session_host::client::tests::foreground_process_fixture".into()],
+    ));
+    options.env.insert("PEBREL_TEST_LIVE_AGENT_CHILD".into(), "1".into());
+    let mut child = tty::new(&options, SIZE, 0).unwrap();
+    child.set_hangup_grace(Duration::from_millis(300));
+    let pid = child.child_pid().unwrap();
+    let pane = Some(7712);
+    let first = checkpoint(pane, pid, "original").unwrap();
+    let later = checkpoint(pane, pid, "replacement").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !first.live_in(7712, pid) {
+        assert!(Instant::now() < deadline, "foreground fixture missing from process cache");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!first.live_in(7713, pid));
+    for controller in [None, Some(7713)] {
+        assert!(handoff(pid, controller, &[Some(&first)]).agent.get().is_none());
+    }
+    assert!(later.live_in(7712, pid));
+    assert!(handoff(pid, pane, &[None, Some(&later)]).agent.get().is_none());
+    let owner = handoff(pid, pane, &[Some(&first), Some(&later)]);
+    assert_eq!(owner.agent.get().unwrap().lifecycle().primary_session(), Some("original"));
+    drop(child);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while first.live_in(7712, pid) {
+        assert!(Instant::now() < deadline, "dead PID still eligible");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handoff(pid, pane, &[Some(&first)]).agent.get().is_none());
 }
 
 #[test]
