@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::command;
+
 pub(crate) const CONPTY: bool = cfg!(windows);
 
 pub(crate) fn status(code: i64) -> ExitStatus {
@@ -44,6 +49,7 @@ pub(crate) fn isolate() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn command(root: &Path) -> io::Result<(Command, Option<tempfile::TempDir>)> {
     let executable = std::env::current_exe()?;
     #[cfg(unix)]
@@ -170,15 +176,18 @@ pub(crate) fn discovery_root(profile: PathBuf) -> io::Result<PathBuf> {
     Ok(profile)
 }
 
-pub(crate) fn bind(root: &Path) -> io::Result<Server> {
+fn prepare_directory(path: &Path, forbidden: u32) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.recursive(true).create(root)?;
-    check_directory(root, 0o022)?;
+    builder.recursive(true).create(path)?;
+    check_directory(path, forbidden)
+}
+
+pub(crate) fn bind(root: &Path) -> io::Result<Server> {
+    prepare_directory(root, 0o022)?;
     let directory = root.join(DIRECTORY);
-    builder.create(&directory)?;
-    check_directory(&directory, 0o077)?;
+    prepare_directory(&directory, 0o077)?;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let endpoint = Endpoint {
