@@ -1923,6 +1923,8 @@ fn host_administrator_scope_excludes_remote_and_wsl_shells(cx: &mut TestAppConte
     });
 }
 
+mod tmux_recovery;
+
 #[gpui::test]
 fn remote_scroll_reuses_mouse_alternate_screen_and_history_routing(cx: &mut TestAppContext) {
     use pebrel_terminal::vte::ansi::{Processor, StdSyncHandler};

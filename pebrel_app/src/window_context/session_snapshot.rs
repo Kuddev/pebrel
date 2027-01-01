@@ -258,6 +258,7 @@ impl WindowContext {
             Layout::Leaf(id) => session::LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: pane_cwd(*id),
                 agent: pane_agent(*id),
             },
@@ -358,6 +359,7 @@ mod tests {
             custom_name: None,
             agent,
             launch,
+            tmux: None,
         };
         for launch in [
             LaunchSession::Ssh { host: "fixture.invalid".into() },
@@ -413,6 +415,7 @@ mod tests {
             cwd: "/shared".into(),
             custom_name: None,
             launch: None,
+            tmux: None,
             agent: Some(codex(id)),
         };
         for last in [None, Some("third")] {

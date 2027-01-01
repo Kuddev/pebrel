@@ -40,6 +40,8 @@ pub struct Capabilities {
     pub native_shell_clipboard: bool,
     /// The local PTY preserves negotiated Kitty keyboard protocol input.
     pub local_kitty_keyboard: bool,
+    /// Host shells support running bounded POSIX `sh -c` probes (non-Windows Unix hosts).
+    pub local_posix_probe: bool,
 }
 
 pub const CAPABILITIES: Capabilities = {
@@ -61,6 +63,7 @@ pub const CAPABILITIES: Capabilities = {
             restore_directory_window_size: true,
             native_shell_clipboard: true,
             local_kitty_keyboard: false,
+            local_posix_probe: false,
         }
     }
     #[cfg(not(windows))]
@@ -81,6 +84,7 @@ pub const CAPABILITIES: Capabilities = {
             restore_directory_window_size: true,
             native_shell_clipboard: false,
             local_kitty_keyboard: true,
+            local_posix_probe: cfg!(unix),
         }
     }
 };

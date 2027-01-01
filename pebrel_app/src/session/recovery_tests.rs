@@ -30,6 +30,7 @@ fn leaf(kind: AgentKind, id: &str) -> LayoutSession {
         cwd: "/same-project".into(),
         custom_name: None,
         launch: None,
+        tmux: None,
         agent: Some(AgentSession {
             launch_options: None,
             codex_profile: None,
@@ -96,6 +97,7 @@ fn isolated_codex_tabs_keep_their_own_threads_and_never_replay_last() {
             cwd,
             custom_name: None,
             launch: None,
+            tmux: None,
             agent: Some(AgentSession {
                 launch_options: submitted_launch_options(&command),
                 codex_profile: None,

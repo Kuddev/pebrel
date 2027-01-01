@@ -1,6 +1,6 @@
 //! GPUI 终端对 Runtime API 暴露的读取、输入与任务状态边界。
 
-mod codex_checkpoint;
+pub(super) mod codex_checkpoint;
 
 use gpui::{Context, EventEmitter as _, SharedString, Window, px};
 use pebrel_terminal::grid::Dimensions as _;

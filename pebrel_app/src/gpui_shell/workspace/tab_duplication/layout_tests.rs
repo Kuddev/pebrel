@@ -107,6 +107,7 @@ fn duplicate_rebuilds_nested_mixed_layout_with_fresh_sessions(cx: &mut TestAppCo
         agent: None,
         launch: Some(launches[index].clone()),
         custom_name: Some(format!("Pane {index}")),
+        tmux: None,
     };
     let original = TabSession {
         cwd: cwd.clone(),

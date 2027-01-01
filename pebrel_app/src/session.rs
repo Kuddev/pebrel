@@ -224,6 +224,9 @@ pub enum LayoutSession {
         /// Frozen per-pane shell/WSL/SSH launch. Older snapshots use tab defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<LaunchSession>,
+        /// Verified tmux client attachment on this pane for cold-restart recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tmux: Option<crate::ssh_session::ResumeTarget>,
     },
     Split {
         axis: SplitAxis,
@@ -350,6 +353,25 @@ impl Session {
             window_layout: Vec::new(),
             clean_exit: false,
         }
+    }
+
+    /// Strip live tmux attachment details before writing reusable workspace files.
+    pub fn without_tmux_targets(mut self) -> Self {
+        fn clear_layout(layout: &mut LayoutSession) {
+            match layout {
+                LayoutSession::Pane { tmux, .. } => *tmux = None,
+                LayoutSession::Split { first, second, .. } => {
+                    clear_layout(first);
+                    clear_layout(second);
+                },
+            }
+        }
+        for tab in &mut self.tabs {
+            if let Some(layout) = tab.layout.as_mut() {
+                clear_layout(layout);
+            }
+        }
+        self
     }
 }
 
@@ -564,6 +586,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: Some("前端".into()),
                 launch: None,
+                tmux: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -580,12 +603,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: Some("后端".into()),
                     launch: None,
+                    tmux: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: String::new(),
                     agent: None,
                 }),
@@ -611,6 +636,7 @@ mod tests {
             Some(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "D:/w".into(),
                 agent: None
             })
@@ -619,6 +645,7 @@ mod tests {
         let with_agent = LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            tmux: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
                 launch_options: None,
@@ -631,6 +658,24 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn pane_tmux_field_round_trips_on_v4() {
+        let with_tmux = LayoutSession::Pane {
+            custom_name: None,
+            launch: None,
+            tmux: Some(crate::ssh_session::ResumeTarget::sample()),
+            cwd: "/home/user".into(),
+            agent: None,
+        };
+        let json = serde_json::to_string(&with_tmux).unwrap();
+        assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_tmux);
+
+        let mut tab = TabSession::single("/home/user".into(), None, None);
+        tab.layout = Some(with_tmux);
+        let exported = Session::new(0, vec![tab]).without_tmux_targets();
+        assert!(matches!(exported.tabs[0].layout, Some(LayoutSession::Pane { tmux: None, .. })));
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，
@@ -686,6 +731,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                tmux: None,
                 cwd: "a".into(),
                 agent: None,
             }),
@@ -695,12 +741,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "c".into(),
                     agent: None,
                 }),
@@ -730,6 +778,7 @@ mod tests {
                 tab.layout = Some(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    tmux: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
                         launch_options: None,

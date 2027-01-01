@@ -96,6 +96,23 @@ fn monitor_sleep_interval_backs_off_exponentially_and_caps() {
     assert_eq!(monitor_sleep_interval(base, 50), Duration::from_secs(30));
 }
 
+#[test]
+fn persisted_attach_command_uses_trusted_tmux_executable() {
+    let target = ResumeTarget {
+        endpoint: Endpoint {
+            executable: "/opt/custom/bin/tmux".into(),
+            socket: "/tmp/tmux-1000/custom".into(),
+        },
+        session: "$2".into(),
+        identity: "100:200".into(),
+        window: "@1".into(),
+        pane: "%3".into(),
+    };
+    let command = target.attach_command().expect("valid persisted target");
+    assert!(command.contains("tmux -u -S '/tmp/tmux-1000/custom'"));
+    assert!(!command.contains("/opt/custom/bin/tmux"));
+}
+
 // These run the generated startup and probe scripts through a real POSIX sh.
 #[cfg(unix)]
 mod startup;
