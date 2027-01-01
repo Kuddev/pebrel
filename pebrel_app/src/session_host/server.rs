@@ -232,7 +232,10 @@ fn create(
     // The reaper is long-lived even after clients disappear. Bound shutdown
     // only when the PTY itself is dropped, never when its controller detaches.
     pty.set_hangup_grace(Duration::from_secs(2));
-    let pid = pty.child_pid().unwrap_or_default();
+    let pid = pty
+        .child_pid()
+        .filter(|pid| *pid != 0)
+        .ok_or_else(|| io::Error::other("hosted terminal has no child process ID"))?;
     let mut worker = EventLoop::new(term.clone(), publisher.clone(), pty, true, false)?;
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
         worker.set_remote_hook_token(token.clone());

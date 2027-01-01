@@ -188,7 +188,9 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn test_pending_host_pid(&mut self) -> Arc<crate::session_host::Attachment> {
+    pub(in crate::gpui_shell) fn test_pending_host_pid(
+        &mut self,
+    ) -> Arc<crate::session_host::Attachment> {
         self.shell_pid = 0;
         let pending = Arc::new(crate::session_host::Attachment::default());
         self.pending_pid = Some(pending.clone());
@@ -197,6 +199,16 @@ impl TerminalSession {
 
     pub(super) fn host_starting(&self) -> bool {
         self.pending_pid.is_some()
+    }
+
+    /// Read the published PID without consuming the UI's one-shot handoff.
+    /// `None` is possible only during the hosted terminal handshake.
+    pub(in crate::gpui_shell) fn process_pid(&self) -> Option<u32> {
+        match &self.pending_pid {
+            Some(pending) => std::num::NonZeroU32::new(pending.pid.load(Ordering::Acquire))
+                .map(std::num::NonZeroU32::get),
+            None => Some(self.shell_pid),
+        }
     }
 
     pub(super) fn accept_host_pid(&mut self) -> Option<Arc<crate::session_host::Attachment>> {
