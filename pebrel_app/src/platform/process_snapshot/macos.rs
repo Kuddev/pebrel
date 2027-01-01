@@ -122,34 +122,71 @@ mod tests {
         assert!(process_info(u32::MAX).is_none());
     }
 
+    /// Drive a private controlling terminal in a separate process. Bound the
+    /// entire probe, not just the pauses between samples: a stalled native
+    /// call or fixture teardown must not hold an entire test worker forever.
     #[test]
     fn darwin_snapshot_tracks_a_live_pty_root_and_its_child() {
-        use pebrel_terminal::event::WindowSize;
-        use pebrel_terminal::tty::{self, EventedPty as _};
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::process::{Child, Command, Stdio};
         use std::time::{Duration, Instant};
-        let mut options = tty::Options::default();
-        options.shell = Some(tty::Shell::new(
-            "/bin/sh".into(),
-            vec![
-                "-c".into(),
-                "trap 'kill \"$job\"; wait; exit' HUP; /bin/sleep 10 & job=$!; wait".into(),
-            ],
-        ));
-        let size = WindowSize { num_lines: 12, num_cols: 80, cell_width: 8, cell_height: 16 };
-        let mut pty = tty::new(&options, size, 0).unwrap();
-        pty.set_hangup_grace(Duration::from_secs(1));
-        let root = pty.child_pid().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+
+        struct Driver(Child);
+        impl Drop for Driver {
+            fn drop(&mut self) {
+                // Closing the control pipe instructs the PTY owner to reap both
+                // jobs. If the fixture itself fails, stop only our own child.
+                drop(self.0.stdin.take());
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+        }
+
+        let mut driver = Driver(
+            Command::new("python3")
+                .args(["-c", include_str!("../ai_session_identity/macos/test_job_control.py")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let parent = driver.0.id();
+        let pipe = driver.0.stdout.take().unwrap();
+        writeln!(driver.0.stdin.as_mut().unwrap(), "0").unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let check = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(pipe).read_line(&mut line).unwrap();
+            let ids: Vec<u32> = line.split_whitespace().map(|id| id.parse().unwrap()).collect();
+            let [root, first, second] = ids[..] else { panic!("missing PTY fixture processes") };
             let rows = snapshot().unwrap();
             let shell = rows.iter().find(|r| r.pid == root).expect("missing PTY root");
-            assert_eq!(shell.parent, std::process::id());
+            assert_eq!(shell.parent, parent);
             assert_ne!(shell.created, 0);
             let tree = crate::process_tree::descendants_from_rows(root, rows).unwrap();
-            if tree.iter().any(|p| p.parent_pid == root && p.executable.ends_with("sleep")) {
+            for child in [first, second] {
+                assert!(tree.iter().any(|p| p.pid == child
+                    && p.parent_pid == root
+                    && p.executable.ends_with("sleep")));
+            }
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(10)).expect("Darwin PTY process probe did not finish");
+        check.join().unwrap();
+        drop(driver.0.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = driver.0.try_wait().unwrap() {
+                assert!(status.success());
                 break;
             }
-            assert!(Instant::now() < deadline, "missing PTY child");
+            assert!(Instant::now() < deadline, "Darwin PTY fixture failed to retire");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
