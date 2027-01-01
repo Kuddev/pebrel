@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 
 mod avatars;
 mod commit_input;
+mod diff;
 mod list_model;
 mod rows;
 pub(super) use list_model::VcsList;
 mod relative_time;
 pub(super) use commit_input::CommitInput;
+pub(super) use diff::DiffState;
 use relative_time::git_relative_time_at;
 
 fn compact_line_count(lines: u64) -> String {
@@ -43,6 +45,10 @@ impl NebulaWorkspace {
         let browsing_elsewhere = self.side_panel.custom_root_active();
         let menu_target = cx.entity().downgrade();
         self.vcs_list.sync(git.clone(), git_view, root.clone());
+
+        if self.vcs_list.diff.is_open() {
+            return self.vcs_list.diff.render(window, cx);
+        }
 
         use crate::display::side_panel::{GitPanelView, VcsKind};
         let summary = git.as_ref().map(|info| {
