@@ -111,6 +111,8 @@ mod delegation_tests;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod runtime_notify_tests;
 #[cfg(all(test, feature = "gpui-test-support"))]
+mod runtime_procs_tests;
+#[cfg(all(test, feature = "gpui-test-support"))]
 mod runtime_resize_tests;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod tab_launch_tests;
@@ -1061,10 +1063,7 @@ fn dispatch_runtime(dispatch: Arc<RuntimeDispatch>, cx: &mut App) {
         screenshot::start(entry, request.clone(), dispatch.clone(), cx);
         return;
     }
-    if super::runtime_tabs::dispatch_read(&dispatch, &entry.workspace, cx) {
-        return;
-    }
-    if super::runtime_conversation::dispatch_read(&dispatch, &entry.workspace, cx) {
+    if super::residency::dispatch_read(&dispatch, &entry.workspace, cx) {
         return;
     }
     let command = dispatch.command.clone();

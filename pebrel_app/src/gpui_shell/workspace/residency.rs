@@ -28,6 +28,24 @@ pub(super) enum ResidencyCloseAction {
     Close,
 }
 
+mod processes;
+
+pub(super) fn dispatch_read(
+    dispatch: &Arc<RuntimeDispatch>,
+    workspace: &gpui::WeakEntity<NebulaWorkspace>,
+    cx: &mut App,
+) -> bool {
+    if matches!(dispatch.command, RuntimeCommand::Procs { .. }) {
+        if workspace.update(cx, |workspace, cx| workspace.dispatch_processes(dispatch, cx)).is_err()
+        {
+            dispatch.respond(Err(ApiError::new("target_not_found", "the workspace was closed")));
+        }
+        return true;
+    }
+    super::runtime_tabs::dispatch_read(dispatch, workspace, cx)
+        || super::runtime_conversation::dispatch_read(dispatch, workspace, cx)
+}
+
 fn runtime_close_confirmation(process: String, details: Value) -> ApiError {
     ApiError::new(
         "confirmation_required",
@@ -168,6 +186,7 @@ impl NebulaWorkspace {
                     "window.create is handled by the process-level window dispatcher",
                 )));
             },
+            RuntimeCommand::Procs { .. } => self.dispatch_processes(&dispatch, cx),
             RuntimeCommand::Exec { window_id, pane_id, .. }
             | RuntimeCommand::Git { window_id, pane_id, .. } => {
                 match self
@@ -208,7 +227,6 @@ impl NebulaWorkspace {
             | RuntimeCommand::Notify { .. }
             | RuntimeCommand::ReadPane { .. }
             | RuntimeCommand::ScrollPane { .. }
-            | RuntimeCommand::Procs { .. }
             | RuntimeCommand::AgentRead { .. }
             | RuntimeCommand::AgentFork { .. } => {
                 self.runtime_pending.push(dispatch);
@@ -689,27 +707,10 @@ impl NebulaWorkspace {
                 Ok(json!({"action": {"window_id": self.runtime_window_id,
                     "pane_id": pane_id, "lines": lines}}))
             },
-            RuntimeCommand::Procs { window_id, pane_id } => {
-                self.runtime_window_requested(*window_id)?;
-                let Some(tab_ix) = self.tab_of_pane(*pane_id) else {
-                    return Err(ApiError::new(
-                        "target_not_found",
-                        format!("pane {pane_id} does not exist"),
-                    ));
-                };
-                let processes = match self.tabs.get(tab_ix) {
-                    Some(WorkspaceTab::Terminal { panes, .. }) => panes
-                        .iter()
-                        .find(|pane| pane.id == *pane_id)
-                        .expect("tab_of_pane resolved a terminal pane")
-                        .view
-                        .read(cx)
-                        .runtime_procs(self.runtime_window_id),
-                    _ => unreachable!("tab_of_pane only resolves terminal tabs"),
-                }?;
-                serde_json::to_value(processes)
-                    .map_err(|error| ApiError::new("serialization_failed", error.to_string()))
-            },
+            RuntimeCommand::Procs { .. } => Err(ApiError::new(
+                "runtime_unavailable",
+                "pane.procs requires the background dispatcher",
+            )),
             RuntimeCommand::SendKey { window_id, pane_id, key, modifiers, repeat } => {
                 self.runtime_window_requested(*window_id)?;
                 let Some(tab_ix) = self.tab_of_pane(*pane_id) else {

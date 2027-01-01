@@ -245,7 +245,7 @@ pub(super) fn mirror<T: EventListener>(
     // part of the handshake: no input, no PID publication and no removal from
     // the recovery directory until the mirror can actually render it.
     let (shell, size, hooks) = match receive(&mut input)? {
-        Output::Ready { pid, size, hooks } => (pid, size, hooks),
+        Output::Ready { pid, size, hooks } if pid != 0 => (pid, size, hooks),
         Output::Failure(reason) => return Err(io::Error::other(reason)),
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };

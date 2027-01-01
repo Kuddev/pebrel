@@ -147,6 +147,27 @@ fn cancelled_creates_and_dropped_views_do_not_keep_the_queue_alive() {
 }
 
 #[test]
+fn zero_pid_ready_cannot_open_the_keyboard_or_leave_the_controller_pending() {
+    let (client, peer) = pair();
+    send(&peer, &Output::Ready { pid: 0, size: SIZE, hooks: true }).unwrap();
+    let term = FairMutex::new(Term::new(Config::default(), &SIZE, VoidListener));
+    let attachment = Attachment::default();
+    let result = mirror(
+        &client,
+        &term,
+        &VoidListener,
+        &attachment,
+        None,
+        Some(7),
+        false,
+        || panic!("must not start the keyboard with PID zero"),
+        || panic!("unavailable shell must not publish a frame"),
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(attachment.pid.load(Ordering::Acquire), 0);
+}
+
+#[test]
 fn readiness_without_a_complete_checkpoint_cannot_release_input_or_publish_pid() {
     for failure in [
         Output::Exit,
