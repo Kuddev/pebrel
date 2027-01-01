@@ -102,10 +102,15 @@ impl<T> Packed<T> {
 
 impl Packed<Cell> {
     fn encode(row: &[Cell]) -> Option<Self> {
+        Self::encode_prefix(row, row.len())
+    }
+
+    fn encode_prefix(row: &[Cell], width: usize) -> Option<Self> {
+        debug_assert!(row.len() <= width);
         let blank = Cell::default();
         let used = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
-        let limit = std::mem::size_of_val(row) / 2;
-        let mut packed = Self { width: row.len(), text: Vec::new(), styles: Vec::new() };
+        let limit = width * size_of::<Cell>() / 2;
+        let mut packed = Self { width, text: Vec::new(), styles: Vec::new() };
         let style_bytes = limit.checked_sub(packed.bytes() + used * size_of::<char>())?;
         let max_runs = style_bytes / size_of::<(usize, Cell)>();
         let mut last = &blank;
@@ -211,11 +216,36 @@ impl Row<Cell> {
             return;
         }
         if let Some(packed) = Packed::encode(&self.inner) {
-            self.inner = Cells::Cold(Box::new(Cold {
-                cells: OnceLock::new(),
-                packed: Mutex::new(Some(packed)),
-                expand: Packed::expand,
-            }));
+            self.inner = Self::cold_cells(packed);
+        }
+    }
+
+    fn cold_cells(packed: Packed<Cell>) -> Cells<Cell> {
+        Cells::Cold(Box::new(Cold {
+            cells: OnceLock::new(),
+            packed: Mutex::new(Some(packed)),
+            expand: Packed::expand,
+        }))
+    }
+
+    #[cfg(feature = "serde")]
+    pub(in crate::grid) fn take_checkpoint_row(&mut self, compact: bool) -> Self {
+        // Only the explicit prefix was written over default padding.
+        if compact && let Some(packed) = Packed::encode_prefix(&self.inner[..self.occ], self.len())
+        {
+            let row = Self { inner: Self::cold_cells(packed), occ: self.occ };
+            self.reset(&Cell::default());
+            row
+        } else {
+            std::mem::take(self)
+        }
+    }
+
+    #[cfg(all(test, feature = "serde"))]
+    pub(crate) fn dense_capacity(&self) -> usize {
+        match &self.inner {
+            Cells::Live(cells) => cells.capacity(),
+            Cells::Cold(row) => row.cells.get().map_or(0, Vec::capacity),
         }
     }
 }
@@ -225,6 +255,45 @@ mod tests {
     use super::*;
     use crate::index::Column;
     use crate::term::cell::Flags;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn checkpoint_reuses_one_buffer_until_a_row_needs_dense_storage() {
+        use crate::grid::Grid;
+        use crate::index::Line;
+
+        let mut buffer = None;
+        let mut n = 0;
+        let grid = Grid::new_for_terminal(1, 150, 4)
+            .with_checkpoint_rows(4, 0, 0, |row| {
+                if n < 4 {
+                    let ptr = row[..].as_ptr();
+                    assert_eq!(ptr, *buffer.get_or_insert(ptr));
+                    assert_eq!(row.occ, 0);
+                    assert!(row[..].iter().all(|c| *c == Cell::default()));
+                }
+                match n {
+                    0 => row[Column(149)].c = 'z',
+                    1 => row[Column(0)].c = 'a',
+                    3 => {
+                        for i in (0..150).step_by(2) {
+                            row[Column(i)].flags.insert(Flags::BOLD);
+                        }
+                    },
+                    _ => (),
+                }
+                n += 1;
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        for (line, len) in [(-4, 150), (-3, 1), (-2, 0)] {
+            let Cells::Cold(row) = &grid[Line(line)].inner else { panic!() };
+            let bytes = row.packed.lock().as_ref().unwrap().bytes();
+            assert_eq!(bytes, size_of::<Cold<Cell>>() + len * size_of::<char>());
+        }
+        assert_eq!(grid[Line(-1)][..].as_ptr(), buffer.unwrap());
+        assert!(grid[Line(-1)][Column(148)].flags.contains(Flags::BOLD));
+    }
 
     #[test]
     fn current_viewport_stays_hot_and_reading_history_thaws_one_row() {

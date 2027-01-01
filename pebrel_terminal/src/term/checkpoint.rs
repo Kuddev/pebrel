@@ -2,26 +2,29 @@
 //! framing, parser state and ordering. No PTY bytes are replayed on restore.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
+use unicode_properties::UnicodeEmoji as _;
+use unicode_width::UnicodeWidthChar as _;
 
-use super::cell::{Cell, Flags};
+use super::cell::{Cell, Flags, Hyperlink};
 use super::color::{self, Colors};
 use super::{
     EventListener, KEYBOARD_MODE_STACK_MAX_DEPTH, MIN_COLUMNS, MIN_SCREEN_LINES,
     TITLE_STACK_MAX_DEPTH, Term, TermMode,
 };
-use crate::grid::{Cursor, Dimensions, Grid, GridCell as _, Row, Scroll};
+use crate::grid::{Cursor, Dimensions, Grid, GridCell as _, Row};
 use crate::index::{Column, Line, Point};
 use crate::vte::ansi::{
     CharsetIndex, Color, CursorShape, CursorStyle, KeyboardModes, Rgb, StandardCharset,
 };
 
 // Bound expansion of blank padding independently of the transport's JSON byte limit.
-const MAX_CELLS: usize = 16 * 1024 * 1024;
-const MAX_HISTORY: usize = 100_000;
+pub(super) const MAX_CELLS: usize = 16 * 1024 * 1024;
+pub(super) const MAX_HISTORY: usize = 100_000;
 const CHARSETS: [CharsetIndex; 4] =
     [CharsetIndex::G0, CharsetIndex::G1, CharsetIndex::G2, CharsetIndex::G3];
 const SHAPES: [CursorShape; 5] = [
@@ -100,6 +103,40 @@ struct Screen {
     // (explicit cells, style index) spans rows and skips omitted default padding.
     runs: Vec<(u32, u32)>,
     styles: Vec<Cell>,
+    // Row-major cell offsets for halves separated by VT edits. A blank is a spacer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "decode_unpaired")]
+    unpaired: Vec<u32>,
+}
+
+fn decode_unpaired<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {
+    struct Offsets;
+    impl<'de> serde::de::Visitor<'de> for Offsets {
+        type Value = Vec<u32>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("increasing terminal cell offsets")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u32>, A::Error> {
+            let mut offsets = Vec::new();
+            while let Some(offset) = seq.next_element::<u32>()? {
+                if offset as usize >= MAX_CELLS
+                    || offsets.last().is_some_and(|&last| last >= offset)
+                {
+                    return Err(serde::de::Error::custom(invalid()));
+                }
+                offsets.push(offset);
+            }
+            Ok(offsets)
+        }
+    }
+    d.deserialize_seq(Offsets)
+}
+
+fn can_be_wide(cell: &Cell) -> bool {
+    // An emoji selector or a joined sequence can promote a narrow base.
+    matches!(cell.c.width(), Some(2..))
+        || cell.c.is_emoji_char() && cell.zerowidth().is_some_and(|tail| !tail.is_empty())
 }
 
 // VTE colors do not implement Hash. Keep named, indexed and RGB keys distinct.
@@ -114,13 +151,39 @@ fn color_key(color: Color) -> u32 {
 #[derive(Default)]
 struct Palette {
     styles: Vec<Cell>,
-    cache: HashMap<(u32, u32, Flags, bool), u32>,
+    cache: HashMap<(u32, u32, Flags, u64), u32>,
+    last_link: Option<(Hyperlink, u64)>,
 }
 
 impl Palette {
+    fn extras(&mut self, style: &Cell) -> u64 {
+        if style.extra.is_none() {
+            return 0;
+        }
+        // An OSC 8 URI can span thousands of differently accented cells. Hash
+        // its shared payload only once per contiguous link, not once per glyph.
+        let mut key = DefaultHasher::new();
+        if let Some(link) = style.hyperlink() {
+            let digest = match &self.last_link {
+                Some((previous, digest)) if previous == &link => *digest,
+                _ => {
+                    let mut hasher = DefaultHasher::new();
+                    link.hash(&mut hasher);
+                    let digest = hasher.finish();
+                    self.last_link = Some((link, digest));
+                    digest
+                },
+            };
+            digest.hash(&mut key);
+        }
+        style.zerowidth().hash(&mut key);
+        style.underline_color().map(color_key).hash(&mut key);
+        key.finish()
+    }
+
     fn index(&mut self, style: &Cell) -> u32 {
-        // Check extras on a hit without hashing arbitrary links or combining tails.
-        let key = (color_key(style.fg), color_key(style.bg), style.flags, style.extra.is_some());
+        // Always compare the full cell: a cache collision must not change content.
+        let key = (color_key(style.fg), color_key(style.bg), style.flags, self.extras(style));
         if let Some(&index) = self.cache.get(&key)
             && self.styles[index as usize] == *style
         {
@@ -142,6 +205,7 @@ impl Screen {
         let history = history.min(grid.history_size());
         let mut rows = Vec::with_capacity(history + grid.screen_lines());
         let mut runs = Vec::<(u32, u32)>::new();
+        let mut unpaired = Vec::new();
         let mut palette = Palette::default();
         let mut scratch = Row::default();
         let blank = Cell::default();
@@ -150,12 +214,19 @@ impl Screen {
             let row = &grid[Line(line)].for_text(&mut scratch)[..];
             let used = row.iter().rposition(|c| c != &blank).map_or(0, |i| i + 1);
             let mut text = String::with_capacity(used);
+            let mut next_is_spacer = false;
             for (i, cell) in row[..used].iter().enumerate() {
                 // NUL cannot be printed by VT. It denotes the second half of a wide pair,
                 // so runs of CJK text do not need two style records per glyph.
-                let spacer = cell.flags & WIDE_PAIR == Flags::WIDE_CHAR_SPACER
-                    && i > 0
-                    && row[i - 1].flags & WIDE_PAIR == Flags::WIDE_CHAR;
+                let spacer = next_is_spacer;
+                let wide = cell.flags & WIDE_PAIR;
+                next_is_spacer = wide == Flags::WIDE_CHAR
+                    && row.get(i + 1).is_some_and(|next| {
+                        next.flags & WIDE_PAIR == Flags::WIDE_CHAR_SPACER && next.c == ' '
+                    });
+                if !wide.is_empty() && !spacer && !next_is_spacer {
+                    unpaired.push((rows.len() * grid.columns() + i) as u32);
+                }
                 text.push(if spacer { '\0' } else { cell.c });
                 let mut flags = cell.flags - WIDE_PAIR;
                 if i + 1 != grid.columns() || !flags.contains(Flags::WRAPLINE) || spacer {
@@ -186,6 +257,7 @@ impl Screen {
             rows,
             runs,
             styles: palette.styles,
+            unpaired,
         }
     }
 
@@ -201,6 +273,7 @@ impl Screen {
             || self.scrolled_out > usize::MAX / 2
             || self.keyboard.len() > KEYBOARD_MODE_STACK_MAX_DEPTH
             || self.runs.len() > self.rows.len() * columns
+            || self.unpaired.len() > self.rows.len() * columns
             || self.styles.len() > self.runs.len()
             || self.styles.iter().any(|s| {
                 s.c != ' '
@@ -220,17 +293,17 @@ impl Screen {
         let cursor = self.cursor.decode(lines, columns)?;
         let saved = self.saved.decode(lines, columns)?;
         let mut grid = Grid::new_for_terminal(lines, columns, limit);
-        grid.init_checkpoint_history(history, self.scrolled_out);
-        grid.scroll_display(Scroll::Delta(self.offset as i32));
         grid.cursor = cursor;
         grid.saved_cursor = saved;
         grid.saved_origin = self.saved_origin;
         let mut runs = self.runs.into_iter();
+        let mut unpaired = self.unpaired.into_iter().peekable();
         let mut remaining = 0;
         let mut remaining_marks = MAX_CELLS;
         let mut style = &Cell::default();
-        for (n, text) in self.rows.into_iter().enumerate() {
-            let row = &mut grid[Line(n as i32 - history as i32)];
+        let mut rows = self.rows.into_iter().enumerate();
+        let grid = grid.with_checkpoint_rows(history, self.scrolled_out, self.offset, |row| {
+            let (n, text) = rows.next().ok_or_else(invalid)?;
             for (i, c) in text.chars().enumerate() {
                 if i >= columns {
                     return Err(invalid());
@@ -248,26 +321,44 @@ impl Screen {
                     remaining = len;
                 }
                 remaining -= 1;
+                let orphan = unpaired.next_if_eq(&((n * columns + i) as u32)).is_some();
                 if style.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-                    && (i + 1 != columns || !style.flags.contains(Flags::WRAPLINE) || c == '\0')
+                    && (i + 1 != columns
+                        || !style.flags.contains(Flags::WRAPLINE)
+                        || c == '\0'
+                        || orphan)
                 {
                     return Err(invalid());
                 }
                 let mut cell = Cell { c, ..style.clone() };
                 if c == '\0' {
-                    if i == 0 || row[Column(i - 1)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    if orphan || i == 0 {
                         return Err(invalid());
                     }
-                    row[Column(i - 1)].flags.insert(Flags::WIDE_CHAR);
+                    let head = &mut row[Column(i - 1)];
+                    if head.flags.intersects(WIDE_PAIR) || !can_be_wide(head) {
+                        return Err(invalid());
+                    }
+                    head.flags.insert(Flags::WIDE_CHAR);
                     cell.flags.insert(Flags::WIDE_CHAR_SPACER);
                     cell.c = ' ';
                 } else if c.is_control() && c != '\t' {
                     return Err(invalid());
+                } else if orphan {
+                    match c {
+                        ' ' if i > 0 && row[Column(i - 1)].flags.contains(Flags::WIDE_CHAR) => {
+                            return Err(invalid());
+                        },
+                        ' ' | '\t' => cell.flags.insert(Flags::WIDE_CHAR_SPACER),
+                        _ if can_be_wide(&cell) => cell.flags.insert(Flags::WIDE_CHAR),
+                        _ => return Err(invalid()),
+                    }
                 }
                 row[Column(i)] = cell;
             }
-        }
-        if remaining != 0 || runs.next().is_some() {
+            Ok(())
+        })?;
+        if remaining != 0 || runs.next().is_some() || unpaired.next().is_some() {
             return Err(invalid());
         }
         Ok((grid, keyboard))
@@ -279,6 +370,8 @@ impl Screen {
 pub struct Checkpoint {
     columns: usize,
     lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_pty_size: Option<crate::event::WindowSize>,
     history: usize,
     active: Screen,
     inactive: Screen,
@@ -309,6 +402,7 @@ impl<T: EventListener> Term<T> {
         Checkpoint {
             columns,
             lines,
+            preview_pty_size: self.preview_pty_size,
             history,
             active: Screen::capture(&self.grid, &self.keyboard_mode_stack, retained),
             inactive: Screen::capture(
@@ -336,10 +430,11 @@ impl<T: EventListener> Term<T> {
     pub fn restore_checkpoint(&mut self, checkpoint: Checkpoint) -> io::Result<()> {
         let cp = checkpoint;
         let (lines, columns) = (cp.lines, cp.columns);
+        let rows = cp.active.rows.len() + cp.inactive.rows.len();
         if !(MIN_COLUMNS..=u16::MAX as usize).contains(&columns)
             || !(MIN_SCREEN_LINES..=u16::MAX as usize).contains(&lines)
             || cp.history > MAX_HISTORY
-            || cp.active.rows.len() + cp.inactive.rows.len() > MAX_CELLS / columns
+            || rows > MAX_CELLS / columns
             || cp.tabs.len() != columns
             || cp.region.start.0 < 0
             || cp.region.is_empty()
@@ -348,6 +443,18 @@ impl<T: EventListener> Term<T> {
             || cp.mode.contains(TermMode::VI)
         {
             return Err(invalid());
+        }
+        if let Some(pty) = cp.preview_pty_size {
+            // Entering the alternate screen resizes both grids, height before width.
+            let (width, height) = (pty.columns(), pty.screen_lines());
+            if cp.mode.contains(TermMode::ALT_SCREEN)
+                || (width, height) == (columns, lines)
+                || width < MIN_COLUMNS
+                || height < MIN_SCREEN_LINES
+                || rows + 2 * height.saturating_sub(lines) > MAX_CELLS / columns.max(width)
+            {
+                return Err(invalid());
+            }
         }
         let mut colors = Colors::default();
         for (index, rgb) in cp.colors {
@@ -382,7 +489,7 @@ impl<T: EventListener> Term<T> {
         self.cursor_blinking_override = cp.blinking;
         self.title = cp.title;
         self.title_stack = cp.titles;
-        self.preview_pty_size = None;
+        self.preview_pty_size = cp.preview_pty_size;
         self.presentation_origin = None;
         self.selection = None;
         self.vi_mode_cursor = Default::default();
@@ -413,10 +520,15 @@ fn resume_input(
     if !cursor.input_needs_wrap {
         point.column.0 = point.column.saturating_sub(1);
     }
-    if grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
+    let spacer = grid[point].flags.contains(Flags::WIDE_CHAR_SPACER);
+    if spacer {
         point.column.0 = point.column.saturating_sub(1);
     }
     let cell = &grid[point];
+    // A separated half cannot resume a glyph whose width may change on the next byte.
+    if spacer != cell.flags.contains(Flags::WIDE_CHAR) {
+        return (None, None);
+    }
     let Some(tail) = cell.zerowidth().filter(|tail| !tail.is_empty()) else { return (end, None) };
     // Rebuild the incremental grapheme cursor from just the open glyph, in isolation.
     let size =

@@ -5,11 +5,14 @@ use crate::index::{Column, Line};
 use crate::term::cell::Cell;
 
 impl Grid<Cell> {
+    pub(super) fn visible_history(&self) -> std::ops::Range<usize> {
+        self.display_offset().saturating_sub(self.screen_lines())..self.display_offset()
+    }
+
     pub(crate) fn compact_history_batch(&mut self, offset: usize) -> Option<usize> {
         let rows = (4096 / self.columns().max(1)).clamp(1, 128);
         let end = self.history_size().min(offset.saturating_add(rows));
-        let visible =
-            self.display_offset().saturating_sub(self.screen_lines())..self.display_offset();
+        let visible = self.visible_history();
         for i in offset..end {
             if !visible.contains(&i) {
                 self.raw[Line(-1 - i as i32)].compact();

@@ -212,10 +212,15 @@ pub trait OnResize {
 /// Changes in the order committed by the PTY worker. Callbacks must not block,
 /// call back into the terminal, or retain borrowed input beyond the call.
 pub enum StreamChange<'a> {
+    /// Raw PTY bytes and the total bytes still buffered for synchronized output after parsing.
     Output(&'a [u8], usize),
+    /// Applied grid size and committed PTY size. A preview changes only the grid.
     Resize { grid: WindowSize, pty: WindowSize },
+    /// Stream dimensions used for cell-size queries, independent of grid reflow.
     Metrics(WindowSize),
+    /// Zero-based cursor row in the ConPTY viewport used to realign the grid.
     Realign(usize),
+    /// The watchdog committed a synchronized update without its end marker.
     Flush,
 }
 

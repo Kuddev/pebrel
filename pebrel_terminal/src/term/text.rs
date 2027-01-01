@@ -7,6 +7,21 @@ use crate::grid::Row;
 use crate::selection::{SelectionRange, SelectionType};
 use crate::term::cell::LineLength;
 
+impl Row<Cell> {
+    /// VT insertion or deletion can leave a spacer at column zero or
+    /// separate it from its head. Do not borrow an unrelated neighbour.
+    pub(super) fn wide_start(&self, at: Column) -> Column {
+        if at > 0
+            && self[at].flags.contains(Flags::WIDE_CHAR_SPACER)
+            && self[at - 1].flags.contains(Flags::WIDE_CHAR)
+        {
+            at - 1
+        } else {
+            at
+        }
+    }
+}
+
 impl<T> Term<T> {
     /// Convert the active selection to a String.
     pub fn selection_to_string(&self) -> Option<String> {
@@ -77,10 +92,7 @@ impl<T> Term<T> {
         let grid_line = self.grid[line].for_text(scratch);
         let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
 
-        // Include wide char when trailing spacer is selected.
-        if grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
-            cols.start -= 1;
-        }
+        cols.start = grid_line.wide_start(cols.start);
 
         let mut tab_mode = false;
         for column in (cols.start.0..line_length.0).map(Column::from) {
