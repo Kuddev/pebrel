@@ -17,6 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from conformance.harness import (  # noqa: E402
+    ApiFailure,
     ConformanceError,
     ResolvedApp,
     compare_reports,
@@ -29,6 +30,28 @@ from conformance.harness import (  # noqa: E402
     SkipCase,
 )
 from conformance.macos_launch import capture_screenshot, verify_app_locale
+
+
+class ProcessQueryDiagnosticsTests(unittest.TestCase):
+    def test_reports_only_allowlisted_process_query_categories(self):
+        for details, category in [
+            ({"root_pid": 0}, "root_unavailable"),
+            ({"reason": "shell process 73921 is no longer present"}, "root_missing"),
+            ({"reason": "empty Darwin process snapshot"}, "snapshot_empty"),
+            ({"reason": "incomplete Darwin process list"}, "snapshot_incomplete"),
+            ({"reason": "invalid Darwin process count"}, "snapshot_failed"),
+            ({"reason": "could not launch ps: Process probe exceeded its time or output limit"}, "probe_limit"),
+            ({"reason": "could not launch ps: /private/path"}, "probe_failed"),
+            ({"reason": "unrecognized private command"}, "unknown"),
+            (None, "unknown"),
+        ]:
+            with self.subTest(category=category):
+                error = ApiFailure("pane.procs", {
+                    "code": "process_query_failed", "message": "private text", "details": details,
+                })
+                self.assertEqual(str(error), f"pane.procs: process_query_failed: failed to read the pane process tree ({category})")
+        other = ApiFailure("pane.procs", {"code": "remote_process_unavailable", "message": "remote"})
+        self.assertEqual(str(other), "pane.procs: remote_process_unavailable: remote")
 
 
 @unittest.skipUnless(sys.platform in {"darwin", "linux"}, "requires Unix sh and locale")

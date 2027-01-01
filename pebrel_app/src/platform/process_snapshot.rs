@@ -1,6 +1,10 @@
 //! One native process snapshot for close checks and process identity routing.
 //! OS reads live here; tree traversal and PID-reuse rules live in process_tree.
 
+#[cfg(target_os = "macos")]
+#[path = "process_snapshot/macos.rs"]
+pub(in crate::platform) mod macos;
+
 #[cfg(windows)]
 #[path = "process_snapshot/windows.rs"]
 mod windows;
@@ -22,7 +26,11 @@ pub(crate) fn snapshot() -> Result<Vec<ProcessRow>, String> {
     {
         windows::snapshot()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::snapshot()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         unix_snapshot()
     }
@@ -123,10 +131,9 @@ fn parse_ps_line(line: &str) -> Option<(u32, u32, String)> {
     Some((pid.parse().ok()?, parent_pid.parse().ok()?, executable.to_owned()))
 }
 
-/// Unix has no Toolhelp equivalent shared by Linux and macOS. `ps` is part of
-/// both base systems and this path only runs for explicit process inspection
-/// or a throttled identity check, never on the render loop.
-#[cfg(not(windows))]
+/// Other Unix targets use the bounded system tool. macOS queries libproc so
+/// that opening a cold DMG does not also require launching and waiting for ps.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn unix_snapshot() -> Result<Vec<ProcessRow>, String> {
     let mut command = std::process::Command::new("/bin/ps");
     command.args(["-axo", "pid=,ppid=,comm="]);

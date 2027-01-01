@@ -1,5 +1,7 @@
 //! Darwin job control for a pane with multiple live CLI children.
 
+use crate::platform::process_snapshot::macos::process_info;
+
 pub(super) struct Foreground {
     device: u32,
     group: u32,
@@ -32,22 +34,6 @@ impl Foreground {
             info.e_tdev == self.device && info.e_tpgid == self.group && info.pbi_pgid == self.group
         })
     }
-}
-
-fn process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
-    let raw_pid = i32::try_from(pid).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of_val(&info) as i32;
-    // SAFETY: the buffer has the ABI type and capacity requested. Inspect it only
-    // after the kernel reports writing the complete record for this process.
-    let read = unsafe {
-        libc::proc_pidinfo(raw_pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
-    };
-    if read != size {
-        return None;
-    }
-    let info = unsafe { info.assume_init() };
-    (info.pbi_pid == pid).then_some(info)
 }
 
 #[cfg(test)]
