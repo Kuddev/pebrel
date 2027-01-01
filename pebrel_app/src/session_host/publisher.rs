@@ -213,7 +213,7 @@ impl EventListener for Publisher {
             _ => return,
         };
         if let Some(input) = self.input.get() {
-            let _ = input.send(Msg::Input(reply.into_bytes().into()));
+            let _ = input.try_send_reply(Msg::Input(reply.into_bytes().into()));
         }
     }
 }

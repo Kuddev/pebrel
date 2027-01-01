@@ -52,9 +52,22 @@ pub(super) fn run_at(root: std::path::PathBuf) -> io::Result<()> {
     let listener = server.listen()?;
     let (tx, rx) = mpsc::sync_channel(32);
     thread::Builder::new().name("session-listener".into()).spawn(move || {
-        for socket in listener.incoming().flatten() {
-            if tx.send(socket).is_err() {
-                break;
+        let mut backoff = Duration::from_millis(10);
+        for result in listener.incoming() {
+            match result {
+                Ok(socket) => {
+                    if tx.send(socket).is_err() {
+                        break;
+                    }
+                    backoff = Duration::from_millis(10);
+                },
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    // A full descriptor table can make every accept fail immediately.
+                    // Keep existing PTYs alive without spinning the listener.
+                    thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(1));
+                },
             }
         }
     })?;
