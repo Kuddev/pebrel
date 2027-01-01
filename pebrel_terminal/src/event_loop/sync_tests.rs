@@ -4,13 +4,61 @@ use crate::{
     term::{Config, test::TermSize},
 };
 use std::{os::fd::AsRawFd, sync::Mutex};
+
+#[derive(Debug, PartialEq)]
+enum Change {
+    Output(Vec<u8>, usize),
+    Resize([u16; 4], [u16; 4]),
+    Metrics([u16; 4]),
+    Realign(usize),
+    Flush,
+}
+
+fn dimensions(size: WindowSize) -> [u16; 4] {
+    [size.num_cols, size.num_lines, size.cell_width, size.cell_height]
+}
+
 #[derive(Clone, Default)]
-struct Listener(Arc<Mutex<Vec<Event>>>);
+struct Listener(Arc<Mutex<Vec<Event>>>, Option<Sender<Change>>);
+
+impl Listener {
+    fn record_changes(&mut self) -> Receiver<Change> {
+        let (tx, rx) = mpsc::channel();
+        self.1 = Some(tx);
+        rx
+    }
+}
+
 impl EventListener for Listener {
+    fn stream_change(&self, change: event::StreamChange<'_>) {
+        use event::StreamChange;
+        let Some(tx) = &self.1 else { return };
+        let _ = tx.send(match change {
+            StreamChange::Output(bytes, pending) => Change::Output(bytes.to_vec(), pending),
+            StreamChange::Resize { grid, pty } => Change::Resize(dimensions(grid), dimensions(pty)),
+            StreamChange::Metrics(size) => Change::Metrics(dimensions(size)),
+            StreamChange::Realign(row) => Change::Realign(row),
+            StreamChange::Flush => Change::Flush,
+        });
+    }
+
     fn send_event(&self, event: Event) {
         self.0.lock().unwrap().push(event);
     }
 }
+
+// A single write can arrive in several PTY reads.
+fn assert_output(changes: &[Change], wire: &[u8], pending: usize) {
+    let mut actual = Vec::new();
+    for change in changes {
+        let Change::Output(bytes, _) = change else { panic!("unexpected {change:?}") };
+        assert!(!bytes.is_empty());
+        actual.extend_from_slice(bytes);
+    }
+    assert_eq!(actual, wire);
+    assert!(matches!(changes.last(), Some(Change::Output(_, count)) if *count == pending));
+}
+
 struct Pty(File, bool, Option<mpsc::Sender<()>>);
 impl tty::EventedReadWrite for Pty {
     type Reader = File;
@@ -104,6 +152,26 @@ fn read(
     assert_eq!(consumed, bytes.len());
     consumed
 }
+
+#[test]
+fn output_preserves_wire_bytes_and_reports_the_pending_parser_tail() {
+    let (mut controller, mut state, _, mut child) = setup();
+    let changes = controller.event_proxy.record_changes();
+    let mut read_output = |bytes: &[u8]| {
+        read(&mut controller, &mut state, &mut child, bytes);
+        let pending = state.stream.sync_bytes_count();
+        assert_output(&changes.try_iter().collect::<Vec<_>>(), bytes, pending);
+        pending
+    };
+    assert_eq!(read_output(b"A\x1b[?2026hB"), 1);
+    assert_eq!(read_output(b"C"), 2);
+    // The parser also buffers an image placement marker absent from the wire.
+    assert!(read_output(image().as_bytes()) > 2 + image().len());
+    assert_eq!(read_output(b"\x1b[?2026l"), 0);
+    assert_eq!(controller.pty_read::<io::Sink>(&mut state, &mut [0; 128], None).unwrap(), 0);
+    assert!(matches!(changes.try_recv(), Err(TryRecvError::Empty)));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn pty_hangup_delivers_the_last_read_and_wakes_even_while_the_grid_is_busy() {
@@ -285,13 +353,16 @@ fn queued_preview_on_slave_hangup_does_not_report_a_resize_failure() {
 
 #[test]
 fn queued_preview_does_not_replace_a_full_resize_or_change_alternate_coordinates() {
-    let (controller, state, listener, mut child) = setup();
+    let (mut controller, state, listener, mut child) = setup();
+    let changes = controller.event_proxy.record_changes();
     let original = state.stream.window_size.unwrap();
+    let metrics = WindowSize { cell_width: 9, cell_height: 17, ..original };
     let commit = WindowSize { num_cols: 16, num_lines: 6, ..original };
     let preview = WindowSize { num_cols: 10, num_lines: 4, ..original };
     let sender = controller.channel();
     let terminal = Arc::clone(&controller.terminal);
     // Queue everything before the worker starts to exercise one drain.
+    sender.send(Msg::CellMetrics(metrics)).unwrap();
     for msg in [Msg::ResizeGrid(original), Msg::Resize(commit), Msg::ResizeGrid(preview)] {
         sender.send(msg).unwrap();
     }
@@ -302,10 +373,23 @@ fn queued_preview_does_not_replace_a_full_resize_or_change_alternate_coordinates
     }
     let preview_columns = terminal.lock().columns();
     let child_size = rustix_openpty::rustix::termios::tcgetwinsize(&child).unwrap();
-    child.write_all(b"\x1b[?1049h\x1b[6;15HS\x1b[5n").unwrap();
+    let wire = b"\x1b[?1049h\x1b[6;15HS\x1b[5n";
+    child.write_all(wire).unwrap();
     wait_for_frame(&sender, &listener, true);
     sender.send(Msg::Shutdown).unwrap();
     let (_, state) = worker.join().unwrap();
+    let changes: Vec<_> = changes.try_iter().collect();
+    let committed = dimensions(commit);
+    assert_eq!(
+        changes[..4],
+        [
+            Change::Metrics(dimensions(metrics)),
+            Change::Resize(committed, committed),
+            Change::Metrics(committed),
+            Change::Resize(dimensions(preview), committed),
+        ]
+    );
+    assert_output(&changes[4..], wire, 0);
     assert_eq!(preview_columns, 10);
     assert_eq!((child_size.ws_col, child_size.ws_row), (16, 6));
     assert_eq!(state.stream.window_size.unwrap().num_cols, 16);
@@ -368,6 +452,76 @@ fn assert_pty_bytes(slave: &mut File, expected: &[u8]) {
         actual.extend_from_slice(&chunk[..n]);
     }
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn relayed_mouse_input_rechecks_generation_and_motion_but_preserves_literals() {
+    use crate::event::Notify;
+
+    let (mut controller, mut state, _, mut child) = setup();
+    let host = controller.channel();
+    let (tx, rx) = mpsc::channel();
+    let relay = Notifier(EventLoopSender::relay(tx).unwrap());
+    let hover = b"\x1b[<35;12;4M";
+    let wheel = b"\x1b[<64;12;4M";
+    read(&mut controller, &mut state, &mut child, b"\x1b[?1003h\x1b[?1006h");
+    let old = controller.terminal.lock().mouse_input_generation();
+    relay.notify_mouse_report(b"\x1b[<65;12;4M".to_vec(), old, 1);
+    read(&mut controller, &mut state, &mut child, b"\x1b[?1003l\x1b[?1003h");
+    let current = controller.terminal.lock().mouse_input_generation();
+    assert_ne!(old, current);
+    relay.notify_mouse_motion(hover.to_vec(), current, false);
+    relay.notify_mouse_report(wheel.to_vec(), current, 2);
+    relay.notify(hover.as_slice());
+    relay.notify(b"end".as_slice());
+
+    for guarded in [true, true, true, false, false] {
+        let (Msg::Input(bytes), guard) = rx.try_recv().unwrap() else { panic!("expected input") };
+        assert_eq!(guard.is_some(), guarded);
+        #[cfg(feature = "serde")]
+        let guard = serde_json::from_slice(&serde_json::to_vec(&guard).unwrap()).unwrap();
+        host.relay_input(bytes.into_owned(), guard).unwrap();
+    }
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    controller.drain_recv_channel(&mut state).unwrap();
+    read(&mut controller, &mut state, &mut child, b"\x1b[?1002h");
+    controller.pty_write(&mut state).unwrap();
+    assert!(!state.needs_write());
+    assert_pty_bytes(&mut child, &[wheel.as_slice(), wheel, hover, b"end"].concat());
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn relay_serde_preserves_window_size_and_rejects_zero_mouse_report_length() {
+    let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 9, cell_height: 17 };
+    let wire = serde_json::to_vec(&size).unwrap();
+    assert_eq!(dimensions(serde_json::from_slice(&wire).unwrap()), dimensions(size));
+
+    let (tx, rx) = mpsc::channel();
+    let relay = Notifier(EventLoopSender::relay(tx).unwrap());
+    let report = b"\x1b[<64;12;4M";
+    relay.notify_mouse_report(report.to_vec(), 7, 2);
+    let (_, guard) = rx.try_recv().unwrap();
+    let mut json = serde_json::to_value(guard.unwrap()).unwrap();
+    assert_eq!(json["report_len"], report.len());
+    json["report_len"] = 0.into();
+    assert!(serde_json::from_value::<MouseBatch>(json).is_err());
+}
+
+#[test]
+fn dropped_relay_and_pty_receivers_return_the_original_input() {
+    let (tx, rx) = mpsc::channel();
+    let relay = EventLoopSender::relay(tx).unwrap();
+    drop(rx);
+    let (controller, _, _, _child) = setup();
+    let host = controller.channel();
+    drop(controller);
+    for sender in [relay, host] {
+        assert!(matches!(
+            sender.relay_input(b"key".to_vec(), None),
+            Err(EventLoopSendError::Send(mpsc::SendError(Msg::Input(bytes)))) if bytes.as_ref() == b"key"
+        ));
+    }
 }
 
 #[test]
@@ -556,12 +710,14 @@ fn silent_synchronized_frame_expires_even_when_every_poll_is_readable() {
     // A half-closed socket stays readable at EOF, so no idle poll is needed
     // to reproduce the starvation. Use the production poller, parser and grid.
     let (mut event_loop, _, _, _slave) = setup();
+    let changes = event_loop.event_proxy.record_changes();
     let (controller, mut peer) = UnixStream::pair().unwrap();
     controller.set_nonblocking(true).unwrap();
     event_loop.pty.0 = File::from(OwnedFd::from(controller));
     let sender = event_loop.channel();
     let terminal = Arc::clone(&event_loop.terminal);
-    peer.write_all(b"A\x1b[?2026hB").unwrap();
+    let wire = b"A\x1b[?2026hB";
+    peer.write_all(wire).unwrap();
     peer.shutdown(std::net::Shutdown::Write).unwrap();
     let worker = event_loop.spawn();
 
@@ -571,6 +727,9 @@ fn silent_synchronized_frame_expires_even_when_every_poll_is_readable() {
     }
     sender.send(Msg::Shutdown).unwrap();
     let (_, state) = worker.join().unwrap();
+    let mut changes: Vec<_> = changes.try_iter().collect();
+    assert_eq!(changes.pop(), Some(Change::Flush));
+    assert_output(&changes, wire, 1);
     let term = terminal.lock();
     assert_eq!(term.grid()[Line(0)][Column(0)].c, 'A');
     assert_eq!(term.grid()[Line(0)][Column(1)].c, 'B');

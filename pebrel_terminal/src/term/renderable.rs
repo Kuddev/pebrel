@@ -3,7 +3,7 @@
 use crate::grid::{Dimensions, GridIterator};
 use crate::index::{Boundary, Line, Point};
 use crate::selection::SelectionRange;
-use crate::term::cell::{Cell, Flags};
+use crate::term::cell::Cell;
 use crate::term::color::Colors;
 use crate::term::{Term, TermMode};
 use crate::vte::ansi::CursorShape;
@@ -23,9 +23,7 @@ impl RenderableCursor {
         // in retained history. This only adjusts the read-only render snapshot.
         let boundary = if vi_mode { Boundary::Grid } else { Boundary::Cursor };
         point = point.grid_clamp(&term.grid, boundary);
-        if point.column > 0 && term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
-            point.column -= 1;
-        }
+        point.column = term.grid[point.line].wide_start(point.column);
 
         let shape = if !vi_mode && !term.mode().contains(TermMode::SHOW_CURSOR) {
             CursorShape::Hidden
@@ -80,6 +78,7 @@ mod tests {
     use crate::grid::Scroll;
     use crate::index::Column;
     use crate::term::Config;
+    use crate::term::cell::Flags;
     use crate::term::test::TermSize;
 
     #[test]

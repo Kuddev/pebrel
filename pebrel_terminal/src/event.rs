@@ -179,6 +179,7 @@ pub trait Notify {
 }
 
 #[derive(Copy, Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowSize {
     pub num_lines: u16,
     pub num_cols: u16,
@@ -208,8 +209,25 @@ pub trait OnResize {
     fn on_resize(&mut self, window_size: WindowSize);
 }
 
+/// Changes in the order committed by the PTY worker. Callbacks must not block,
+/// call back into the terminal, or retain borrowed input beyond the call.
+pub enum StreamChange<'a> {
+    /// Raw PTY bytes and the total bytes still buffered for synchronized output after parsing.
+    Output(&'a [u8], usize),
+    /// Applied grid size and committed PTY size. A preview changes only the grid.
+    Resize { grid: WindowSize, pty: WindowSize },
+    /// Stream dimensions used for cell-size queries, independent of grid reflow.
+    Metrics(WindowSize),
+    /// Zero-based cursor row in the ConPTY viewport used to realign the grid.
+    Realign(usize),
+    /// The watchdog committed a synchronized update without its end marker.
+    Flush,
+}
+
 /// Event Loop for notifying the renderer about terminal events.
 pub trait EventListener {
+    fn stream_change(&self, _change: StreamChange<'_>) {}
+
     fn send_event(&self, _event: Event) {}
 
     /// Whether the host currently accepts automatic views from shell command boundaries.

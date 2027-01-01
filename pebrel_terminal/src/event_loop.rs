@@ -224,6 +224,7 @@ impl StreamProcessor {
 
     fn resize_and_answer<U: EventListener>(&mut self, window_size: WindowSize, listener: &U) {
         self.resize(window_size);
+        listener.stream_change(event::StreamChange::Metrics(window_size));
         self.gfx.lock().answer_cell_size_queries(Some(window_size), listener);
     }
 
@@ -622,6 +623,7 @@ where
         let mut terminal = self.terminal.lock();
         trace_terminal_state(&format!("before-{stage}"), &terminal);
         terminal.conpty_realign(probe.row);
+        self.event_proxy.stream_change(event::StreamChange::Realign(probe.row));
         trace_terminal_state(&format!("after-{stage}"), &terminal);
         drop(terminal);
         self.event_proxy.send_event(Event::Wakeup);
@@ -714,6 +716,10 @@ where
 
             parser_input_bytes +=
                 state.stream.feed(&mut **terminal, &self.event_proxy, &buf[..unprocessed]);
+            self.event_proxy.stream_change(event::StreamChange::Output(
+                &buf[..unprocessed],
+                state.stream.sync_bytes_count(),
+            ));
             trace_terminal_state("after-pty-read", &terminal);
 
             processed += unprocessed;
@@ -801,7 +807,10 @@ where
                     let made_progress = state.stream.input_offset != last_input_offset;
                     last_input_offset = state.stream.input_offset;
                     if !made_progress && sync_deadline.is_some_and(|sync| now >= sync) {
-                        state.stream.stop_sync(&mut *self.terminal.lock());
+                        let mut terminal = self.terminal.lock();
+                        state.stream.stop_sync(&mut terminal);
+                        self.event_proxy.stream_change(event::StreamChange::Flush);
+                        drop(terminal);
                         self.event_proxy.send_event(Event::Wakeup);
                         continue;
                     }
@@ -918,6 +927,10 @@ where
                         if let Some(size) = grid_resize_target(&terminal, committed, preview) {
                             trace_terminal_state("before-resize", &terminal);
                             terminal.resize_with_pty(size, committed);
+                            self.event_proxy.stream_change(event::StreamChange::Resize {
+                                grid: size,
+                                pty: committed,
+                            });
                             trace_terminal_state(
                                 if notify_pty { "after-resize" } else { "after-resize-grid" },
                                 &terminal,
@@ -1061,8 +1074,10 @@ struct Writing {
     written: usize,
 }
 
+/// Opaque negotiation guard; an IPC hop must not turn reports into literal keys.
 #[derive(Clone, Copy)]
-struct MouseBatch {
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MouseBatch {
     generation: u64,
     report_len: NonZeroU32,
     required: TermMode,
@@ -1177,6 +1192,7 @@ struct LocalMessage {
 enum Destination {
     Pty(Sender<LocalMessage>),
     Standalone(Sender<Msg>),
+    Relay(Sender<(Msg, Option<MouseBatch>)>),
 }
 
 #[derive(Clone)]
@@ -1195,6 +1211,19 @@ impl EventLoopSender {
         ))
     }
 
+    /// Retain local-PTY mouse negotiation across a split-process transport.
+    pub fn relay(tx: Sender<(Msg, Option<MouseBatch>)>) -> io::Result<Self> {
+        Ok(Self { sender: Destination::Relay(tx), poller: Arc::new(Poller::new()?) })
+    }
+
+    pub fn relay_input(
+        &self,
+        input: Vec<u8>,
+        guard: Option<MouseBatch>,
+    ) -> Result<(), EventLoopSendError> {
+        self.enqueue(Msg::Input(input.into()), guard)
+    }
+
     pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
         self.enqueue(msg, None)
     }
@@ -1204,6 +1233,11 @@ impl EventLoopSender {
             Destination::Pty(sender) => sender
                 .send(LocalMessage { msg, mouse })
                 .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
+            Destination::Relay(sender) => {
+                return sender
+                    .send((msg, mouse))
+                    .map_err(|e| EventLoopSendError::Send(mpsc::SendError(e.0.0)));
+            },
             Destination::Standalone(sender) => {
                 sender.send(msg).map_err(EventLoopSendError::Send)?
             },

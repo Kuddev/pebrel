@@ -686,6 +686,39 @@ impl<T> Deref for Indexed<T> {
 }
 
 impl Grid<Cell> {
+    /// Decode oldest first, keeping only one reusable row for compressible history.
+    #[cfg(feature = "serde")]
+    pub(crate) fn with_checkpoint_rows<E>(
+        mut self,
+        history: usize,
+        scrolled_out: usize,
+        offset: usize,
+        mut decode: impl FnMut(&mut Row<Cell>) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        debug_assert_eq!(self.history_size(), 0);
+        debug_assert!(offset <= history && history <= self.max_scroll_limit);
+        self.display_offset = offset;
+        self.scrolled_out = scrolled_out;
+        let visible = self.visible_history();
+        let mut rows = self.raw.take_all();
+        rows.reserve_exact(history);
+        let mut scratch = Row::default();
+        for i in (0..history).rev() {
+            if scratch.len() == 0 {
+                scratch = Row::new(self.columns);
+            }
+            decode(&mut scratch)?;
+            rows.push(scratch.take_checkpoint_row(!visible.contains(&i)));
+        }
+        // Storage starts at the bottom of the live screen and runs newest to oldest.
+        rows[self.lines..].reverse();
+        for row in rows[..self.lines].iter_mut().rev() {
+            decode(row)?;
+        }
+        self.raw.replace_inner(rows);
+        Ok(self)
+    }
+
     /// Alternate-screen entry copies the cursor, including an image template
     /// supplied through raw mutable access, without moving the source grid.
     pub(crate) fn copy_cursor_from(&mut self, source: &Self) {

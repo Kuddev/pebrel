@@ -74,6 +74,7 @@ pub fn shell_line_endings(script: &str) -> Cow<'_, str> {
 
 /// Configuration for the `Pty` interface.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Options {
     /// Shell options.
     ///
@@ -104,6 +105,7 @@ pub struct Options {
 
 /// Shell options.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Shell {
     /// Path to a shell program to run on startup.
     pub(crate) program: String,
