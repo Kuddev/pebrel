@@ -679,10 +679,9 @@ impl TerminalView {
         Ok(())
     }
 
-    pub fn runtime_procs(
+    pub(in crate::gpui_shell) fn runtime_process_session(
         &self,
-        window_id: u64,
-    ) -> Result<crate::runtime_api::RuntimePaneProcesses, crate::runtime_api::ApiError> {
+    ) -> Result<&super::TerminalSession, crate::runtime_api::ApiError> {
         if self.ssh_destination.is_some() {
             return Err(crate::runtime_api::ApiError::new(
                 "remote_process_unavailable",
@@ -695,7 +694,13 @@ impl TerminalView {
                 "terminal session is unavailable for this pane",
             ));
         };
-        crate::runtime_api::capture_process_tree(window_id, self.pane_id, session.shell_pid)
+        if self.pty_failed || self.exited.is_some() || self.error.is_some() {
+            return Err(crate::runtime_api::ApiError::new(
+                "runtime_unavailable",
+                "the terminal process is no longer available",
+            ));
+        }
+        Ok(session)
     }
 
     pub fn runtime_send_key(
