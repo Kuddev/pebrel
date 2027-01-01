@@ -56,6 +56,7 @@ pub(super) enum SshPresentation {
 /// 视图层只有一种，SSH 不需要平行的第二套会话结构。
 #[derive(Clone)]
 pub struct EventProxy {
+    hosted_ui: Option<std::thread::ThreadId>,
     events: super::event_mailbox::EventSender,
     stages: UnboundedSender<SshPresentation>,
     remote_connection: Arc<std::sync::Mutex<Option<crate::ssh_session::PaneConnection>>>,
@@ -72,6 +73,7 @@ impl EventProxy {
         let (events, receiver) = super::event_mailbox::channel();
         let (stages, stage_receiver) = unbounded();
         let proxy = Self {
+            hosted_ui: None,
             events,
             stages,
             remote_connection: Default::default(),
@@ -86,6 +88,14 @@ impl EventProxy {
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
+        // The headless parser answers queries even with no UI. A rendering
+        // mirror must not inject a second response into the shell. Preserve
+        // notifications originating in GPUI (e.g. a live theme switch).
+        if matches!(event, Event::PtyWrite(_) | Event::TextAreaSizeRequest(_))
+            && self.hosted_ui.is_some_and(|ui| ui != std::thread::current().id())
+        {
+            return;
+        }
         self.events.send(event);
     }
 
@@ -167,6 +177,7 @@ pub struct TerminalSession {
     /// PTY 直系 shell PID；关闭确认沿用旧壳 `busy_child(shell_pid)` 判据。
     /// SSH 没有本地 shell 进程，固定为 0。
     pub shell_pid: u32,
+    pending_pid: Option<Arc<crate::session_host::Attachment>>,
     pub(super) remote_connection: Arc<std::sync::Mutex<Option<crate::ssh_session::PaneConnection>>>,
     pub(crate) resume_target: Arc<std::sync::Mutex<Option<crate::ssh_session::ResumeTarget>>>,
     pub(super) tmux_activity: Arc<std::sync::Mutex<Option<crate::ssh_session::TmuxActivity>>>,
@@ -176,6 +187,26 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn test_pending_host_pid(&mut self) -> Arc<crate::session_host::Attachment> {
+        self.shell_pid = 0;
+        let pending = Arc::new(crate::session_host::Attachment::default());
+        self.pending_pid = Some(pending.clone());
+        pending
+    }
+
+    pub(super) fn host_starting(&self) -> bool {
+        self.pending_pid.is_some()
+    }
+
+    pub(super) fn accept_host_pid(&mut self) -> Option<Arc<crate::session_host::Attachment>> {
+        self.shell_pid = self.pending_pid.as_ref()?.pid.load(Ordering::Acquire);
+        if self.shell_pid == 0 {
+            return None;
+        }
+        self.pending_pid.take()
+    }
+
     pub(super) fn automatic_command_views_enabled(&self) -> bool {
         self.automatic_command_views.load(Ordering::Relaxed)
     }
@@ -216,6 +247,7 @@ pub(super) fn test_session_with_command_views(
             term: Arc::new(FairMutex::new(term)),
             notifier: Notifier(sender),
             native_prompt: proxy.events.native_prompt.clone(),
+            pending_pid: None,
             shell_pid: 0,
             remote_connection: proxy.remote_connection.clone(),
             resume_target: proxy.resume_target.clone(),
@@ -327,14 +359,57 @@ pub fn spawn(
     automatic_command_views: Arc<AtomicBool>,
     scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> std::io::Result<SpawnedSession> {
-    let (proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
-
-    let grid = GridSize {
-        columns: window_size.num_cols as usize,
-        screen_lines: window_size.num_lines as usize,
+    let (mut proxy, rx, stage_rx) = EventProxy::channel(Arc::clone(&automatic_command_views));
+    proxy.hosted_ui = crate::session_host::enabled().then(|| std::thread::current().id());
+    let native_prompt = proxy.events.native_prompt.clone();
+    let remote_connection = proxy.remote_connection.clone();
+    let term =
+        Arc::new(FairMutex::new(Term::new(term_config.clone(), &window_size, proxy.clone())));
+    let (notifier, shell_pid, pending_pid) = if proxy.hosted_ui.is_some() {
+        let pid = Arc::new(crate::session_host::Attachment::default());
+        let wake = scrollback.map(Option::take);
+        if let Some(Some(history)) = &wake {
+            term.lock().seed_scrollback(history.clone());
+        }
+        let notifier = crate::session_host::connect(
+            window_size,
+            options,
+            &term_config,
+            term.clone(),
+            proxy,
+            pid.clone(),
+            wake,
+        )?;
+        (notifier, 0, Some(pid))
+    } else {
+        let (notifier, pid) = spawn_direct(window_size, options, scrollback, term.clone(), proxy)?;
+        (notifier, pid, None)
     };
-    let term = Arc::new(FairMutex::new(Term::new(term_config, &grid, proxy.clone())));
+    Ok((
+        TerminalSession {
+            term,
+            notifier,
+            native_prompt,
+            shell_pid,
+            pending_pid,
+            remote_connection,
+            resume_target: Default::default(),
+            tmux_activity: Default::default(),
+            multiplexer_client: Default::default(),
+            automatic_command_views,
+        },
+        rx,
+        stage_rx,
+    ))
+}
 
+fn spawn_direct(
+    window_size: WindowSize,
+    options: tty::Options,
+    scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+    term: Arc<FairMutex<Term<EventProxy>>>,
+    proxy: EventProxy,
+) -> std::io::Result<(Notifier, u32)> {
     tty::setup_env();
     let pty = if scrollback.is_some() {
         tty::new_with_required_directory(&options, window_size, 0)?
@@ -346,8 +421,6 @@ pub fn spawn(
     // PEBREL_PTY_RECORD=1 复用 ref_test 的 conout 录制（./nebula.recording），
     // 用于 resize 锚定问题的字节级取证。
     let record = std::env::var_os("PEBREL_PTY_RECORD").is_some();
-    let native_prompt = proxy.events.native_prompt.clone();
-    let remote_connection = proxy.remote_connection.clone();
     let mut event_loop =
         EventLoop::new(Arc::clone(&term), proxy, pty, options.drain_on_exit, record)?;
     if let Some(token) = options.env.get(crate::ai_hook::remote::TOKEN_ENV) {
@@ -368,21 +441,7 @@ pub fn spawn(
         let _io_thread = event_loop.try_spawn()?;
     }
 
-    Ok((
-        TerminalSession {
-            term,
-            notifier,
-            native_prompt,
-            shell_pid,
-            remote_connection,
-            resume_target: Default::default(),
-            tmux_activity: Default::default(),
-            multiplexer_client: Default::default(),
-            automatic_command_views,
-        },
-        rx,
-        stage_rx,
-    ))
+    Ok((notifier, shell_pid))
 }
 
 /// 启动一个串口会话：无 PTY，字节流直接进入 grid。端口打开失败由调用方展示。
@@ -409,6 +468,7 @@ pub fn spawn_serial(
             term,
             notifier: Notifier(sender),
             native_prompt,
+            pending_pid: None,
             shell_pid: 0,
             remote_connection,
             resume_target: Default::default(),
@@ -460,6 +520,7 @@ pub fn spawn_ssh(
             term,
             notifier: Notifier(sender),
             native_prompt,
+            pending_pid: None,
             shell_pid: 0,
             remote_connection,
             resume_target: resume_state,

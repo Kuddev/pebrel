@@ -25,6 +25,7 @@ use crate::{thread, tty};
 use vte::ansi;
 
 mod writer;
+use writer::{ReplyBudget, WriteKind};
 
 /// ConPTY pipe capacity and the final output drain target on child exit.
 pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
@@ -224,6 +225,7 @@ impl StreamProcessor {
 
     fn resize_and_answer<U: EventListener>(&mut self, window_size: WindowSize, listener: &U) {
         self.resize(window_size);
+        listener.stream_change(event::StreamChange::Metrics(window_size));
         self.gfx.lock().answer_cell_size_queries(Some(window_size), listener);
     }
 
@@ -517,6 +519,7 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     pty: T,
     rx: PeekableReceiver<LocalMessage>,
     tx: Sender<LocalMessage>,
+    reply_budget: Arc<ReplyBudget>,
     terminal: Arc<FairMutex<Term<U>>>,
     event_proxy: U,
     drain_on_exit: bool,
@@ -547,6 +550,7 @@ where
             pty,
             tx,
             rx: PeekableReceiver::new(rx),
+            reply_budget: Default::default(),
             terminal,
             event_proxy,
             drain_on_exit,
@@ -556,7 +560,10 @@ where
     }
 
     pub fn channel(&self) -> EventLoopSender {
-        EventLoopSender { sender: Destination::Pty(self.tx.clone()), poller: self.poll.clone() }
+        EventLoopSender {
+            sender: Destination::Pty(self.tx.clone(), self.reply_budget.clone()),
+            poller: self.poll.clone(),
+        }
     }
 
     /// Bind in-band hook delivery to this PTY before its reader starts.
@@ -572,9 +579,9 @@ where
         // Only coalesce messages with the same destination: a new commit
         // supersedes all earlier previews, but not the other way around.
         let resize = &mut state.pending_resize;
-        while let Some(LocalMessage { msg, mouse }) = self.rx.recv() {
+        while let Some(LocalMessage { msg, kind }) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back((input, mouse)),
+                Msg::Input(input) => state.write_list.push_back((input, kind)),
                 Msg::Resize(size) => {
                     *resize = Some(PendingResize::Commit { size, preview: None });
                 },
@@ -622,6 +629,7 @@ where
         let mut terminal = self.terminal.lock();
         trace_terminal_state(&format!("before-{stage}"), &terminal);
         terminal.conpty_realign(probe.row);
+        self.event_proxy.stream_change(event::StreamChange::Realign(probe.row));
         trace_terminal_state(&format!("after-{stage}"), &terminal);
         drop(terminal);
         self.event_proxy.send_event(Event::Wakeup);
@@ -714,6 +722,10 @@ where
 
             parser_input_bytes +=
                 state.stream.feed(&mut **terminal, &self.event_proxy, &buf[..unprocessed]);
+            self.event_proxy.stream_change(event::StreamChange::Output(
+                &buf[..unprocessed],
+                state.stream.sync_bytes_count(),
+            ));
             trace_terminal_state("after-pty-read", &terminal);
 
             processed += unprocessed;
@@ -801,7 +813,10 @@ where
                     let made_progress = state.stream.input_offset != last_input_offset;
                     last_input_offset = state.stream.input_offset;
                     if !made_progress && sync_deadline.is_some_and(|sync| now >= sync) {
-                        state.stream.stop_sync(&mut *self.terminal.lock());
+                        let mut terminal = self.terminal.lock();
+                        state.stream.stop_sync(&mut terminal);
+                        self.event_proxy.stream_change(event::StreamChange::Flush);
+                        drop(terminal);
                         self.event_proxy.send_event(Event::Wakeup);
                         continue;
                     }
@@ -918,6 +933,10 @@ where
                         if let Some(size) = grid_resize_target(&terminal, committed, preview) {
                             trace_terminal_state("before-resize", &terminal);
                             terminal.resize_with_pty(size, committed);
+                            self.event_proxy.stream_change(event::StreamChange::Resize {
+                                grid: size,
+                                pty: committed,
+                            });
                             trace_terminal_state(
                                 if notify_pty { "after-resize" } else { "after-resize-grid" },
                                 &terminal,
@@ -1057,12 +1076,14 @@ where
 /// Helper type which tracks how much of a buffer has been written.
 struct Writing {
     source: Cow<'static, [u8]>,
-    mouse: Option<MouseBatch>,
+    kind: WriteKind,
     written: usize,
 }
 
+/// Opaque negotiation guard; an IPC hop must not turn reports into literal keys.
 #[derive(Clone, Copy)]
-struct MouseBatch {
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MouseBatch {
     generation: u64,
     report_len: NonZeroU32,
     required: TermMode,
@@ -1125,7 +1146,7 @@ impl Notifier {
             _ => report.repeat(count),
         };
         let mouse = MouseBatch { generation, report_len, required };
-        let _ = self.0.enqueue(Msg::Input(bytes.into()), Some(mouse));
+        let _ = self.0.enqueue(Msg::Input(bytes.into()), WriteKind::Regular(Some(mouse)));
     }
 
     /// Preview `window_size` on the primary grid without resizing the child.
@@ -1170,13 +1191,14 @@ impl std::error::Error for EventLoopSendError {
 
 struct LocalMessage {
     msg: Msg,
-    mouse: Option<MouseBatch>,
+    kind: WriteKind,
 }
 
 #[derive(Clone)]
 enum Destination {
-    Pty(Sender<LocalMessage>),
+    Pty(Sender<LocalMessage>, Arc<ReplyBudget>),
     Standalone(Sender<Msg>),
+    Relay(Arc<dyn Fn(Msg, Option<MouseBatch>) -> Result<(), EventLoopSendError> + Send + Sync>),
 }
 
 #[derive(Clone)]
@@ -1195,15 +1217,39 @@ impl EventLoopSender {
         ))
     }
 
-    pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
-        self.enqueue(msg, None)
+    /// Retain local-PTY mouse negotiation across a split-process transport.
+    pub fn relay(tx: Sender<(Msg, Option<MouseBatch>)>) -> io::Result<Self> {
+        Self::relay_with(move |msg, guard| {
+            tx.send((msg, guard)).map_err(|e| EventLoopSendError::Send(mpsc::SendError(e.0.0)))
+        })
     }
 
-    fn enqueue(&self, msg: Msg, mouse: Option<MouseBatch>) -> Result<(), EventLoopSendError> {
+    /// A transport can record cancellation synchronously before queuing a
+    /// message. This callback runs on the caller thread and must not block.
+    pub fn relay_with(
+        post: impl Fn(Msg, Option<MouseBatch>) -> Result<(), EventLoopSendError> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Ok(Self { sender: Destination::Relay(Arc::new(post)), poller: Arc::new(Poller::new()?) })
+    }
+
+    pub fn relay_input(
+        &self,
+        input: Vec<u8>,
+        guard: Option<MouseBatch>,
+    ) -> Result<(), EventLoopSendError> {
+        self.enqueue(Msg::Input(input.into()), WriteKind::Regular(guard))
+    }
+
+    pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
+        self.enqueue(msg, WriteKind::Regular(None))
+    }
+
+    fn enqueue(&self, msg: Msg, kind: WriteKind) -> Result<(), EventLoopSendError> {
         match &self.sender {
-            Destination::Pty(sender) => sender
-                .send(LocalMessage { msg, mouse })
+            Destination::Pty(sender, _) => sender
+                .send(LocalMessage { msg, kind })
                 .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
+            Destination::Relay(post) => return post(msg, kind.mouse()),
             Destination::Standalone(sender) => {
                 sender.send(msg).map_err(EventLoopSendError::Send)?
             },
@@ -1230,7 +1276,7 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<(Cow<'static, [u8]>, Option<MouseBatch>)>,
+    write_list: VecDeque<(Cow<'static, [u8]>, WriteKind)>,
     writing: Option<Writing>,
     pending_resize: Option<PendingResize>,
     stream: StreamProcessor,
@@ -1270,8 +1316,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new((source, mouse): (Cow<'static, [u8]>, Option<MouseBatch>)) -> Writing {
-        Writing { source, mouse, written: 0 }
+    fn new((source, kind): (Cow<'static, [u8]>, WriteKind)) -> Writing {
+        Writing { source, kind, written: 0 }
     }
 
     #[inline]

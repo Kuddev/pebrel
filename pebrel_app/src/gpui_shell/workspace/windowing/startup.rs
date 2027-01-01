@@ -1,6 +1,16 @@
 //! First-window launch intent, session selection, and visibility.
 
+use super::super::live_recovery;
 use super::*;
+
+pub(crate) fn initialize_for_launch(
+    cx: &mut App,
+    runtime_hub: crate::runtime_api::RuntimeHub,
+    owns_workspace: bool,
+) {
+    super::initialize(cx, runtime_hub);
+    cx.global_mut::<WindowRegistry>().session_persistence.bind_owner(owns_workspace);
+}
 
 pub(crate) fn open_initial_window(
     cx: &mut App,
@@ -14,10 +24,11 @@ pub(crate) fn open_initial_window(
     desktop_folders: Vec<PathBuf>,
 ) {
     let mut folders = desktop_folders.into_iter();
-    if !hold
-        && !crate::platform::startup::instance::explicitly_requested()
-        && let Some(sessions) = crate::update_download::handoff::restore_ticket()
-    {
+    // Ticket consumption increments the recovery attempt count. Never even
+    // request one when another process owns the shared PTYs and autosave.
+    let restore = !hold && cx.global::<WindowRegistry>().session_persistence.owns_workspace();
+    if restore && let Some(mut sessions) = crate::update_download::handoff::restore_ticket() {
+        live_recovery::reconcile(&mut sessions, cx);
         if let Err(error) = open_update_windows(sessions, Some(ai_events), Some(shell_events), cx) {
             log::error!("Could not reopen updated workspace: {}", error.message);
             assert!(
@@ -36,28 +47,40 @@ pub(crate) fn open_initial_window(
                 },
             }
         } else {
-            initial_startup(
-                initial_cwd,
-                initial_command,
-                crate::platform::startup::instance::explicitly_requested() || hold,
-            )
+            initial_startup(initial_cwd, initial_command, !restore)
         };
         let startup = startup.with_hold(hold, cx);
-        let start_hidden = initial_window_hidden(
-            &startup,
-            &pebrel_settings::RuntimeSettings::load(),
-            launched_at_login,
-        );
-        open_workspace_window_with_visibility(
-            cx,
-            startup,
-            Some(ai_events),
-            Some(shell_events),
-            true,
-            WindowRole::Regular,
-            start_hidden,
-        )
-        .expect("failed to open Pebrel GPUI window");
+        let settings = pebrel_settings::RuntimeSettings::load();
+        let start_hidden = initial_window_hidden(&startup, &settings, launched_at_login);
+        let mut ai_events = Some(ai_events);
+        let mut shell_events = Some(shell_events);
+        // A directory, shell or explicit command still gets its own new pane.
+        // If this launch became the primary owner after a crash, open surviving
+        // panes first, otherwise the first autosave would overwrite their layout.
+        let mut starts = if live_recovery::recovering(cx)
+            && !matches!(startup, WorkspaceStartup::RestoreOrDefault)
+        {
+            live_recovery::startups(
+                WorkspaceStartup::RestoreOrDefault,
+                settings.restore_session,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
+        starts.extend(live_recovery::startups(startup, settings.restore_session, cx));
+        for startup in starts {
+            open_workspace_window_with_visibility(
+                cx,
+                startup,
+                ai_events.take(),
+                shell_events.take(),
+                true,
+                WindowRole::Regular,
+                start_hidden,
+            )
+            .expect("failed to open Pebrel GPUI window");
+        }
     }
 
     // An update ticket already supplied its windows. In that case all requested
@@ -71,7 +94,7 @@ pub(crate) fn open_initial_window(
     // The Runtime can accept subscriptions during boot. Publish once after
     // all initial windows are registered, including when startup stays quiet.
     publish_runtime_snapshot(cx);
-    if !hold && !crate::platform::startup::instance::explicitly_requested() {
+    if restore {
         open_updated_release_notes(cx);
     }
 }

@@ -26,6 +26,8 @@ use crate::vte::ansi::{
 };
 
 pub mod cell;
+#[cfg(feature = "serde")]
+pub mod checkpoint;
 mod clear;
 pub mod color;
 mod cursor_address;
@@ -77,6 +79,7 @@ const INITIAL_TABSTOPS: usize = 8;
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
     pub struct TermMode: u32 {
         const NONE                    = 0;
         const SHOW_CURSOR             = 1;
@@ -2186,9 +2189,6 @@ impl IndexMut<Column> for TabStops {
 /// Terminal test helpers.
 pub mod test {
     use super::*;
-
-    #[cfg(feature = "serde")]
-    use serde::{Deserialize, Serialize};
 
     use crate::event::VoidListener;
     use unicode_width::UnicodeWidthChar as _;

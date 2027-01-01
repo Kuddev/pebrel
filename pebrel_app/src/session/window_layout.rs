@@ -16,8 +16,9 @@ pub(crate) fn combine_sessions(
     let mut combined = None;
     for (active, session) in sessions {
         let combined = combined.get_or_insert_with(|| Session::new(0, Vec::new()));
+        let offset = combined.tabs.len();
         if active {
-            combined.active_tab = combined.tabs.len().saturating_add(session.active_tab);
+            combined.active_tab = offset.saturating_add(session.active_tab);
         }
         combined.window_layout.push(WindowLayout {
             tab_count: session.tabs.len(),
@@ -26,6 +27,11 @@ pub(crate) fn combine_sessions(
             window: session.window,
         });
         combined.boot_attempts = combined.boot_attempts.max(session.boot_attempts);
+        for (index, title) in session.sleeping_tabs {
+            if index < session.tabs.len() {
+                combined.sleeping_tabs.insert(offset + index, title);
+            }
+        }
         combined.tabs.extend(session.tabs);
     }
     if let Some(session) = combined.as_mut() {
@@ -76,9 +82,15 @@ impl Session {
         let mut tabs = self.tabs.into_iter();
         let mut windows = Vec::new();
         let mut active = None;
+        let mut offset = 0;
         for layout in self.window_layout {
             let mut window =
                 Session::new(layout.active_tab, tabs.by_ref().take(layout.tab_count).collect());
+            let end = offset + layout.tab_count;
+            for (&index, title) in self.sleeping_tabs.range(offset..end) {
+                window.sleeping_tabs.insert(index - offset, title.clone());
+            }
+            offset = end;
             window.boot_attempts = self.boot_attempts;
             window.clean_exit = self.clean_exit;
             window.window = layout.window;

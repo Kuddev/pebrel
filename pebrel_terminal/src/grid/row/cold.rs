@@ -86,10 +86,10 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Cells<T> {
 }
 
 #[derive(Debug)]
-struct Packed<T> {
-    width: usize,
+pub(super) struct Packed<T> {
+    pub(super) width: usize,
     text: Vec<char>,
-    styles: Vec<(usize, T)>,
+    pub(super) styles: Vec<(usize, T)>,
 }
 
 impl<T> Packed<T> {
@@ -101,15 +101,46 @@ impl<T> Packed<T> {
 }
 
 impl Packed<Cell> {
+    fn empty(width: usize) -> Self {
+        Self { width, text: Vec::new(), styles: Vec::new() }
+    }
+
     fn encode(row: &[Cell]) -> Option<Self> {
+        let mut packed = Self::empty(row.len());
+        packed.write(row, row.len())?;
+        Some(packed)
+    }
+
+    /// Overwrite a discarded backing. On failure the caller resets the slot.
+    fn write(&mut self, row: &[Cell], occ: usize) -> Option<()> {
         let blank = Cell::default();
-        let used = row.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1);
+        // Reset padding carries the template background. Only skip it when
+        // the first untouched cell is exactly default, including its color.
+        let prefix = if row.get(occ) == Some(&blank) { &row[..occ] } else { row };
+        let mut used = prefix.len();
+        while used != 0 && prefix[used - 1] == blank {
+            used -= 1;
+        }
         let limit = std::mem::size_of_val(row) / 2;
-        let mut packed = Self { width: row.len(), text: Vec::new(), styles: Vec::new() };
-        let style_bytes = limit.checked_sub(packed.bytes() + used * size_of::<char>())?;
+        let style_bytes = limit.checked_sub(size_of::<Cold<Cell>>() + used * size_of::<char>())?;
         let max_runs = style_bytes / size_of::<(usize, Cell)>();
+        self.width = row.len();
+        self.styles.clear();
+        if self.styles.capacity() > max_runs {
+            self.styles = Vec::new();
+        }
+        // Even one style per cell fits for short lines. Copy their text in
+        // the same pass and defer the copy for potentially oversized rows.
+        let short = used <= max_runs;
+        self.text.clear();
+        if short {
+            self.text.reserve_exact(used);
+        }
         let mut last = &blank;
         for (i, cell) in row[..used].iter().enumerate() {
+            if short {
+                self.text.push(cell.c);
+            }
             // Extra data can carry unique hyperlinks, image tiles or inline markers.
             if cell.fg != last.fg
                 || cell.bg != last.bg
@@ -119,19 +150,30 @@ impl Packed<Cell> {
             {
                 // Cap the last growth at the remaining budget. A densely styled
                 // row can stop here without copying its text or remaining cells.
-                let runs = packed.styles.len();
+                let runs = self.styles.len();
                 if runs == max_runs {
                     return None;
                 }
-                if runs == packed.styles.capacity() {
-                    packed.styles.reserve_exact(runs.max(4).min(max_runs - runs));
+                if runs == self.styles.capacity() {
+                    self.styles.reserve_exact(runs.max(4).min(max_runs - runs));
                 }
-                packed.styles.push((i, cell.clone()));
+                self.styles.push((i, cell.clone()));
                 last = cell;
             }
         }
-        packed.text = row[..used].iter().map(|cell| cell.c).collect();
-        (packed.bytes() <= limit).then_some(packed)
+        if !short {
+            self.text.reserve_exact(used);
+            self.text.extend(row[..used].iter().map(|cell| cell.c));
+        }
+        // A long or heavily styled predecessor should not pin its capacity
+        // once the ring cycles back to short output.
+        if self.text.capacity() > 2 * used || self.bytes() > limit {
+            self.text.shrink_to_fit();
+        }
+        if self.styles.capacity() > 2 * self.styles.len() {
+            self.styles.shrink_to_fit();
+        }
+        (self.bytes() <= limit).then_some(())
     }
 
     fn expand(self) -> Vec<Cell> {
@@ -157,9 +199,13 @@ impl Packed<Cell> {
 }
 
 impl<T> Row<T> {
+    pub(super) fn packed_mut(&mut self) -> Option<&mut Packed<T>> {
+        let Cells::Cold(row) = &mut self.inner else { return None };
+        row.packed.get_mut().as_mut()
+    }
+
     pub(in crate::grid) fn resize_cold_padding(&mut self, columns: usize) -> bool {
-        let Cells::Cold(row) = &mut self.inner else { return false };
-        let Some(packed) = row.packed.get_mut() else { return false };
+        let Some(packed) = self.packed_mut() else { return false };
         // Only exact default cells were omitted. Keep a default last cell on
         // both sides of the resize so no wrap flag or wide glyph can move.
         if packed.text.len() >= columns.min(packed.width)
@@ -204,6 +250,37 @@ impl Row<Cell> {
         self
     }
 
+    fn from_packed(packed: Packed<Cell>, occ: usize) -> Self {
+        let inner = Cells::Cold(Box::new(Cold {
+            cells: OnceLock::new(),
+            packed: Mutex::new(Some(packed)),
+            expand: Packed::expand,
+        }));
+        Self { inner, occ }
+    }
+
+    pub(in crate::grid) fn new_cold(width: usize) -> Self {
+        if size_of::<Cold<Cell>>() > width * size_of::<Cell>() / 2 {
+            return Self::new(width);
+        }
+        Self::from_packed(Packed::empty(width), 0)
+    }
+
+    /// Exchange the newly packed history with the screen row about to be
+    /// reset. Its old dense allocation needs only the usual dirty-cell reset.
+    pub(in crate::grid) fn compact_into(&mut self, blank: &mut Self) {
+        if let Cells::Live(cells) = &self.inner
+            && let Some(packed) = blank.packed_mut()
+        {
+            if packed.write(cells, self.occ).is_some() {
+                blank.occ = self.occ;
+                std::mem::swap(self, blank);
+            }
+            return;
+        }
+        self.compact();
+    }
+
     pub(in crate::grid) fn compact(&mut self) {
         if let Cells::Cold(row) = &self.inner
             && row.cells.get().is_none()
@@ -211,11 +288,7 @@ impl Row<Cell> {
             return;
         }
         if let Some(packed) = Packed::encode(&self.inner) {
-            self.inner = Cells::Cold(Box::new(Cold {
-                cells: OnceLock::new(),
-                packed: Mutex::new(Some(packed)),
-                expand: Packed::expand,
-            }));
+            *self = Self::from_packed(packed, self.occ);
         }
     }
 }
@@ -225,6 +298,211 @@ mod tests {
     use super::*;
     use crate::index::Column;
     use crate::term::cell::Flags;
+
+    #[test]
+    fn rotation_reuses_the_screen_slab_and_the_evicted_text_buffer() {
+        use crate::grid::Grid;
+        use crate::index::Line;
+
+        let mut grid = Grid::<Cell>::new(2, 80, 1);
+        grid.enable_history_compaction();
+        let mut text = None;
+        for c in ['a', 'b', 'c'] {
+            grid[Line(0)][Column(0)].c = c;
+            let slab = grid[Line(0)][..].as_ptr();
+            grid.scroll_up(&(Line(0)..Line(2)), 1);
+            assert_eq!(grid[Line(1)][..].as_ptr(), slab);
+            assert!(grid[Line(1)][..].iter().all(|cell| *cell == Cell::default()));
+            let packed = grid[Line(-1)].packed_mut().unwrap();
+            assert_eq!(packed.text, [c]);
+            assert_eq!(*text.get_or_insert(packed.text.as_ptr()), packed.text.as_ptr());
+            // Remove the spare cache so this slot is recycled on the next scroll.
+            grid.truncate();
+        }
+    }
+
+    #[test]
+    fn recycling_preserves_reset_padding_and_clears_the_entire_old_background() {
+        use crate::vte::ansi::Color;
+
+        for width in [80, 120] {
+            let mut row = Row::<Cell>::new(80);
+            row.reset(&Cell::from(Color::Indexed(42)));
+            row[Column(0)] = Cell { c: 'x', ..Cell::default() };
+            row.grow(width);
+            let expected = row.clone();
+            let mut slot = Row::new_cold(width);
+            row.compact_into(&mut slot);
+            assert_eq!(row.packed_mut().unwrap().text.len(), 80);
+            assert_eq!(row, expected);
+            slot.reset(&Cell::default());
+            assert!(slot[..].iter().all(|cell| *cell == Cell::default()));
+        }
+    }
+
+    #[test]
+    fn replacing_an_image_row_with_short_output_releases_its_backing() {
+        use std::sync::Arc;
+
+        use crate::inline_image::{ImageCell, ImageIdentity};
+
+        let mut slot = Row::<Cell>::new(80);
+        let image = ImageIdentity::new();
+        let owner = Arc::downgrade(&image);
+        slot[Column(79)].set_image(ImageCell { image, column: 0, row: 0, placement: None });
+        slot.compact();
+        let mut row = Row::<Cell>::new(80);
+        row[Column(0)].c = 'x';
+        row.compact_into(&mut slot);
+        assert!(owner.upgrade().is_none());
+        let packed = row.packed_mut().unwrap();
+        assert_eq!(packed.text, ['x']);
+        assert!(packed.text.capacity() < 80);
+        assert_eq!(packed.styles.capacity(), 0);
+    }
+
+    #[test]
+    fn incompressible_history_stays_dense_and_the_discarded_slot_resets() {
+        use crate::grid::Grid;
+        use crate::index::Line;
+
+        let mut grid = Grid::<Cell>::new(4, 80, 1);
+        grid.enable_history_compaction();
+        for col in (0..80).step_by(2) {
+            grid[Line(1)][Column(col)].flags.insert(Flags::BOLD);
+        }
+        let expected = grid[Line(1)].clone();
+        grid[Line(3)][Column(0)].c = 'z';
+        grid.scroll_up(&(Line(0)..Line(3)), 2);
+        assert!(matches!(grid[Line(-1)].inner, Cells::Live(_)));
+        assert_eq!(grid[Line(-1)], expected);
+        assert_eq!(grid[Line(3)][Column(0)].c, 'z');
+        for line in [1, 2] {
+            assert!(grid[Line(line)][..].iter().all(|cell| *cell == Cell::default()));
+        }
+    }
+
+    #[test]
+    fn automatic_compaction_is_local_to_the_primary_grid_and_survives_reset() {
+        use crate::event::VoidListener;
+        use crate::event_loop::StreamProcessor;
+        use crate::index::Line;
+        use crate::term::{Term, test::TermSize};
+
+        let size = TermSize::new(80, 2);
+        let mut term = Term::new(Default::default(), &size, VoidListener);
+        let mut stream = StreamProcessor::default();
+        stream.feed(&mut term, &VoidListener, b"ordinary\r\noutput\r\n");
+        assert!(matches!(term.grid()[Line(-1)].inner, Cells::Live(_)));
+
+        term.swap_alt();
+        term.enable_scrollback_compaction();
+        term.swap_alt();
+        stream.feed(&mut term, &VoidListener, b"new\r\n");
+        assert!(matches!(term.grid()[Line(-2)].inner, Cells::Live(_)));
+        assert!(matches!(term.grid()[Line(-1)].inner, Cells::Cold(_)));
+
+        stream.feed(&mut term, &VoidListener, b"\x1bcfirst\r\nsecond\r\n");
+        assert!(matches!(term.grid()[Line(-1)].inner, Cells::Cold(_)));
+        assert_eq!(term.grid()[Line(-1)][Column(0)].c, 'f');
+    }
+
+    #[test]
+    fn automatic_compaction_bounds_four_full_histories_and_only_visits_new_rows() {
+        use crate::event::VoidListener;
+        use crate::event_loop::StreamProcessor;
+        use crate::grid::Dimensions;
+        use crate::index::Line;
+        use crate::term::{Config, Term, test::TermSize};
+
+        let size = TermSize::new(80, 24);
+        let mut terms = std::array::from_fn::<_, 4, _>(|_| {
+            let config = Config { scrolling_history: 10_000, ..Default::default() };
+            let mut term = Term::new(config, &size, VoidListener);
+            term.enable_scrollback_compaction();
+            term
+        });
+        let output = b"short output\r\n".repeat(10_000 + 23 + 100);
+        let mut retained = 0;
+        for term in &mut terms {
+            let mut stream = StreamProcessor::default();
+            stream.feed(term, &VoidListener, &output);
+            assert_eq!(term.history_size(), 10_000);
+            assert_eq!(term.grid().scrolled_out(), 100);
+            #[cfg(feature = "serde")]
+            drop(term.checkpoint());
+            for line in -10_000..0 {
+                let Cells::Cold(row) = &term.grid()[Line(line)].inner else {
+                    panic!("dense history at {line}");
+                };
+                let packed = row.packed.lock();
+                let packed = packed.as_ref().expect("checkpoint must leave history packed");
+                assert_eq!(packed.text.len(), 12);
+                retained += size_of::<Row<Cell>>() + packed.bytes();
+            }
+            for line in 0..24 {
+                assert!(matches!(term.grid()[Line(line)].inner, Cells::Live(_)));
+            }
+
+            // Indexed reads thaw a row. Neither an echo nor a scroll should revisit it.
+            assert_eq!(term.grid()[Line(-1)][Column(0)].c, 's');
+            stream.feed(term, &VoidListener, b"x");
+            stream.feed(term, &VoidListener, b"\r\n");
+            let Cells::Cold(old) = &term.grid()[Line(-2)].inner else { panic!() };
+            assert!(old.cells.get().is_some());
+            let Cells::Cold(new) = &term.grid()[Line(-1)].inner else { panic!() };
+            assert!(new.cells.get().is_none());
+        }
+        // Logical row storage including backing capacities, excluding allocator overhead.
+        let dense = 4 * 10_000 * (size_of::<Row<Cell>>() + 80 * size_of::<Cell>());
+        eprintln!("4 × 10,000 short history rows at 80 columns: {retained} vs {dense} dense bytes");
+        assert!(retained < dense / 8);
+    }
+
+    #[test]
+    fn automatic_compaction_packs_only_restored_rows_at_either_width() {
+        use crate::grid::Grid;
+        use crate::index::Line;
+
+        for columns in [80, 120] {
+            let mut grid = Grid::<Cell>::new(3, 80, 3);
+            grid.increase_scroll_limit(1);
+            grid[Line(-1)][Column(0)].c = 'x';
+            grid.enable_history_compaction();
+            let rows = ['a', 'b', 'c'].map(|c| vec![Cell { c, ..Cell::default() }]);
+            grid.seed_scrollback(columns, rows.into());
+            assert!(matches!(grid[Line(-1)].inner, Cells::Live(_)));
+            for (line, expected) in [(-3, 'b'), (-2, 'c')] {
+                assert!(matches!(grid[Line(line)].inner, Cells::Cold(_)));
+                assert_eq!(grid[Line(line)][Column(0)].c, expected);
+            }
+            assert_eq!(grid[Line(-1)][Column(0)].c, 'x');
+        }
+    }
+
+    #[test]
+    fn recycling_packed_rows_releases_images_and_resets_background_without_decoding() {
+        use std::sync::Arc;
+
+        use crate::inline_image::{ImageCell, ImageIdentity};
+        use crate::vte::ansi::Color;
+
+        let mut row = Row::<Cell>::new(80);
+        let image = ImageIdentity::new();
+        let owner = Arc::downgrade(&image);
+        row[Column(0)].set_image(ImageCell { image, column: 0, row: 0, placement: None });
+        row[Column(5)].c = 'x';
+        row.compact();
+        let Cells::Cold(cold) = &mut row.inner else { panic!() };
+        cold.expand = |_| panic!("discard and reset must not decode the outgoing row");
+        row.discard();
+        assert!(owner.upgrade().is_none());
+        let template = Cell { c: 'y', bg: Color::Indexed(42), ..Cell::default() };
+        row.reset(&template);
+        assert_eq!(row.occ, 0);
+        assert_eq!(row.len(), 80);
+        assert!(row[..].iter().all(|cell| *cell == Cell::from(template.bg)));
+    }
 
     #[test]
     fn current_viewport_stays_hot_and_reading_history_thaws_one_row() {

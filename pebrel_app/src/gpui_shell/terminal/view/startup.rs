@@ -2,13 +2,35 @@
 
 use super::*;
 
-fn accepts_startup_intro(shell: Option<&pebrel_terminal::tty::Shell>) -> bool {
+pub(super) enum LocalRestore<'a> {
+    Wake(&'a mut Option<pebrel_terminal::term::grid_content::Scrollback>),
+    Attach(&'a str),
+}
+
+fn accepts_startup_intro(shell: Option<&pebrel_terminal::tty::Shell>, restoring: bool) -> bool {
+    if restoring {
+        return false;
+    }
     // 复用器的 stdin 是界面按键，不是 shell 提示符；注入欢迎命令会误触操作。
     !shell.is_some_and(|shell| {
         shell.program().rsplit(['/', '\\']).next().is_some_and(|name| {
             name.eq_ignore_ascii_case("zellij") || name.eq_ignore_ascii_case("zellij.exe")
         })
     })
+}
+
+fn prepare_attachment(
+    options: &mut pebrel_terminal::tty::Options,
+    expected: &str,
+    current: Option<&str>,
+) -> std::io::Result<()> {
+    if expected.is_empty() || current != Some(expected) {
+        return Err(std::io::ErrorKind::NotConnected.into());
+    }
+    // The view already captured the launch context. Never give a spawn
+    // fallback the old executable or arguments if the PTY exits now.
+    options.shell = None;
+    Ok(())
 }
 
 fn startup_history_directory(
@@ -47,8 +69,28 @@ impl TerminalView {
             pane_id,
             spawn_grid,
             launch,
-            scrollback,
+            scrollback.map(LocalRestore::Wake),
             runtime_env,
+            window,
+            cx,
+            session::spawn,
+        )
+    }
+
+    pub(in crate::gpui_shell) fn attach(
+        pane_id: u64,
+        identity: &str,
+        spawn_grid: (u16, u16),
+        launch: TerminalLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::start_with_local_spawn(
+            pane_id,
+            spawn_grid,
+            launch,
+            Some(LocalRestore::Attach(identity)),
+            &Default::default(),
             window,
             cx,
             session::spawn,
@@ -61,7 +103,7 @@ impl TerminalView {
         pane_id: u64,
         spawn_grid: (u16, u16),
         launch: TerminalLaunch,
-        scrollback: Option<&mut Option<pebrel_terminal::term::grid_content::Scrollback>>,
+        restore: Option<LocalRestore<'_>>,
         runtime_env: &crate::profile_environment::ProfileEnvironment,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -174,6 +216,7 @@ impl TerminalView {
         // WSL 的启动目录属于宿主，必须保持空值，直到来宾自己报告 cwd。
         let mut completion_cwd = String::new();
         let mut startup_intro = false;
+        let mut attached_snapshot = false;
         let (
             ssh_destination,
             initial_title,
@@ -188,16 +231,23 @@ impl TerminalView {
                 // 身份时才回退当前设置。这正是共享 v4 的 Default 语义。
                 // 设置里的 shell 只在这一刻解析：SSH/串口和已冻结的 launch
                 // 用不到它，提前解析只会白做一次注册表/PATH 探测。
-                let effective = launch_shell.or_else(|| {
-                    cx.try_global::<Settings>()
-                        .and_then(|settings| settings.shell_id.as_deref())
-                        .and_then(crate::shell_detect::resolve_id)
-                        .map(|detected| detected.shell())
-                });
-                startup_intro = !literal_argv
-                    && scrollback.is_none()
-                    && accepts_startup_intro(effective.as_ref());
-                let snapshot_shell = crate::platform::shell::snapshot_shell(effective.clone());
+                let (effective, snapshot_shell) =
+                    if matches!(restore, Some(LocalRestore::Attach(_))) {
+                        // An orphan has no known launch. Today's default could
+                        // describe an unrelated WSL distro or shell.
+                        (launch_shell.clone(), launch_shell)
+                    } else {
+                        let effective = launch_shell.or_else(|| {
+                            cx.try_global::<Settings>()
+                                .and_then(|settings| settings.shell_id.as_deref())
+                                .and_then(crate::shell_detect::resolve_id)
+                                .map(|detected| detected.shell())
+                        });
+                        let snapshot = crate::platform::shell::snapshot_shell(effective.clone());
+                        (effective, snapshot)
+                    };
+                startup_intro =
+                    !literal_argv && accepts_startup_intro(effective.as_ref(), restore.is_some());
                 // The WSL distribution is resolved once, at spawn, and pinned into
                 // the spawn while `session_launch` stays as configured.
                 let wsl_distro = snapshot_shell
@@ -242,7 +292,7 @@ impl TerminalView {
                     },
                 );
                 let global_env = cx.try_global::<Settings>().map(|settings| &settings.env);
-                let (options, exec_context) = session::local_options(
+                let (mut options, exec_context) = session::local_options(
                     spawn_shell,
                     pane_id,
                     cwd,
@@ -273,8 +323,20 @@ impl TerminalView {
                     .unwrap_or_default();
                 // Only the child gets the overlay. local_options already captured
                 // the independent execution context before merging it.
-                let spawned =
-                    spawn_local(initial, term_config, options, automatic_command_views, scrollback);
+                let ready = match restore {
+                    Some(LocalRestore::Wake(history)) => Ok(Some(history)),
+                    Some(LocalRestore::Attach(identity)) => {
+                        attached_snapshot = suggest_env.is_this_machine();
+                        let current = crate::session_host::has_live(pane_id)
+                            .then(|| crate::session_host::identity(pane_id))
+                            .flatten();
+                        prepare_attachment(&mut options, identity, current.as_deref()).map(|_| None)
+                    },
+                    None => Ok(None),
+                };
+                let spawned = ready.and_then(|scrollback| {
+                    spawn_local(initial, term_config, options, automatic_command_views, scrollback)
+                });
                 if spawned.is_ok()
                     && let Some(cwd) = history_cwd
                 {
@@ -481,7 +543,8 @@ impl TerminalView {
             runtime_submit_sent_at: None,
             command_child_observed: false,
             last_process_probe: None,
-            activity_probe_pending: false,
+            activity_probe: None,
+            attached_snapshot,
             prompt_process_probe: None,
             prompt_input_epoch: 0,
             native_prompt_seen: false,
@@ -619,14 +682,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_attach_rejects_a_lost_or_replaced_pty_and_cannot_replay_argv() {
+        let mut options = pebrel_terminal::tty::Options::default();
+        options.shell = Some(pebrel_terminal::tty::Shell::new("task".into(), vec!["run".into()]));
+        assert!(prepare_attachment(&mut options, "old", None).is_err());
+        assert!(prepare_attachment(&mut options, "old", Some("new")).is_err());
+        assert!(prepare_attachment(&mut options, "", Some("")).is_err());
+        prepare_attachment(&mut options, "old", Some("old")).unwrap();
+        assert!(options.shell.is_none());
+    }
+
+    #[test]
     fn zellij_launch_preserves_input_for_the_multiplexer() {
         for program in ["zellij", "/opt/homebrew/bin/zellij", "/usr/local/bin/zellij"] {
             let shell = pebrel_terminal::tty::Shell::new(program.into(), vec![]);
-            assert!(!accepts_startup_intro(Some(&shell)));
+            assert!(!accepts_startup_intro(Some(&shell), false));
         }
-        assert!(accepts_startup_intro(None));
+        assert!(accepts_startup_intro(None, false));
+        assert!(!accepts_startup_intro(None, true));
         let shell = pebrel_terminal::tty::Shell::new("/bin/zsh".into(), vec!["-l".into()]);
-        assert!(accepts_startup_intro(Some(&shell)));
+        assert!(accepts_startup_intro(Some(&shell), false));
+        assert!(!accepts_startup_intro(Some(&shell), true));
     }
 
     #[test]

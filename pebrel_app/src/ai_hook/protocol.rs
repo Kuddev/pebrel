@@ -23,6 +23,10 @@ pub(crate) fn next_receive_sequence() -> u64 {
     RECEIVE_SEQUENCE.load(Ordering::Relaxed)
 }
 
+pub(super) fn allocate_receive_sequence() -> u64 {
+    RECEIVE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Parse one pipe message: a `nebula-hook/1 source=<s> pane=<n>` header line
 /// (`pebrel-hook/1` is accepted too; emitters keep the original name so hook
 /// helpers from another installed version still reach this one),
@@ -34,7 +38,7 @@ pub(super) fn parse_envelope(bytes: &[u8]) -> Option<AiHookEvent> {
 
 fn parse_envelope_with_transport(bytes: &[u8], local_transport: bool) -> Option<AiHookEvent> {
     let received_at_ms = unix_time_ms();
-    let received_sequence = RECEIVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let received_sequence = allocate_receive_sequence();
     let nl = bytes.iter().position(|&b| b == b'\n')?;
     let header = std::str::from_utf8(&bytes[..nl]).ok()?.trim();
     let raw = &bytes[nl + 1..];

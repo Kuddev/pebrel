@@ -985,6 +985,8 @@ mod boot_breaker_tests {
             color: None,
             launch: Some(launch.clone()),
             layout: Some(LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: None,
                 cwd: String::new(),
                 agent: Some(saved.clone()),
@@ -997,7 +999,7 @@ mod boot_breaker_tests {
         session.boot_attempts = 2;
         window.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
-                assert!(workspace.restore_update_session(&session, true, window, cx));
+                assert!(workspace.restore_prepared_session(&session, true, window, cx));
                 let pane = workspace.tabs.last().and_then(|tab| tab.focused_view()).unwrap();
                 assert!(pane.read(cx).recovery_pending(), "codex 目标尚未被 hook / 探针确认");
 

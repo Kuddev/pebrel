@@ -27,6 +27,8 @@ fn expected_resume(kind: AgentKind, id: &str) -> Option<String> {
 
 fn leaf(kind: AgentKind, id: &str) -> LayoutSession {
     LayoutSession::Pane {
+        pane_id: None,
+        pty_identity: None,
         cwd: "/same-project".into(),
         custom_name: None,
         launch: None,
@@ -93,6 +95,8 @@ fn isolated_codex_tabs_keep_their_own_threads_and_never_replay_last() {
         let mut tab = TabSession::single(cwd.clone(), None, None);
         let command = format!("codex --no-daemon -p team{index} resume --last");
         tab.layout = Some(LayoutSession::Pane {
+            pane_id: None,
+            pty_identity: None,
             cwd,
             custom_name: None,
             launch: None,

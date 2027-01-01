@@ -74,6 +74,7 @@ pub fn shell_line_endings(script: &str) -> Cow<'_, str> {
 
 /// Configuration for the `Pty` interface.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Options {
     /// Shell options.
     ///
@@ -104,6 +105,7 @@ pub struct Options {
 
 /// Shell options.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Shell {
     /// Path to a shell program to run on startup.
     pub(crate) program: String,
@@ -171,6 +173,11 @@ pub trait EventedPty: EventedReadWrite {
     fn child_pid(&self) -> Option<u32> {
         None
     }
+
+    /// Limit the SIGHUP grace period on backends that wait for a child on drop.
+    /// Keeping a PTY open without a client does not start this timer. ConPTY
+    /// instead owns teardown through its native pseudoconsole handle.
+    fn set_hangup_grace(&mut self, _grace: std::time::Duration) {}
 
     /// Whether this host already received a response to its startup DA1 query.
     fn bringup_da1_primed(&self) -> bool {

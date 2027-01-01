@@ -225,13 +225,14 @@ impl NebulaWorkspace {
             loop {
                 executor.timer(Duration::from_millis(if backlog { 1 } else { 75 })).await;
                 let mut events = Vec::new();
+                crate::session_host::drain_hooks(&mut events);
                 let mut disconnected = false;
                 while events.len() < 64 {
                     match receiver.try_recv() {
                         Ok(event) => events.push(event),
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
+                            disconnected = !crate::session_host::enabled();
                             break;
                         },
                     }

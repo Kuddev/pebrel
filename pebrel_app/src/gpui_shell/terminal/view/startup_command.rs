@@ -323,6 +323,16 @@ impl TerminalView {
         self.restore_agent_with_delay(agent, std::time::Duration::ZERO, cx);
     }
 
+    /// Keep the durable conversation metadata on a verified live PTY without
+    /// claiming the provider is still in the foreground or submitting a resume.
+    /// A new hook, a native probe or the next command boundary supersedes it.
+    pub(crate) fn attach_agent(&mut self, mut agent: crate::session::AgentSession) {
+        agent.normalize_identity();
+        self.active_launch_options.clone_from(&agent.launch_options);
+        self.active_codex_profile = agent.codex_profile.clone().filter(|_| agent.source == "codex");
+        self.recovery = SessionRecovery { target: Some(agent), ..Default::default() };
+    }
+
     pub(crate) fn restore_agent_with_delay(
         &mut self,
         mut agent: crate::session::AgentSession,

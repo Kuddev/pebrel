@@ -14,6 +14,7 @@
 //! doubles as the workspace-export file format: `session.json` is simply the
 //! automatic, unnamed workspace.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -214,6 +215,12 @@ impl AgentSession {
 pub enum LayoutSession {
     Pane {
         cwd: String,
+        /// Local routing number. A cold launch may reuse the same number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane_id: Option<u64>,
+        /// Opaque identity issued by the host for the lifetime of this PTY.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pty_identity: Option<String>,
         /// User pane title, independent of the tab title and shell-reported title.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         custom_name: Option<String>,
@@ -323,6 +330,10 @@ pub struct Session {
     pub boot_attempts: u32,
     pub active_tab: usize,
     pub tabs: Vec<TabSession>,
+    /// Flat tab index → sleeping title. Only live recovery needs to distinguish
+    /// a released shell from a lost PTY. Cold readers use the ordinary tab.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sleeping_tabs: BTreeMap<usize, String>,
     #[serde(default)]
     pub window: Option<WindowState>,
     /// Optional window boundaries over `tabs`; older readers retain the flat list.
@@ -346,6 +357,7 @@ impl Session {
             boot_attempts: 0,
             active_tab,
             tabs,
+            sleeping_tabs: BTreeMap::new(),
             window: None,
             window_layout: Vec::new(),
             clean_exit: false,
@@ -499,6 +511,8 @@ mod tests {
         let json = r#"{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{"cwd":"D:/work"}]}"#;
         let session: Session = serde_json::from_str(json).unwrap();
         assert!(!session.clean_exit);
+        assert!(session.sleeping_tabs.is_empty());
+        assert!(!serde_json::to_string(&session).unwrap().contains("sleeping_tabs"));
         assert!(should_restore(&session));
     }
 
@@ -562,6 +576,8 @@ mod tests {
             axis: SplitAxis::LeftRight,
             ratio_permille: 618,
             first: Box::new(LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: Some("前端".into()),
                 launch: None,
                 cwd: "D:/work".into(),
@@ -578,12 +594,16 @@ mod tests {
                 axis: SplitAxis::TopBottom,
                 ratio_permille: 500,
                 first: Box::new(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: Some("后端".into()),
                     launch: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: None,
                     launch: None,
                     cwd: String::new(),
@@ -609,6 +629,8 @@ mod tests {
         assert_eq!(
             session.tabs[0].layout,
             Some(LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: None,
                 launch: None,
                 cwd: "D:/w".into(),
@@ -617,6 +639,8 @@ mod tests {
         );
 
         let with_agent = LayoutSession::Pane {
+            pane_id: Some((1 << 32) + 3),
+            pty_identity: Some("1609d05f54f84a62a168329e6c5d9bfc".into()),
             custom_name: None,
             launch: None,
             cwd: "D:/w".into(),
@@ -631,6 +655,14 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn legacy_numeric_pane_id_does_not_imply_a_pty_identity() {
+        let old = r#"{"kind":"pane","cwd":"/old","pane_id":7}"#;
+        let pane: LayoutSession = serde_json::from_str(old).unwrap();
+        assert!(matches!(pane, LayoutSession::Pane { pane_id: Some(7), pty_identity: None, .. }));
+        assert!(!serde_json::to_string(&pane).unwrap().contains("pty_identity"));
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，
@@ -684,6 +716,8 @@ mod tests {
             axis: SplitAxis::LeftRight,
             ratio_permille: 500,
             first: Box::new(LayoutSession::Pane {
+                pane_id: None,
+                pty_identity: None,
                 custom_name: None,
                 launch: None,
                 cwd: "a".into(),
@@ -693,12 +727,16 @@ mod tests {
                 axis: SplitAxis::TopBottom,
                 ratio_permille: 500,
                 first: Box::new(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: None,
                     launch: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: None,
                     launch: None,
                     cwd: "c".into(),
@@ -728,6 +766,8 @@ mod tests {
             .map(|id| {
                 let mut tab = TabSession::single("/home/user/project".into(), None, None);
                 tab.layout = Some(LayoutSession::Pane {
+                    pane_id: None,
+                    pty_identity: None,
                     custom_name: None,
                     launch: None,
                     cwd: "/home/user/project".into(),

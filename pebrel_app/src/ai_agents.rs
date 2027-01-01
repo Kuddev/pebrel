@@ -491,7 +491,7 @@ fn is_agent_interpreter(token: &str) -> bool {
 }
 
 /// Semantic Agent state shared by lifecycle hooks and fallback observations.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub enum AgentStatus {
     Idle,
     Working,

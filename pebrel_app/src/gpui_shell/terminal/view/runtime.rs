@@ -2,12 +2,15 @@
 
 mod codex_checkpoint;
 
+use std::sync::Arc;
+
 use gpui::{Context, EventEmitter as _, SharedString, Window, px};
 use pebrel_terminal::grid::Dimensions as _;
 use pebrel_terminal::index::{Column, Line, Point as TermPoint};
 use pebrel_terminal::term::TermMode;
 
 use super::{SidebarActivity, TerminalView, TerminalViewEvent};
+use crate::process_tree::ActivityEvidence;
 use crate::runtime_api::RuntimeTaskState;
 
 /// One receipt per pane, shared by the checkmark and its settled dot.
@@ -91,10 +94,20 @@ impl TerminalView {
         }
         let remote = !self.suggest.suggest_env.is_this_machine();
         let foreground = self.running_program.as_deref();
+        // An unknown PID during attach is not evidence of an idle shell.
+        if session.host_starting() {
+            return Some(foreground.unwrap_or("PTY").to_owned());
+        }
         let child = (session.shell_pid != 0)
             .then(|| crate::process_tree::busy_child_for_close(session.shell_pid, foreground))
             .flatten();
         crate::process_tree::close_warning_process(remote, foreground, child.as_deref())
+    }
+
+    pub(super) fn accepts_shell_program(&self) -> bool {
+        // The restored title could predate the shell prompt. Wait for a
+        // verified process or a new command, never select a chat target by title.
+        !self.attached_snapshot && !self.agent_activity.hook_seen()
     }
 
     pub(super) fn local_omp_foreground(&self) -> bool {
@@ -105,8 +118,11 @@ impl TerminalView {
 
     pub(super) fn on_command_start(&mut self, cx: &mut Context<Self>) {
         // A C marker in OMP's message redraw belongs to the existing foreground command.
-        if !(self.agent_activity.hook_seen() || self.command_running && self.local_omp_foreground())
-        {
+        let omp_redraw = (self.command_running
+            || self.attached_snapshot && self.command_child_observed)
+            && self.local_omp_foreground();
+        if !self.agent_activity.hook_seen() && !omp_redraw {
+            self.attached_snapshot = false;
             self.answers.begin_command();
             // Shell capture covers wrappers/WSL until a hook owns the session.
             // A late OSC 133;C must not replace an already identified Agent.
@@ -240,6 +256,7 @@ impl TerminalView {
         }
         self.ai_session_from_probe = false;
         self.agent_activity.command_finished();
+        self.attached_snapshot = false;
         if !self.program_status_seen && self.progress != crate::taskbar::TaskProgress::None {
             self.progress = crate::taskbar::TaskProgress::None;
             cx.emit(TerminalViewEvent::ProgressChanged(self.progress));
@@ -1206,6 +1223,15 @@ impl TerminalView {
     /// 上一条命令的失败标记与「刚完成」的对勾也在这里作废：新命令一起跑，旧结果
     /// 就不再是这个 pane 的现状。
     pub(super) fn mark_command_running(&mut self) {
+        // Sending another prompt is not a new shell command. Retain foreground
+        // verification until the recovered Agent actually gives up the pane.
+        let attached_agent = self.attached_snapshot
+            && runtime_chat_agent_kind(
+                self.running_program.as_deref(),
+                self.command_running_disproved,
+            )
+            .is_some();
+        self.attached_snapshot = attached_agent;
         self.consume_native_prompt();
         if !self.command_running {
             self.image_paste.observe_command_start();
@@ -1213,13 +1239,30 @@ impl TerminalView {
             self.last_prompt_process_probe = None;
             self.command_started = Some(std::time::Instant::now());
             self.runtime_submit_sent_at = None;
-            self.command_child_observed = false;
+            self.command_child_observed = attached_agent;
             self.last_process_probe = None;
         }
         self.command_running = true;
         self.command_running_disproved = false;
         self.last_command_failed = false;
         self.completion_badge = CompletionBadge::Inactive;
+    }
+
+    pub(super) fn accept_host_pid(&mut self, cx: &mut Context<Self>) {
+        if let Some(attachment) =
+            self.session.as_mut().and_then(super::TerminalSession::accept_host_pid)
+        {
+            // The first checkpoint may be the last wakeup for a silent CLI.
+            if self.attached_snapshot {
+                if let Some(agent) = attachment.agent.get() {
+                    self.restore_host_activity(agent, cx);
+                }
+                if !self.agent_activity.hook_seen() {
+                    self.reconcile_shell_activity(cx);
+                }
+            }
+            cx.notify();
+        }
     }
 
     /// 进程树对账：补 agent 身份、给 `command_running` 做反证。
@@ -1240,7 +1283,23 @@ impl TerminalView {
     /// 快照收敛。同一时刻至多一条在途探测，结果按命令身份丢弃陈旧批次
     /// （见 [`Self::apply_activity_evidence`]）。
     pub(super) fn reconcile_shell_activity(&mut self, cx: &mut Context<Self>) {
-        if !self.suggest.suggest_env.is_this_machine() {
+        if self.attached_snapshot {
+            self.probe_shell_activity(crate::process_tree::attached_activity_evidence, cx);
+        } else {
+            self.probe_shell_activity(crate::process_tree::cached_activity_evidence, cx);
+        }
+    }
+
+    fn probe_shell_activity(
+        &mut self,
+        probe: impl Fn(u32, Option<u32>) -> Result<ActivityEvidence, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.suggest.suggest_env.is_this_machine()
+            || self.exited.is_some()
+            || self.error.is_some()
+            || self.activity_probe.is_some()
+        {
             return;
         }
         if self.pending_runtime_submit.is_some()
@@ -1249,47 +1308,94 @@ impl TerminalView {
         {
             return;
         }
-        if !self.command_running && !self.agent_activity.hook_seen() {
+        // An attachment has no CommandStart. Discover once, then only keep
+        // checking a confirmed foreground process. Do not invent a start time.
+        let hook_seen = self.agent_activity.hook_seen();
+        let discover = self.attached_snapshot
+            && !hook_seen
+            && !self.command_child_observed
+            && self.last_process_probe.is_none();
+        let watch_command = self.command_running || hook_seen;
+        let watch_attached =
+            self.attached_snapshot && self.command_child_observed && self.running_program.is_some();
+        if !discover && !watch_command && !watch_attached {
             self.command_running_disproved = false;
             return;
         }
-        if self.activity_probe_pending {
-            return;
-        }
-        let Some(shell_pid) =
-            self.session.as_ref().map(|session| session.shell_pid).filter(|pid| *pid != 0)
+        let Some(session) =
+            self.session.as_ref().filter(|s| !s.host_starting() && s.shell_pid != 0)
         else {
             return;
         };
-        // 节流两道闸：命令先跑够 3 秒，且两次探测至少隔 2 秒。绝大多数命令
-        // 活不到第一次探测，全机进程枚举因此不会落到 1 Hz 热路径上——
-        // process_tree.rs 顶部专门告诫过不要那么做。
-        let started = self
-            .runtime_submit_sent_at
-            .unwrap_or_else(|| *self.command_started.get_or_insert_with(std::time::Instant::now));
-        if started.elapsed() < std::time::Duration::from_secs(3) {
-            return;
+        // Avoid enumerating processes for short commands. The timestamp
+        // starts at the actual Enter if submission waited for an echo.
+        if watch_command && !discover {
+            let started = self.runtime_submit_sent_at.unwrap_or_else(|| {
+                *self.command_started.get_or_insert_with(std::time::Instant::now)
+            });
+            if started.elapsed() < std::time::Duration::from_secs(3) {
+                return;
+            }
         }
         let probe_interval = std::time::Duration::from_secs(2);
         if self.last_process_probe.is_some_and(|at| at.elapsed() < probe_interval) {
             return;
         }
         self.last_process_probe = Some(std::time::Instant::now());
-        self.activity_probe_pending = true;
-
+        let shell_pid = session.shell_pid;
+        let terminal = Arc::downgrade(&session.term);
+        let epoch = self.ai_session_probe_epoch;
+        let input_epoch = self.prompt_input_epoch;
+        let attached_program = self.attached_snapshot.then(|| self.running_program.clone());
         let primary_pid = self.agent_activity.primary_pid();
         let observed_started = self.command_started;
+        let executor = cx.background_executor().clone();
         let work = cx.background_executor().spawn(async move {
-            crate::process_tree::cached_activity_evidence(shell_pid, primary_pid)
+            let result = probe(shell_pid, primary_pid);
+            // The initial read can coincide with a temporarily unavailable
+            // process table. Allow one retry, never an idle polling loop.
+            if discover && result.is_err() {
+                executor.timer(std::time::Duration::from_millis(300)).await;
+                return probe(shell_pid, primary_pid);
+            }
+            result
         });
-        cx.spawn(async move |this, cx| {
+        self.activity_probe = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |view, cx| {
-                view.activity_probe_pending = false;
+                view.activity_probe = None;
+                if view.exited.is_some()
+                    || view.error.is_some()
+                    || view.ai_session_probe_epoch != epoch
+                    || view.agent_activity.hook_seen() != hook_seen
+                    || attached_program
+                        .as_ref()
+                        .is_some_and(|program| *program != view.running_program)
+                    || !view.suggest.suggest_env.is_this_machine()
+                    || !view
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| terminal.ptr_eq(&Arc::downgrade(&session.term)))
+                {
+                    return;
+                }
+                // Discovery can only fill a missing identity. In particular,
+                // an empty snapshot must not finish a newly hydrated hook.
+                if discover
+                    && (!view.attached_snapshot
+                        || view.prompt_input_epoch != input_epoch
+                        || view.running_program.is_some()
+                        || view.ai_session.is_some()
+                        || hook_seen
+                        || view.agent_activity.status().is_decided()
+                        || view.effective_program_status().is_some()
+                        || !result.as_ref().is_ok_and(|evidence| evidence.agent.is_some()))
+                {
+                    return;
+                }
                 view.apply_activity_evidence(observed_started, shell_pid, primary_pid, result, cx);
             });
-        })
-        .detach();
+        }));
     }
 
     /// 后台进程树探测结果的采纳与应用。证据解读与旧同步路径同一段；入口
@@ -1300,7 +1406,7 @@ impl TerminalView {
         observed_started: Option<std::time::Instant>,
         observed_shell_pid: u32,
         observed_primary_pid: Option<u32>,
-        evidence: Result<crate::process_tree::ActivityEvidence, String>,
+        evidence: Result<ActivityEvidence, String>,
         cx: &mut Context<Self>,
     ) {
         if self.pending_runtime_submit.is_some()
@@ -1331,7 +1437,8 @@ impl TerminalView {
         let known_agent =
             self.running_program.as_deref().and_then(crate::ai_agents::AgentKind::parse).is_some();
         if known_agent {
-            let primary_exited = evidence.primary_present == Some(false);
+            let lost_foreground = self.attached_snapshot && evidence.agent != self.running_program;
+            let primary_exited = evidence.primary_present == Some(false) || lost_foreground;
             let absence_grace = agent_process_absence_grace(
                 self.recovery.awaiting_confirmation,
                 self.command_child_observed,
@@ -1357,6 +1464,9 @@ impl TerminalView {
         {
             log::debug!("agent identity from process tree: pane={} program={agent}", self.pane_id);
             self.running_program = Some(agent);
+            if self.attached_snapshot {
+                self.agent_activity.identify(crate::ai_agents::AgentStatusSource::Process);
+            }
             cx.emit(TerminalViewEvent::TitleChanged);
             cx.notify();
             return;

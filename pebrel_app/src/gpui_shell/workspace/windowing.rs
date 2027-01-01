@@ -11,8 +11,8 @@ mod shutdown;
 pub(crate) use shutdown::{quit_all, quit_for_update, schedule_update};
 mod screenshot;
 mod startup;
-pub(crate) use startup::open_initial_window;
 use startup::{initial_startup, runtime_window_startup};
+pub(crate) use startup::{initialize_for_launch, open_initial_window};
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod linux_native_tests;
 pub(super) mod startup_geometry;
@@ -121,6 +121,7 @@ mod transfer_tests;
 /// 明确创建一个新终端或暂时保持空白，不能把同一份 session 重放多次。
 pub(crate) enum WorkspaceStartup {
     RestoreOrDefault,
+    RestoreLive(crate::session::Session),
     RestoreUpdate(crate::session::Session),
     NewTerminal {
         cwd: Option<PathBuf>,
@@ -296,6 +297,7 @@ struct DetachedTerminalTab {
 }
 
 pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeHub) {
+    super::live_recovery::initialize(cx);
     cx.set_global(WindowRegistry {
         next_window_id: 1,
         activation_sequence: 1,
@@ -310,6 +312,7 @@ pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeH
     });
 
     let quit_subscription = cx.on_app_quit(|cx| {
+        shutdown::on_app_shutdown();
         persist_quick_size(cx);
         if let Err(error) = save_combined_session(cx, true) {
             log::warn!("Final session write: {error}");

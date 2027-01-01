@@ -1,10 +1,12 @@
 //! Normalized provider facts. No terminal scanning, I/O or pane mutation.
 
+use serde::{Deserialize, Serialize};
+
 use super::payload::{MESSAGE_MAX_CHARS, truncate};
 use super::protocol::claude_style;
 
 /// What a lifecycle event means for the pane's turn state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiHookKind {
     /// Agent process/session became live; usually the earliest session-id edge.
     SessionStart,
@@ -22,7 +24,7 @@ pub enum AiHookKind {
 
 /// A stopped turn is not necessarily a successful answer. Only explicit
 /// provider result metadata may classify it; never scan assistant prose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AiTurnOutcome {
     /// Older Pi bridges omit result metadata; preserve their activity edge.
     Unspecified,
@@ -54,7 +56,7 @@ pub struct AiHookCapabilities {
 
 /// Versioned contract of the installed Codex command hooks. Legacy notify has
 /// no start/permission authority; it remains available until native hooks run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CodexHookMode {
     Turns,
     Full,
@@ -139,7 +141,7 @@ pub fn capabilities_for(source: &str) -> AiHookCapabilities {
 /// * `NeedsAttention` 是一次瞬时事件，只有真的卡住等人时才发。
 ///
 /// 合起来才能正确回答「这个 pane 现在是不是在无人监督地改我的仓库」。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiPermissionMode {
     /// 每次动作都会问。
     Default,
@@ -190,7 +192,7 @@ impl AiPermissionMode {
 
 /// Claude `Stop` 会携带本回合的后台 Task 列表。主回合停止不等于后台
 /// subagent 已经停止；至少一个 task 仍 running 时，Pane 必须保持 Working。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AiBackgroundTasks {
     pub active: u32,
     pub total: u32,
@@ -198,7 +200,7 @@ pub struct AiBackgroundTasks {
 
 /// 权限/等待输入事件的可行动上下文。`raw_context` 是经过字段脱敏、深度和
 /// 体积限制的副本；它绝不能等同于 provider 的原始 stdin，也不能进 Debug 日志。
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AttentionContext {
     pub kind: super::AttentionKind,
     pub source: String,
@@ -273,7 +275,8 @@ impl AttentionContext {
 }
 
 /// A typed AI-CLI lifecycle event, parsed from one pipe connection.
-#[derive(Debug, Clone)]
+/// Serde is for the authenticated native Session Host link only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiHookEvent {
     /// Older Claude notifications omit their type. They may signal attention
     /// during work, but cannot reopen an idle/completed turn.
@@ -281,8 +284,10 @@ pub struct AiHookEvent {
     pub(crate) codex_hooks: Option<CodexHookMode>,
     /// Identity supplied by our bridge on an authenticated SSH channel. Kept
     /// separate from local kernel PIDs; never used for host process queries.
+    #[serde(skip)]
     pub(crate) remote_process: Option<String>,
     /// Authenticated remote pane/foreground/connection scope, never provider JSON.
+    #[serde(skip)]
     pub(crate) remote_context: Option<String>,
     pub(crate) turn_id: Option<String>,
     /// Claude prompt identity; a prompt may span several provider turns.
@@ -291,6 +296,7 @@ pub struct AiHookEvent {
     pub(crate) session_compacted: bool,
     pub answer: Option<crate::assistant_answer::AssistantAnswer>,
     /// Remote worker output for delegation only. Never a complete assistant answer.
+    #[serde(skip)]
     pub(crate) truncated_output: Option<String>,
     pub answer_cwd: Option<std::path::PathBuf>,
     /// Pane hosting the CLI (from `NEBULA_PANE_ID`); `None` falls back to the
@@ -319,6 +325,7 @@ pub struct AiHookEvent {
     pub occurred_at_ms: Option<u64>,
     pub received_at_ms: u64,
     /// 进程内严格单调的接收序号，用于稳定批处理；不冒充 provider 顺序。
+    #[serde(skip, default = "super::protocol::allocate_receive_sequence")]
     pub received_sequence: u64,
     /// 写入命名管道的那个进程的真实 pid，由内核回答
     /// （`GetNamedPipeClientProcessId`），不是载荷里自报的。路由的第二因子：

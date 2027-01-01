@@ -96,12 +96,12 @@ pub fn run_shell(
     config_file: Option<std::path::PathBuf>,
     launched_at_login: bool,
     hold: bool,
-) {
+) -> std::io::Result<()> {
     if crate::platform::CAPABILITIES.self_update_install {
         match crate::update_download::handoff::installation_in_progress() {
             Ok(true) => {
                 log::info!("Installation is being updated; resident startup deferred");
-                return;
+                return Ok(());
             },
             Err(error) => {
                 log::warn!("Could not inspect installation ownership: {error}");
@@ -152,29 +152,33 @@ pub fn run_shell(
             sender.send(GpuiShellEvent::ElevatedLaunch(request)).is_ok()
         }) {
             Ok(Startup::Resident(server)) => Some(server),
-            Ok(Startup::Forwarded) => return,
+            Ok(Startup::Forwarded) => return Ok(()),
             Err(error) => {
                 log::error!("Elevated launch handover failed: {error}");
                 crate::platform::startup::report_error(&error, true);
-                return;
+                return Err(std::io::Error::other(error.to_string()));
             },
         }
     } else {
         None
     };
     // 管理员重复启动先交给已有拥有者；不能提前消耗“下次启动安装”的预约。
-    if !instance::explicitly_requested()
+    // A separate -e/--hold command may run beside a resident. It is not a
+    // request to replace the installation or consume the resident's next boot.
+    if initial_command.is_none()
+        && !hold
+        && !instance::explicitly_requested()
         && crate::platform::CAPABILITIES.self_update_install
         && crate::update_download::handoff::apply_scheduled()
     {
-        return;
+        return Ok(());
     }
     let _session_end = match crate::platform::session_end::Monitor::install() {
         Ok(monitor) => monitor,
         Err(error) => {
             log::error!("Could not observe system session ending: {error}");
             crate::platform::startup::report_error(&error, true);
-            return;
+            return Err(std::io::Error::other(error.to_string()));
         },
     };
     let open_urls_tx = shell_tx.clone();
@@ -241,14 +245,29 @@ pub fn run_shell(
             };
             if handed_over {
                 crate::tray::shutdown();
-                return;
+                return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        // A competing owner might already be attaching the saved PTYs.
+        // Failing over to cold restore here can execute the same job twice.
+        let error = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        crate::tray::shutdown();
+        crate::platform::startup::report_error(&error, true);
+        return Err(error);
     }
     if runtime_server.is_some() && !instance::explicitly_requested() {
+        // Never cold-launch saved commands if a live host could not be queried.
+        if let Err(error) = crate::session_host::initialize() {
+            crate::tray::shutdown();
+            crate::platform::startup::report_error(&error, true);
+            return Err(error);
+        }
         crate::mobile_connection::resume_saved();
     }
+    // Elevated sessions have their own protected store and ownership lock.
+    // A normal secondary command must not restore or checkpoint the resident.
+    let owns_workspace = runtime_server.is_some() || _elevated_handover.is_some();
     let _runtime_server = runtime_server;
     let _acrylic = crate::platform::acrylic::RunGuard::default();
     let _ai_config_guard = crate::ai_hook::spawn_config_guard();
@@ -293,7 +312,7 @@ pub fn run_shell(
         {
             cx.activate(true);
         }
-        workspace::windowing::initialize(cx, runtime_hub);
+        workspace::windowing::initialize_for_launch(cx, runtime_hub, owns_workspace);
         let open = move |cx: &mut App, folders| {
             workspace::windowing::open_initial_window(
                 cx,
@@ -331,9 +350,11 @@ pub fn run_shell(
             open(cx, Vec::new());
         }
     });
+    crate::session_host::drain();
     crate::tray::shutdown();
     crate::ai_hook::shutdown();
     crate::directory_history::shutdown();
+    Ok(())
 }
 
 /// 组件库/主题/快捷键/用户配置的一次性初始化。

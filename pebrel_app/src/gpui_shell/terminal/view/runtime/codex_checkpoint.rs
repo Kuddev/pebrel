@@ -70,6 +70,8 @@ impl TerminalView {
         self.ai_session_probe_pending = true;
         self.last_ai_session_probe = Some(std::time::Instant::now());
         let work = cx.background_executor().spawn(async move {
+            let exec_context = exec_context
+                .for_identity_probe(crate::session_host::original_process_id(pane_id))?;
             match kind {
                 crate::ai_agents::AgentKind::Codex => {
                     crate::platform::ai_session_identity::probe_codex_session(
