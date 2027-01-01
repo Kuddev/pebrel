@@ -47,6 +47,30 @@ class ApiFailure(ConformanceError):
         self.error = error
         code = error.get("code", "unknown_error")
         message = error.get("message", "runtime request failed")
+        if method == "pane.procs" and code == "process_query_failed":
+            # The reason may contain paths, command lines or native OS errors.
+            # Save only the known failure category, never the provider payload.
+            details = error.get("details")
+            reason = details.get("reason") if isinstance(details, dict) else None
+            if not isinstance(reason, str):
+                reason = ""
+            if isinstance(details, dict) and details.get("root_pid") == 0:
+                category = "root_unavailable"
+            elif re.fullmatch(r"shell process [0-9]+ is no longer present", reason):
+                category = "root_missing"
+            elif reason in {"ps returned no process rows", "empty Darwin process snapshot"}:
+                category = "snapshot_empty"
+            elif reason == "incomplete Darwin process list":
+                category = "snapshot_incomplete"
+            elif reason in {"failed to enumerate Darwin processes", "invalid Darwin process count"}:
+                category = "snapshot_failed"
+            elif reason.startswith("could not launch ps: Process probe exceeded"):
+                category = "probe_limit"
+            elif reason.startswith("could not launch ps:"):
+                category = "probe_failed"
+            else:
+                category = "unknown"
+            message = f"failed to read the pane process tree ({category})"
         super().__init__(f"{method}: {code}: {message}")
 
 
@@ -801,6 +825,7 @@ class ConformanceContext:
 
     def detect_shell(self) -> str:
         candidates: list[str] = []
+        started = time.monotonic()
         try:
             processes = self.api(
                 "pane.procs", {"window_id": self.window_id, "pane_id": self.pane_id}
@@ -810,8 +835,10 @@ class ConformanceContext:
                 for process in processes.get("processes") or []
                 if process.get("depth") == 0
             )
-        except ApiFailure:
-            pass
+        except ApiFailure as error:
+            if error.error.get("code") == "process_query_failed":
+                elapsed = round((time.monotonic() - started) * 1000)
+                print(f"[detect_shell] {error} after {elapsed} ms", flush=True)
         snapshot = self.snapshot()
         tab = self.tab_for_pane(snapshot, self.pane_id)
         pane = next(item for item in tab["panes"] if item["id"] == self.pane_id)
