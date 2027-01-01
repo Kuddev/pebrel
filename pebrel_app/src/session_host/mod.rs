@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-pub(crate) use client::{connect, drain};
+pub(crate) use client::{Attachment, connect, drain};
 pub(crate) use command::SessionCommand;
 pub(crate) use notifications::drain_hooks;
 use protocol::{Request, receive, send};

@@ -1,7 +1,7 @@
 //! A second, read-only consumer. Never echo raw control strings to another
 //! terminal or grant the observer PTY input/resize ownership.
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 use pebrel_terminal::Term;
 use pebrel_terminal::event::{VoidListener, WindowSize};
@@ -53,12 +53,12 @@ impl SessionCommand {
                 let size =
                     WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 16 };
                 let term = FairMutex::new(Term::new(Default::default(), &size, VoidListener));
-                let pid = AtomicU32::new(0);
+                let attachment = super::Attachment::default();
                 super::client::mirror(
                     &socket,
                     &term,
                     &VoidListener,
-                    &pid,
+                    &attachment,
                     None,
                     None,
                     true,
@@ -71,7 +71,7 @@ impl SessionCommand {
                             Point::new(term.bottommost_line(), term.last_column()),
                         );
                         let frame = serde_json::json!({
-                            "pane": pane, "pid": pid.load(Ordering::Acquire),
+                            "pane": pane, "pid": attachment.pid.load(Ordering::Acquire),
                             "cols": term.columns(), "rows": term.screen_lines(),
                             "cursor": [cursor.line.0, cursor.column.0],
                             "alternate": term.mode().contains(TermMode::ALT_SCREEN),

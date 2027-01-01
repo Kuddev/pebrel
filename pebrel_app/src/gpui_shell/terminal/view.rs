@@ -368,7 +368,9 @@ pub struct TerminalView {
     last_process_probe: Option<std::time::Instant>,
     /// 看门狗的进程树探测在后台线程在途：缓存未命中时 `ps` 全机枚举可阻塞
     /// 秒级，主线程只收结果；同一时刻至多一条在途。
-    activity_probe_pending: bool,
+    activity_probe: Option<gpui::Task<()>>,
+    /// A local host checkpoint may still show the previous command's banner.
+    attached_snapshot: bool,
     prompt_process_probe: Option<gpui::Task<()>>,
     prompt_input_epoch: u64,
     native_prompt_seen: bool,
@@ -713,9 +715,7 @@ impl TerminalView {
         }
         match event {
             TermEvent::Wakeup => {
-                if self.session.as_mut().is_some_and(TerminalSession::accept_host_pid) {
-                    cx.notify();
-                }
+                self.accept_host_pid(cx);
                 self.sleep_idle_since = std::time::Instant::now();
                 self.restore_shell_pointer_selection();
                 self.observe_reading_output(cx);
@@ -749,7 +749,7 @@ impl TerminalView {
                     parts.next();
                     self.branch = parts.next().unwrap_or("").trim().to_owned();
                     if let Some(program) = parts.next()
-                        && !self.agent_activity.hook_seen()
+                        && self.accepts_shell_program()
                     {
                         self.running_program =
                             (!program.trim().is_empty()).then(|| program.trim().to_owned());

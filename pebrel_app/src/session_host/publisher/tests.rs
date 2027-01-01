@@ -160,6 +160,58 @@ fn oversized_synchronized_update_never_installs_a_truncated_parser_prefix() {
 }
 
 #[test]
+fn offline_hook_state_is_private_silent_and_expires_at_the_shell_boundary() {
+    use crate::ai_agents::AgentStatus;
+    use crate::ai_hook::parse_remote_envelope;
+    let (pane, _) = pane();
+    let mut observer = Subscription::subscribe(pane.clone(), 1, true).unwrap();
+    let emit = |name: &str, seq: u64| {
+        let payload = serde_json::json!({
+            "hook_event_name":name, "session_id":"offline-claude", "bridge_sequence":seq,
+            "event_id":format!("edge-{seq}"), "last_assistant_message":"not-in-a-snapshot",
+        });
+        let wire = format!("pebrel-hook/1 source=claude\n{payload}");
+        let mut event = parse_remote_envelope(wire.as_bytes(), Some(9201)).unwrap();
+        event.agent_pid = Some(pane.pid);
+        event.message = Some("not-in-a-snapshot".into());
+        pane.publisher.native_hook(pane.pid, &event, super::super::hooks::encode(&event).unwrap());
+    };
+    let snapshot = |peer: &mut Subscription| {
+        let mut wire = Vec::new();
+        peer.checkpoint(&mut wire).unwrap();
+        assert!(!wire.windows(b"not-in-a-snapshot".len()).any(|s| s == b"not-in-a-snapshot"));
+        let Output::Snapshot { agent, .. } = receive(&wire[..]).unwrap() else { panic!() };
+        agent
+    };
+    emit("SessionStart", 1);
+    emit("UserPromptSubmit", 2);
+    emit("PermissionRequest", 3);
+    assert!(snapshot(&mut observer).is_none());
+    let mut controller = Subscription::subscribe(pane.clone(), 2, false).unwrap();
+    assert!(snapshot(&mut controller).is_none(), "v1 without hook support");
+    controller.enable_hooks(true);
+    let saved = snapshot(&mut controller).unwrap();
+    assert_eq!(saved.lifecycle().status(), AgentStatus::Blocked);
+    assert_eq!(saved.lifecycle().primary_pid(), Some(pane.pid));
+    assert_eq!(saved.lifecycle().primary_session(), Some("offline-claude"));
+    assert!(controller.rx.try_recv().is_err(), "replayed the request");
+    drop(controller);
+    emit("PostToolUse", 4);
+    emit("Stop", 5);
+    let mut next = Subscription::subscribe(pane.clone(), 3, false).unwrap();
+    next.enable_hooks(true);
+    assert_eq!(snapshot(&mut next).unwrap().lifecycle().status(), AgentStatus::Done);
+    emit("Stop", 5);
+    assert!(next.rx.try_recv().is_err(), "duplicated a completed hook after reconnect");
+    emit("UserPromptSubmit", 6);
+    assert!(matches!(next.rx.try_recv().unwrap().0, Output::Hook { remote: false }));
+    assert_eq!(snapshot(&mut next).unwrap().lifecycle().status(), AgentStatus::Working);
+    pane.publisher.send_event(Event::CommandDone { exit_code: Some(0), empty_prompt_zone: false });
+    assert!(snapshot(&mut next).is_none());
+    assert!(snapshot(&mut observer).is_none());
+}
+
+#[test]
 fn saturated_subscriber_recovers_final_grid_parser_tail_and_exit_status() {
     const BURST: usize = 256;
     const RAW_STATUS: i64 = 0x0700;

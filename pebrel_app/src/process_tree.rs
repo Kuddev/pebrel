@@ -7,6 +7,7 @@
 //! needs no shell integration (unlike the OSC 133 approach), so it works with
 //! any shell out of the box.
 
+use crate::platform::ai_session_identity::attached_agent_filter;
 use crate::platform::process_snapshot::{self, ProcessRow};
 
 /// Programs whose presence never blocks a close: shells themselves plus the
@@ -130,19 +131,15 @@ fn is_stateless_process(executable: &str) -> bool {
     INTERACTIVE_SHELLS.contains(&stem) || login_shell || stem == "git"
 }
 
-fn snapshot() -> Result<std::collections::HashMap<u32, (u32, String)>, String> {
-    Ok(verified_parentage(process_snapshot::snapshot()?))
-}
-
-/// 全机枚举的唯一出口（含测试 seam）：生产走 `snapshot()`，测试可注入
+/// 全机枚举的唯一出口（含测试 seam）：生产走 `process_snapshot::snapshot()`，测试可注入
 /// 慢枚举/计数伪实现（见 `with_cached_snapshot` 的并发测试）。
-fn enumerate() -> Result<std::collections::HashMap<u32, (u32, String)>, String> {
+fn enumerate() -> Result<CachedSnapshot, String> {
     #[cfg(test)]
     if let Some(fake) = test_snapshot_hook() {
         count_test_enumeration();
-        return fake();
+        return fake().map(|processes| CachedSnapshot { processes, ..Default::default() });
     }
-    snapshot()
+    Ok(verified_snapshot(process_snapshot::snapshot()?))
 }
 
 fn test_snapshot_hook()
@@ -172,19 +169,25 @@ fn count_test_enumeration() {
 }
 
 fn verified_parentage(rows: Vec<ProcessRow>) -> std::collections::HashMap<u32, (u32, String)> {
+    verified_snapshot(rows).processes
+}
+
+fn verified_snapshot(rows: Vec<ProcessRow>) -> CachedSnapshot {
     // Windows keeps a creator's PID after it exits. If that number now belongs
     // to a younger process, it cannot be this child's parent. Missing creation
     // times preserve the edge so uncertainty cannot hide a real busy child.
     let creation_times: std::collections::HashMap<_, _> =
-        rows.iter().map(|row| (row.pid, row.created)).collect();
-    rows.into_iter()
+        rows.iter().filter(|row| row.created != 0).map(|row| (row.pid, row.created)).collect();
+    let processes = rows
+        .into_iter()
         .map(|row| {
             let reused = row.created != 0
                 && creation_times.get(&row.parent).is_some_and(|parent| *parent > row.created);
             let parent = if reused { 0 } else { row.parent };
             (row.pid, (parent, row.executable))
         })
-        .collect()
+        .collect();
+    CachedSnapshot { processes, creation_times, children: Default::default() }
 }
 
 /// Snapshot the real local descendants owned by one terminal shell. The root
@@ -309,7 +312,41 @@ pub(crate) fn cached_activity_evidence(
     snapshot.activity(root_pid, primary_pid)
 }
 
+/// Hosted recovery shares the watchdog's tree, but only live terminal owners
+/// can supply a messaging target. Run on a background thread.
+pub(crate) fn attached_activity_evidence(
+    root_pid: u32,
+    primary_pid: Option<u32>,
+) -> Result<ActivityEvidence, String> {
+    if root_pid == 0 {
+        return Err("the pane does not own a local shell process".to_owned());
+    }
+    let snapshot =
+        cached_snapshot(None).ok_or_else(|| "process snapshot unavailable".to_owned())?;
+    let rows = snapshot.descendants(root_pid)?;
+    let accepts = attached_agent_filter(root_pid, primary_pid, &snapshot.creation_times);
+    Ok(attached_activity(&rows, primary_pid, accepts))
+}
+
+fn attached_activity(
+    rows: &[ProcessEntry],
+    primary_pid: Option<u32>,
+    accepts: impl Fn(&ProcessEntry) -> bool,
+) -> ActivityEvidence {
+    activity_matching(rows, primary_pid, |row| {
+        primary_pid.is_none_or(|pid| pid == row.pid) && accepts(row)
+    })
+}
+
 fn activity_from_snapshot(rows: &[ProcessEntry], primary_pid: Option<u32>) -> ActivityEvidence {
+    activity_matching(rows, primary_pid, |_| true)
+}
+
+fn activity_matching(
+    rows: &[ProcessEntry],
+    primary_pid: Option<u32>,
+    accepts: impl Fn(&ProcessEntry) -> bool,
+) -> ActivityEvidence {
     let mut evidence = ActivityEvidence {
         agent: None,
         primary_present: primary_pid.map(|pid| rows.iter().any(|row| row.pid == pid)),
@@ -319,8 +356,9 @@ fn activity_from_snapshot(rows: &[ProcessEntry], primary_pid: Option<u32>) -> Ac
     for (index, row) in rows.iter().enumerate() {
         let name = display_name(&row.executable).to_ascii_lowercase();
         if evidence.agent.is_none() {
-            evidence.agent =
-                crate::ai_agents::AgentKind::parse(&name).map(|agent| agent.slug().to_owned());
+            evidence.agent = crate::ai_agents::AgentKind::parse(&name)
+                .filter(|_| accepts(row))
+                .map(|agent| agent.slug().to_owned());
         }
         if index == 0 {
             continue;
@@ -405,16 +443,21 @@ fn resolve_within_tree(
 /// Watchdog readers share an immutable snapshot. Ancestor-only lookups do
 /// not need the reverse index; build it once on the first activity request.
 type ProcessSnapshotMap = std::collections::HashMap<u32, (u32, String)>;
+#[derive(Default)]
 struct CachedSnapshot {
     processes: ProcessSnapshotMap,
+    creation_times: std::collections::HashMap<u32, u64>,
     children: std::sync::OnceLock<Children>,
 }
 
 impl CachedSnapshot {
-    fn activity(&self, root: u32, primary: Option<u32>) -> Result<ActivityEvidence, String> {
+    fn descendants(&self, root: u32) -> Result<Vec<ProcessEntry>, String> {
         let children = self.children.get_or_init(|| index_children(&self.processes));
-        let rows = descendants_with_children(root, &self.processes, children)?;
-        Ok(activity_from_snapshot(&rows, primary))
+        descendants_with_children(root, &self.processes, children)
+    }
+
+    fn activity(&self, root: u32, primary: Option<u32>) -> Result<ActivityEvidence, String> {
+        Ok(activity_from_snapshot(&self.descendants(root)?, primary))
     }
 }
 
@@ -455,8 +498,7 @@ fn cached_snapshot(require_pid: Option<u32>) -> Option<std::sync::Arc<CachedSnap
     }
     // 慢路径：锁外枚举。时间戳在枚举**完成后**取——发布出去的表不再先天
     // 陈旧（旧实现先取戳再枚举，慢枚举把 TTL 预支给了枚举本身）。
-    let fresh =
-        Arc::new(CachedSnapshot { processes: enumerate().ok()?, children: Default::default() });
+    let fresh = Arc::new(enumerate().ok()?);
     let completed_at = std::time::Instant::now();
     let mut cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // 并发补位只认仍然陈旧的槽，或尚未包含目标短命 `pid` 的较旧槽。
@@ -655,6 +697,18 @@ mod tests {
         assert_eq!(evidence.primary_present, Some(false));
         assert!(evidence.child_present, "a wrapper can outlive the agent");
 
+        let jobs = rows(&["bash", "claude", "codex"]);
+        let attached = super::attached_activity(&jobs, Some(3), |row| row.pid == 3);
+        assert_eq!(attached.agent.as_deref(), Some("codex"));
+        assert_eq!(attached.primary_present, Some(true));
+        let wrong = super::attached_activity(&jobs, Some(2), |row| row.pid == 3);
+        assert_eq!(wrong.agent, None, "a different foreground owner cannot vouch for PID 2");
+        assert_eq!(wrong.primary_present, Some(true));
+        let background = super::attached_activity(&jobs, Some(4), |_| false);
+        assert_eq!(background.agent, None);
+        assert_eq!(background.primary_present, Some(false));
+        assert!(background.child_present && background.busy);
+
         let evidence = super::activity_from_snapshot(&rows(&["pwsh.exe", "openconsole.exe"]), None);
         assert!(!evidence.child_present);
         assert!(!evidence.busy);
@@ -687,6 +741,8 @@ mod tests {
                 (12, 11, "codex.exe"),
                 (20, 0, "bash"),
                 (21, 20, "yarn"),
+                (30, 0, "bash"),
+                (u32::MAX, 30, "claude"),
             ]))
         }));
         super::reset_snapshot_cache_for_test();
@@ -695,6 +751,11 @@ mod tests {
         assert!(original.children.get().is_none());
         assert_eq!(unlocked, Some(true));
         assert_eq!(original.activity(10, Some(12)).unwrap().agent.as_deref(), Some("codex"));
+        let stale = super::attached_activity_evidence(30, Some(u32::MAX)).unwrap();
+        assert_eq!(stale.agent, None);
+        assert!(stale.child_present && stale.busy);
+        assert_eq!(stale.primary_present, Some(true));
+        assert_eq!(super::TEST_ENUMERATION_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
         let index = original.children.get().unwrap();
         let other = original.activity(20, Some(12)).unwrap();
         assert_eq!(other.primary_present, Some(false));

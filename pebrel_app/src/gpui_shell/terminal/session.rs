@@ -6,7 +6,7 @@
 //! 直连，与旧壳同一条业务路径），事件与输入协议不变。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use pebrel_terminal::Term;
@@ -177,7 +177,7 @@ pub struct TerminalSession {
     /// PTY 直系 shell PID；关闭确认沿用旧壳 `busy_child(shell_pid)` 判据。
     /// SSH 没有本地 shell 进程，固定为 0。
     pub shell_pid: u32,
-    pending_pid: Option<Arc<AtomicU32>>,
+    pending_pid: Option<Arc<crate::session_host::Attachment>>,
     pub(super) remote_connection: Arc<std::sync::Mutex<Option<crate::ssh_session::PaneConnection>>>,
     pub(crate) resume_target: Arc<std::sync::Mutex<Option<crate::ssh_session::ResumeTarget>>>,
     pub(super) tmux_activity: Arc<std::sync::Mutex<Option<crate::ssh_session::TmuxActivity>>>,
@@ -187,19 +187,24 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[cfg(all(test, feature = "gpui-test-support"))]
+    pub(super) fn test_pending_host_pid(&mut self) -> Arc<crate::session_host::Attachment> {
+        self.shell_pid = 0;
+        let pending = Arc::new(crate::session_host::Attachment::default());
+        self.pending_pid = Some(pending.clone());
+        pending
+    }
+
     pub(super) fn host_starting(&self) -> bool {
         self.pending_pid.is_some()
     }
 
-    pub(super) fn accept_host_pid(&mut self) -> bool {
-        if let Some(pid) = &self.pending_pid {
-            self.shell_pid = pid.load(Ordering::Acquire);
-            if self.shell_pid != 0 {
-                self.pending_pid = None;
-                return true;
-            }
+    pub(super) fn accept_host_pid(&mut self) -> Option<Arc<crate::session_host::Attachment>> {
+        self.shell_pid = self.pending_pid.as_ref()?.pid.load(Ordering::Acquire);
+        if self.shell_pid == 0 {
+            return None;
         }
-        false
+        self.pending_pid.take()
     }
 
     pub(super) fn automatic_command_views_enabled(&self) -> bool {
@@ -361,7 +366,7 @@ pub fn spawn(
     let term =
         Arc::new(FairMutex::new(Term::new(term_config.clone(), &window_size, proxy.clone())));
     let (notifier, shell_pid, pending_pid) = if proxy.hosted_ui.is_some() {
-        let pid = Arc::new(AtomicU32::new(0));
+        let pid = Arc::new(crate::session_host::Attachment::default());
         let wake = scrollback.map(Option::take);
         if let Some(Some(history)) = &wake {
             term.lock().seed_scrollback(history.clone());

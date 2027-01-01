@@ -58,6 +58,8 @@ pub(super) enum Output {
         size: WindowSize,
         title: Option<String>,
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<Box<crate::ai_hook::lifecycle::AgentCheckpoint>>,
     },
     Bytes,
     Resize {

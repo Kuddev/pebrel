@@ -13,7 +13,22 @@ impl Foreground {
     }
 
     pub(super) fn contains(&self, pid: u32) -> bool {
-        process_info(pid).is_some_and(|info| {
+        self.member(pid).is_some()
+    }
+
+    pub(super) fn contains_executable(&self, pid: u32, path: &str) -> bool {
+        self.member(pid).is_some_and(|info| {
+            let name = info.pbi_name.map(|byte| byte as u8);
+            let comm = info.pbi_comm.map(|byte| byte as u8);
+            let name = if name[0] == 0 { &comm[..] } else { &name[..] };
+            let basename = path.rsplit('/').next().unwrap_or(path);
+            !matches!(info.pbi_status, libc::SZOMB | libc::SSTOP)
+                && name.split(|&b| b == 0).next() == Some(basename.as_bytes())
+        })
+    }
+
+    fn member(&self, pid: u32) -> Option<libc::proc_bsdinfo> {
+        process_info(pid).filter(|info| {
             info.e_tdev == self.device && info.e_tpgid == self.group && info.pbi_pgid == self.group
         })
     }
@@ -59,6 +74,9 @@ mod tests {
             let [shell, a, b] = ids[..] else { panic!("expected shell and two job PIDs") };
             let group = Foreground::of_shell(shell).expect("private controlling terminal");
             assert_eq!([group.contains(a), group.contains(b)], [index == 0, index == 1]);
+            assert_eq!(group.contains_executable(a, "/bin/sleep"), index == 0);
+            assert_eq!(group.contains_executable(b, "/bin/sleep"), index == 1);
+            assert!(!group.contains_executable(a, "codex"));
         }
         drop(input);
         assert!(driver.wait().unwrap().success());

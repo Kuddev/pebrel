@@ -216,6 +216,7 @@ impl TerminalView {
         // WSL 的启动目录属于宿主，必须保持空值，直到来宾自己报告 cwd。
         let mut completion_cwd = String::new();
         let mut startup_intro = false;
+        let mut attached_snapshot = false;
         let (
             ssh_destination,
             initial_title,
@@ -325,6 +326,7 @@ impl TerminalView {
                 let ready = match restore {
                     Some(LocalRestore::Wake(history)) => Ok(Some(history)),
                     Some(LocalRestore::Attach(identity)) => {
+                        attached_snapshot = suggest_env.is_this_machine();
                         let current = crate::session_host::has_live(pane_id)
                             .then(|| crate::session_host::identity(pane_id))
                             .flatten();
@@ -541,7 +543,8 @@ impl TerminalView {
             runtime_submit_sent_at: None,
             command_child_observed: false,
             last_process_probe: None,
-            activity_probe_pending: false,
+            activity_probe: None,
+            attached_snapshot,
             prompt_process_probe: None,
             prompt_input_epoch: 0,
             native_prompt_seen: false,

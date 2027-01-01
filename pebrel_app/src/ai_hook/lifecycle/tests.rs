@@ -34,6 +34,24 @@ fn screen(status: AgentStatus) -> Option<Detection> {
 }
 
 #[test]
+fn hosted_completion_cannot_end_the_next_prompt_before_its_hook_arrives() {
+    let mut owner = HostedAgent::default();
+    let mut done = event_with_turn("codex", "handoff-dedup", "notify", "turn-one");
+    done.pane = Some(9721);
+    done.agent_pid = Some(999);
+    done.event_id = Some("first".into());
+    assert!(owner.observe(&done));
+    let mut ui = owner.checkpoint().unwrap().lifecycle();
+    ui.submitted();
+    assert_eq!(ui.status(), AgentStatus::Working);
+    done.event_id = Some("different-id-same-turn".into());
+    assert!(ui.accepts_hook(&done), "a fresh UI alone cannot reject the duplicate");
+    assert!(!owner.observe(&done));
+    done.turn_id = Some("turn-two".into());
+    assert!(owner.observe(&done));
+}
+
+#[test]
 fn only_superseded_claude_prompts_are_rejected_across_compaction() {
     let hook = |name: &str, prompt: &str| {
         let payload = serde_json::json!({

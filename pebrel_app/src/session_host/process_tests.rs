@@ -4,7 +4,6 @@ use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
 use pebrel_terminal::event::{Notify, VoidListener, WindowSize};
@@ -102,7 +101,7 @@ fn participant() {
     }
     let fresh = role == "owner";
     assert_eq!(has_live(PANE), !fresh);
-    let (term, pid, input) = open_pane(root, PANE, fresh);
+    let (term, attachment, input) = open_pane(root, PANE, fresh);
     let screen = || {
         let term = term.lock();
         term.bounds_to_string(
@@ -110,7 +109,7 @@ fn participant() {
             Point::new(term.bottommost_line(), term.last_column()),
         )
     };
-    let shell = wait_for("shell PID", || NonZeroU32::new(pid.load(Ordering::Acquire)));
+    let shell = wait_for("shell PID", || NonZeroU32::new(attachment.pid.load(Ordering::Acquire)));
     let marker = format!("{shell}:{}", identity(PANE).unwrap());
     if fresh {
         wait_for("initial output", || screen().contains("before-crash").then_some(()));
@@ -137,7 +136,7 @@ fn participant() {
 }
 
 type Client =
-    (Arc<FairMutex<Term<VoidListener>>>, Arc<AtomicU32>, pebrel_terminal::event_loop::Notifier);
+    (Arc<FairMutex<Term<VoidListener>>>, Arc<Attachment>, pebrel_terminal::event_loop::Notifier);
 
 fn open_pane(root: PathBuf, id: u64, fresh: bool) -> Client {
     let (program, args) = if !fresh {
@@ -157,10 +156,11 @@ fn open_pane(root: PathBuf, id: u64, fresh: bool) -> Client {
     let config =
         pebrel_terminal::term::Config { conpty_resize: transport::CONPTY, ..Default::default() };
     let term = Arc::new(FairMutex::new(Term::new(config.clone(), &size, VoidListener)));
-    let pid = Arc::new(AtomicU32::new(0));
+    let attachment = Arc::new(Attachment::default());
     let input =
-        connect(size, options, &config, term.clone(), VoidListener, pid.clone(), None).unwrap();
-    (term, pid, input)
+        connect(size, options, &config, term.clone(), VoidListener, attachment.clone(), None)
+            .unwrap();
+    (term, attachment, input)
 }
 
 fn group_client(root: &Path, stage: &str) {
@@ -176,9 +176,10 @@ fn group_client(root: &Path, stage: &str) {
             (id, open_pane(cwd, id, fresh))
         })
         .collect();
-    for (id, (term, pid, input)) in &clients {
+    for (id, (term, attachment, input)) in &clients {
         let cwd = root.join(id.to_string());
-        let pid = wait_for("group shell PID", || NonZeroU32::new(pid.load(Ordering::Acquire)));
+        let pid =
+            wait_for("group shell PID", || NonZeroU32::new(attachment.pid.load(Ordering::Acquire)));
         let marker = format!("{pid}:{}", identity(*id).unwrap());
         let contains = |text: &str| {
             let term = term.lock();

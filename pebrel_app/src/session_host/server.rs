@@ -44,7 +44,7 @@ pub(super) fn run_at(root: std::path::PathBuf) -> io::Result<()> {
             if let Some(pane) = pane
                 && let Ok(bytes) = super::hooks::encode(&event)
             {
-                pane.publisher.hook(bytes, false);
+                pane.publisher.native_hook(pane.pid, &event, bytes);
             }
         }
     })?;

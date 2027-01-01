@@ -237,5 +237,16 @@ mod tests {
         let entry = rows.iter().find(|row| row.pid == child.0.id()).unwrap();
         assert_eq!(entry.parent, std::process::id());
         assert!(entry.executable.eq_ignore_ascii_case("cmd.exe"));
+
+        let root = entry.parent;
+        let mut created = rows.iter().map(|row| (row.pid, row.created)).collect();
+        let tree = crate::process_tree::descendants_from_rows(root, rows).unwrap();
+        let job = tree.iter().find(|row| row.pid == child.0.id()).unwrap();
+        let accepts = crate::platform::ai_session_identity::attached_agent_filter;
+        assert!(!accepts(root, None, &created)(job));
+        assert!(accepts(root, Some(job.pid), &created)(job));
+        assert!(accepts(job.pid, None, &created)(job));
+        created.insert(job.pid, 1);
+        assert!(!accepts(root, Some(job.pid), &created)(job));
     }
 }

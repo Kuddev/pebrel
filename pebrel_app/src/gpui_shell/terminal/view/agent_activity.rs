@@ -60,7 +60,54 @@ impl TerminalView {
         }
     }
 
+    /// Consume a process-verified checkpoint once, without turning it into a
+    /// new hook. No answer, permission, notification, submission or delegation
+    /// callback can be manufactured by reconnecting a controller.
+    pub(super) fn restore_host_activity(
+        &mut self,
+        agent: &crate::ai_hook::lifecycle::AgentCheckpoint,
+        cx: &mut Context<Self>,
+    ) {
+        if self.exited.is_some()
+            || self.error.is_some()
+            || self.pty_failed
+            || self.ssh_destination.is_some()
+            || !self.suggest.suggest_env.is_this_machine()
+            || self.agent_activity.hook_seen()
+            || self.pending_runtime_submit.is_some()
+            || self.pending_shell_command.is_some()
+            || self.recovery.preparing()
+            || self.prompt_input_epoch != 0
+        {
+            return;
+        }
+        self.agent_activity = agent.lifecycle();
+        self.command_child_observed = true;
+        self.running_program = Some(agent.source.clone());
+        self.last_command_failed = agent.failed;
+        // A lifecycle-only ID is not a new resume target. Only restore an
+        // already confirmed, matching identity from the saved workspace.
+        if let Some(saved) = self.recovery.target.as_ref()
+            && saved.source == agent.source
+            && let Some(session_id) = saved.session_id.as_ref()
+            && agent.session.as_ref() == Some(session_id)
+        {
+            self.ai_session = Some(crate::display::AiSessionIdentity {
+                source: agent.source.clone(),
+                session_id: session_id.clone(),
+            });
+        }
+        self.confirmation.observe_waiting(self.agent_activity.status() == AgentStatus::Blocked);
+        self.sync_program_progress(cx);
+        self.observe_completion();
+        cx.emit(TerminalViewEvent::TitleChanged);
+        cx.notify();
+    }
+
     pub fn handle_ai_hook(&mut self, event: &AiHookEvent, cx: &mut Context<Self>) -> bool {
+        // The hook pump can win the race against the mailbox's first Wakeup.
+        // Apply the baseline before evaluating a live edge in either ordering.
+        self.accept_host_pid(cx);
         self.sync_remote_activity(cx);
         if self.ssh_destination.is_some() && event.remote_context != self.remote_activity.context {
             // Reject queued events from a previous pane/job/connection before
@@ -255,6 +302,10 @@ impl TerminalView {
         let screen_allowed =
             self.effective_program_status().is_none() && self.agent_activity.allows_screen();
         let need_screen = screen_allowed
+            // Until a fresh command, the restored grid can refine a live
+            // identity but cannot establish one from historical output.
+            && (!self.attached_snapshot
+                || self.running_program.as_deref().and_then(AgentKind::parse).is_some())
             && notifications::needs_agent_screen(
                 self.running_program.as_deref(),
                 self.screen_passthrough(),
