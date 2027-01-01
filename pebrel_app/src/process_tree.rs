@@ -195,7 +195,7 @@ fn verified_snapshot(rows: Vec<ProcessRow>) -> CachedSnapshot {
 /// commands below it. The OS is intentionally sampled on demand; running this
 /// on the 1 Hz UI state pump would scan the whole machine continuously.
 pub fn descendants(root_pid: u32) -> Result<Vec<ProcessEntry>, String> {
-    descendants_from_rows(root_pid, process_snapshot::snapshot()?)
+    descendants_from_rows(root_pid, process_snapshot::for_root(root_pid)?)
 }
 
 pub(crate) fn descendants_from_rows(

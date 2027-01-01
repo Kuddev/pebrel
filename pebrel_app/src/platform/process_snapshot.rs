@@ -1,6 +1,10 @@
 //! One native process snapshot for close checks and process identity routing.
 //! OS reads live here; tree traversal and PID-reuse rules live in process_tree.
 
+#[cfg(target_os = "macos")]
+#[path = "process_snapshot/macos.rs"]
+pub(in crate::platform) mod macos;
+
 #[cfg(windows)]
 #[path = "process_snapshot/windows.rs"]
 mod windows;
@@ -22,7 +26,11 @@ pub(crate) fn snapshot() -> Result<Vec<ProcessRow>, String> {
     {
         windows::snapshot()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::snapshot()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         unix_snapshot()
     }
@@ -123,9 +131,22 @@ fn parse_ps_line(line: &str) -> Option<(u32, u32, String)> {
     Some((pid.parse().ok()?, parent_pid.parse().ok()?, executable.to_owned()))
 }
 
-/// Unix has no Toolhelp equivalent shared by Linux and macOS. `ps` is part of
-/// both base systems and this path only runs for explicit process inspection
-/// or a throttled identity check, never on the render loop.
+/// A caller inspecting a particular shell must not mistake a partial macOS
+/// list for proof that its PTY has gone. Use one complete alternate sample,
+/// not a synthetic root or a mixture of children from two different times.
+pub(crate) fn for_root(root: u32) -> Result<Vec<ProcessRow>, String> {
+    let rows = snapshot()?;
+    #[cfg(target_os = "macos")]
+    if root != 0 && !rows.iter().any(|row| row.pid == root) {
+        return macos::resample_login_root(root, snapshot, unix_snapshot, std::thread::sleep);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = root;
+    Ok(rows)
+}
+
+/// The bounded system tool is the default on other Unix targets. On macOS
+/// use it only for an explicit query whose root libproc could not observe.
 #[cfg(not(windows))]
 fn unix_snapshot() -> Result<Vec<ProcessRow>, String> {
     let mut command = std::process::Command::new("/bin/ps");

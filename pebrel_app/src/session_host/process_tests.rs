@@ -100,6 +100,32 @@ fn participant() {
     if let Some(stage) = role.strip_prefix("group-") {
         return group_client(&root, stage);
     }
+    if role == "default-shell" {
+        // This goes through the real unspecified-shell path, including login
+        // on Darwin. No injected command, profile, or substitute PID.
+        let (term, attachment, input) = connect_pane(root, PANE, tty::Options::default());
+        let pid = wait_for("default shell PID", || {
+            NonZeroU32::new(attachment.pid.load(Ordering::Acquire))
+        })
+        .get();
+        let tree = crate::process_tree::descendants(pid).expect("initial default shell query");
+        assert_eq!(tree.first().map(|row| row.pid), Some(pid));
+        input.notify(b"printf 'host-%s\\n' ready\r".to_vec());
+        wait_for("default shell reply", || {
+            let term = term.lock();
+            term.bounds_to_string(
+                Point::new(term.topmost_line(), Column(0)),
+                Point::new(term.bottommost_line(), term.last_column()),
+            )
+            .contains("host-ready")
+            .then_some(())
+        });
+        let tree = crate::process_tree::descendants(pid).expect("default shell after prompt");
+        assert_eq!(tree.first().map(|row| row.pid), Some(pid));
+        input.0.send(Msg::Shutdown).unwrap();
+        drain();
+        return;
+    }
     let fresh = role == "owner";
     assert_eq!(has_live(PANE), !fresh);
     let (term, attachment, input) = open_pane(root, PANE, fresh);
@@ -150,6 +176,10 @@ fn open_pane(root: PathBuf, id: u64, fresh: bool) -> Client {
     let mut options = tty::Options::default();
     options.shell =
         Some(tty::Shell::new(program.into(), args.into_iter().map(String::from).collect()));
+    connect_pane(root, id, options)
+}
+
+fn connect_pane(root: PathBuf, id: u64, mut options: tty::Options) -> Client {
     options.working_directory = Some(root);
     options.env.insert(crate::ai_hook::PANE_ENV.into(), id.to_string());
     options.env.insert(crate::agent_env::PROCESS_ENV.into(), std::process::id().to_string());
