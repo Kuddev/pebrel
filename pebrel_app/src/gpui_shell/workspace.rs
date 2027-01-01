@@ -154,6 +154,7 @@ gpui::actions!(
         ResetFontSize,
         CopySelection,
         PasteClipboard,
+        CopyWorkingDirectory,
         ToggleFullscreen,
         OpenQuickJump
     ]
@@ -2123,6 +2124,5 @@ impl NebulaWorkspace {
         }
     }
 }
-
 #[cfg(test)]
 mod tests;
