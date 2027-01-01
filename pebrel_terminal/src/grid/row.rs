@@ -68,6 +68,9 @@ impl<T: Default> Row<T> {
             return;
         }
 
+        // The old padding may have a different background from the new
+        // default suffix. Keep it in the range copied and reset on scroll.
+        self.occ = self.inner.len();
         self.inner.resize_with(columns, T::default);
     }
 
@@ -136,6 +139,11 @@ impl<T: Default> Row<T> {
         T: ResetDiscriminant<D> + GridCell,
         D: PartialEq,
     {
+        // A full scrollback ring recycles old history as blank screen rows.
+        // Initialize the new cells directly without decoding the outgoing text.
+        if let Some(packed) = self.packed_mut() {
+            *self = Self::new(packed.width);
+        }
         debug_assert!(!self.inner.is_empty());
 
         // Mark all cells as dirty if template cell changed.
@@ -159,6 +167,13 @@ impl<T> Row<T> {
     where
         T: GridCell,
     {
+        if let Some(packed) = self.packed_mut() {
+            // Each transient owner has its own style run, even in a cached row.
+            for (_, cell) in &mut packed.styles {
+                cell.discard();
+            }
+            return;
+        }
         for cell in &mut self.inner[..self.occ] {
             cell.discard();
         }
@@ -190,8 +205,8 @@ impl<T> Row<T> {
     where
         T: GridCell,
     {
-        self.occ += vec.len();
         self.inner.append(vec);
+        self.occ = self.inner.len();
     }
 
     #[inline]

@@ -1,6 +1,7 @@
 //! Real PTYs, no display server. The desktop test separately checks the GPUI
-//! wiring. Each client runs in a new process to exercise discovery from scratch.
+//! wiring. Each controller runs in a new process to exercise discovery from scratch.
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
@@ -256,10 +257,7 @@ fn four_tasks_survive_controller_death_and_only_explicitly_closed_panes_retire()
     assert!(transport::discover(root).unwrap().is_empty());
 }
 
-#[test]
-fn killed_controller_and_update_keep_one_interactive_pty_until_close() {
-    let root = transport::test_profile();
-    let root = root.path();
+fn start_owner(root: &Path) -> (Process, Process) {
     fs::write(root.join("work.sh"), SHELL).unwrap();
     fs::write(root.join("work.cmd"), CMD.replace('\n', "\r\n")).unwrap();
     let mut host = Process::start(root, "host");
@@ -272,6 +270,14 @@ fn killed_controller_and_update_keep_one_interactive_pty_until_close() {
         assert!(owner.0.try_wait().unwrap().is_none(), "owner exited before test");
         root.join("ready").is_file().then_some(())
     });
+    (host, owner)
+}
+
+#[test]
+fn killed_controller_and_update_keep_one_interactive_pty_until_close() {
+    let root = transport::test_profile();
+    let root = root.path();
+    let (mut host, mut owner) = start_owner(root);
     owner.0.kill().unwrap();
     assert!(!owner.0.wait().unwrap().success());
     fs::write(root.join("release"), "ok").unwrap();
@@ -283,6 +289,103 @@ fn killed_controller_and_update_keep_one_interactive_pty_until_close() {
     wait_for("explicit retirement", || inventory_at(root).unwrap().0.is_empty().then_some(()));
     // Let the real idle timer and hook shutdown run, rather than killing an
     // empty host and leaving a stale rendezvous or hook socket behind.
+    host.success();
+    assert!(transport::discover(root).unwrap().is_empty());
+}
+
+fn observe(root: &Path, mut frame: impl FnMut(&TcpStream, &str)) -> io::Result<()> {
+    let (endpoint, identity) = inventory_at(root)?.0.remove(&PANE).unwrap();
+    let marker = fs::read_to_string(root.join("ready"))?;
+    let socket = endpoint.connect()?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    send(
+        &socket,
+        &Request::Attach { id: PANE, identity: identity.clone(), observe: true, hooks: false },
+    )?;
+    let size = WindowSize { num_lines: 12, num_cols: 80, cell_width: 8, cell_height: 16 };
+    let term = FairMutex::new(Term::new(Default::default(), &size, VoidListener));
+    let attachment = Attachment::default();
+    client::mirror(
+        &socket,
+        &term,
+        &VoidListener,
+        &attachment,
+        None,
+        None,
+        true,
+        || socket.set_read_timeout(Some(Duration::from_secs(20))),
+        || {
+            let pid = attachment.pid.load(Ordering::Acquire);
+            assert_eq!(marker, format!("{pid}:{identity}"));
+            let term = term.lock();
+            let screen = term.bounds_to_string(
+                Point::new(term.topmost_line(), Column(0)),
+                Point::new(term.bottommost_line(), term.last_column()),
+            );
+            drop(term);
+            frame(&socket, &screen);
+            Ok(true)
+        },
+    )
+}
+
+fn assert_observer_input_rejected(root: &Path) {
+    use io::ErrorKind::{ConnectionAborted, ConnectionReset, UnexpectedEof};
+
+    // The host disconnects a writing observer, so probe with a separate peer.
+    let mut input = Vec::new();
+    send(&mut input, &protocol::Input::Bytes(None)).unwrap();
+    protocol::write_block(&mut input, b"observer\r", protocol::CHUNK).unwrap();
+    let mut sent = false;
+    let error = observe(root, |mut socket, _| {
+        if !sent {
+            socket.write_all(&input).unwrap();
+            sent = true;
+        }
+    })
+    .unwrap_err();
+    assert!(sent);
+    assert!(matches!(error.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted), "{error}");
+}
+
+#[test]
+fn read_only_observer_follows_same_pty_through_controller_death_reattach_and_close() {
+    enum Awaiting {
+        Snapshot,
+        DetachedOutput,
+        Reply,
+        Exit,
+    }
+    let profile = transport::test_profile();
+    let root = profile.path();
+    let (mut host, mut owner) = start_owner(root);
+    let mut awaiting = Awaiting::Snapshot;
+    observe(root, |_, screen| {
+        assert!(!screen.contains("reply-observer"));
+        match awaiting {
+            Awaiting::Snapshot => {
+                assert!(screen.contains("before-crash"));
+                owner.0.kill().unwrap();
+                assert!(!owner.0.wait().unwrap().success());
+                fs::write(root.join("release"), "ok").unwrap();
+                awaiting = Awaiting::DetachedOutput;
+            },
+            Awaiting::DetachedOutput if screen.contains("detached-output") => {
+                wait_for("work completed", || root.join("progress").is_file().then_some(()));
+                assert_observer_input_rejected(root);
+                Process::start(root, "update").success();
+                awaiting = Awaiting::Reply;
+            },
+            Awaiting::Reply if screen.contains("reply-still-running") => {
+                Process::start(root, "close").success();
+                awaiting = Awaiting::Exit;
+            },
+            _ => (),
+        }
+    })
+    .unwrap();
+    assert!(matches!(awaiting, Awaiting::Exit), "observer exited before explicit close");
+    wait_for("observed pane retirement", || inventory_at(root).unwrap().0.is_empty().then_some(()));
     host.success();
     assert!(transport::discover(root).unwrap().is_empty());
 }

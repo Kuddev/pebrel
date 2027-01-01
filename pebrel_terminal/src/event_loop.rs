@@ -25,6 +25,7 @@ use crate::{thread, tty};
 use vte::ansi;
 
 mod writer;
+use writer::{ReplyBudget, WriteKind};
 
 /// ConPTY pipe capacity and the final output drain target on child exit.
 pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
@@ -518,6 +519,7 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     pty: T,
     rx: PeekableReceiver<LocalMessage>,
     tx: Sender<LocalMessage>,
+    reply_budget: Arc<ReplyBudget>,
     terminal: Arc<FairMutex<Term<U>>>,
     event_proxy: U,
     drain_on_exit: bool,
@@ -548,6 +550,7 @@ where
             pty,
             tx,
             rx: PeekableReceiver::new(rx),
+            reply_budget: Default::default(),
             terminal,
             event_proxy,
             drain_on_exit,
@@ -557,7 +560,10 @@ where
     }
 
     pub fn channel(&self) -> EventLoopSender {
-        EventLoopSender { sender: Destination::Pty(self.tx.clone()), poller: self.poll.clone() }
+        EventLoopSender {
+            sender: Destination::Pty(self.tx.clone(), self.reply_budget.clone()),
+            poller: self.poll.clone(),
+        }
     }
 
     /// Bind in-band hook delivery to this PTY before its reader starts.
@@ -573,9 +579,9 @@ where
         // Only coalesce messages with the same destination: a new commit
         // supersedes all earlier previews, but not the other way around.
         let resize = &mut state.pending_resize;
-        while let Some(LocalMessage { msg, mouse }) = self.rx.recv() {
+        while let Some(LocalMessage { msg, kind }) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back((input, mouse)),
+                Msg::Input(input) => state.write_list.push_back((input, kind)),
                 Msg::Resize(size) => {
                     *resize = Some(PendingResize::Commit { size, preview: None });
                 },
@@ -1070,7 +1076,7 @@ where
 /// Helper type which tracks how much of a buffer has been written.
 struct Writing {
     source: Cow<'static, [u8]>,
-    mouse: Option<MouseBatch>,
+    kind: WriteKind,
     written: usize,
 }
 
@@ -1140,7 +1146,7 @@ impl Notifier {
             _ => report.repeat(count),
         };
         let mouse = MouseBatch { generation, report_len, required };
-        let _ = self.0.enqueue(Msg::Input(bytes.into()), Some(mouse));
+        let _ = self.0.enqueue(Msg::Input(bytes.into()), WriteKind::Regular(Some(mouse)));
     }
 
     /// Preview `window_size` on the primary grid without resizing the child.
@@ -1185,12 +1191,12 @@ impl std::error::Error for EventLoopSendError {
 
 struct LocalMessage {
     msg: Msg,
-    mouse: Option<MouseBatch>,
+    kind: WriteKind,
 }
 
 #[derive(Clone)]
 enum Destination {
-    Pty(Sender<LocalMessage>),
+    Pty(Sender<LocalMessage>, Arc<ReplyBudget>),
     Standalone(Sender<Msg>),
     Relay(Arc<dyn Fn(Msg, Option<MouseBatch>) -> Result<(), EventLoopSendError> + Send + Sync>),
 }
@@ -1231,19 +1237,19 @@ impl EventLoopSender {
         input: Vec<u8>,
         guard: Option<MouseBatch>,
     ) -> Result<(), EventLoopSendError> {
-        self.enqueue(Msg::Input(input.into()), guard)
+        self.enqueue(Msg::Input(input.into()), WriteKind::Regular(guard))
     }
 
     pub fn send(&self, msg: Msg) -> Result<(), EventLoopSendError> {
-        self.enqueue(msg, None)
+        self.enqueue(msg, WriteKind::Regular(None))
     }
 
-    fn enqueue(&self, msg: Msg, mouse: Option<MouseBatch>) -> Result<(), EventLoopSendError> {
+    fn enqueue(&self, msg: Msg, kind: WriteKind) -> Result<(), EventLoopSendError> {
         match &self.sender {
-            Destination::Pty(sender) => sender
-                .send(LocalMessage { msg, mouse })
+            Destination::Pty(sender, _) => sender
+                .send(LocalMessage { msg, kind })
                 .map_err(|error| EventLoopSendError::Send(mpsc::SendError(error.0.msg)))?,
-            Destination::Relay(post) => return post(msg, mouse),
+            Destination::Relay(post) => return post(msg, kind.mouse()),
             Destination::Standalone(sender) => {
                 sender.send(msg).map_err(EventLoopSendError::Send)?
             },
@@ -1270,7 +1276,7 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<(Cow<'static, [u8]>, Option<MouseBatch>)>,
+    write_list: VecDeque<(Cow<'static, [u8]>, WriteKind)>,
     writing: Option<Writing>,
     pending_resize: Option<PendingResize>,
     stream: StreamProcessor,
@@ -1310,8 +1316,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new((source, mouse): (Cow<'static, [u8]>, Option<MouseBatch>)) -> Writing {
-        Writing { source, mouse, written: 0 }
+    fn new((source, kind): (Cow<'static, [u8]>, WriteKind)) -> Writing {
+        Writing { source, kind, written: 0 }
     }
 
     #[inline]

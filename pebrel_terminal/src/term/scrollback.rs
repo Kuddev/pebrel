@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use super::{Cell, Column, Dimensions, Line, Term, TermMode};
-use crate::grid::{GridCell as _, Row};
+use crate::grid::{Grid, GridCell as _, Row};
 
 /// A compact, in-memory copy of terminal output for a replacement PTY.
 /// Each row stores just the prefix through its last non-default cell.
@@ -20,15 +20,24 @@ impl Scrollback {
 }
 
 impl<T> Term<T> {
-    /// Compact one bounded batch of primary history, without changing live
-    /// screen contents. Start at zero and release the lock between batches.
-    pub fn compact_scrollback_batch(&mut self, offset: usize) -> Option<usize> {
-        let primary = if self.mode.contains(TermMode::ALT_SCREEN) {
+    fn primary_grid_mut(&mut self) -> &mut Grid<Cell> {
+        if self.mode.contains(TermMode::ALT_SCREEN) {
             &mut self.inactive_grid
         } else {
             &mut self.grid
-        };
-        primary.compact_history_batch(offset)
+        }
+    }
+
+    /// Compact new primary history as it scrolls off screen or is restored.
+    /// Existing rows are left alone. Enable before seeding or feeding PTY output.
+    pub fn enable_scrollback_compaction(&mut self) {
+        self.primary_grid_mut().enable_history_compaction();
+    }
+
+    /// Compact one bounded batch of primary history, without changing live
+    /// screen contents. Start at zero and release the lock between batches.
+    pub fn compact_scrollback_batch(&mut self, offset: usize) -> Option<usize> {
+        self.primary_grid_mut().compact_history_batch(offset)
     }
 
     /// The start of the live prompt is the last row excluded from the snapshot.
@@ -118,6 +127,10 @@ impl<T> Term<T> {
 }
 
 #[cfg(test)]
+#[path = "scrollback/parity.rs"]
+mod parity;
+
+#[cfg(test)]
 mod tests {
     use crate::event::VoidListener;
     use crate::index::Point;
@@ -125,6 +138,43 @@ mod tests {
     use crate::vte::ansi::{Processor, StdSyncHandler};
 
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn automatic_compaction_matches_dense_checkpoints_through_rotation_and_reset() {
+        use crate::event_loop::StreamProcessor;
+
+        let size = TermSize::new(80, 4);
+        let config = Config { scrolling_history: 5, ..Default::default() };
+        let mut dense = Term::new(config.clone(), &size, VoidListener);
+        let mut compact = Term::new(config, &size, VoidListener);
+        compact.enable_scrollback_compaction();
+        let mut ordinary = StreamProcessor::default();
+        let mut hosted = StreamProcessor::default();
+        let wire = |term: &Term<VoidListener>| serde_json::to_vec(&term.checkpoint()).unwrap();
+        let wrapped = format!("{}界e\u{301}\r\n", "w".repeat(79));
+        for input in [
+            "first\r\nsecond\r\n\x1b[31mthird\x1b[0m\r\nfourth\r\n",
+            wrapped.as_str(),
+            "\x1b[?1049hfull screen\r\neditor",
+            "\x1b[?1049l\x1b[2S",
+            "\x1b[2;4r\x1b[2S\x1b[r",
+            "\x1b[44m\x1b[4S\x1b[0m",
+            "\x1b[3Jafter clear\r\n1\r\n2\r\n3\r\n4\r\n",
+            "\x1bcafter reset\r\none\r\ntwo\r\nthree\r\nfour\r\n",
+        ] {
+            ordinary.feed(&mut dense, &VoidListener, input.as_bytes());
+            for chunk in input.as_bytes().chunks(2) {
+                hosted.feed(&mut compact, &VoidListener, chunk);
+            }
+            assert_eq!(wire(&compact), wire(&dense));
+        }
+        for columns in [60, 90] {
+            dense.resize(TermSize::new(columns, 5));
+            compact.resize(TermSize::new(columns, 5));
+            assert_eq!(wire(&compact), wire(&dense));
+        }
+    }
 
     #[test]
     fn compact_history_keeps_the_same_terminal_through_output_alt_screen_and_resize() {

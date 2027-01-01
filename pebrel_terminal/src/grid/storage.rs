@@ -174,11 +174,20 @@ impl<T> Storage<T> {
     where
         T: Default,
     {
+        self.initialize_with(additional_rows, || Row::new(columns));
+    }
+
+    #[inline]
+    pub(super) fn initialize_with(
+        &mut self,
+        additional_rows: usize,
+        new_row: impl FnMut() -> Row<T>,
+    ) {
         if self.len + additional_rows > self.inner.len() {
             self.rezero();
 
             let realloc_size = self.inner.len() + max(additional_rows, self.cache_size());
-            self.inner.resize_with(realloc_size, || Row::new(columns));
+            self.inner.resize_with(realloc_size, new_row);
         }
 
         self.len += additional_rows;
@@ -201,6 +210,12 @@ impl<T> Storage<T> {
         let a = self.compute_index(a);
         let b = self.compute_index(b);
         self.inner.swap(a, b);
+    }
+
+    #[inline]
+    pub(super) fn pair_mut(&mut self, a: Line, b: Line) -> [&mut Row<T>; 2] {
+        let indices = [self.compute_index(a), self.compute_index(b)];
+        self.inner.get_disjoint_mut(indices).expect("distinct grid rows")
     }
 
     /// Rotate the grid, moving all lines up/down in history.
