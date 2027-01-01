@@ -33,9 +33,11 @@ fn cancelled_creates_and_dropped_views_do_not_keep_the_queue_alive() {
 
 #[test]
 fn readiness_without_a_complete_checkpoint_cannot_release_input_or_publish_pid() {
-    for failure in
-        [Output::Exit, Output::Bytes, Output::Snapshot { size: SIZE, title: None, cwd: None }]
-    {
+    for failure in [
+        Output::Exit,
+        Output::Bytes,
+        Output::Snapshot { size: SIZE, title: None, cwd: None, agent: None },
+    ] {
         let (client, peer) = pair();
         ready(&peer);
         send(&peer, &failure).unwrap();
@@ -46,12 +48,12 @@ fn readiness_without_a_complete_checkpoint_cannot_release_input_or_publish_pid()
                 .unwrap();
         }
         peer.shutdown(Shutdown::Write).unwrap();
-        let pid = AtomicU32::new(0);
+        let attachment = Attachment::default();
         let result = mirror(
             &client,
             &term,
             &VoidListener,
-            &pid,
+            &attachment,
             None,
             Some(7),
             true,
@@ -59,7 +61,8 @@ fn readiness_without_a_complete_checkpoint_cannot_release_input_or_publish_pid()
             || panic!("incomplete session became visible"),
         );
         assert!(result.is_err());
-        assert_eq!(pid.load(Ordering::Acquire), 0);
+        assert_eq!(attachment.pid.load(Ordering::Acquire), 0);
+        assert!(attachment.agent.get().is_none());
     }
 }
 
@@ -70,12 +73,12 @@ fn controller_is_released_once_only_after_the_saved_grid_is_installed() {
     let mut source = Term::new(Config::default(), &SIZE, VoidListener);
     StreamProcessor::default().feed(&mut source, &VoidListener, b"old terminal");
     for _ in 0..2 {
-        send(&peer, &Output::Snapshot { size: SIZE, title: None, cwd: None }).unwrap();
+        send(&peer, &Output::Snapshot { size: SIZE, title: None, cwd: None, agent: None }).unwrap();
         write_block(&peer, &serde_json::to_vec(&source.checkpoint()).unwrap(), SNAPSHOT).unwrap();
         write_block(&peer, &[], CHUNK + CONTROL).unwrap();
     }
     send(&peer, &Output::Exit).unwrap();
-    let pid = AtomicU32::new(0);
+    let attachment = Attachment::default();
     let term = FairMutex::new(Term::new(Config::default(), &SIZE, VoidListener));
     let mut starts = 0;
     let mut frames = 0;
@@ -83,7 +86,7 @@ fn controller_is_released_once_only_after_the_saved_grid_is_installed() {
         &client,
         &term,
         &VoidListener,
-        &pid,
+        &attachment,
         None,
         Some(7),
         true,
@@ -93,7 +96,7 @@ fn controller_is_released_once_only_after_the_saved_grid_is_installed() {
             Ok(())
         },
         || {
-            assert_eq!(pid.load(Ordering::Acquire), 456);
+            assert_eq!(attachment.pid.load(Ordering::Acquire), 456);
             frames += 1;
             Ok(true)
         },

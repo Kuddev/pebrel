@@ -46,6 +46,19 @@ fn creation_time(process: HANDLE) -> Option<u64> {
         .then_some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
 }
 
+pub(super) fn is_live(pid: u32, created: &HashMap<u32, u64>) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    let Some(&expected) = created.get(&pid) else { return false };
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    open_process(pid, access).is_some_and(|handle| {
+        creation_time(handle.0) == Some(expected)
+            && unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT
+    })
+}
+
 pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
     // Keep the actual shell object alive across helper startup. A recycled PID
     // cannot silently bind this pane to a different process tree.

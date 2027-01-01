@@ -88,13 +88,21 @@ impl Pending {
     }
 }
 
+/// One readiness publication for the lifetime of this connection. The mirror
+/// installs both the grid and any verified lifecycle before releasing the PID.
+#[derive(Default)]
+pub(crate) struct Attachment {
+    pub(crate) pid: AtomicU32,
+    pub(crate) agent: std::sync::OnceLock<Box<crate::ai_hook::lifecycle::AgentCheckpoint>>,
+}
+
 pub(crate) fn connect<T: EventListener + Send + 'static>(
     size: WindowSize,
     mut options: tty::Options,
     config: &Config,
     term: Arc<FairMutex<Term<T>>>,
     proxy: T,
-    pid: Arc<AtomicU32>,
+    attachment: Arc<Attachment>,
     wake: Option<Option<pebrel_terminal::term::grid_content::Scrollback>>,
 ) -> io::Result<Notifier> {
     let id = options
@@ -160,10 +168,17 @@ pub(crate) fn connect<T: EventListener + Send + 'static>(
                 directory.survivors.lock().unwrap().remove(&id);
                 Ok(())
             };
-            let result =
-                mirror(&socket, &term, &proxy, &pid, token, Some(id), attaching, start, || {
-                    Ok(true)
-                });
+            let result = mirror(
+                &socket,
+                &term,
+                &proxy,
+                &attachment,
+                token,
+                Some(id),
+                attaching,
+                start,
+                || Ok(true),
+            );
             let _ = socket.shutdown(Shutdown::Both);
             if let Some(tx) = wake_writer.upgrade() {
                 let _ = tx.send(Outgoing::Disconnected);
@@ -216,7 +231,7 @@ pub(super) fn mirror<T: EventListener>(
     socket: &TcpStream,
     term: &FairMutex<Term<T>>,
     proxy: &T,
-    pid: &AtomicU32,
+    attachment: &Attachment,
     mut token: Option<String>,
     controller: Option<u64>,
     attaching: bool,
@@ -243,7 +258,7 @@ pub(super) fn mirror<T: EventListener>(
     let ready = || -> io::Result<()> {
         socket.set_read_timeout(None)?;
         start()?;
-        pid.store(shell, Ordering::Release);
+        attachment.pid.store(shell, Ordering::Release);
         Ok(())
     };
     let mut pending = Some(ready);
@@ -268,7 +283,7 @@ pub(super) fn mirror<T: EventListener>(
                 continue;
             },
             Output::Ready { .. } => return Err(io::ErrorKind::InvalidData.into()),
-            Output::Snapshot { size, title, cwd } => {
+            Output::Snapshot { size, title, cwd, agent } => {
                 let grid = read_block(&mut input, SNAPSHOT)?;
                 let snapshot = serde_json::from_slice(&grid)?;
                 let prefix = read_block(&mut input, CHUNK + CONTROL)?;
@@ -284,6 +299,14 @@ pub(super) fn mirror<T: EventListener>(
                 }
                 Term::restore_shared_checkpoint(term, snapshot)?;
                 if let Some(ready) = pending.take() {
+                    // Only the first valid handoff can hydrate a new view. A
+                    // later overflow checkpoint must not overwrite live input.
+                    if hooks
+                        && let (Some(pane), Some(agent)) = (controller, agent)
+                        && agent.live_in(pane, shell)
+                    {
+                        let _ = attachment.agent.set(agent);
+                    }
                     ready()?;
                 }
                 if let Some(title) = title {

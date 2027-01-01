@@ -30,7 +30,10 @@ pub(crate) fn is_local_command(program: &str, text: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+mod hosted;
+pub(crate) use hosted::{AgentCheckpoint, HostedAgent};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum HookCoverage {
     #[default]
     None,
@@ -288,6 +291,13 @@ impl AgentActivity {
         self.unmatched_samples = 0;
     }
 
+    fn duplicate_completion(&self, event: &AiHookEvent) -> bool {
+        event.kind == AiHookKind::TurnDone
+            && self.status == AgentStatus::Done
+            && event.turn_id.is_some()
+            && event.turn_id == self.turn_id
+    }
+
     /// Check ownership before the ordering gate records this event. An ignored
     /// legacy notification must not reopen the gate's already completed stream.
     pub fn accepts_hook(&self, event: &AiHookEvent) -> bool {
@@ -318,11 +328,7 @@ impl AgentActivity {
         {
             return false;
         }
-        if event.kind == AiHookKind::TurnDone
-            && self.status == AgentStatus::Done
-            && event.turn_id.is_some()
-            && event.turn_id == self.turn_id
-        {
+        if self.duplicate_completion(event) {
             return false;
         }
         if let Some(owner) = &self.owner {

@@ -23,6 +23,43 @@ mod windows;
 
 pub(crate) use antigravity::AntigravityPresence;
 
+/// Check job control anew for each attachment, even on a process cache hit.
+pub(crate) fn attached_agent_filter(
+    root: u32,
+    _primary: Option<u32>,
+    _created: &std::collections::HashMap<u32, u64>,
+) -> impl Fn(&crate::process_tree::ProcessEntry) -> bool + '_ {
+    #[cfg(target_os = "linux")]
+    {
+        use super::process_snapshot::linux_process;
+        let shell = linux_process(root);
+        move |row: &crate::process_tree::ProcessEntry| {
+            shell.as_ref().zip(linux_process(row.pid)).is_some_and(|(shell, live)| {
+                live.owns_input_of(shell) && live.name.as_deref() == Some(row.executable.as_str())
+            })
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::foreground_job(root)
+    }
+    #[cfg(windows)]
+    {
+        // ConPTY has no foreground group. A sibling or wrapper cannot vouch
+        // for another PID, even when it runs the same agent.
+        move |row: &crate::process_tree::ProcessEntry| {
+            (row.pid == root || Some(row.pid) == _primary)
+                && windows::is_live(root, _created)
+                && (row.pid == root || windows::is_live(row.pid, _created))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = root;
+        |_| false
+    }
+}
+
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProbeKind {
@@ -251,7 +288,9 @@ pub(crate) fn local_hook_agent_pid(_source: &str, client_pid: u32) -> Result<Opt
             .map(|(pid, _)| Some(pid))
             .ok_or(());
     }
-    Ok(crate::process_tree::nearest_agent_ancestor(client_pid).map(|(pid, _)| pid))
+    // A rapid second hook comes from a new short-lived helper. The cached
+    // snapshot may contain the Agent but not this child yet.
+    Ok(crate::process_tree::nearest_agent_ancestor_live(client_pid).map(|(pid, _)| pid))
 }
 
 fn parse_probe_context(output: &str) -> Option<CodexRollouts> {

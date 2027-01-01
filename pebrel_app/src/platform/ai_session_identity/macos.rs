@@ -6,6 +6,12 @@ use std::collections::HashSet;
 mod job_control;
 
 #[cfg(target_os = "macos")]
+pub(super) fn foreground_job(root: u32) -> impl Fn(&crate::process_tree::ProcessEntry) -> bool {
+    let job = job_control::Foreground::of_shell(root);
+    move |row| job.as_ref().is_some_and(|job| job.contains_executable(row.pid, &row.executable))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn probe(shell_pid: u32) -> Option<CodexRollouts> {
     let candidates = || -> Option<HashSet<u32>> {
         Some(

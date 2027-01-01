@@ -48,6 +48,17 @@ pub(crate) struct LinuxProcess {
     pub(crate) name: Option<String>,
     pub(crate) terminal: LinuxTerminal,
     pub(crate) in_foreground: bool,
+    foreground_group: i32,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxProcess {
+    pub(crate) fn owns_input_of(&self, shell: &Self) -> bool {
+        self.in_foreground
+            && self.foreground_group > 0
+            && self.terminal == shell.terminal
+            && self.foreground_group == shell.foreground_group
+    }
 }
 
 /// Read one process's parent and terminal from the same kernel record.
@@ -66,14 +77,16 @@ fn parse_linux_process(stat: &[u8]) -> Option<LinuxProcess> {
     let mut fields =
         std::str::from_utf8(stat.get(end_of_comm + 1..)?).ok()?.split_ascii_whitespace();
     // Fields after comm: state, parent PID, group, session, tty_nr, foreground group.
-    let parent = fields.nth(1)?.parse().ok()?;
+    let state = fields.next()?;
+    let parent = fields.next()?.parse().ok()?;
     let group: i32 = fields.next()?.parse().ok()?;
     let session = fields.next()?.parse().ok()?;
     let device = fields.next()?.parse().ok()?;
     let foreground: i32 = fields.next()?.parse().ok()?;
     let terminal = LinuxTerminal { session, device };
     let in_foreground = terminal.is_attached() && group > 0 && group == foreground;
-    Some(LinuxProcess { parent, name, terminal, in_foreground })
+    let foreground_group = if matches!(state, "Z" | "X" | "T" | "t") { -1 } else { foreground };
+    Some(LinuxProcess { parent, name, terminal, in_foreground, foreground_group })
 }
 
 #[cfg(unix)]
@@ -166,6 +179,19 @@ mod tests {
             assert_eq!(jobs[0].terminal, jobs[1].terminal);
             assert_eq!(jobs.map(|job| job.in_foreground), expected);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn attached_job_requires_the_same_session_device_and_live_foreground_group() {
+        let shell = super::parse_linux_process(b"9 (sh) S 1 9 9 34818 41").unwrap();
+        let owns = |stat: &[u8]| super::parse_linux_process(stat).unwrap().owns_input_of(&shell);
+        assert!(owns(b"42 (codex) S 9 41 9 34818 41"));
+        assert!(!owns(b"42 (codex) S 9 42 9 34818 41"));
+        assert!(!owns(b"42 (codex) S 9 42 9 34818 42"));
+        assert!(!owns(b"42 (codex) S 9 41 8 34818 41"));
+        assert!(!owns(b"42 (codex) S 9 41 9 34819 41"));
+        assert!(!owns(b"42 (codex) Z 9 41 9 34818 41"));
     }
 
     #[test]

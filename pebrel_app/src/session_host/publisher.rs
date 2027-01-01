@@ -12,6 +12,7 @@ use pebrel_terminal::event_loop::{EventLoopSender, Msg};
 use pebrel_terminal::sync::FairMutex;
 
 use super::protocol::*;
+use crate::ai_hook::lifecycle::HostedAgent;
 
 // A full set of observers must never prevent the desktop from reclaiming
 // keyboard ownership after a crash. Include stalled readers in this limit.
@@ -41,6 +42,7 @@ struct State {
     cwd: Option<String>,
     owner: Option<u64>,
     deliver_hooks: bool,
+    agent: Option<Box<HostedAgent>>,
     peers: HashMap<u64, Option<mpsc::SyncSender<Arc<Frame>>>>,
     exit_status: Option<i64>,
     tail: VecDeque<u8>,
@@ -72,6 +74,7 @@ impl Publisher {
             cwd: None,
             owner: None,
             deliver_hooks: false,
+            agent: None,
             exit_status: None,
             peers: HashMap::new(),
             tail: VecDeque::new(),
@@ -92,8 +95,26 @@ impl Publisher {
         !state.ended && state.owner == Some(key) && self.input.get().is_some_and(post)
     }
 
-    pub(super) fn hook(&self, bytes: Vec<u8>, remote: bool) {
-        let state = self.state.lock().unwrap();
+    pub(super) fn native_hook(
+        &self,
+        shell: u32,
+        event: &crate::ai_hook::AiHookEvent,
+        bytes: Vec<u8>,
+    ) {
+        // Process enumeration belongs to the hook worker, outside both locks.
+        let verified = HostedAgent::eligible(event, shell);
+        let mut state = self.state.lock().unwrap();
+        if verified && !state.agent.get_or_insert_with(Default::default).observe(event) {
+            return;
+        }
+        Self::forward_hook(&state, bytes, false);
+    }
+
+    fn hook(&self, bytes: Vec<u8>, remote: bool) {
+        Self::forward_hook(&self.state.lock().unwrap(), bytes, remote);
+    }
+
+    fn forward_hook(state: &State, bytes: Vec<u8>, remote: bool) {
         if bytes.len() <= CONTROL
             && state.deliver_hooks
             && let Some(key) = state.owner
@@ -174,6 +195,18 @@ impl EventListener for Publisher {
             Event::ChildExit(status) => {
                 let raw = super::transport::encode_status(status);
                 return self.state.lock().unwrap().exit_status = Some(raw);
+            },
+            Event::CommandStart => {
+                if let Some(agent) = self.state.lock().unwrap().agent.as_mut() {
+                    agent.begin_command();
+                }
+                return;
+            },
+            Event::CommandDone { empty_prompt_zone, .. } => {
+                if let Some(agent) = self.state.lock().unwrap().agent.as_mut() {
+                    agent.end_command(empty_prompt_zone);
+                }
+                return;
             },
             Event::AiHookEnvelope(bytes) => return self.hook(bytes, true),
             Event::Exit => return self.finish(),
@@ -271,6 +304,11 @@ impl Subscription {
                 size: state.size,
                 title: state.title.clone(),
                 cwd: state.cwd.clone(),
+                agent: if state.owner == Some(self.key) && state.deliver_hooks && !state.ended {
+                    state.agent.as_ref().and_then(|agent| agent.checkpoint()).map(Box::new)
+                } else {
+                    None
+                },
             };
             let prefix = if state.sync > CONTROL {
                 Vec::new()
