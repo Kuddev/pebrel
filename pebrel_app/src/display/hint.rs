@@ -19,6 +19,13 @@ use crate::config::ui_config::{Hint, HintAction};
 #[path = "hint/table.rs"]
 mod table;
 
+#[path = "hint/wrapped.rs"]
+mod wrapped;
+
+#[cfg(test)]
+#[path = "hint/wrapped_tests.rs"]
+mod wrapped_tests;
+
 /// Maximum number of linewraps followed outside of the viewport during search highlighting.
 pub const MAX_SEARCH_LINES: usize = 100;
 
@@ -170,7 +177,7 @@ impl HintState {
                 .as_ref()
                 .and_then(|link| repair_hyperlink_uri_in_term(term, &bounds, link))
                 .map(Arc::from);
-            Some(HintMatch { bounds, hyperlink, repaired_uri, table_link: None, hint })
+            Some(HintMatch { bounds, hyperlink, repaired_uri, fragmented: None, hint })
         } else {
             // Store character to preserve the selection.
             self.keys.push(c);
@@ -198,6 +205,20 @@ impl HintState {
     }
 }
 
+/// Layout padding and table borders are not clickable and do not belong in the target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FragmentedLink {
+    fragments: Vec<Match>,
+    target: String,
+    complete: bool,
+}
+
+impl FragmentedLink {
+    fn contains(&self, point: Point) -> bool {
+        self.fragments.iter().any(|range| range.contains(&point))
+    }
+}
+
 /// Hint match which was selected by the user.
 #[derive(PartialEq, Eq, Debug, Clone)]
 pub struct HintMatch {
@@ -210,7 +231,7 @@ pub struct HintMatch {
     /// Repaired URI when an OSC 8 local `file:` link contains UTF-8 replacement corruption.
     repaired_uri: Option<Arc<str>>,
 
-    table_link: Option<table::TableLink>,
+    fragmented: Option<FragmentedLink>,
 
     /// Hint which triggered this match.
     hint: Arc<Hint>,
@@ -220,11 +241,13 @@ impl HintMatch {
     #[inline]
     pub fn should_highlight(&self, point: Point, pointed_hyperlink: Option<&Hyperlink>) -> bool {
         self.hyperlink.as_ref() == pointed_hyperlink
-            && (self.hyperlink.is_some()
-                || self.table_link.as_ref().map_or_else(
-                    || self.bounds.contains(&point),
-                    |link| link.fragments.iter().any(|range| range.contains(&point)),
-                ))
+            && (self.hyperlink.is_some() || self.contains(point))
+    }
+
+    pub fn contains(&self, point: Point) -> bool {
+        self.fragmented
+            .as_ref()
+            .map_or_else(|| self.bounds.contains(&point), |link| link.contains(point))
     }
 
     #[inline]
@@ -274,18 +297,12 @@ impl HintMatch {
         }
 
         // Revalidate regex match.
-        let regex = self.hint.content.regex.as_ref()?;
-        if let Some(link) = &self.table_link {
-            let current = table::at(term, *link.fragments.first()?.start())?;
-            if !current.complete || current.fragments != link.fragments {
-                return None;
-            }
-            let first = current.fragments.first()?;
-            let validated = regex.with_compiled(|regex| {
-                regex_match_at(term, *first.start(), regex, self.hint.post_processing)
-            })??;
-            return (validated == *first).then(|| current.target.into());
+        if let Some(link) = &self.fragmented {
+            let (_, current) = mouse_regex_at(term, &self.hint, *self.bounds.start())?;
+            let current = current?;
+            return (current.complete && &current == link).then(|| current.target.into());
         }
+        let regex = self.hint.content.regex.as_ref()?;
         let bounds = regex.with_compiled(|regex| {
             regex_match_at(term, *self.bounds.start(), regex, self.hint.post_processing)
         })??;
@@ -364,9 +381,19 @@ pub fn visible_regex_match_iter<'a, T>(
     term: &'a Term<T>,
     regex: &'a mut RegexSearch,
 ) -> impl Iterator<Item = Match> + 'a {
+    regex_match_iter(term, regex, false)
+}
+
+fn regex_match_iter<'a, T>(
+    term: &'a Term<T>,
+    regex: &'a mut RegexSearch,
+    with_margins: bool,
+) -> impl Iterator<Item = Match> + 'a {
     let viewport_start = Line(-(term.grid().display_offset() as i32));
     let viewport_end = viewport_start + term.bottommost_line();
-    let mut start = term.line_search_left(Point::new(viewport_start, Column(0)));
+    let first =
+        if with_margins { wrapped::context_start(term, viewport_start) } else { viewport_start };
+    let mut start = term.line_search_left(Point::new(first, Column(0)));
     let mut end = term.line_search_right(Point::new(viewport_end, Column(0)));
     let logical_start = start;
     let logical_end = end;
@@ -374,7 +401,7 @@ pub fn visible_regex_match_iter<'a, T>(
     end.line = end.line.min(viewport_end + MAX_SEARCH_LINES);
 
     RegexIter::new(start, end, Direction::Right, term, regex)
-        .skip_while(move |rm| rm.end().line < viewport_start)
+        .skip_while(move |rm| rm.end().line < first)
         .take_while(move |rm| rm.start().line <= viewport_end)
         // 人工搜索限额不是 URL 的真实终点，不接受碰到限额的残缺匹配。
         .filter(move |rm| !(start > logical_start && *rm.start() == start
@@ -435,37 +462,79 @@ pub fn visible_clickable_matches<T>(term: &Term<T>, config: &UiConfig) -> Vec<Ma
             matches.extend(visible_hyperlinks_iter(term));
         }
 
-        if let Some(regex) = hint.content.regex.as_ref() {
-            regex.with_compiled(|regex| {
-                let regex_matches = visible_regex_match_iter(term, regex).collect::<Vec<_>>();
-                if hint.post_processing {
-                    for bounds in regex_matches {
-                        for bounds in HintPostProcessor::new(term, regex, bounds) {
-                            if let Some(link) = table::at(term, *bounds.start())
-                                .filter(|link| link.fragments.first() == Some(&bounds))
-                            {
-                                matches.extend(link.fragments);
-                            } else {
-                                matches.push(bounds);
-                            }
-                        }
-                    }
-                } else {
-                    for bounds in regex_matches {
-                        if let Some(link) = table::at(term, *bounds.start())
-                            .filter(|link| link.fragments.first() == Some(&bounds))
-                        {
-                            matches.extend(link.fragments);
-                        } else {
-                            matches.push(bounds);
-                        }
-                    }
+        let first_visible = Line(-(term.grid().display_offset() as i32));
+        visit_mouse_matches(term, hint, None, |bounds, link| {
+            if let Some(link) = link {
+                if link.complete {
+                    matches.extend(
+                        link.fragments.into_iter().filter(|r| r.end().line >= first_visible),
+                    );
                 }
-            });
-        }
+            } else if bounds.end().line >= first_visible {
+                matches.push(bounds);
+            }
+            false
+        });
     }
 
     merge_overlapping_matches(matches)
+}
+
+/// Underlines and mouse hit testing must interpret the same physical fragments.
+/// Limit pointer lookups to candidates that can reach the requested cell.
+fn visit_mouse_matches<T>(
+    term: &Term<T>,
+    hint: &Hint,
+    point: Option<Point>,
+    mut visit: impl FnMut(Match, Option<FragmentedLink>) -> bool,
+) {
+    let Some(pattern) = &hint.content.regex else { return };
+    pattern.with_hint_pattern(|regex, builtin| {
+        let wrap = hint.post_processing && builtin;
+        let raw = regex_match_iter(term, regex, wrap)
+            .take_while(|m| point.is_none_or(|p| *m.start() <= p))
+            .filter(|m| point.is_none_or(|p| m.end().line >= p.line - wrapped::MAX_ROWS))
+            .collect::<Vec<_>>();
+        for bounds in raw {
+            let mut emit = |range: Match| {
+                let link = table::at(term, *range.start())
+                    .filter(|link| link.fragments.first() == Some(&range))
+                    .or_else(|| wrap.then(|| wrapped::extend(term, &range)).flatten());
+                visit(range, link)
+            };
+            if hint.post_processing {
+                if HintPostProcessor::new(term, regex, bounds).any(emit) {
+                    break;
+                }
+            } else if emit(bounds) {
+                break;
+            }
+        }
+    });
+}
+
+fn mouse_regex_at<T>(
+    term: &Term<T>,
+    hint: &Hint,
+    point: Point,
+) -> Option<(Match, Option<FragmentedLink>)> {
+    let mut result = None;
+    visit_mouse_matches(term, hint, Some(point), |bounds, link| {
+        if let Some(link) = link {
+            if !link.contains(point) {
+                return false;
+            }
+            if link.complete {
+                let start = *link.fragments[0].start();
+                let end = *link.fragments.last().unwrap().end();
+                result = Some((start..=end, Some(link)));
+            }
+        } else if bounds.contains(&point) {
+            result = Some((bounds, None));
+        }
+        result.is_some()
+    });
+    result
 }
 
 /// Iterate over every contiguous visible OSC 8 range, including duplicate URIs.
@@ -572,29 +641,15 @@ pub fn highlighted_at_with_mouse_override<T>(
                 bounds,
                 hyperlink: Some(hyperlink),
                 repaired_uri,
-                table_link: None,
+                fragmented: None,
                 hint: hint.clone(),
             });
         }
 
-        let bounds = hint.content.regex.as_ref().and_then(|regex| {
-            regex.with_compiled(|regex| {
-                if let Some(link) = table::at(term, point) {
-                    let first = link.fragments.first()?;
-                    if regex_match_at(term, *first.start(), regex, hint.post_processing).as_ref()
-                        == Some(first)
-                    {
-                        return Some((*first.start()..=*link.fragments.last()?.end(), Some(link)));
-                    }
-                }
-                regex_match_at(term, point, regex, hint.post_processing)
-                    .map(|bounds| (bounds, None))
-            })
-        });
-        if let Some((bounds, table_link)) = bounds.flatten() {
+        if let Some((bounds, fragmented)) = mouse_regex_at(term, hint, point) {
             return Some(HintMatch {
                 bounds,
-                table_link,
+                fragmented,
                 hint: hint.clone(),
                 hyperlink: None,
                 repaired_uri: None,
@@ -796,14 +851,14 @@ impl<'a, T> HintPostProcessor<'a, T> {
     /// to be unlikely to be intentionally part of the hint.
     ///
     /// This is most useful for identifying URLs appropriately.
-    fn hint_post_processing(&self, regex_match: &Match) -> Option<Match> {
-        let mut iter = self.term.grid().iter_from(*regex_match.start());
+    fn process(term: &Term<T>, regex_match: &Match) -> Option<Match> {
+        let mut iter = term.grid().iter_from(*regex_match.start());
 
         let mut c = iter.cell().c;
         let mut start = *regex_match.start();
         let end = *regex_match.end();
-        if start == self.term.line_search_left(start) && c.is_ascii_alphanumeric() {
-            let mut prefix = self.term.grid().iter_from(start);
+        if start == term.line_search_left(start) && c.is_ascii_alphanumeric() {
+            let mut prefix = term.grid().iter_from(start);
             let mut at = false;
             loop {
                 let ch = prefix.cell().c;
@@ -812,7 +867,7 @@ impl<'a, T> HintPostProcessor<'a, T> {
                         && next.c == '/'
                     {
                         start = next.point;
-                        iter = self.term.grid().iter_from(start);
+                        iter = term.grid().iter_from(start);
                         c = iter.cell().c;
                     }
                     break;
@@ -830,9 +885,9 @@ impl<'a, T> HintPostProcessor<'a, T> {
         }
         // Quoted local paths have an explicit boundary and may contain spaces,
         // punctuation and parentheses. Keep the target, not its shell quotes.
-        if matches!(c, '\'' | '"') && start < end && self.term.grid()[end].c == c {
-            let inner_start = start.add(self.term, Boundary::Grid, 1);
-            let inner_end = end.sub(self.term, Boundary::Grid, 1);
+        if matches!(c, '\'' | '"') && start < end && term.grid()[end].c == c {
+            let inner_start = start.add(term, Boundary::Grid, 1);
+            let inner_end = end.sub(term, Boundary::Grid, 1);
             if inner_start <= inner_end {
                 return Some(inner_start..=inner_end);
             }
@@ -874,11 +929,15 @@ impl<'a, T> HintPostProcessor<'a, T> {
             }
         }
 
+        // The unmatched-bracket path stepped back one cell. Inspect that cell,
+        // not the discarded bracket, when trimming a preceding quote or comma.
+        c = iter.cell().c;
+
         // Truncate trailing characters which are likely to be delimiters.
         // A default Bash/WSL prompt has no space between its cwd and $/#.
         // Only trim that suffix in a user@host:~/... prompt; '$' is otherwise
         // legal in paths and URLs, and OSC 8 targets bypass these heuristics.
-        if matches!(c, '$' | '#') && self.is_shell_prompt_path(start, iter.point()) {
+        if matches!(c, '$' | '#') && Self::is_shell_prompt_path(term, start, iter.point()) {
             if let Some(indexed) = iter.prev() {
                 c = indexed.cell.c;
             }
@@ -918,20 +977,20 @@ impl<'a, T> HintPostProcessor<'a, T> {
         if start > iter.point() { None } else { Some(start..=iter.point()) }
     }
 
-    fn is_shell_prompt_path(&self, start: Point, end: Point) -> bool {
-        if !matches!(self.term.grid()[start].c, '~' | '/') {
+    fn is_shell_prompt_path(term: &Term<T>, start: Point, end: Point) -> bool {
+        if !matches!(term.grid()[start].c, '~' | '/') {
             return false;
         }
-        let line_start = self.term.line_search_left(start);
+        let line_start = term.line_search_left(start);
         if start == line_start {
             return false;
         }
-        let mut after = self.term.grid().iter_from(end);
+        let mut after = term.grid().iter_from(end);
         if after.next().is_some_and(|cell| !cell.c.is_whitespace()) {
             return false;
         }
-        let before = start.sub(self.term, Boundary::Grid, 1);
-        let prefix = self.term.bounds_to_string(line_start, before);
+        let before = start.sub(term, Boundary::Grid, 1);
+        let prefix = term.bounds_to_string(line_start, before);
         let Some(prefix) = prefix.split_whitespace().next_back() else { return false };
         let Some((user, host)) = prefix.strip_suffix(':').and_then(|s| s.rsplit_once('@')) else {
             return false;
@@ -947,7 +1006,7 @@ impl<'a, T> HintPostProcessor<'a, T> {
     /// Loop over submatches until a non-empty post-processed match is found.
     fn next_processed_match(&mut self, mut regex_match: Match) {
         self.next_match = loop {
-            if let Some(next_match) = self.hint_post_processing(&regex_match) {
+            if let Some(next_match) = Self::process(self.term, &regex_match) {
                 self.start = next_match.end().add(self.term, Boundary::Grid, 1);
                 break Some(next_match);
             }

@@ -5,6 +5,91 @@ Every release entry is provided in English and Simplified Chinese.
 每个版本条目均同时提供英文和简体中文说明。
 
 
+## 2.7.3 - 2026-12-31
+
+```text
+b48b6976c889c6146dafc880ad4de54a43ea529e364dd6f53d3f7b06d1fdde73  Pebrel-v2.7.3-android-universal-preview.apk
+a94b840364e9be023565649849eb6d7cecc77500796405417d53fe18c0d2c149  Pebrel-v2.7.3-linux-x64-preview.AppImage
+d7fc50ae29b5f174a82437e17cd84a5447303314c694e671cd0802006501e384  Pebrel-v2.7.3-linux-x64-preview.deb
+59da17dc6302aa695a30bd1bac9c78dda5ad6391146a73fed1c6257ba7ab1c63  Pebrel-v2.7.3-linux-x64-preview.rpm
+bdcd7a3d19400232e5b515b7422e3a0c132a74402cdcefb5feffdb915d37d611  Pebrel-v2.7.3-linux-x64-preview.tar.gz
+506beece06aafd0caf799b43cc218b565db931803a422b69faac0749c703df32  Pebrel-v2.7.3-macos-arm64-preview.dmg
+108895ea3af3285657e548dea89ccda2241bf6435404903f7a22d7a0f49be55a  Pebrel-v2.7.3-macos-x64-preview.dmg
+3fa353f3d39f7241ecd71e1b40d8890ca9f2c09777b4f1cd59511433bcb6596b  Pebrel-v2.7.3-relay-manual.tar.gz
+bbecb230e3203c9f246515ba85bf0c520c50406d5f240ed8ac3389a697721fc9  Pebrel-v2.7.3-windows-arm64-setup.exe
+e036ec3c7f95d6679dd4a64e5310fe788ef6de9f1b2aa23056145bd97371bd48  Pebrel-v2.7.3-windows-arm64.zip
+cee63f66b9fc15dcd7959a7d2c165b9df746158c38929b7214f1c5245ddecb74  Pebrel-v2.7.3-windows-x64-setup.exe
+33d6dfcf434b9e7afd6ab4969ab5adc920fbada90caf8bd462b6db1a9aa2079c  Pebrel-v2.7.3-windows-x64.zip
+```
+
+### English
+
+macOS, Linux, and Android downloads are Preview builds.
+
+#### Added
+
+- Added an x86_64 RPM to the Linux downloads for Fedora users. Addresses [#1351](https://github.com/Kuddev/nebula/issues/1351).
+- Added one-finger terminal scrolling and long-press text selection on Windows touchscreens. If a remote desktop sends touch as mouse input, you can enable drag scrolling for that pane. Addresses [#829](https://github.com/Kuddev/nebula/issues/829).
+- Added support for compressed inline images and multipart OSC 1337 transfers. Programs such as `presenterm` can detect the terminal’s image capabilities at startup. Addresses [#214](https://github.com/Kuddev/nebula/issues/214).
+- Added a local Runtime API option to open a tab in the active window with a program and environment variables that apply only to that launch.
+
+#### Fixed
+
+- Fixed links in terminal output opening only the first part when an application wraps a path or URL across padded rows. Ctrl-click either part to open the full target, or Command-click on macOS.
+- Fixed surrounding quotes and punctuation being included in links such as `disk_usage('E:/').free`. Only `E:/` is underlined and opened.
+- Fixed a scroll gesture starting in the terminal moving the left tab list when the pointer crossed into it.
+- Fixed a completion dot reappearing after you read a response and switched tabs without typing. A new background completion still gets its own notification. Addresses [#1347](https://github.com/Kuddev/nebula/issues/1347).
+- Fixed editing a draft in Pi making a finished task look as if it were running again. A submitted request stays active while the terminal echoes the input.
+- Fixed Windows `cmd.exe /d /s /c` commands losing the quotes around paths containing spaces.
+- Fixed automatic LAN pairing failing to restart when another program took the previously assigned port. Fixed ports still require the exact port you chose.
+- Fixed the Android desktop mirror jumping while scrolling when a full-screen program briefly hides its cursor. Phone-side line wrapping also keeps the cursor’s place.
+- Fixed a failed split in the optional legacy shell sending a saved conversation to the wrong pane or moving focus to the wrong tab.
+- Fixed Git Bash on Windows showing the Unix Bash icon.
+
+#### Improved
+
+- Improved CPU usage when a server or agent stays running without printing output. The running indicator keeps moving without repeatedly redrawing the workspace. Addresses [#1342](https://github.com/Kuddev/nebula/issues/1342).
+- Improved scrolling in the left tab list. Small trackpad movements accumulate instead of moving a full row, and repeated wheel turns scroll more slowly.
+
+### 中文
+
+macOS、Linux 和 Android 下载包均为预览版。
+
+#### 新增
+
+- Linux 下载列表新增 x86_64 RPM，Fedora 用户可直接安装。对应 [#1351](https://github.com/Kuddev/nebula/issues/1351)。
+- Windows 触屏支持单指滑动滚屏、长按选字。如果远程桌面把触摸转换为鼠标输入，可为当前窗格单独开启拖动滚屏。对应 [#829](https://github.com/Kuddev/nebula/issues/829)。
+- 新增压缩图片直传和 OSC 1337 图片分片支持。`presenterm` 等程序可在启动时识别终端的图片显示能力。对应 [#214](https://github.com/Kuddev/nebula/issues/214)。
+- 本地 Runtime API 支持在当前活动窗口打开新标签，并指定只对本次启动生效的程序和环境变量。
+
+#### 修复
+
+- 修复部分程序在行末折行并给续行留白时，路径或网址只能打开第一段的问题。按住 Ctrl 点击任一段即可打开完整目标，macOS 使用 Command。
+- 修复链接误含外围引号和标点的问题。例如 `disk_usage('E:/').free` 现在只给 `E:/` 画下划线，点击也只打开该路径。
+- 修复从终端开始滚动后，指针移到左侧时标签列表跟着滚动的问题。
+- 修复看完回复后不敲键盘就切换标签，完成圆点又出现的问题。后台完成的新一轮任务仍会单独提醒。对应 [#1347](https://github.com/Kuddev/nebula/issues/1347)。
+- 修复在 Pi 中编辑草稿时，已完成的任务又显示为运行中的问题。新请求提交后，即使终端仍在回显输入，也会保持运行状态。
+- 修复 Windows `cmd.exe /d /s /c` 命令中，含空格路径的引号被错误转义的问题。
+- 修复局域网自动配对端口被其他程序占用后，重新启动服务失败的问题。手动指定的端口仍不会自动更换。
+- 修复 Android 连接电脑后，全屏程序短暂隐藏光标导致滚动画面跳动的问题。开启手机端自动换行时也会保留光标所在的位置。
+- 修复使用可选的旧版终端界面恢复分屏时，某个窗格启动失败导致对话被发往其他窗格或焦点落到错误标签的问题。
+- 修复 Windows 上的 Git Bash 显示为 Unix Bash 图标的问题。
+
+#### 改进
+
+- 降低服务或 Agent 长时间运行但没有输出时的 CPU 开销。运行标记保持旋转，不再带动整个工作区反复重绘。对应 [#1342](https://github.com/Kuddev/nebula/issues/1342)。
+- 降低左侧标签列表连续滚动时的灵敏度。触控板的微小位移会累积，不再轻碰一下就跳过一整行。
+
+### Contributors
+
+<p>
+  <a href="https://github.com/khoipn21"><img src="https://avatars.githubusercontent.com/u/129938185?v=4&amp;s=96" width="48" height="48" alt="khoipn21" title="khoipn21" /></a>
+  <a href="https://github.com/thynomex"><img src="https://avatars.githubusercontent.com/u/125388433?v=4&amp;s=96" width="48" height="48" alt="thynomex" title="thynomex" /></a>
+</p>
+
+- [@khoipn21](https://github.com/khoipn21)
+- [@thynomex](https://github.com/thynomex)
+
 ## 2.7.2 - 2026-12-28
 
 ```text

@@ -1,56 +1,56 @@
 {
-  "base": "v2.7.1",
-  "main": "6345e5ef84a5cb77d584e2c0203969f38e389e43",
+  "base": "v2.7.2",
+  "main": "f8e206780736dbdc1386d1eabf615bc6677f5fb8",
   "fixes": [
     {
-      "id": "ssh-buffered-output-wakes",
-      "commit": "d1979db5d345dc9c434e21cbafc410d98370d09e",
-      "verification": "32 buffered SSH batches cause no interim wakeups. The committed frame still wakes the display. https://github.com/Kuddev/pebrel/actions/runs/52139471296/job/161225200650"
+      "id": "terminal-sidebar-scroll-ownership",
+      "commit": "77dc67b0502781ce68e47fa5afdaa4f22b7149f5",
+      "verification": "Mounted workspace tests confirm that a wheel gesture from the terminal cannot move the left tab list. Small trackpad deltas accumulate. https://github.com/Kuddev/pebrel/actions/runs/52242310052/job/161554579792"
     },
     {
-      "id": "ssh-expired-frame-queued-end",
-      "commit": "936ba488228b2409122dd3d5536a8df7bd284751",
-      "verification": "Queued split frame endings take precedence over expiry without flushing a newer frame or postponing recovery indefinitely. https://github.com/Kuddev/pebrel/actions/runs/52139471296/job/161225200650"
+      "id": "completion-receipt-reactivation",
+      "commit": "5d0ca53d243e26c1e6e912a4302e095c9d9db6a7",
+      "verification": "Switching away from a viewed completion does not restore its unread state. A subsequent completion remains eligible. https://github.com/Kuddev/pebrel/actions/runs/52245260284/job/161564081938"
     },
     {
-      "id": "math-context-cold-history",
-      "commit": "69cd6f050586f68c51f28f63008eb8b0b2f5ee23",
-      "verification": "The viewport still recognizes a clipped display formula while probed history remains packed. https://github.com/Kuddev/pebrel/actions/runs/52139470856/job/161225113476"
+      "id": "windows-literal-cmd-tail",
+      "commit": "7234d8ac5a9aacec76f2e5cb57397ca4fbe58296",
+      "verification": "The exact cmd /d /s /c form preserves embedded quotes; the ordinary argv handling still applies to different switches and argument counts. https://github.com/Kuddev/pebrel/actions/runs/52249052871/job/161576128434"
     },
     {
-      "id": "codex-foreground-pane-alias",
-      "commit": "1d13f6e2cf1ea2692a7544fbb3c5cb4d0e9a5b12",
-      "verification": "Linux and guest probes reject a stale alias, distinguish missing and empty scope, and ignore embedded newlines in other entries. https://github.com/Kuddev/pebrel/actions/runs/52154081972/job/161271977556"
+      "id": "legacy-split-restore-ownership",
+      "commit": "a623d1b2e176bfdb9d337200b2ba217fabbb9301",
+      "verification": "Five tests on the explicit legacy build passed, including a failed middle split, mixed launch types and saved focus. Not a GPUI shared-agent fix. https://github.com/Kuddev/pebrel/actions/runs/52242851339/job/161556089635"
     },
     {
-      "id": "sleep-snapshot-cold-history",
-      "commit": "439854961af86c72da097fce89e204457f1484c2",
-      "verification": "A complete or truncated sleep snapshot leaves 128 compressed source rows packed and restores wide and combining characters. https://github.com/Kuddev/pebrel/actions/runs/52194118195/job/161400737057"
+      "id": "lan-auto-port-recovery",
+      "commit": "339256b1fc7cf6e29ee5308a55d00bd7d011258c",
+      "verification": "Loopback tests recovered a busy automatic LAN port without changing identity; rollback saved the actual endpoint, and failed writes did not activate an unsaved listener. https://github.com/Kuddev/pebrel/actions/runs/52258908080/job/161607933974"
     },
     {
-      "id": "alternate-first-frame-preview",
-      "commit": "eaa3e3846615e632c8911956b0399b3a478ac055",
-      "verification": "A status write and scrolling region following alternate entry in 1-byte, 7-byte and whole SSH reads use the actual PTY dimensions. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584544"
+      "id": "osc-finished-draft-state",
+      "commit": "064548795ef9eeb6ed687b9f7ad1be9a6b58b3ae",
+      "verification": "The draft test keeps edits idle after an acknowledged OSC 7501 completion and keeps a new request running across a deferred submission. https://github.com/Kuddev/pebrel/actions/runs/52538453561/job/162550154225"
     },
     {
-      "id": "pty-commit-before-preview",
-      "commit": "da579af22852f75aef292256df058df3293f47b0",
-      "verification": "The child sees its committed 16-column geometry during a queued 10-column preview, including the first alternate-screen frame. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584544"
+      "id": "quiet-running-indicator-redraw",
+      "commit": "0de3567172758e737d986bad1a90ef0eeeb335d7",
+      "verification": "The quiet-running test kept the indicator moving without repeated workspace redraws. The software-adapter five-tab case preserved fresh PTY output. https://github.com/Kuddev/pebrel/actions/runs/52554624177/job/162606146916"
     },
     {
-      "id": "wininet-ssh-ip-literals",
-      "commit": "be30d80b1cbc9411c6c0aa22628b8b34acbf121c",
-      "verification": "Windows system proxy bypass tests distinguish exact IPv4 rules from DNS suffixes and accept equivalent IPv6 spellings. https://github.com/Kuddev/pebrel/actions/runs/52197764569/job/161412584528"
+      "id": "android-mirror-stationary-cursor",
+      "commit": "f6a5f231d7bf2e74dd5bcbb58b202fa5db237881",
+      "verification": "Android 14 Redroid replay, 54 cases and 428 frame pairs: the stationary cursor no longer moved the history viewport by 204 px. Four Robolectric test classes passed 44 cases. https://github.com/Kuddev/pebrel/pull/1435"
     },
     {
-      "id": "paste-command-roundtrip",
-      "commit": "edcc1e269f995be214aa049600d6ee701bac2e5d",
-      "verification": "A busy clipboard retry cannot write into the next prompt after a short command completes; valid retries still work. https://github.com/Kuddev/pebrel/actions/runs/52200915123/job/161422525943"
+      "id": "terminal-hint-wrapper-boundary",
+      "commit": "f8e206780736dbdc1386d1eabf615bc6677f5fb8",
+      "verification": "Drive roots and URLs followed by quotes and unmatched brackets keep the same clean target for pointer hits, underlines and activation. https://github.com/Kuddev/pebrel/actions/runs/52908763056/job/163801089885"
     },
     {
-      "id": "image-queue-command-ownership",
-      "commit": "98684092a2b50c19d74d790f6c407719082680d5",
-      "verification": "A delayed image completion discards expired input, preserving the distinct image queued at the next prompt. https://github.com/Kuddev/pebrel/actions/runs/52200915123/job/161422525943"
+      "id": "terminal-hint-padded-wrap",
+      "commit": "f8e206780736dbdc1386d1eabf615bc6677f5fb8",
+      "verification": "Real terminal grid and mounted pointer tests recover one target from both displayed fragments, skip margins and reject a stale continuation after redraw. https://github.com/Kuddev/pebrel/actions/runs/52908763056/job/163801089885"
     }
   ]
 }

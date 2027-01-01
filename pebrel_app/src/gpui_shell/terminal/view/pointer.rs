@@ -795,7 +795,7 @@ impl TerminalView {
             && self
                 .link_grid_point(event.position)
                 .zip(self.link_hover.as_ref())
-                .is_some_and(|(point, hover)| hover.hint.bounds().contains(&point));
+                .is_some_and(|(point, hover)| hover.hint.contains(point));
         if open_link {
             self.try_open_hovered_link(window, cx);
         } else if self.copy_on_select {
