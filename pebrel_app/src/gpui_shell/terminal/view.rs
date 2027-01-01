@@ -429,6 +429,7 @@ pub struct TerminalView {
     active_launch_options: Option<crate::session::launch_options::LaunchOptions>,
     pub(super) ai_session_probe_epoch: u64,
     pub(super) last_ai_session_probe: Option<std::time::Instant>,
+    pub(super) restored_tab_label: Option<String>,
     error: Option<String>,
     exited: Option<String>,
     retain_failed_session: bool,
@@ -700,6 +701,9 @@ impl TerminalView {
 
     pub(super) fn process_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
         let cwd_changed = cwd_report::apply(&mut self.cwd, &event);
+        if cwd_changed {
+            self.restored_tab_label = None;
+        }
         // Both shell metadata channels update completion and directory history.
         if cwd_changed
             || ((matches!(&event, TermEvent::CwdReport(_))
@@ -753,6 +757,7 @@ impl TerminalView {
                     }
                     // 协议串不是窗口标题，更不是 tab 名。
                 } else {
+                    self.restored_tab_label = None;
                     self.title = title;
                     self.observe_agent_title(std::time::Instant::now(), cx);
                 }

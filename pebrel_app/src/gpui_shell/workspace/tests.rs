@@ -989,6 +989,7 @@ mod boot_breaker_tests {
                 cwd: String::new(),
                 agent: Some(saved.clone()),
                 launch: Some(launch),
+                restored_label: None,
             }),
             active_pane: 0,
         };

@@ -224,6 +224,9 @@ pub enum LayoutSession {
         /// Frozen per-pane shell/WSL/SSH launch. Older snapshots use tab defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<LaunchSession>,
+        /// Last displayed non-custom tab label when this pane was focused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_label: Option<String>,
     },
     Split {
         axis: SplitAxis,
@@ -350,6 +353,25 @@ impl Session {
             window_layout: Vec::new(),
             clean_exit: false,
         }
+    }
+
+    /// Clear temporary fallback tab labels before exporting reusable workspace files.
+    pub fn without_restored_labels(mut self) -> Self {
+        fn clear_node(node: &mut LayoutSession) {
+            match node {
+                LayoutSession::Pane { restored_label, .. } => *restored_label = None,
+                LayoutSession::Split { first, second, .. } => {
+                    clear_node(first);
+                    clear_node(second);
+                },
+            }
+        }
+        for tab in &mut self.tabs {
+            if let Some(layout) = tab.layout.as_mut() {
+                clear_node(layout);
+            }
+        }
+        self
     }
 }
 
@@ -564,6 +586,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: Some("前端".into()),
                 launch: None,
+                restored_label: None,
                 cwd: "D:/work".into(),
                 agent: Some(AgentSession {
                     launch_options: None,
@@ -580,12 +603,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: Some("后端".into()),
                     launch: None,
+                    restored_label: None,
                     cwd: "D:/logs".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: String::new(),
                     agent: None,
                 }),
@@ -611,6 +636,7 @@ mod tests {
             Some(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "D:/w".into(),
                 agent: None
             })
@@ -619,6 +645,7 @@ mod tests {
         let with_agent = LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            restored_label: None,
             cwd: "D:/w".into(),
             agent: Some(AgentSession {
                 launch_options: None,
@@ -631,6 +658,52 @@ mod tests {
         };
         let json = serde_json::to_string(&with_agent).unwrap();
         assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_agent);
+    }
+
+    #[test]
+    fn pane_restored_label_round_trips_on_v4() {
+        let json = r#"{"version":4,"boot_attempts":0,"active_tab":0,"tabs":[{"cwd":"D:/w","layout":{"kind":"pane","cwd":"D:/w"}}]}"#;
+        let session = parse(json).expect("v4 without restored_label must parse");
+        assert_eq!(
+            session.tabs[0].layout,
+            Some(LayoutSession::Pane {
+                custom_name: None,
+                launch: None,
+                restored_label: None,
+                cwd: "D:/w".into(),
+                agent: None,
+            })
+        );
+
+        let with_label = LayoutSession::Pane {
+            custom_name: None,
+            launch: None,
+            restored_label: Some("my-claude-task".into()),
+            cwd: "D:/w".into(),
+            agent: None,
+        };
+        let json = serde_json::to_string(&with_label).unwrap();
+        assert_eq!(serde_json::from_str::<LayoutSession>(&json).unwrap(), with_label);
+
+        let mut tab = TabSession::single("D:/w".into(), None, None);
+        tab.layout = Some(LayoutSession::Split {
+            axis: SplitAxis::LeftRight,
+            ratio_permille: 500,
+            first: Box::new(with_label),
+            second: Box::new(LayoutSession::Pane {
+                custom_name: None,
+                launch: None,
+                restored_label: Some("second".into()),
+                cwd: "D:/x".into(),
+                agent: None,
+            }),
+        });
+        let mut export = Session::new(0, vec![tab]);
+        let export = export.without_restored_labels();
+        for leaf in export.tabs[0].layout.as_ref().unwrap().leaves() {
+            let LayoutSession::Pane { restored_label, .. } = leaf else { unreachable!() };
+            assert_eq!(*restored_label, None);
+        }
     }
 
     /// resume 命令是要敲进用户 shell 的字节：形状必须与手动恢复面板一致，
@@ -686,6 +759,7 @@ mod tests {
             first: Box::new(LayoutSession::Pane {
                 custom_name: None,
                 launch: None,
+                restored_label: None,
                 cwd: "a".into(),
                 agent: None,
             }),
@@ -695,12 +769,14 @@ mod tests {
                 first: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "b".into(),
                     agent: None,
                 }),
                 second: Box::new(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "c".into(),
                     agent: None,
                 }),
@@ -730,6 +806,7 @@ mod tests {
                 tab.layout = Some(LayoutSession::Pane {
                     custom_name: None,
                     launch: None,
+                    restored_label: None,
                     cwd: "/home/user/project".into(),
                     agent: Some(AgentSession {
                         launch_options: None,

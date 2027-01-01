@@ -157,6 +157,7 @@ impl NebulaWorkspace {
         let layout = tab.layout.clone().unwrap_or(LayoutSession::Pane {
             custom_name: None,
             launch: None,
+            restored_label: None,
             cwd: tab.cwd.clone(),
             agent: None,
         });
@@ -166,7 +167,10 @@ impl NebulaWorkspace {
         let grid = self.initial_grid;
         let mut panes: Vec<TerminalPane> = Vec::new();
         for (index, leaf) in layout.leaves().into_iter().enumerate() {
-            let LayoutSession::Pane { cwd, agent, launch, custom_name } = leaf else { continue };
+            let LayoutSession::Pane { cwd, agent, launch, custom_name, restored_label } = leaf
+            else {
+                continue;
+            };
             let mut launch_session = launch.clone().unwrap_or_else(|| {
                 if index == 0 {
                     saved_launch.clone()
@@ -211,6 +215,11 @@ impl NebulaWorkspace {
             if guest_directory {
                 pane.view.update(cx, |view, cx| {
                     view.seed_restored_cwd(cwd.clone(), cx);
+                });
+            }
+            if let Some(label) = restored_label {
+                pane.view.update(cx, |view, cx| {
+                    view.seed_restored_label(label.clone(), cx);
                 });
             }
             if resume_ai
@@ -282,23 +291,28 @@ impl NebulaWorkspace {
             if ix == self.active {
                 active_out = tabs.len();
             }
-            let leaf_data = |id: u64| -> (
-                String,
-                Option<AgentSession>,
-                Option<LaunchSession>,
-                Option<String>,
-            ) {
+            let meta = self.meta(ix);
+            let leaf_data = |id: u64| -> crate::gpui_shell::session_restore::PaneSnapshot {
                 let Some(pane) = panes.iter().find(|pane| pane.id == id) else {
-                    return (String::new(), None, None, None);
+                    return crate::gpui_shell::session_restore::PaneSnapshot {
+                        cwd: String::new(),
+                        agent: None,
+                        launch: None,
+                        custom_name: None,
+                        restored_label: None,
+                    };
                 };
                 let view = pane.view.read(cx);
                 let agent = view.session_agent();
-                (
-                    view.cwd.clone(),
+                let restored_label =
+                    meta.custom_name.is_none().then(|| view.fallback_tab_label()).flatten();
+                crate::gpui_shell::session_restore::PaneSnapshot {
+                    cwd: view.cwd.clone(),
                     agent,
-                    Some(view.session_launch.clone()),
-                    pane.custom_name.clone(),
-                )
+                    launch: Some(view.session_launch.clone()),
+                    custom_name: pane.custom_name.clone(),
+                    restored_label,
+                }
             };
             let layout = crate::gpui_shell::session_restore::layout_from_tree(tree, &leaf_data);
             let cwd = panes
@@ -306,7 +320,6 @@ impl NebulaWorkspace {
                 .find(|pane| pane.id == *focused)
                 .map(|pane| pane.view.read(cx).cwd.clone())
                 .unwrap_or_default();
-            let meta = self.meta(ix);
             let first_leaf = tree.first_leaf();
             let launch = meta.launch.clone().unwrap_or_else(|| {
                 // 兼容本次修复前已经在内存中的 Tab：SSH 仍可从首 Pane 取回；
@@ -424,6 +437,7 @@ mod cold_start_tests {
                     cwd: String::new(),
                     agent: Some(agent),
                     launch: Some(launch),
+                    restored_label: None,
                 }),
                 active_pane: 0,
             }
