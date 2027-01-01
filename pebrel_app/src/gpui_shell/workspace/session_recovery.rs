@@ -59,8 +59,9 @@ impl NebulaWorkspace {
         cx: &mut Context<Self>,
     ) -> usize {
         let active_tab = session.active_tab.min(session.tabs.len().saturating_sub(1));
+        let start = self.tab_meta.len();
         let mut slots = 0usize;
-        session
+        let restored = session
             .tabs
             .iter()
             .enumerate()
@@ -68,7 +69,15 @@ impl NebulaWorkspace {
                 let stagger = (*index != active_tab).then_some(&mut slots);
                 self.restore_tab_with_stagger(tab, resume_ai, self.tabs.len(), stagger, window, cx)
             })
-            .count()
+            .count();
+        if restored > 0 {
+            self.sidebar_tab_layout.restore(session.sidebar_tab_layout.as_ref());
+            super::sidebar_groups::SidebarTabLayout::restore_recent_order(
+                &mut self.tab_meta[start..],
+                session.sidebar_tab_layout.as_ref(),
+            );
+        }
+        restored
     }
 
     /// 启动恢复：断路器跳闸就隔离现场并走干净路径；标签重建后提示
@@ -249,6 +258,7 @@ impl NebulaWorkspace {
                 color: tab.color,
                 shell_tag: Self::launch_shell_tag(&saved_launch),
                 launch: Some(saved_launch),
+                sidebar_divider: tab.sidebar_divider,
                 ..TabMeta::default()
             },
         );
@@ -269,6 +279,7 @@ impl NebulaWorkspace {
         use crate::session::{AgentSession, LaunchSession, Session, TabSession};
 
         let mut tabs = Vec::new();
+        let mut source_indices = Vec::new();
         let mut active_out = 0usize;
         for (ix, tab) in self.tabs.iter().enumerate() {
             if let WorkspaceTab::Sleeping(saved) = tab {
@@ -276,6 +287,7 @@ impl NebulaWorkspace {
                     active_out = tabs.len();
                 }
                 tabs.push(saved.session(self.meta(ix)));
+                source_indices.push(ix);
                 continue;
             }
             let WorkspaceTab::Terminal { panes, tree, focused, .. } = tab else { continue };
@@ -326,9 +338,18 @@ impl NebulaWorkspace {
                 launch: Some(launch),
                 layout: Some(layout),
                 active_pane,
+                sidebar_divider: meta.sidebar_divider,
             });
+            source_indices.push(ix);
         }
-        Session::new(active_out, tabs)
+        let mut session = Session::new(active_out, tabs);
+        let active_groups = self.sidebar_groups(cx);
+        let recent_order = super::sidebar_groups::SidebarTabLayout::recent_order_indices(
+            &self.tab_meta,
+            &source_indices,
+        );
+        session.sidebar_tab_layout = self.sidebar_tab_layout.snapshot(&active_groups, recent_order);
+        session
     }
 }
 
@@ -426,6 +447,7 @@ mod cold_start_tests {
                     launch: Some(launch),
                 }),
                 active_pane: 0,
+                sidebar_divider: false,
             }
         };
         let session = Session::new(
