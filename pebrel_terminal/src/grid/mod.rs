@@ -149,6 +149,10 @@ pub struct Grid<T> {
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
 
+    /// Optional cell-specific packing for rows entering this grid's history.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_compactor: Option<fn(&mut Self, usize)>,
+
     /// Total lines dropped from the top of the scrollback (history saturated,
     /// shrunk, or cleared). `scrolled_out + total_lines()` never decreases, so
     /// `scrolled_out + history_size() + line` is a stable "absolute" line
@@ -175,6 +179,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            history_compactor: None,
             display_offset: 0,
             saved_cursor: Cursor::default(),
             saved_origin: false,
@@ -303,6 +308,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Rotate before restoring fixed bottom lines so every new screen row is
+    /// contiguous at the bottom, even when scrolling a partial region.
+    #[inline]
+    fn rotate_history(&mut self, positions: usize, new_row: fn(usize) -> Row<T>) {
+        let added = min(positions, self.max_scroll_limit - self.history_size());
+        self.scrolled_out += positions - added;
+        if added != 0 {
+            self.raw.initialize_with(added, || new_row(self.columns));
+        }
+
+        if self.display_offset != 0 {
+            self.display_offset = min(self.display_offset + positions, self.history_size());
+        }
+        self.raw.rotate(-(positions as isize));
+    }
+
     /// Move lines at the bottom toward the top.
     ///
     /// This is the performance-sensitive part of scrolling.
@@ -322,33 +343,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Only rotate the entire history if the active region starts at the top.
         if region.start == 0 {
-            // Rotated-away lines beyond the remaining scrollback capacity are
-            // dropped for good; account for them before growing the history.
-            let capacity_left = self.max_scroll_limit - self.history_size();
-            self.scrolled_out += positions.saturating_sub(capacity_left);
-
-            // Create scrollback for the new lines.
-            self.increase_scroll_limit(positions);
-
-            // Keep the same history row in view only when the history actually moves.
-            if self.display_offset != 0 {
-                self.display_offset = min(self.display_offset + positions, self.history_size());
+            if let Some(rotate_and_compact) = self.history_compactor {
+                rotate_and_compact(self, positions);
+            } else {
+                self.rotate_history(positions, Row::new);
             }
-
-            // Swap the lines fixed at the top to their target positions after rotation.
-            //
-            // Since we've made sure that the rotation will never rotate away the entire region, we
-            // know that the position of the fixed lines before the rotation must already be
-            // visible.
-            //
-            // We need to start from the bottom, to make sure the fixed lines aren't swapped with
-            // each other.
-            for i in (0..region.start.0).rev().map(Line::from) {
-                self.raw.swap(i, i + positions);
-            }
-
-            // Rotate the entire line buffer upward.
-            self.raw.rotate(-(positions as isize));
 
             // Swap the fixed lines at the bottom back into position.
             let screen_lines = self.screen_lines() as i32;

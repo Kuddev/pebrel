@@ -206,6 +206,7 @@ fn create(
     super::hooks::apply(&mut options)?;
     let publisher = Publisher::new(size);
     let term = Arc::new(FairMutex::new(Term::new(config, &size, publisher.clone())));
+    term.lock().enable_scrollback_compaction();
     let mut pty = if let Some(saved) = wake {
         let pty = tty::new_with_required_directory(&options, size, 0)?;
         if let Some(history) = saved {
