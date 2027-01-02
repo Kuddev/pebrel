@@ -896,9 +896,15 @@ impl<'a, T> HintPostProcessor<'a, T> {
         // Truncate uneven number of brackets.
         let mut open_parents = 0;
         let mut open_brackets = 0;
+        let mut note = None;
         loop {
             match c {
-                '(' => open_parents += 1,
+                '（' | '【' | '《' | '“' | '‘' => note = Some(iter.point()),
+                '）' | '】' | '》' | '”' | '’' => note = None,
+                '(' => {
+                    open_parents += 1;
+                    note = Some(iter.point());
+                },
                 '[' => open_brackets += 1,
                 ')' => {
                     if open_parents == 0 {
@@ -906,6 +912,7 @@ impl<'a, T> HintPostProcessor<'a, T> {
                         break;
                     } else {
                         open_parents -= 1;
+                        note = None;
                     }
                 },
                 ']' => {
@@ -929,6 +936,29 @@ impl<'a, T> HintPostProcessor<'a, T> {
             }
         }
 
+        // A space or CJK separator can stop the regex inside a note. Only
+        // shorten the match if the same logical line confirms the closing pair.
+        if let Some(open) = note.filter(|_| iter.point() == end) {
+            let mut look = term.grid().iter_from(end);
+            for _ in 0..term.columns() {
+                if look.point().column.0 + 1 == term.columns()
+                    && !look.cell().flags.contains(Flags::WRAPLINE)
+                {
+                    break;
+                }
+                let Some(next) = look.next() else { break };
+                if matches!(next.c, ')' | '）' | '】' | '》' | '”' | '’') {
+                    if let Some(before) = Self::before_web_note(term, start, next.point)
+                        && before < open
+                        && before.add(term, Boundary::Grid, 1) == open
+                    {
+                        iter = term.grid().iter_from(before);
+                    }
+                    break;
+                }
+            }
+        }
+
         // The unmatched-bracket path stepped back one cell. Inspect that cell,
         // not the discarded bracket, when trimming a preceding quote or comma.
         c = iter.cell().c;
@@ -943,6 +973,30 @@ impl<'a, T> HintPostProcessor<'a, T> {
             }
         }
         while iter.point() != start {
+            // A double-width opener wrapping at the final column leaves a
+            // placeholder there. Selecting it also copies the wrapped opener.
+            if iter.cell().flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+                iter.prev();
+                c = iter.cell().c;
+                continue;
+            }
+            // A wide closing mark can end the match on its spacer. Move the grid
+            // boundary, not just the string used to open the link.
+            let last = if iter.cell().flags.contains(Flags::WIDE_CHAR_SPACER) {
+                iter.point().sub(term, Boundary::Grid, 1)
+            } else {
+                iter.point()
+            };
+            if matches!(term.grid()[last].c, '）' | '】' | '》' | '”' | '’')
+                && crate::file_uri::is_bracketed_web_value(&term.bounds_to_string(start, last))
+            {
+                break;
+            }
+            if let Some(before) = Self::before_web_note(term, start, last) {
+                iter = term.grid().iter_from(before);
+                c = iter.cell().c;
+                continue;
+            }
             if !matches!(
                 c,
                 '.' | ','
@@ -975,6 +1029,53 @@ impl<'a, T> HintPostProcessor<'a, T> {
         }
 
         if start > iter.point() { None } else { Some(start..=iter.point()) }
+    }
+
+    fn before_web_note(term: &Term<T>, start: Point, end: Point) -> Option<Point> {
+        let close = term.grid()[end].c;
+        let open = match close {
+            ')' => '(',
+            '）' => '（',
+            '】' => '【',
+            '》' => '《',
+            '”' => '“',
+            '’' => '‘',
+            _ => return None,
+        };
+        let prefix = term.bounds_to_string(start, start.add(term, Boundary::Grid, 7).min(end));
+        let http_prefix = prefix.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"));
+        let https_prefix = prefix.eq_ignore_ascii_case("https://");
+        if !http_prefix && !https_prefix {
+            return None;
+        }
+        let mut scan = term.grid().iter_from(end);
+        let mut content = false;
+        while scan.point() > start {
+            let cell = scan.prev()?;
+            if cell.c == open {
+                if !content || cell.point <= start {
+                    return None;
+                }
+                let before = cell.point.sub(term, Boundary::Grid, 1);
+                if close == ')' {
+                    let inside = term.bounds_to_string(
+                        cell.point.add(term, Boundary::Grid, 1),
+                        end.sub(term, Boundary::Grid, 1),
+                    );
+                    if matches!(term.grid()[before].c, '=' | '?' | '#')
+                        || !crate::file_uri::is_line_count_note(&inside)
+                    {
+                        return None;
+                    }
+                }
+                return Some(before);
+            }
+            if cell.c == close {
+                break;
+            }
+            content |= !cell.c.is_whitespace();
+        }
+        None
     }
 
     fn is_shell_prompt_path(term: &Term<T>, start: Point, end: Point) -> bool {

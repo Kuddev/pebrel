@@ -74,6 +74,52 @@ fn shell_wrappers_are_not_part_of_the_target() {
 }
 
 #[test]
+fn bare_web_links_exclude_only_trailing_cjk_notes() {
+    for url in ["https://example.org/test", "http://example.org/a(v2)?x=1&y=2#top"] {
+        for note in ["（说明）", "【说明】", "《说明》", "“说明”", "‘说明’", "【说明】."]
+        {
+            for width in [17, url.len() + 1, 80] {
+                let end = url.len() - 1;
+                check(
+                    &grid(width, &format!("{url}{note}")),
+                    url,
+                    &[at(0, 0)..=at((end / width) as i32, end % width)],
+                );
+            }
+        }
+    }
+    let url = "https://example.org/a";
+    for note in
+        ["(121 行)", "(121行)", "（121 行）", "【附加 说明】", "“附加 说明”", "（说明，次要）"]
+    {
+        for width in [17, url.len() + 1, 80] {
+            let end = url.len() - 1;
+            check(
+                &grid(width, &format!("{url}{note}")),
+                url,
+                &[at(0, 0)..=at((end / width) as i32, end % width)],
+            );
+        }
+    }
+    for url in [
+        "https://example.org/a(121)",
+        "https://example.org/a(v2)",
+        "https://example.org/a(121行)/a",
+        "https://example.org/?q=(121行)",
+        "https://example.org/未闭合（字",
+        "https://example.org/资料（版本）/a",
+        "https://example.org/%E3%80%90",
+        "https://example.org/?q=【词】&page=1",
+        "https://example.org/?q=【词】",
+        "https://example.org/#（章节）",
+    ] {
+        let end = url.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() - 1;
+        check(&grid(80, url), url, &[at(0, 0)..=at(0, end)]);
+        assert_eq!(crate::file_uri::extract_link_target(url), url);
+    }
+}
+
+#[test]
 fn soft_wrapped_urls_keep_internal_punctuation_and_exclude_the_closing_quote() {
     let url = "https://example.org/a(b)/file?t=x&y=2";
     let text = format!("get('{url}').read");
