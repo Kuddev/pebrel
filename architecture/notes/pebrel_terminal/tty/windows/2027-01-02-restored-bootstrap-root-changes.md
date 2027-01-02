@@ -65,6 +65,15 @@ the shell token, and exits successfully with empty stderr. That noninteractive
 probe stubs only console clearing because its output is captured; it does not
 claim a physical-input or complete GPUI session-restoration test.
 
+A separate Windows 11 product-level probe then seeded an isolated version-4
+session with the reported missing 2.5.0 bootstrap. Installed build `72b4dcb`
+reproduced `CommandNotFoundException`. Build `4dc63e43` restored the same launch
+on two successive cold starts, loaded the current generated prompt, and executed
+a marker assembled from separate strings so command echo could not pass the
+assertion. Runtime `pane.run` observed command start and supported exit code 0
+on both launches. The existing conformance harness owned each isolated process
+tree; the resident application and the obsolete script path were untouched.
+
 ## Supersedes
 
 The root-membership requirement for versioned scripts in
