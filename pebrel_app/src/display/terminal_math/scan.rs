@@ -204,25 +204,24 @@ impl TextGrid {
     /// `$$`, and two of its rules split a display block with a blank row:
     ///
     /// * Claude Code (09-03 screenshot, see
-    ///   `claude_code_display_blocks_from_screenshot_pair_and_compile`): a row
-    ///   holding only `=` is a setext underline, so the row above becomes a
-    ///   heading, the `=` disappears and a blank row is emitted in its place.
-    /// * Codex (`codex-rs/tui/src/markdown_render.rs`, verified in source, not
-    ///   observed): a formula row starting with `- ` / `+ ` / `* ` interrupts
-    ///   the paragraph as a list item (pulldown-cmark `firstpass.rs`,
-    ///   `scan_paragraph_interrupt_no_table`), `start_list` pushes a blank
-    ///   line in front of it and `start_item` renders the marker as `- `
-    ///   with the rest of the block, closer included, indented two cells.
+    ///   `claude_code_display_blocks_from_screenshot_pair_and_compile`): a row holding only `=` is
+    ///   a setext underline, so the row above becomes a heading, the `=` disappears and a blank row
+    ///   is emitted in its place.
+    /// * Codex (`codex-rs/tui/src/markdown_render.rs`, verified in source, not observed): a formula
+    ///   row starting with `- ` / `+ ` / `* ` interrupts the paragraph as a list item
+    ///   (pulldown-cmark `firstpass.rs`, `scan_paragraph_interrupt_no_table`), `start_list` pushes
+    ///   a blank line in front of it and `start_item` renders the marker as `- ` with the rest of
+    ///   the block, closer included, indented two cells.
     ///
     /// `open` is the opener's position; when it stands alone on its row the
     /// search may step over such a gap, under four conditions that together
     /// keep the orphan-closer case above on the pending path:
     ///
-    /// 1. the block already has content above the gap — an orphan closer is
-    ///    followed by its blank row immediately;
+    /// 1. the block already has content above the gap — an orphan closer is followed by its blank
+    ///    row immediately;
     /// 2. the gap is a single row — two blank rows are a real section break;
-    /// 3. the row after the gap carries math evidence of its own — prose does
-    ///    not, so the swallowed-paragraph shape stops right there;
+    /// 3. the row after the gap carries math evidence of its own — prose does not, so the
+    ///    swallowed-paragraph shape stops right there;
     /// 4. past a gap the closer must stand alone on its row, and lie within
     ///    [`DISPLAY_BLOCK_GAP_SEARCH_ROWS`] of the opener.
     pub(super) fn find_closing(
@@ -687,7 +686,7 @@ pub(super) fn apply_layout_hints(overlay: &mut FormulaOverlay, grid: &TextGrid) 
         (display || usize::try_from(row).is_ok_and(|row| grid.viewport.contains(&row)))
             && grid.row_has_object(row)
     };
-    for distance in 0..MAX_ABSORBED_BLANK_ROWS {
+    for distance in 0..MAX_FORMULA_NEIGHBOUR_ROWS {
         overlay.formula_neighbours_above[distance] =
             row_has_object(first_row - distance as i32 - 1);
         overlay.formula_neighbours_below[distance] = row_has_object(last_row + distance as i32 + 1);
@@ -1032,46 +1031,34 @@ fn suffix_content_end(grid: &TextGrid, row: usize, from: usize, limit: usize) ->
 /// been collected. The raw terminal row only tells us that text exists; this
 /// second pass preserves the distinction needed by vertical clipping.
 pub(super) fn mark_formula_neighbours(overlays: &mut [FormulaOverlay]) {
-    let spans: Vec<Vec<(i32, usize, usize)>> = overlays
+    let rows: Vec<(i32, i32)> = overlays
         .iter()
         .map(|overlay| {
             if let Some(span) = overlay.inline_span() {
-                vec![(span.row, span.start, span.end)]
+                (span.row, span.row)
             } else {
-                overlay.spans.iter().map(|span| (span.row, span.start, span.end)).collect()
+                (
+                    overlay.spans.first().map_or(0, |span| span.row),
+                    overlay.spans.last().map_or(0, |span| span.row),
+                )
             }
         })
         .collect();
     for (index, overlay) in overlays.iter_mut().enumerate() {
-        let (first, last, source_start, source_end) = if let Some(span) = overlay.inline_span() {
-            (span, span, span.start, span.end)
-        } else {
-            let Some(&first) = overlay.spans.first() else { continue };
-            let Some(&last) = overlay.spans.last() else { continue };
-            let source_start =
-                overlay.spans.iter().map(|span| span.start).min().unwrap_or(first.start);
-            let source_end = overlay.spans.iter().map(|span| span.end).max().unwrap_or(last.end);
-            (first, last, source_start, source_end)
-        };
-
-        for distance in 0..MAX_ABSORBED_BLANK_ROWS {
-            let distance = (distance + 1) as i32;
-            let above = first.row - distance;
-            let below = last.row + distance;
-            overlay.formula_neighbours_above[distance as usize - 1] |=
-                spans.iter().enumerate().any(|(other_index, other_spans)| {
-                    other_index != index
-                        && other_spans.iter().any(|&(row, start, end)| {
-                            row == above && start < source_end && end > source_start
-                        })
-                });
-            overlay.formula_neighbours_below[distance as usize - 1] |=
-                spans.iter().enumerate().any(|(other_index, other_spans)| {
-                    other_index != index
-                        && other_spans.iter().any(|&(row, start, end)| {
-                            row == below && start < source_end && end > source_start
-                        })
-                });
+        let (first, last) = rows[index];
+        // 居中和压缩会改变字形列位置，因此相邻公式占用整行，不能只比较 LaTeX 源码列。
+        for (other_index, &(other_first, other_last)) in rows.iter().enumerate() {
+            if other_index == index {
+                continue;
+            }
+            for distance in 0..MAX_FORMULA_NEIGHBOUR_ROWS {
+                let above = first - distance as i32 - 1;
+                let below = last + distance as i32 + 1;
+                overlay.formula_neighbours_above[distance] |=
+                    (other_first..=other_last).contains(&above);
+                overlay.formula_neighbours_below[distance] |=
+                    (other_first..=other_last).contains(&below);
+            }
         }
     }
 }
@@ -1234,14 +1221,7 @@ pub(super) fn find_formula(
     };
     let after = grid.after(close, closing.len());
     let source = grid.extract(source_start, close)?;
-    // TeX's explicit inline delimiters distinguish an indexed variable such
-    // as R_0 from a dollar-prefixed shell identifier of the same shape.
-    let indexed_variable = kind == DelimiterKind::Parenthesized
-        && matches!(
-            source.as_bytes(),
-            [b'A'..=b'Z', b'_', b'0'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit)
-        );
-    if !indexed_variable && !standard_formula_source(&source, kind.is_display()) {
+    if !standard_formula_source(&source, kind.is_display()) {
         return None;
     }
     Some((make_overlay(grid, open, after, source, kind), after))
@@ -1744,202 +1724,6 @@ pub(super) fn has_known_tex_command(source: &str) -> bool {
     false
 }
 
-/// Delimiters state intent, content supplies evidence.
-///
-/// The intent statement alone is not enough: a terminal is full of dollars that
-/// are shell sigils, prompts and prices, so a scanner that accepts any non-empty
-/// span turns `echo $HOME $USER` into a formula. Display blocks (`$$…$$`,
-/// `\[…\]`) rarely occur outside real math, so lax evidence suffices; inline
-/// `$…$` and `\(…\)` collide with currency, shell variables and BRE capture
-/// groups, so their evidence must be structurally compact.
-pub(super) fn standard_formula_source(source: &str, display: bool) -> bool {
-    let source = source.trim();
-    // 成对定界符中的数字与单字母都是公式；不能被货币字母白名单误伤。
-    if source.parse::<f64>().is_ok_and(f64::is_finite)
-        || source.chars().count() == 1 && source.chars().all(char::is_alphabetic)
-    {
-        return true;
-    }
-    !obviously_non_math(source) && has_math_evidence(source, display)
-}
-
-/// Terminal noise that must never render as math regardless of delimiter
-/// strength: comments/URLs (`//`), Windows paths (`:\`), control bytes,
-/// currency amounts, and ALL_CAPS shell variables.
-pub(super) fn obviously_non_math(source: &str) -> bool {
-    if source.is_empty()
-        || source.contains("//")
-        || source.contains(":\\")
-        || source
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-    {
-        return true;
-    }
-
-    // Currency and shell variables are the dominant terminal use of dollars.
-    let currency = source.chars().all(|character| {
-        character.is_ascii_digit()
-            || character.is_ascii_whitespace()
-            || ".,EURUSDCNYGBPJPY".contains(character)
-    });
-    let shell_identifier = source.chars().all(|character| {
-        character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
-    });
-    currency || (shell_identifier && source.chars().count() > 1)
-}
-
-/// At least one structural sign of mathematics. `lax` (display blocks) lifts
-/// the compact-operand requirement on script bases so implicit products like
-/// `mc^2` qualify; inline keeps it so `$foo^bar$` stays literal text.
-pub(super) fn has_math_evidence(source: &str, lax: bool) -> bool {
-    let chars: Vec<_> = source.chars().collect();
-    let single_variable = chars.len() == 1 && chars[0].is_alphabetic();
-    let tex_command = chars.windows(2).any(|pair| pair[0] == '\\' && pair[1].is_alphabetic());
-    let script = source.find(['^', '_']).is_some_and(|index| {
-        let (base, suffix) = source.split_at(index);
-        let suffix = &suffix[1..];
-        let base_qualifies = if lax { !base.trim().is_empty() } else { explicit_operand(base) };
-        base_qualifies && !suffix.trim().is_empty()
-    });
-    let relation = ["<=", ">=", "!=", "==", "=", "<", ">"].into_iter().any(|operator| {
-        source.find(operator).is_some_and(|index| {
-            relation_operand(&source[..index])
-                && relation_operand(&source[index + operator.len()..])
-        })
-    });
-    // `n!` / `\binom` 的裸写法：阶乘是后缀运算符，本身就是数学证据。
-    let factorial = source
-        .trim_end()
-        .strip_suffix('!')
-        .is_some_and(|base| explicit_operand(base) || implicit_product_operand(base));
-    let structural = script
-        || relation
-        || factorial
-        || source.chars().any(|character| {
-            matches!(
-                character,
-                '±' | '×'
-                    | '÷'
-                    | '√'
-                    | '∑'
-                    | '∏'
-                    | '∫'
-                    | '∞'
-                    | '≈'
-                    | '≠'
-                    | '≤'
-                    | '≥'
-                    | '∂'
-                    | '∇'
-                    | '∈'
-                    | '∉'
-                    | '⊂'
-                    | '⊆'
-                    | '∪'
-                    | '∩'
-                    | '→'
-                    | '↦'
-            )
-        });
-    let known_function = source.split(|character: char| !character.is_alphabetic()).any(|word| {
-        matches!(
-            word.to_ascii_lowercase().as_str(),
-            "sin" | "cos" | "tan" | "log" | "ln" | "exp" | "lim" | "det" | "max" | "min"
-        )
-    });
-    let function_application = source.find('(').is_some_and(|open| {
-        let name = source[..open].trim();
-        let arguments = source[open + 1..].strip_suffix(')').unwrap_or("").trim();
-        name.chars().count() == 1 && name.chars().all(char::is_alphabetic) && !arguments.is_empty()
-    });
-    let parenthesized_variable = source
-        .strip_prefix('(')
-        .and_then(|source| source.strip_suffix(')'))
-        .or_else(|| source.strip_prefix('[').and_then(|source| source.strip_suffix(']')))
-        .is_some_and(|body| body.split(',').all(explicit_operand));
-    let compact_operator = ['+', '-', '*', '/'].into_iter().any(|operator| {
-        source.find(operator).is_some_and(|index| {
-            let (left, right) = source.split_at(index);
-            let right = &right[operator.len_utf8()..];
-            explicit_operand(left) && explicit_operand(right)
-        })
-    });
-
-    single_variable
-        || tex_command
-        || structural
-        || known_function
-        || function_application
-        || parenthesized_variable
-        || compact_operator
-}
-
-/// A single mathematical operand: one variable at most, optionally scripted.
-/// Multi-letter runs are rejected so `$foo^bar$` and `key=value` stay text.
-pub(super) fn explicit_operand(operand: &str) -> bool {
-    let operand = operand.trim().trim_matches(['(', ')', '[', ']', '{', '}']);
-    if operand.is_empty() || operand.contains(char::is_whitespace) {
-        return false;
-    }
-    let alphabetic = operand.chars().filter(|character| character.is_alphabetic()).count();
-    alphabetic <= 1
-        && operand.chars().all(|character| {
-            character.is_alphanumeric() || matches!(character, '.' | ',' | '\\' | '^' | '_')
-        })
-}
-
-/// Physics writes products without a multiplication sign: `mc^2`, `nRT`, `ma`.
-/// [`explicit_operand`] caps identifiers at one letter and therefore rejects
-/// every one of them, which is why `$E=mc^2$` used to stay literal. Allow up to
-/// three letters here — still no whitespace and no punctuation beyond scripts,
-/// so `PATH=/tmp` (slash), `key=value` (five letters) and `npm install`
-/// (whitespace) remain outside the formula path.
-pub(super) fn implicit_product_operand(operand: &str) -> bool {
-    let operand = operand.trim().trim_matches(['(', ')', '[', ']', '{', '}']);
-    if operand.is_empty() || operand.contains(char::is_whitespace) {
-        return false;
-    }
-    let alphabetic = operand.chars().filter(|character| character.is_alphabetic()).count();
-    (1..=3).contains(&alphabetic)
-        && operand
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '^' | '_' | '.'))
-}
-
-/// A relation may also be applied to a function call (`f(x)=0`) or to an
-/// implicit product (`E=mc^2`), neither of which is a single operand.
-pub(super) fn relation_operand(operand: &str) -> bool {
-    let operand = operand.trim();
-    explicit_operand(operand)
-        || implicit_product_operand(operand)
-        || operand.contains(['+', '-'])
-            && operand
-                .trim_start_matches(['+', '-'])
-                .split(['+', '-'])
-                .all(|term| explicit_operand(term) || implicit_product_operand(term))
-        || operand.find('(').is_some_and(|open| {
-            let name = operand[..open].trim();
-            let arguments = operand[open + 1..].strip_suffix(')').unwrap_or("").trim();
-            name.chars().count() == 1
-                && name.chars().all(char::is_alphabetic)
-                && !arguments.is_empty()
-        })
-}
-
-/// A bare bracket or parenthesis has no explicit TeX intent after Markdown has
-/// consumed the delimiter backslashes. Recover it only when the remaining
-/// source still carries TeX/equation evidence, and never reinterpret a Windows
-/// path as a formula merely because it contains a whitelisted command name.
-///
-/// Bare delimiters answer to both layers: the standard evidence above, plus
-/// their own stricter requirement of a known command or a compact equation.
-pub(super) fn bare_formula_source(source: &str, display: bool) -> bool {
-    standard_formula_source(source, display)
-        && !source.contains(":\\")
-        && (has_known_tex_command(source) || looks_like_compact_equation(source))
-}
-
 pub(super) fn make_overlay(
     grid: &TextGrid,
     open: GridPosition,
@@ -1964,8 +1748,8 @@ pub(super) fn make_overlay(
         fallback: Vec::new(),
         neighbours_above: [NEIGHBOUR_UNKNOWN; MAX_ABSORBED_BLANK_ROWS],
         neighbours_below: [NEIGHBOUR_UNKNOWN; MAX_ABSORBED_BLANK_ROWS],
-        formula_neighbours_above: [false; MAX_ABSORBED_BLANK_ROWS],
-        formula_neighbours_below: [false; MAX_ABSORBED_BLANK_ROWS],
+        formula_neighbours_above: [false; MAX_FORMULA_NEIGHBOUR_ROWS],
+        formula_neighbours_below: [false; MAX_FORMULA_NEIGHBOUR_ROWS],
         widen_right_to: None,
         reflow_limit: None,
         reflow_content_end: None,
