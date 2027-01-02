@@ -59,6 +59,12 @@ def expected_asset_names(version: str) -> tuple[str, ...]:
         names += (f"Pebrel-v{version}-relay-manual.tar.gz",)
     if version_parts >= (2, 7, 3):
         names += (f"Pebrel-v{version}-linux-x64-preview.rpm",)
+    # 2.7.3 已发布；ARM64 包从下一个版本起纳入完整资产合同。
+    if version_parts >= (2, 7, 4):
+        names += tuple(
+            f"Pebrel-v{version}-linux-arm64-preview.{suffix}"
+            for suffix in ("AppImage", "deb", "tar.gz")
+        )
     # The old-name installer was retired from 1.7.0; retain historical manifests.
     if version_parts < (1, 7, 0):
         names += (f"NebulaTerminal-{version}-windows-x64-setup.exe",)

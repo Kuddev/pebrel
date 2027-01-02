@@ -31,6 +31,7 @@ class Platform:
 # 平台目录也是必需检查名称的来源；草稿和 Ready 使用相同的风险策略。
 PLATFORMS = (
     Platform("ubuntu-24.04"),
+    Platform("ubuntu-24.04-arm"),
     Platform("windows-2022"),
     Platform("macos-26", macos_arch="aarch64"),
     Platform("windows-11-arm"),
@@ -75,6 +76,19 @@ SHARED_TERMINAL_MODULES = (
 
 class PlanError(ValueError):
     """An event cannot be converted into a safe CI plan."""
+
+
+def linux_package_matrix(*, arm64: bool = True) -> list[dict[str, str]]:
+    """Keep both package pipelines on the GLIBC 2.35 native baseline."""
+    platforms = [
+        {"runner": "ubuntu-22.04", "architecture": "x86_64", "asset_architecture": "x64",
+         "report_prefix": "linux",
+         "linuxdeploy_sha256": "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"},
+        {"runner": "ubuntu-22.04-arm", "architecture": "aarch64", "asset_architecture": "arm64",
+         "report_prefix": "linux-aarch64",
+         "linuxdeploy_sha256": "620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff"},
+    ]
+    return platforms if arm64 else platforms[:1]
 
 
 def preview_macos_matrix(event_name: str) -> list[dict[str, str]]:
@@ -145,6 +159,8 @@ def _source_platforms(source: str) -> set[str]:
         r"(?:#\s*\[\s*cfg(?:_attr)?\s*\([^]]*|\bcfg!\s*\([^)]*)", source,
     ))
     selected: set[str] = set()
+    if re.search(r"\b(?:linux|unix)\b", conditions) or re.search(r"\bstd::os::linux::", source):
+        selected.update(("ubuntu-24.04", "ubuntu-24.04-arm"))
     if re.search(r"\bwindows\b", conditions) or re.search(r"\b(?:windows_sys|windows_core|std::os::windows)::", source):
         selected.update(("windows-2022", "windows-11-arm"))
     if re.search(r"\b(?:macos|unix)\b", conditions) or re.search(r"\b(?:objc2|core_foundation)::", source):
@@ -188,6 +204,8 @@ def select_pr_platforms(paths: Sequence[str]) -> set[str]:
         if name.endswith((".md", ".rst")) or path.startswith("docs/"):
             continue
         selected.add("ubuntu-24.04")
+        if "linux" in parts or "unix" in parts:
+            selected.add("ubuntu-24.04-arm")
         if any(part.startswith(("windows", "win32", "wsl")) for part in parts) or name.endswith(".ps1"):
             selected.update(("windows-2022", "windows-11-arm"))
         elif any(part.startswith(("macos", "darwin", "appkit", "cocoa")) or part == "unix" for part in parts) or name.endswith((".m", ".mm", ".metal")):
