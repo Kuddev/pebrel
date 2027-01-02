@@ -81,6 +81,7 @@ impl DownloadJob {
 
 pub(crate) fn begin(asset: &UpdateAsset) -> Result<Option<DownloadJob>, String> {
     crate::platform::distribution::require_direct_update()?;
+    crate::update_check::require_installable_version(&asset.version)?;
     validate_asset(asset)?;
     Ok(begin_download_session(asset))
 }
@@ -171,6 +172,7 @@ pub(crate) fn installation_failure_unseen(prompt_state: &Path) -> bool {
 }
 
 pub(crate) fn ready_path(asset: &UpdateAsset) -> Result<PathBuf, String> {
+    crate::update_check::require_installable_version(&asset.version)?;
     let path = match status(asset) {
         DownloadStatus::Ready { path, .. } => path,
         _ => return Err("安装包尚未下载并通过校验".to_owned()),

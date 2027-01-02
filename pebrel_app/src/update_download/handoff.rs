@@ -345,6 +345,8 @@ pub(super) fn failed_update() -> Option<(UpdateAsset, String)> {
         return None;
     }
     super::validate_asset(&plan.asset).ok()?;
+    // 每个权限域独立过滤旧记录，避免过期交接失败遮住另一个有效下载缓存。
+    crate::update_check::require_installable_version(&plan.asset.version).ok()?;
     Some((plan.asset, result["error"].as_str()?.to_owned()))
 }
 
@@ -371,6 +373,7 @@ pub(super) fn failure_unseen(prompt_state: &Path) -> bool {
 
 pub(crate) fn schedule(asset: &UpdateAsset, windows: &[Session]) -> Result<(), String> {
     crate::platform::distribution::require_direct_update()?;
+    crate::update_check::require_installable_version(&asset.version)?;
     let elevated = crate::platform::elevation::is_elevated().map_err(|error| error.to_string())?;
     super::validate_asset(asset)?;
     if !matches!(super::status(asset), super::DownloadStatus::Ready { .. }) {

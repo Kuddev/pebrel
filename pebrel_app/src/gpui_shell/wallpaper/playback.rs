@@ -1,22 +1,18 @@
 //! App-owned video clock, one decoder source and independently retired window textures.
-use crate::gpui_shell::wallpaper::budgets::GlobalBudgets;
-use crate::gpui_shell::wallpaper::budgets::gpu_budget;
-use crate::platform::{background_media as video, effect_activity::EffectActivity};
+use crate::gpui_shell::wallpaper::budgets::{GlobalBudgets, gpu_budget};
+use crate::platform::background_media as video;
+use crate::platform::effect_activity::EffectActivity;
 use gpui::{
     App, AppContext, Context, RenderImage, StreamImageBudget, StreamImageBudgets,
     StreamImageCompletion, StreamImageHandle, StreamImageLease, Subscription, Task, Window,
     WindowId,
 };
 use image::{Frame, RgbaImage};
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub(super) struct Front {
     pub image: Arc<RenderImage>,
@@ -140,6 +136,7 @@ impl Playback {
     pub fn has_front(&self) -> bool {
         self.presentable && self.front.is_some()
     }
+
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -205,6 +202,7 @@ impl Playback {
             && !cx.reduce_motion()
             && self.placements.values().any(Placement::active)
     }
+
     fn capacity(&self) -> bool {
         self.placements.values().any(|p| {
             p.active()
@@ -213,9 +211,11 @@ impl Playback {
                     || self.front.as_ref().is_none_or(|front| p.painted == Some(front.sequence)))
         })
     }
+
     fn elapsed(&self) -> Duration {
         self.media_time + self.active_since.map_or(Duration::ZERO, |s| s.elapsed())
     }
+
     fn reconcile(&mut self, cx: &mut Context<Self>) {
         // Closing the last placement cancels the owning worker. Reopening waits
         // for its pending result to be refused before starting a fresh source.
@@ -253,6 +253,7 @@ impl Playback {
             self.arm(cx);
         }
     }
+
     fn arm(&mut self, cx: &mut Context<Self>) {
         if !self.permitted(cx)
             || !self.capacity()
@@ -281,6 +282,7 @@ impl Playback {
             });
         }));
     }
+
     fn prepare(&mut self, cx: &mut Context<Self>) {
         if self.producing || self.failed || self.frozen || self.cancellation.load(Ordering::Acquire)
         {
@@ -361,6 +363,23 @@ impl Playback {
                                 crate::i18n::Message::WallpaperVideoCodec,
                                 cx,
                             );
+                        } else if let Some(reason) =
+                            error.downcast_ref::<video::VideoAdmissionError>()
+                        {
+                            use crate::i18n::Message;
+                            let message = match reason {
+                                video::VideoAdmissionError::FileSize => {
+                                    Message::WallpaperVideoFileSize
+                                },
+                                video::VideoAdmissionError::Resolution => {
+                                    Message::WallpaperVideoResolution
+                                },
+                                video::VideoAdmissionError::Format => Message::WallpaperVideoFormat,
+                                video::VideoAdmissionError::FrameRate => {
+                                    Message::WallpaperVideoFrameRate
+                                },
+                            };
+                            crate::gpui_shell::wallpaper::show_wallpaper_warning(message, cx);
                         } else {
                             super::show_media_error(this.kind, cx);
                         }
@@ -370,6 +389,7 @@ impl Playback {
         })
         .detach();
     }
+
     fn publish(&mut self, front: Arc<Front>, cx: &mut Context<Self>) {
         let first = self.front.is_none();
         self.next_at = if first {
@@ -438,6 +458,7 @@ impl Playback {
         })
         .detach();
     }
+
     pub fn freeze(&mut self) {
         self.frozen = true;
         self.cancellation.store(true, Ordering::Release);
@@ -447,6 +468,7 @@ impl Playback {
             cursor.close();
         }
     }
+
     pub fn fail(&mut self, cx: &mut Context<Self>) {
         if !self.failed {
             self.failed = true;
@@ -455,6 +477,7 @@ impl Playback {
             cx.defer(super::refresh_surface_opacity);
         }
     }
+
     fn cancel(&mut self, cx: &mut App) {
         self.cancellation.store(true, Ordering::Release);
         self.generation = self.generation.wrapping_add(1);
@@ -481,6 +504,7 @@ impl Playback {
             cursor.close();
         }
     }
+
     fn refresh_placements(&self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.placements.keys().copied().collect();
         cx.defer(move |cx| {

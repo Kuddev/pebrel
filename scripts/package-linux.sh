@@ -12,9 +12,9 @@ Usage: scripts/package-linux.sh --binary PATH --version VERSION
        [--channel preview --preview-id ID|--channel stable]
        [--output-directory DIR] [--force]
 
-Builds a Linux x86_64 AppImage, portable tar.gz, and Debian package from one
+Builds native Linux x86_64 or aarch64 AppImage, portable tar.gz, and Debian packages from one
 fresh Pebrel release binary. Preview packages require --preview-id; stable
-packages use formal Pebrel metadata and x64 asset names. linuxdeploy must be
+packages use formal Pebrel metadata and x64/arm64 asset names. linuxdeploy must be
 supplied explicitly or through LINUXDEPLOY; CI downloads a pinned,
 SHA-verified copy.
 
@@ -123,8 +123,29 @@ if [[ -n "$preview_id" && ! "$preview_id" =~ ^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$ ]]
   echo "invalid Preview id: $preview_id" >&2
   exit 2
 fi
-if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
-  echo "Linux Preview packages must be built natively on Linux x86_64" >&2
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "Linux packages must be built natively on Linux" >&2
+  exit 1
+fi
+native_architecture="$(uname -m)"
+case "$native_architecture" in
+  x86_64)
+    elf_machine="Advanced Micro Devices X86-64"
+    stable_architecture="x64"
+    deb_architecture="amd64"
+    ;;
+  aarch64)
+    elf_machine="AArch64"
+    stable_architecture="arm64"
+    deb_architecture="arm64"
+    ;;
+  *)
+    echo "unsupported native Linux architecture: $native_architecture" >&2
+    exit 1
+    ;;
+esac
+if [[ "$rpm_mode" != off && "$native_architecture" != x86_64 ]]; then
+  echo "RPM packaging currently requires native Linux x86_64" >&2
   exit 1
 fi
 
@@ -152,7 +173,7 @@ if [[ "$channel" == "stable" ]]; then
   package_name="pebrel"
   package_description="Pebrel GPU-accelerated terminal"
   package_note=""
-  asset_architecture="x64"
+  asset_architecture="$stable_architecture"
   release="$version"
   rpm_suffix="-preview"
   rpm_release=1
@@ -163,7 +184,7 @@ else
   package_name="pebrel-preview"
   package_description="Pebrel cross-platform Preview"
   package_note=" This package is a Preview build and is not a stable release."
-  asset_architecture="x86_64"
+  asset_architecture="$native_architecture"
   release="$version-preview.$preview_id"
   rpm_suffix=""
   rpm_release="0.preview.${preview_id//-/_}"
@@ -272,11 +293,18 @@ if [[ ! -f "$linuxdeploy" || ! -x "$linuxdeploy" ]]; then
 fi
 binary="$(cd "$(dirname "$binary")" && pwd -P)/$(basename "$binary")"
 hook_binary="$(dirname "$binary")/pebrel-hook"
-if [[ ! -f "$hook_binary" || ! -x "$hook_binary" ]] || \
-  ! readelf -h "$hook_binary" | grep -Fq "Advanced Micro Devices X86-64"; then
-  echo "missing or incompatible native hook helper: $hook_binary" >&2
-  exit 1
-fi
+for program in "$binary" "$hook_binary"; do
+  if [[ ! -f "$program" || ! -x "$program" ]]; then
+    echo "missing native executable: $program" >&2
+    exit 1
+  fi
+  header="$(readelf -h "$program")"
+  if [[ "$header" != *"$elf_machine"* || "$header" != *ELF64* ||
+        ! "$header" =~ Type:[[:space:]]+(EXEC|DYN) ]]; then
+    echo "expected native $native_architecture ELF executable: $program" >&2
+    exit 1
+  fi
+done
 python3 "$script_directory/preview_release.py" --check-binary "$binary"
 linuxdeploy="$(cd "$(dirname "$linuxdeploy")" && pwd -P)/$(basename "$linuxdeploy")"
 mkdir -p "$output_directory"
@@ -304,10 +332,6 @@ fi
 version_text="$("$binary" --version 2>&1)"
 if [[ "$version_text" != *"$version"* ]]; then
   echo "binary version does not match package version $version: $version_text" >&2
-  exit 1
-fi
-if ! readelf -h "$binary" | grep -Fq "Advanced Micro Devices X86-64"; then
-  echo "Pebrel binary is not an x86_64 ELF executable" >&2
   exit 1
 fi
 ldd_output="$(ldd "$binary")"
@@ -403,7 +427,7 @@ tool_output="$work/linuxdeploy-output"
 mkdir -p "$tool_output"
 (
   cd "$tool_output"
-  ARCH=x86_64 \
+  ARCH="$native_architecture" \
   APPIMAGE_EXTRACT_AND_RUN=1 \
   NO_STRIP=1 \
     "$linuxdeploy" \
@@ -477,7 +501,7 @@ Package: $package_name
 Version: $expected_deb_version
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: $deb_architecture
 Maintainer: Kuddev <Kuddev@users.noreply.github.com>
 Installed-Size: $installed_size
 Depends: $dependencies, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
@@ -495,7 +519,7 @@ if [[ "$(dpkg-deb --field "$deb_path" Package)" != "$package_name" ]]; then
   echo "Debian package identity verification failed" >&2
   exit 1
 fi
-if [[ "$(dpkg-deb --field "$deb_path" Architecture)" != "amd64" ]]; then
+if [[ "$(dpkg-deb --field "$deb_path" Architecture)" != "$deb_architecture" ]]; then
   echo "Debian package architecture verification failed" >&2
   exit 1
 fi
