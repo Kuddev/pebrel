@@ -12,6 +12,14 @@ const SCROLLBAR_W: f32 = 4.0;
 const SCROLLBAR_MIN_THUMB: f32 = 24.0;
 const SCROLLBAR_SLOP: f32 = 8.0;
 
+/// One lookup per continuous hover. Dropping the task cancels its UI handoff.
+pub(super) struct LocalHover {
+    raw: String,
+    position: Point<Pixels>,
+    prefix: Option<usize>,
+    _task: gpui::Task<()>,
+}
+
 impl TerminalView {
     pub(in crate::gpui_shell::terminal) fn native_result_width(&self) -> Pixels {
         // 结果层不能遮住主滚动条及其真实命中余量。
@@ -226,6 +234,7 @@ impl TerminalView {
         self.stop_selection_scroll();
         self.pending_link_open = false;
         self.link_hover = None;
+        self.local_hover = None;
         self.native_results.toggle_fold(id);
         cx.notify();
     }
@@ -236,7 +245,7 @@ impl TerminalView {
         mods: &gpui::Modifiers,
         cx: &mut Context<Self>,
     ) {
-        let next = if self.selecting {
+        let mut next = if self.selecting {
             None
         } else {
             self.session.as_ref().and_then(|session| {
@@ -254,6 +263,47 @@ impl TerminalView {
                     })
             })
         };
+        if let Some((raw, start)) = next.as_mut().and_then(|hover| hover.local_candidate.take()) {
+            if self.local_hover.as_ref().is_none_or(|cached| cached.raw != raw) {
+                let candidate = raw.clone();
+                let modifiers = *mods;
+                let lookup =
+                    cx.background_spawn(
+                        async move { crate::file_uri::local_hover_prefix(&candidate) },
+                    );
+                let task = cx.spawn(async move |this, cx| {
+                    let prefix = lookup.await;
+                    let _ = this.update(cx, |view, cx| {
+                        let Some(cached) = view.local_hover.as_mut() else { return };
+                        if cached.prefix == prefix {
+                            return;
+                        }
+                        cached.prefix = prefix;
+                        let position = cached.position;
+                        view.update_link_hover(position, &modifiers, cx);
+                    });
+                });
+                self.local_hover =
+                    Some(LocalHover { raw, position, prefix: Some(start), _task: task });
+            }
+            if let Some(cached) = &mut self.local_hover {
+                cached.position = position;
+                if let Some(prefix) = cached.prefix {
+                    let language = crate::gpui_shell::config::ui_language(cx);
+                    let target = &cached.raw[..prefix];
+                    if let Some(hover) = &mut next {
+                        hover.preview =
+                            super::super::osc_links::link_preview(target, self.cols, language);
+                    }
+                    next = next.filter(|hover| {
+                        self.link_grid_point(position)
+                            .is_some_and(|point| self.hover_contains(hover, point))
+                    });
+                }
+            }
+        } else {
+            self.local_hover = None;
+        }
         let changed = match (&self.link_hover, &next) {
             (None, None) => false,
             (Some(prev), Some(new)) => {
@@ -270,7 +320,22 @@ impl TerminalView {
         }
     }
 
+    fn hover_contains(&self, hover: &super::super::osc_links::LinkHover, point: TermPoint) -> bool {
+        if !hover.hint.contains(point) {
+            return false;
+        }
+        let Some(prefix) = self.local_hover.as_ref().and_then(|cached| cached.prefix) else {
+            return true;
+        };
+        // Read through the cell instead of treating byte offsets as grid columns.
+        self.session.as_ref().is_some_and(|session| {
+            session.term.lock().bounds_to_string(*hover.hint.bounds().start(), point).len()
+                <= prefix
+        })
+    }
+
     pub(super) fn clear_link_hover(&mut self, cx: &mut Context<Self>) {
+        self.local_hover = None;
         if self.link_hover.take().is_some() {
             cx.notify();
         }
@@ -795,7 +860,7 @@ impl TerminalView {
             && self
                 .link_grid_point(event.position)
                 .zip(self.link_hover.as_ref())
-                .is_some_and(|(point, hover)| hover.hint.contains(point));
+                .is_some_and(|(point, hover)| self.hover_contains(hover, point));
         if open_link {
             self.try_open_hovered_link(window, cx);
         } else if self.copy_on_select {

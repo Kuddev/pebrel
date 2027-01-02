@@ -556,6 +556,7 @@ impl TerminalView {
             selection_scroll_active: false,
             hint_config: super::super::osc_links::hint_config(),
             link_hover: None,
+            local_hover: None,
             pending_link_open: false,
             copy_on_select,
             last_report_point: None,
