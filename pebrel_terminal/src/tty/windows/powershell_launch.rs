@@ -88,24 +88,24 @@ fn prepared_script(shell: &Shell) -> Option<PathBuf> {
 }
 
 fn original_args(shell: &Shell, script: &Path, directories: &[PathBuf]) -> Option<Vec<String>> {
-    let mut parent = script.parent()?;
-    if parent
+    let parent = script.parent()?;
+    let owned = if parent
         .parent()
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.eq_ignore_ascii_case(SCRIPT_DIRECTORY))
     {
-        if !versioned_generation(parent.file_name()?.to_str()?) {
-            return None;
-        }
-        // 旧版本目录可以已经被清理，只核实它所属的托管根，不要求旧脚本仍存在。
-        parent = parent.parent()?.parent()?;
-    }
-    let parent = parent.canonicalize().ok()?;
-    let owned = directories.iter().any(|directory| {
-        directory.is_absolute()
-            && directory.canonicalize().is_ok_and(|directory| directory == parent)
-    });
+        // 版本与指纹所在的专用层级标识托管脚本；旧 TEMP 可以变化或被整个清理。
+        // 这里只识别旧参数，不读写旧路径，当前脚本仍由本次进程选择的目录生成。
+        versioned_generation(parent.file_name()?.to_str()?)
+    } else {
+        // 旧式平铺文件没有版本身份，仍须核实目录，避免接管用户同名脚本。
+        let parent = parent.canonicalize().ok()?;
+        directories.iter().any(|directory| {
+            directory.is_absolute()
+                && directory.canonicalize().is_ok_and(|directory| directory == parent)
+        })
+    };
     owned.then(|| shell.args()[..shell.args().len() - 5].to_vec())
 }
 
@@ -176,9 +176,17 @@ mod tests {
         for program in ["cmd.exe", "wsl.exe", "bash.exe"] {
             assert!(prepared_script(&prepared(program, &managed)).is_none());
         }
-        let shell = prepared("pwsh.exe", &custom);
-        let script = prepared_script(&shell).unwrap();
-        assert!(original_args(&shell, &script, &[managed.clone()]).is_none());
+        for directory in [
+            custom.clone(),
+            custom.join(SCRIPT_DIRECTORY).join("custom"),
+            custom.join(SCRIPT_DIRECTORY).join("2.5.0-abcdef"),
+            custom.join(generation("2.5.0", b"custom script")),
+            custom.join("user-shell").join(generation("2.5.0", b"custom script")),
+        ] {
+            let shell = prepared("pwsh.exe", &directory);
+            let script = prepared_script(&shell).unwrap();
+            assert!(original_args(&shell, &script, &[managed.clone()]).is_none());
+        }
         for command in [
             "Write-Output test",
             ". '\\\\server\\share\\pebrel_prompt.ps1'",
@@ -189,7 +197,7 @@ mod tests {
             *args.last_mut().unwrap() = command.into();
             assert!(prepared_script(&Shell::new("powershell.exe".into(), args)).is_none());
         }
-        let mut args = shell.args().to_vec();
+        let mut args = prepared("pwsh.exe", &custom).args().to_vec();
         args.insert(0, "-File".into());
         assert!(prepared_script(&Shell::new("powershell.exe".into(), args)).is_none());
     }
@@ -220,6 +228,35 @@ mod tests {
         let unrelated = prepared("powershell.exe", &root.join(SCRIPT_DIRECTORY).join("custom"));
         let script = prepared_script(&unrelated).unwrap();
         assert!(original_args(&unrelated, &script, &[root]).is_none());
+    }
+
+    #[test]
+    fn restored_generation_refreshes_after_its_temporary_root_changes_or_disappears() {
+        let directories = Directories::new();
+        let current = super::super::nebula_prompt_script_path().unwrap();
+        for root in [directories.0.join("old"), directories.0.join("removed")] {
+            let old = root.join(SCRIPT_DIRECTORY).join(generation("2.5.0", b"old script"));
+            let shell = prepared("powershell.exe", &old);
+            let options = crate::tty::Options { shell: Some(shell.clone()), ..Default::default() };
+            let resolved = super::super::resolve_launch_shell(&options);
+            assert_eq!(
+                resolved.args(),
+                super::super::powershell_integration_args(
+                    vec!["-NoLogo".into(), "-NoProfile".into()],
+                    &current,
+                ),
+                "a managed generation must not depend on the previous temporary root: {root:?}",
+            );
+            assert_eq!(resolved.program(), shell.program());
+            assert_eq!(options.shell.as_ref().unwrap().args(), shell.args());
+            assert!(!root.join(SCRIPT_DIRECTORY).exists(), "saved paths are never recreated");
+            let literal = crate::tty::Options {
+                shell: Some(shell.clone()),
+                escape_args: true,
+                ..Default::default()
+            };
+            assert_eq!(super::super::resolve_launch_shell(&literal).args(), shell.args());
+        }
     }
 
     #[test]

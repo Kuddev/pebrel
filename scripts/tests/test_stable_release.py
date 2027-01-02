@@ -134,7 +134,7 @@ class StableReleaseTests(unittest.TestCase):
                 native, release = plan_matrices(event, {}, release_validation=True)
                 self.assertCountEqual(
                     [row["os"] for row in native],
-                    ["ubuntu-24.04", "windows-2022", "windows-11-arm", "macos-26", "macos-26-intel"],
+                    ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "windows-11-arm", "macos-26", "macos-26-intel"],
                 )
                 self.assertCountEqual(
                     [row["os"] for row in release], ["macos-26", "macos-26-intel"],
@@ -214,7 +214,9 @@ class StableReleaseTests(unittest.TestCase):
             self.assertIn('--channel', source)
             self.assertIn('channel" == "stable"', source)
             self.assertIn('stable packages must not include --preview-id', source)
-        self.assertIn('asset_architecture="x64"', linux)
+        self.assertIn('asset_architecture="$stable_architecture"', linux)
+        self.assertIn('stable_architecture="x64"', linux)
+        self.assertIn('stable_architecture="arm64"', linux)
         self.assertIn('asset_architecture="x64"', macos)
         self.assertIn('asset_architecture="arm64"', macos)
 
@@ -354,7 +356,29 @@ class StableReleaseTests(unittest.TestCase):
             with self.subTest(version=version):
                 expected = [name.replace("2.7.2", version) for name in expected_asset_names("2.7.2")]
                 expected.append(f"Pebrel-v{version}-linux-x64-preview.rpm")
+                if version != "2.7.3":
+                    expected.extend(f"Pebrel-v{version}-linux-arm64-preview.{suffix}"
+                                    for suffix in ("AppImage", "deb", "tar.gz"))
                 self.assertCountEqual(expected_asset_names(version), expected)
+
+    def test_linux_arm64_assets_start_after_published_273(self) -> None:
+        self.assertFalse(any("-linux-arm64-" in name for name in expected_asset_names("2.7.3")))
+        version = "2.7.4"
+        arm_names = {f"Pebrel-v{version}-linux-arm64-preview.{suffix}"
+                     for suffix in ("AppImage", "deb", "tar.gz")}
+        self.assertTrue(arm_names.issubset(expected_asset_names(version)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in expected_asset_names(version):
+                if name not in arm_names:
+                    write_fake_asset(root / name)
+            with self.assertRaisesRegex(StableReleaseError, "missing: .*linux-arm64"):
+                validate_assets(root, version)
+            for name in arm_names:
+                write_fake_asset(root / name.replace("-preview.", "."))
+            mark_platform_previews(root, version)
+            self.assertEqual({asset.name for asset in validate_assets(root, version)},
+                             set(expected_asset_names(version)))
 
     def test_273_marks_and_validates_linux_rpm(self) -> None:
         version = "2.7.3"

@@ -1,33 +1,39 @@
 //! Software H.264 source reader. Every COM object is created and released on its worker.
+use super::super::VideoAdmissionError;
 use super::{BgraLayout, Frame, copy_bgra_crop};
 use anyhow::{Result, bail, ensure};
 use gpui::StreamImageBudgets;
-use std::{
-    fs::{File, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
-use windows::{
-    Win32::{
-        Media::MediaFoundation::*,
-        System::{
-            Com::{
-                COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
-                StructuredStorage::{
-                    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
-                },
-            },
-            Variant::VT_I8,
-        },
-    },
-    core::{GUID, HSTRING},
-};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Variant::VT_I8;
+use windows::core::{GUID, HSTRING};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+
+fn output_size(width: u32, height: u32) -> Result<(u32, u32)> {
+    ensure!(
+        width > 0 && height > 0 && width <= 1920 && height <= 1080,
+        VideoAdmissionError::Resolution
+    );
+    // 原生输入与展示帧分别限额；1080p 不能直接进入现有 4 MiB 帧缓冲。
+    Ok(if width <= 1280 && height <= 720 {
+        (width, height)
+    } else if width * 720 >= height * 1280 {
+        (1280, (height * 1280 / width).max(1))
+    } else {
+        ((width * 720 / height).max(1), 720)
+    })
+}
 
 struct Runtime;
 impl Runtime {
@@ -72,10 +78,8 @@ impl Reader {
     pub(super) fn open(path: &Path, budgets: StreamImageBudgets) -> Result<Self> {
         let source = OpenOptions::new().read(true).share_mode(1).open(path)?;
         let bytes = source.metadata()?.len();
-        ensure!(
-            source.metadata()?.is_file() && bytes > 0 && bytes <= 32 * 1024 * 1024,
-            "video file exceeds 32 MiB admission before COM/MF startup"
-        );
+        ensure!(source.metadata()?.is_file() && bytes > 0, "video source is not a nonempty file");
+        ensure!(bytes <= 32 * 1024 * 1024, VideoAdmissionError::FileSize);
         let runtime = Runtime::start()?;
         let mut attributes = None;
         unsafe {
@@ -83,7 +87,8 @@ impl Reader {
         }
         let attributes = attributes.unwrap();
         unsafe {
-            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+            // 普通 video processing 只保证颜色转换；缩放必须启用高级处理并请求输出尺寸。
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
             attributes.SetUINT32(&MF_SOURCE_READER_DISABLE_DXVA, 1)?;
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 0)?;
         }
@@ -99,30 +104,23 @@ impl Reader {
         }
         let native = unsafe { reader.GetNativeMediaType(VIDEO, 0)? };
         let dimensions = unsafe { native.GetUINT64(&MF_MT_FRAME_SIZE)? };
-        let (width, height) = ((dimensions >> 32) as u32, dimensions as u32);
-        ensure!(
-            width > 0
-                && height > 0
-                && width <= 1280
-                && height <= 720
-                && u64::from(width) * u64::from(height) * 4 <= FRAME_LIMIT as u64,
-            "video canvas exceeds 720p admission before sample decode"
-        );
+        let (width, height) = output_size((dimensions >> 32) as u32, dimensions as u32)?;
         ensure!(
             unsafe { native.GetGUID(&MF_MT_SUBTYPE)? } == MFVideoFormat_H264,
-            "system video adapter currently supports H.264 only"
+            VideoAdmissionError::Format
         );
         let rate = unsafe { native.GetUINT64(&MF_MT_FRAME_RATE)? };
         let (numerator, denominator) = (rate >> 32, rate as u32 as u64);
         ensure!(
             numerator > 0 && denominator > 0 && numerator <= denominator * 60,
-            "video frame rate exceeds 60 fps admission"
+            VideoAdmissionError::FrameRate
         );
         let period = Duration::from_nanos(1_000_000_000 * denominator / numerator);
         let requested = unsafe { MFCreateMediaType()? };
         unsafe {
             requested.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             requested.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            requested.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(width) << 32) | u64::from(height))?;
             reader.SetCurrentMediaType(VIDEO, None, &requested)?;
         }
         let layout = Self::admit_output(&reader, width, height, None)?;
@@ -156,7 +154,8 @@ impl Reader {
             actual_format == MFVideoFormat_RGB32
                 && (storage_width == width || storage_width == width.div_ceil(16) * 16)
                 && (storage_height == height || storage_height == height.div_ceil(16) * 16),
-            "converted media type exceeds admitted visible canvas/alignment: expected {width}x{height} RGB32, got {storage_width}x{storage_height} {actual_format:?}"
+            "converted media type exceeds admitted visible canvas/alignment: expected \
+             {width}x{height} RGB32, got {storage_width}x{storage_height} {actual_format:?}"
         );
         let (mut x, mut y) = (0, 0);
         for key in [MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE] {
@@ -331,5 +330,28 @@ impl Reader {
             });
         }
         bail!("video control packets exceeded bounded read admission")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_and_output_canvas_have_independent_limits() {
+        for (input, expected) in [
+            ((1920, 1080), (1280, 720)),
+            ((1440, 1080), (960, 720)),
+            ((1920, 800), (1280, 533)),
+            ((960, 540), (960, 540)),
+            ((1280, 720), (1280, 720)),
+        ] {
+            let size = output_size(input.0, input.1).unwrap();
+            assert_eq!(size, expected);
+            assert!(size.0 as usize * size.1 as usize * 4 <= FRAME_LIMIT);
+        }
+        for input in [(0, 720), (1280, 0), (3840, 2160), (1920, 1081)] {
+            assert!(output_size(input.0, input.1).unwrap_err().is::<VideoAdmissionError>());
+        }
     }
 }
