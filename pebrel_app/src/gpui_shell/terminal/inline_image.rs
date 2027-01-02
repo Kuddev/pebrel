@@ -340,11 +340,10 @@ pub(super) fn decode(pending: PendingInlineImage) -> Result<(u64, InlineImage), 
             render_rgba(buffer)
         },
     };
-    Ok((pending.sequence, InlineImage {
-        image: render_image,
-        placement: pending.placement,
-        decoded_bytes,
-    }))
+    Ok((
+        pending.sequence,
+        InlineImage { image: render_image, placement: pending.placement, decoded_bytes },
+    ))
 }
 
 /// Turn a image transfer into a texture. The protocol transfers pixels in RGB or
@@ -1048,11 +1047,14 @@ mod tests {
             owners.push(ImageIdentity::new());
             let rgba = image::RgbaImage::new(1, 1);
             store
-                .finish(Ok((sequence as u64, InlineImage {
-                    image: Arc::new(RenderImage::new([Frame::new(rgba)])),
-                    placement: placement(owners.last().unwrap()),
-                    decoded_bytes: 4,
-                })))
+                .finish(Ok((
+                    sequence as u64,
+                    InlineImage {
+                        image: Arc::new(RenderImage::new([Frame::new(rgba)])),
+                        placement: placement(owners.last().unwrap()),
+                        decoded_bytes: 4,
+                    },
+                )))
                 .unwrap();
         }
         assert_eq!(store.frame_images().len(), MAX_CACHED_IMAGES);
@@ -1063,11 +1065,14 @@ mod tests {
         let mut store = InlineImageStore::default();
         let owner = ImageIdentity::new();
         store
-            .finish(Ok((0, InlineImage {
-                image: Arc::new(RenderImage::new([Frame::new(image::RgbaImage::new(1, 1))])),
-                placement: placement(&owner),
-                decoded_bytes: 4,
-            })))
+            .finish(Ok((
+                0,
+                InlineImage {
+                    image: Arc::new(RenderImage::new([Frame::new(image::RgbaImage::new(1, 1))])),
+                    placement: placement(&owner),
+                    decoded_bytes: 4,
+                },
+            )))
             .unwrap();
 
         assert_eq!(store.frame_images().len(), 1);
@@ -1094,11 +1099,14 @@ mod tests {
             ]));
             view.update(window, |view, cx| {
                 view.inline_images
-                    .finish(Ok((sequence as u64, InlineImage {
-                        image: render.clone(),
-                        placement: placement(&owner),
-                        decoded_bytes: 32,
-                    })))
+                    .finish(Ok((
+                        sequence as u64,
+                        InlineImage {
+                            image: render.clone(),
+                            placement: placement(&owner),
+                            decoded_bytes: 32,
+                        },
+                    )))
                     .unwrap();
                 view.inline_images.release_retired(None, cx);
             });

@@ -1560,22 +1560,26 @@ fn paint_completion_popup(
     let visible = &items[popup.offset..(popup.offset + popup.rows).min(items.len())];
     let panel_bounds = popup.panel_bounds(bounds.origin);
     let panel_radius = px(6.0);
-    window.paint_drop_shadows(panel_bounds, panel_radius.into(), &[
-        gpui::BoxShadow {
-            color: colors.panel_shadow,
-            offset: point(px(0.0), px(20.0)),
-            blur_radius: px(45.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: colors.panel_shadow.opacity(0.62),
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-            inset: false,
-        },
-    ]);
+    window.paint_drop_shadows(
+        panel_bounds,
+        panel_radius.into(),
+        &[
+            gpui::BoxShadow {
+                color: colors.panel_shadow,
+                offset: point(px(0.0), px(20.0)),
+                blur_radius: px(45.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            gpui::BoxShadow {
+                color: colors.panel_shadow.opacity(0.62),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ],
+    );
     window.paint_quad(fill(panel_bounds, colors.panel_bg).corner_radii(panel_radius));
     window.paint_quad(
         outline(panel_bounds, colors.panel_border, gpui::BorderStyle::Solid)

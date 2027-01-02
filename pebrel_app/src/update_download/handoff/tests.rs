@@ -212,11 +212,10 @@ fn obsolete_update_records(plan: &mut Plan, directory: &Path, update_root: &Path
 
 fn scheduled_snapshot_scope() {
     let elevated = crate::platform::elevation::is_elevated().unwrap();
-    let ordinary = Session::new(0, vec![crate::session::TabSession::single(
-        "ordinary-only".into(),
-        None,
-        None,
-    )]);
+    let ordinary = Session::new(
+        0,
+        vec![crate::session::TabSession::single("ordinary-only".into(), None, None)],
+    );
     crate::session::save_to(&crate::display::nebula_data_dir().join("session.json"), &ordinary)
         .unwrap();
     let update_root = super::super::state_directory("").unwrap();
@@ -234,16 +233,14 @@ fn scheduled_snapshot_scope() {
     let _job = super::super::begin_download_session(&asset).unwrap();
     super::super::session().as_mut().unwrap().status =
         super::super::DownloadStatus::Ready { path: update_root.join(name), bytes: 2 };
-    let before = Session::new(0, vec![crate::session::TabSession::single(
-        "administrator-before".into(),
-        None,
-        None,
-    )]);
-    let after = Session::new(0, vec![crate::session::TabSession::single(
-        "administrator-after".into(),
-        None,
-        None,
-    )]);
+    let before = Session::new(
+        0,
+        vec![crate::session::TabSession::single("administrator-before".into(), None, None)],
+    );
+    let after = Session::new(
+        0,
+        vec![crate::session::TabSession::single("administrator-after".into(), None, None)],
+    );
     schedule(&asset, &[before.clone()]).unwrap();
     assert_eq!(checkpoint_scheduled(&after).unwrap(), elevated);
     let actual = scheduled_windows().unwrap();

@@ -221,10 +221,10 @@ mod tests {
         let shell = prepared("powershell.exe", &old);
         let script = prepared_script(&shell).unwrap();
         assert!(!script.exists());
-        assert_eq!(original_args(&shell, &script, &[root.clone()]).unwrap(), [
-            "-NoLogo",
-            "-NoProfile"
-        ]);
+        assert_eq!(
+            original_args(&shell, &script, &[root.clone()]).unwrap(),
+            ["-NoLogo", "-NoProfile"]
+        );
         let unrelated = prepared("powershell.exe", &root.join(SCRIPT_DIRECTORY).join("custom"));
         let script = prepared_script(&unrelated).unwrap();
         assert!(original_args(&unrelated, &script, &[root]).is_none());

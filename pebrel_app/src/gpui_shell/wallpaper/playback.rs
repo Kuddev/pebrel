@@ -164,15 +164,18 @@ impl Playback {
             };
             let activation = cx.observe_window_activation(window, observe);
             let bounds = cx.observe_window_bounds(window, observe);
-            self.placements.insert(id, Placement {
-                activity,
-                stream: video::STREAM_TEXTURES
-                    .then(|| window.create_stream_image(self.gpu.clone(), cx)),
-                atlas_bytes: None,
-                painted: None,
-                blocked: false,
-                _subscriptions: vec![activation, bounds],
-            });
+            self.placements.insert(
+                id,
+                Placement {
+                    activity,
+                    stream: video::STREAM_TEXTURES
+                        .then(|| window.create_stream_image(self.gpu.clone(), cx)),
+                    atlas_bytes: None,
+                    painted: None,
+                    blocked: false,
+                    _subscriptions: vec![activation, bounds],
+                },
+            );
         }
         self.reconcile(cx);
         let front = self.front.clone()?;

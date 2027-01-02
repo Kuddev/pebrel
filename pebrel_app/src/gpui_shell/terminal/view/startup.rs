@@ -641,15 +641,17 @@ mod tests {
             Some(directory.path())
         );
         assert_eq!(
-            startup_history_directory(&options, &crate::display::SuggestEnv::Wsl {
-                distro: "Debian".into()
-            }),
+            startup_history_directory(
+                &options,
+                &crate::display::SuggestEnv::Wsl { distro: "Debian".into() }
+            ),
             None
         );
         assert_eq!(
-            startup_history_directory(&options, &crate::display::SuggestEnv::Ssh {
-                destination: "example".into()
-            }),
+            startup_history_directory(
+                &options,
+                &crate::display::SuggestEnv::Ssh { destination: "example".into() }
+            ),
             None
         );
         options.working_directory = None;

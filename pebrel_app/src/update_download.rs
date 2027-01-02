@@ -493,15 +493,15 @@ mod tests {
         super::run(old.clone(), crate::i18n::UiLanguage::EnUs);
         assert!(!old.is_current());
         assert!(current.is_current());
-        assert!(matches!(super::status(&asset), super::DownloadStatus::Downloading {
-            downloaded: 0,
-            ..
-        }));
+        assert!(matches!(
+            super::status(&asset),
+            super::DownloadStatus::Downloading { downloaded: 0, .. }
+        ));
         super::set_progress(Some(&current), 25, Some(200));
-        assert!(matches!(super::status(&asset), super::DownloadStatus::Downloading {
-            downloaded: 25,
-            ..
-        }));
+        assert!(matches!(
+            super::status(&asset),
+            super::DownloadStatus::Downloading { downloaded: 25, .. }
+        ));
         super::cancel(&asset);
     }
 
