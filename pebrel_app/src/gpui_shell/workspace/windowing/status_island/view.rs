@@ -300,6 +300,12 @@ impl IslandView {
 
 impl Render for IslandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // Windows 的离开通知只刷新窗口，元素命中测试仍保留最后一个鼠标坐标。
+        // 整个岛以原生窗口 hover 为准，避免 on_hover 卡在旧命中结果上。
+        let hovered = window.is_window_hovered();
+        if self.hovered != hovered {
+            self.hover(hovered, window, cx);
+        }
         self.arm_frame(window, cx);
         let theme = cx.theme();
         let language = crate::gpui_shell::config::ui_language(cx);
@@ -331,9 +337,6 @@ impl Render for IslandView {
             .text_color(theme.foreground)
             .font_family(crate::gpui_shell::typography::UI_FONT_FAMILY)
             .opacity(self.reveal.value())
-            .on_hover(
-                cx.listener(|view, hovered: &bool, window, cx| view.hover(*hovered, window, cx)),
-            )
             .child(
                 h_flex()
                     .id("cli-island-summary")
