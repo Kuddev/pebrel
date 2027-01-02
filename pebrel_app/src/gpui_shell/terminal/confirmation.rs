@@ -1,4 +1,5 @@
 mod choices;
+pub(super) mod claude;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,11 +7,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pebrel_terminal::term::TermMode;
 use regex::Regex;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Confirmation {
     pub id: u64,
     pub question: String,
     pub choices: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TextReply {
+    Codex(u16),
+    Claude(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfirmationDelivery {
+    Pending,
+    Sent,
+    Expired,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -27,6 +41,7 @@ struct Pending {
     allow: String,
     deny: String,
     replies: Vec<String>,
+    text_steps: Option<TextReply>,
 }
 
 #[derive(Default)]
@@ -36,6 +51,7 @@ pub(super) struct ConfirmationState {
     provider_request: Option<String>,
     waiting: bool,
     generation: u64,
+    text_delivery: Option<(u64, ConfirmationDelivery)>,
 }
 
 fn describe(
@@ -98,6 +114,7 @@ impl ConfirmationState {
             self.pending = None;
             self.consumed = None;
             self.provider_request = None;
+            self.text_delivery = None;
         }
     }
 
@@ -115,6 +132,7 @@ impl ConfirmationState {
             self.pending = None;
             self.consumed = None;
             self.provider_request = Some(request.to_owned());
+            self.text_delivery = None;
             self.generation = self.generation.wrapping_add(1);
         }
     }
@@ -133,18 +151,30 @@ impl ConfirmationState {
         mode: TermMode,
         waiting: bool,
     ) -> Option<Confirmation> {
+        if self.text_delivery.is_some_and(|(_, state)| state == ConfirmationDelivery::Pending) {
+            return None;
+        }
         let described = describe(screen, program, session_id, mode, waiting)
             .map(|(fingerprint, question, allow, deny)| {
-                (fingerprint, question, allow, deny, Vec::new(), Vec::new())
+                (fingerprint, question, allow, deny, Vec::new(), Vec::new(), None)
             })
             .or_else(|| {
                 choices::describe(screen, program, session_id, mode, waiting).map(
-                    |(fingerprint, question, labels, replies)| {
-                        (fingerprint, question, String::new(), String::new(), labels, replies)
+                    |(fingerprint, question, labels, replies, text_steps)| {
+                        (
+                            fingerprint,
+                            question,
+                            String::new(),
+                            String::new(),
+                            labels,
+                            replies,
+                            text_steps,
+                        )
                     },
                 )
             });
-        let Some((fingerprint, question, allow, deny, choices, replies)) = described else {
+        let Some((fingerprint, question, allow, deny, choices, replies, text_steps)) = described
+        else {
             self.invalidate();
             return None;
         };
@@ -158,7 +188,8 @@ impl ConfirmationState {
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let public = Confirmation { id: NEXT.fetch_add(1, Ordering::Relaxed), question, choices };
-        self.pending = Some(Pending { public: public.clone(), fingerprint, allow, deny, replies });
+        self.pending =
+            Some(Pending { public: public.clone(), fingerprint, allow, deny, replies, text_steps });
         Some(public)
     }
 
@@ -208,7 +239,8 @@ impl ConfirmationState {
                 _ => return None,
             }
         } else {
-            let (current, _, _, _) = choices::describe(screen, program, session_id, mode, waiting)?;
+            let (current, _, _, _, _) =
+                choices::describe(screen, program, session_id, mode, waiting)?;
             if current != pending.fingerprint {
                 return None;
             }
@@ -216,6 +248,50 @@ impl ConfirmationState {
         };
         self.consumed = self.pending.take().map(|pending| pending.fingerprint);
         Some(reply.into_bytes())
+    }
+
+    pub fn can_answer_text(&self, request_id: u64) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.public.id == request_id && pending.text_steps.is_some())
+    }
+
+    pub fn answer_text(
+        &mut self,
+        request_id: u64,
+        screen: &str,
+        program: &str,
+        session_id: Option<&str>,
+        mode: TermMode,
+        waiting: bool,
+    ) -> Option<(TextReply, String)> {
+        let pending = self.pending.as_ref()?;
+        if pending.public.id != request_id {
+            return None;
+        }
+        let (current, _, _, _, steps) =
+            choices::describe(screen, program, session_id, mode, waiting)?;
+        if current != pending.fingerprint {
+            return None;
+        }
+        let steps = steps?;
+        let question = pending.public.question.clone();
+        self.consumed = self.pending.take().map(|pending| pending.fingerprint);
+        self.text_delivery = Some((request_id, ConfirmationDelivery::Pending));
+        Some((steps, question))
+    }
+
+    pub fn text_delivery(&self) -> Option<(u64, ConfirmationDelivery)> {
+        self.text_delivery
+    }
+
+    pub fn finish_text(&mut self, request_id: u64, accepted: bool) {
+        if self.text_delivery.is_some_and(|(id, _)| id == request_id) {
+            self.text_delivery = Some((
+                request_id,
+                if accepted { ConfirmationDelivery::Sent } else { ConfirmationDelivery::Expired },
+            ));
+        }
     }
 }
 

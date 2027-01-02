@@ -71,6 +71,150 @@ impl TerminalView {
             std::str::from_utf8(if submit { &reply[..reply.len() - 1] } else { &reply }).unwrap();
         let bytes = super::super::keymap::encode_choice_text(text, &mode);
         self.write_input(bytes, cx);
+        self.after_confirmation_reply(submit, cx);
+        true
+    }
+
+    pub(crate) fn can_answer_confirmation_text(&self, request_id: u64) -> bool {
+        self.confirmation.can_answer_text(request_id)
+    }
+
+    pub(crate) fn confirmation_text_delivery(
+        &self,
+    ) -> Option<(u64, super::super::confirmation::ConfirmationDelivery)> {
+        self.confirmation.text_delivery()
+    }
+
+    pub(crate) fn answer_confirmation_text(
+        &mut self,
+        request_id: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session.is_none()
+            || self.pending_runtime_submit.is_some()
+            || crate::runtime_api::validate_paste_text(text).is_err()
+        {
+            return false;
+        }
+        let Some((screen, mode)) = self.runtime_screen_state() else { return false };
+        let waiting = self.confirmation_waiting();
+        let Some((reply, question)) = self.confirmation.answer_text(
+            request_id,
+            &screen,
+            self.running_program.as_deref().unwrap_or_default(),
+            self.ai_session.as_ref().map(|identity| identity.session_id.as_str()),
+            mode,
+            waiting,
+        ) else {
+            return false;
+        };
+        match reply {
+            super::super::confirmation::TextReply::Codex(steps) => {
+                let mut bytes = crate::input::terminal_input::build_runtime_sequence(
+                    crate::runtime_api::RuntimeKey::Down,
+                    Default::default(),
+                    steps,
+                    mode,
+                );
+                bytes.extend(crate::input::terminal_input::build_runtime_codex_submission(
+                    text, mode,
+                ));
+                self.write_input(bytes, cx);
+                self.confirmation.finish_text(request_id, true);
+                self.after_confirmation_reply(false, cx);
+            },
+            super::super::confirmation::TextReply::Claude(other) => {
+                self.write_input(
+                    super::super::keymap::encode_choice_text(&other.to_string(), &mode),
+                    cx,
+                );
+                self.send_claude_answer(request_id, other, question, text.to_owned(), cx);
+            },
+        }
+        true
+    }
+
+    fn send_claude_answer(
+        &mut self,
+        request_id: u64,
+        other: u8,
+        question: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut epoch = self.prompt_input_epoch;
+        let mut generation = self.confirmation_generation();
+        let expected_mode = self.term_mode();
+        let session = self.ai_session.as_ref().map(|identity| identity.session_id.clone());
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut pasted = false;
+            // React 先切换 Other 焦点再接收文字；每一步以当前屏幕回显为准，固定等待不是成功依据。
+            for _ in 0..30 {
+                executor.timer(std::time::Duration::from_millis(40)).await;
+                let progress = this
+                    .update(cx, |view, cx| {
+                        if view.prompt_input_epoch != epoch
+                            || view.confirmation_generation() != generation
+                            || !view.confirmation_waiting()
+                            || view
+                                .running_program
+                                .as_deref()
+                                .and_then(crate::ai_agents::AgentKind::parse)
+                                != Some(crate::ai_agents::AgentKind::Claude)
+                            || view.term_mode() != expected_mode
+                            || view.ai_session.as_ref().map(|identity| identity.session_id.as_str())
+                                != session.as_deref()
+                        {
+                            view.confirmation.finish_text(request_id, false);
+                            cx.emit(TerminalViewEvent::TitleChanged);
+                            return None;
+                        }
+                        let Some((screen, mode)) = view.runtime_screen_state() else {
+                            view.confirmation.finish_text(request_id, false);
+                            cx.emit(TerminalViewEvent::TitleChanged);
+                            return None;
+                        };
+                        if !super::super::confirmation::claude::text_entry(
+                            &screen,
+                            &question,
+                            other,
+                            pasted.then_some(text.as_str()),
+                        ) {
+                            return Some((epoch, generation, pasted));
+                        }
+                        if pasted {
+                            let bytes =
+                                crate::input::terminal_input::build_runtime_deferred_submission(
+                                    Some("claude"),
+                                    mode,
+                                );
+                            view.write_input(bytes, cx);
+                            view.confirmation.finish_text(request_id, true);
+                            view.after_confirmation_reply(false, cx);
+                            return None;
+                        }
+                        view.paste_now_impl(&text, false, cx);
+                        Some((view.prompt_input_epoch, view.confirmation_generation(), true))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((next_epoch, next_generation, next_pasted)) = progress else { return };
+                epoch = next_epoch;
+                generation = next_generation;
+                pasted = next_pasted;
+            }
+            let _ = this.update(cx, |view, cx| {
+                view.confirmation.finish_text(request_id, false);
+                cx.emit(TerminalViewEvent::TitleChanged);
+            });
+        })
+        .detach();
+        cx.emit(TerminalViewEvent::TitleChanged);
+    }
+
+    fn after_confirmation_reply(&mut self, submit: bool, cx: &mut Context<Self>) {
         let epoch = self.prompt_input_epoch;
         let generation = self.confirmation_generation();
         let executor = cx.background_executor().clone();
@@ -127,7 +271,6 @@ impl TerminalView {
         })
         .detach();
         cx.emit(TerminalViewEvent::TitleChanged);
-        true
     }
 }
 
@@ -239,5 +382,110 @@ mod tests {
         window.background_executor.advance_clock(Duration::from_millis(800));
         window.run_until_parked();
         assert!(input(&receiver).is_empty());
+    }
+
+    #[gpui::test]
+    fn codex_other_answer_selects_other_then_submits_one_bracketed_paste(cx: &mut TestAppContext) {
+        let (view, window, receiver) = open(cx);
+        view.update(window, |view, cx| {
+            waiting(view, "codex", "Question 1/1 (1 unanswered)\nChoose a scope.\n› 1. Current\n  2. All\n  3. None of the above  Add details in notes\ntab to add notes | enter to submit answer | esc to interrupt", "confirmation-test-other", cx);
+            feed(view, b"\x1b[?2004h");
+            let request = view.capture_confirmation().unwrap();
+            assert!(view.can_answer_confirmation_text(request.id));
+            assert!(!view.answer_confirmation_text(request.id, "unsafe\x1btext", cx));
+            assert!(view.answer_confirmation_text(request.id, "自定义范围", cx));
+            assert!(!view.answer_confirmation_text(request.id, "第二次", cx));
+        });
+        assert_eq!(
+            input(&receiver),
+            ["\x1b[B\x1b[B\x1b[200~自定义范围\x1b[201~\x1b[C\r".as_bytes().to_vec()]
+        );
+        window.run_until_parked();
+        window.background_executor.advance_clock(Duration::from_millis(800));
+        window.run_until_parked();
+        assert!(input(&receiver).is_empty());
+    }
+
+    const CLAUDE_QUESTION: &str = "────────\n← [ ] Theme [ ] Scope √ Submit →\n选择预览主题。\n> 1. Light\n  2. Dark\n  3. Type something.\n────────\n  4. Chat about this\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel";
+
+    fn claude_editor(text: &str) -> String {
+        CLAUDE_QUESTION
+            .replace("> 1.", "  1.")
+            .replace("  3. Type something.", &format!("> 3. {text}"))
+            .replace(" · Esc", " · ctrl+g to edit in Notepad · Esc")
+    }
+
+    fn redraw(view: &mut TerminalView, screen: &str) {
+        feed(view, b"\x1b[2J\x1b[H");
+        feed(view, screen.replace('\n', "\r\n").as_bytes());
+    }
+
+    #[gpui::test]
+    fn claude_other_answer_waits_for_editor_and_text_echo(cx: &mut TestAppContext) {
+        use super::super::super::confirmation::ConfirmationDelivery;
+        let (view, window, receiver) = open(cx);
+        let request_id = view.update(window, |view, cx| {
+            waiting(view, "claude", CLAUDE_QUESTION, "confirmation-claude-other", cx);
+            feed(view, b"\x1b[?2004h");
+            let request = view.capture_confirmation().unwrap();
+            assert!(view.answer_confirmation_text(request.id, "自定义主题", cx));
+            assert!(!view.answer_confirmation_text(request.id, "重复", cx));
+            request.id
+        });
+        assert_eq!(input(&receiver), [b"3".to_vec()]);
+        window.run_until_parked();
+        window.background_executor.advance_clock(Duration::from_millis(40));
+        window.run_until_parked();
+        assert!(input(&receiver).is_empty(), "focus must be visible before pasting");
+        view.update(window, |view, _| redraw(view, &claude_editor("Type something.")));
+        window.background_executor.advance_clock(Duration::from_millis(40));
+        window.run_until_parked();
+        assert_eq!(input(&receiver), ["\x1b[200~自定义主题\x1b[201~".as_bytes().to_vec()]);
+        window.background_executor.advance_clock(Duration::from_millis(40));
+        window.run_until_parked();
+        assert!(input(&receiver).is_empty(), "submission must wait for the pasted text echo");
+        view.update(window, |view, _| redraw(view, &claude_editor("自定义主题")));
+        window.background_executor.advance_clock(Duration::from_millis(40));
+        window.run_until_parked();
+        assert_eq!(input(&receiver), [b"\x1b[C\r".to_vec()]);
+        view.update(window, |view, _| {
+            assert_eq!(
+                view.confirmation_text_delivery(),
+                Some((request_id, ConfirmationDelivery::Sent))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn claude_manual_input_cancels_pending_text_submission(cx: &mut TestAppContext) {
+        use super::super::super::confirmation::ConfirmationDelivery;
+        let (view, window, receiver) = open(cx);
+        let request_id = view.update(window, |view, cx| {
+            waiting(view, "claude", CLAUDE_QUESTION, "confirmation-claude-cancel", cx);
+            feed(view, b"\x1b[?2004h");
+            let request = view.capture_confirmation().unwrap();
+            assert!(view.answer_confirmation_text(request.id, "自定义主题", cx));
+            redraw(view, &claude_editor("Type something."));
+            request.id
+        });
+        assert_eq!(input(&receiver), [b"3".to_vec()]);
+        window.run_until_parked();
+        window.background_executor.advance_clock(Duration::from_millis(40));
+        window.run_until_parked();
+        assert_eq!(input(&receiver), ["\x1b[200~自定义主题\x1b[201~".as_bytes().to_vec()]);
+        view.update(window, |view, cx| {
+            view.write_input(b"x".to_vec(), cx);
+            redraw(view, &claude_editor("自定义主题"));
+        });
+        assert_eq!(input(&receiver), [b"x".to_vec()]);
+        window.background_executor.advance_clock(Duration::from_millis(80));
+        window.run_until_parked();
+        assert!(input(&receiver).is_empty(), "manual input must cancel the deferred Enter");
+        view.update(window, |view, _| {
+            assert_eq!(
+                view.confirmation_text_delivery(),
+                Some((request_id, ConfirmationDelivery::Expired))
+            );
+        });
     }
 }

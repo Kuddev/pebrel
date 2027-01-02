@@ -2,17 +2,25 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FontWeight, Hsla, IntoElement, Render, TransformationMatrix, Window,
-    canvas, div, point, px, relative, size,
+    App, Bounds, Context, Entity, Focusable as _, FontWeight, Hsla, IntoElement, Render,
+    Subscription, TransformationMatrix, Window, canvas, div, point, px, relative, size,
 };
 
 use super::Task;
 use crate::gpui_shell::prelude::*;
+use crate::gpui_shell::terminal::confirmation::ConfirmationDelivery;
 use crate::gpui_shell::terminal::view::SidebarActivity;
 use crate::i18n::Message;
 use crate::motion::{MotionClock, MotionPolicy, MotionRole, Tween, ValueTween};
 use crate::platform::status_island::{self as native, Geometry, WorkArea};
 use crate::taskbar::TaskProgress;
+
+struct AnswerDraft {
+    pane_id: u64,
+    request_id: u64,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
 
 pub(super) struct IslandView {
     tasks: Vec<Task>,
@@ -30,6 +38,8 @@ pub(super) struct IslandView {
     clock: MotionClock,
     started: Instant,
     pending_frame: bool,
+    reply_feedback: Option<(u64, u64, ConfirmationDelivery)>,
+    draft: Option<AnswerDraft>,
 }
 
 impl IslandView {
@@ -52,6 +62,8 @@ impl IslandView {
             clock: MotionClock::default(),
             started: cx.background_executor().now(),
             pending_frame: false,
+            reply_feedback: None,
+            draft: None,
         }
     }
 
@@ -79,6 +91,41 @@ impl IslandView {
             cx.notify();
         }
         if self.tasks != tasks || self.area != area {
+            if let Some((pane, request, state)) = &mut self.reply_feedback
+                && let Some((_, delivery)) = tasks
+                    .iter()
+                    .find(|task| task.pane_id == *pane)
+                    .and_then(|task| task.text_delivery)
+                    .filter(|(id, _)| *id == *request)
+            {
+                *state = delivery;
+            }
+            if self.draft.as_ref().is_some_and(|draft| {
+                !tasks.iter().any(|task| {
+                    task.pane_id == draft.pane_id
+                        && task
+                            .question
+                            .as_ref()
+                            .is_some_and(|question| question.id == draft.request_id)
+                })
+            }) {
+                self.draft = None;
+                if !self.hovered {
+                    self.hover(false, window, cx);
+                }
+            }
+            if self.reply_feedback.is_some_and(|(pane, request, _)| {
+                !tasks.iter().any(|task| {
+                    task.pane_id == pane
+                        && matches!(
+                            task.activity,
+                            SidebarActivity::Attention | SidebarActivity::WaitingInput
+                        )
+                        && task.question.as_ref().is_none_or(|question| question.id == request)
+                })
+            }) {
+                self.reply_feedback = None;
+            }
             self.tasks = tasks;
             self.area = area;
             self.resize(window, cx);
@@ -103,7 +150,16 @@ impl IslandView {
 
     fn target_size(&self) -> [f32; 2] {
         self.area.fit(if self.expanded {
-            [430.0, 104.0 + self.tasks.len().min(5) as f32 * 72.0]
+            let rows =
+                self.tasks
+                    .iter()
+                    .map(|task| {
+                        72.0 + task.question.as_ref().map_or(0.0, |question| {
+                            104.0 + question.choices.len().max(2) as f32 * 40.0
+                        })
+                    })
+                    .sum::<f32>();
+            [430.0, 104.0 + rows.min(456.0)]
         } else {
             [330.0, 60.0]
         })
@@ -137,7 +193,14 @@ impl IslandView {
                 timer.await;
                 let _ = view.update_in(cx, |view, window, cx| {
                     // 短暂越过圆角或原生 resize 边界不触发收起，旧回调不能覆盖重新进入。
-                    if view.hover_generation == generation && !view.hovered && !view.pinned {
+                    let editing = view.draft.as_ref().is_some_and(|draft| {
+                        draft.input.read(cx).focus_handle(cx).is_focused(window)
+                    });
+                    if view.hover_generation == generation
+                        && !view.hovered
+                        && !view.pinned
+                        && !editing
+                    {
                         view.set_expanded(false, window, cx);
                     }
                 });
@@ -223,7 +286,7 @@ impl IslandView {
         });
     }
 
-    fn task_row(&self, task: &Task, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn task_row(&self, task: &Task, cx: &Context<'_, Self>) -> gpui::AnyElement {
         let theme = cx.theme();
         let language = crate::gpui_shell::config::ui_language(cx);
         let (label, color) = activity_style(task.activity, cx);
@@ -267,7 +330,7 @@ impl IslandView {
                     div().h_full().w(relative(f32::from(value) / 100.0)).rounded_full().bg(color),
                 ));
         }
-        h_flex()
+        let header = h_flex()
             .id(("cli-island-task", pane_id))
             .h(px(72.0))
             .flex_shrink_0()
@@ -288,7 +351,225 @@ impl IslandView {
                     super::super::super::focus_notification(Some(pane_id), cx);
                     super::sync(cx);
                 });
-            })
+            });
+        let feedback = self.reply_feedback.filter(|(pane, _, _)| *pane == pane_id);
+        if task.question.is_none() && feedback.is_none() {
+            return header.into_any_element();
+        }
+        let mut card = v_flex()
+            .id(("cli-island-question", pane_id))
+            .w_full()
+            .flex_shrink_0()
+            .rounded(px(12.0))
+            .bg(theme.muted.opacity(0.35))
+            .mb(px(6.0))
+            .child(header);
+        if let Some(question) = &task.question {
+            let request_id = question.id;
+            let labels = if question.choices.is_empty() {
+                vec![
+                    language.text(Message::CommonYes).to_owned(),
+                    language.text(Message::CommonNo).to_owned(),
+                ]
+            } else {
+                question.choices.clone()
+            };
+            card = card.child(
+                v_flex()
+                    .px(px(12.0))
+                    .pb(px(12.0))
+                    .gap(px(6.0))
+                    .child(div().text_size(px(13.0)).mb(px(3.0)).child(question.question.clone()))
+                    .children(labels.into_iter().enumerate().map(|(choice, label)| {
+                        h_flex()
+                            .id(("cli-island-choice", choice))
+                            .min_h(px(34.0))
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .gap(px(9.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.popover)
+                            .cursor_pointer()
+                            .hover(|option| option.bg(theme.muted))
+                            .active(|option| option.bg(theme.primary.opacity(0.16)))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted_foreground)
+                                    .child((choice + 1).to_string()),
+                            )
+                            .child(div().flex_1().min_w_0().text_size(px(12.0)).child(label))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.reply(pane_id, request_id, choice, cx);
+                            }))
+                    })),
+            );
+            if let Some(draft) = self
+                .draft
+                .as_ref()
+                .filter(|draft| draft.pane_id == pane_id && draft.request_id == request_id)
+            {
+                card = card.child(
+                    v_flex()
+                        .px(px(12.0))
+                        .pb(px(12.0))
+                        .gap(px(8.0))
+                        .child(Input::new(&draft.input).h(px(76.0)).w_full())
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("cli-island-cancel-answer")
+                                        .label(language.text(Message::CommonCancel))
+                                        .small()
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.draft = None;
+                                            view.resize(window, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cli-island-send-answer")
+                                        .label(language.text(Message::CliIslandSendAnswer))
+                                        .small()
+                                        .primary()
+                                        .disabled(draft.input.read(cx).value().trim().is_empty())
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.submit_text(window, cx)
+                                        })),
+                                ),
+                        ),
+                );
+            } else if task.text_answer {
+                card = card.child(
+                    div().px(px(12.0)).pb(px(12.0)).child(
+                        Button::new(("cli-island-write-answer", pane_id))
+                            .label(language.text(Message::CliIslandWriteAnswer))
+                            .small()
+                            .w_full()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.begin_answer(pane_id, request_id, window, cx)
+                            })),
+                    ),
+                );
+            }
+        }
+        if let Some((_, _, delivery)) = feedback {
+            let (message, color) = match delivery {
+                ConfirmationDelivery::Pending => {
+                    (Message::CliIslandSendingAnswer, theme.muted_foreground)
+                },
+                ConfirmationDelivery::Sent => (Message::CliIslandAnswerSent, theme.success),
+                ConfirmationDelivery::Expired => {
+                    (Message::CommonConfirmationExpired, theme.warning)
+                },
+            };
+            card = card.child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(10.0))
+                    .text_size(px(11.0))
+                    .text_color(color)
+                    .child(language.text(message)),
+            );
+        }
+        card.into_any_element()
+    }
+
+    fn reply(&mut self, pane_id: u64, request_id: u64, choice: usize, cx: &mut Context<'_, Self>) {
+        // 不走通知的还原窗口入口；选项点击保留前台应用，终端会再次校验当前请求。
+        let accepted =
+            super::super::super::notification_view(pane_id, cx).is_some_and(|terminal| {
+                terminal.update(cx, |terminal, cx| terminal.answer_choice(request_id, choice, cx))
+            });
+        self.reply_feedback = Some((
+            pane_id,
+            request_id,
+            if accepted { ConfirmationDelivery::Sent } else { ConfirmationDelivery::Expired },
+        ));
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.pane_id == pane_id)
+            && task.question.as_ref().is_some_and(|question| question.id == request_id)
+        {
+            task.question = None;
+        }
+        cx.notify();
+        cx.defer(super::sync);
+    }
+
+    fn begin_answer(
+        &mut self,
+        pane_id: u64,
+        request_id: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .rows(2)
+                .soft_wrap(true)
+                .submit_on_enter(true)
+                .placeholder(language.text(Message::CliIslandAnswerPlaceholder))
+        });
+        let subscription = cx.subscribe_in(&input, window, |view, input, event, window, cx| {
+            if view.draft.as_ref().is_none_or(|draft| draft.input != *input) {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => view.submit_text(window, cx),
+                InputEvent::Blur if !view.hovered => view.hover(false, window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {},
+            }
+        });
+        self.draft = Some(AnswerDraft {
+            pane_id,
+            request_id,
+            input: input.clone(),
+            _subscription: subscription,
+        });
+        // 仅用户明确选择输入文字时获取键盘焦点；hover 和选项点击仍不激活窗口。
+        window.activate_window();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.resize(window, cx);
+        cx.notify();
+    }
+
+    fn submit_text(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(draft) = self.draft.as_ref() else { return };
+        let (pane_id, request_id) = (draft.pane_id, draft.request_id);
+        let text = draft.input.read(cx).value();
+        if text.trim().is_empty() {
+            return;
+        }
+        let accepted =
+            super::super::super::notification_view(pane_id, cx).is_some_and(|terminal| {
+                terminal.update(cx, |terminal, cx| {
+                    terminal.answer_confirmation_text(request_id, &text, cx)
+                })
+            });
+        self.reply_feedback = Some((
+            pane_id,
+            request_id,
+            if accepted { ConfirmationDelivery::Pending } else { ConfirmationDelivery::Expired },
+        ));
+        self.draft = None;
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.pane_id == pane_id) {
+            task.question = None;
+        }
+        // 编辑期间已离开鼠标的计时器会被焦点挡住；提交后重新安排收起。
+        if !self.hovered {
+            self.hover(false, window, cx);
+        }
+        self.resize(window, cx);
+        cx.notify();
+        cx.defer(super::sync);
     }
 }
 

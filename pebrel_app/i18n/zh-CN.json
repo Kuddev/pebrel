@@ -172,7 +172,12 @@
     "ready": "就绪",
     "pin": "固定",
     "collapse": "收起",
-    "return_hint": "点击任务，返回对应终端"
+    "return_hint": "点击任务，返回对应终端",
+    "answer_sent": "答案已发送",
+    "write_answer": "填写其他答案",
+    "answer_placeholder": "输入答案 · Shift+Enter 换行",
+    "send_answer": "发送答案",
+    "sending_answer": "正在发送答案…"
   },
   "notification": {
     "bell": "终端响铃",

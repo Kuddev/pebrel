@@ -1,5 +1,8 @@
 # Minimized CLI status island ownership
 
+Superseded in part by [display-paced hover animation](windowing/status_island/2027-01-02-display-paced-hover-animation.md)
+and [island question replies](../terminal/confirmation/2027-01-02-island-question-replies.md).
+
 ## Status
 
 Implemented and built on Windows; native interaction and visual acceptance remain

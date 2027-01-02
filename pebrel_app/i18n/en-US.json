@@ -172,7 +172,12 @@
     "ready": "Ready",
     "pin": "Pin",
     "collapse": "Collapse",
-    "return_hint": "Click a task to return to its terminal"
+    "return_hint": "Click a task to return to its terminal",
+    "answer_sent": "Answer sent",
+    "write_answer": "Write a different answer",
+    "answer_placeholder": "Your answer · Shift+Enter for a new line",
+    "send_answer": "Send answer",
+    "sending_answer": "Sending answer…"
   },
   "notification": {
     "bell": "Terminal bell",

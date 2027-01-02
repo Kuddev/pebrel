@@ -3,7 +3,7 @@
 use super::*;
 use unicode_width::UnicodeWidthChar as _;
 
-type Choices = (Fingerprint, String, Vec<String>, Vec<String>);
+pub(super) type Choices = (Fingerprint, String, Vec<String>, Vec<String>, Option<TextReply>);
 
 pub(super) fn describe(
     screen: &str,
@@ -12,6 +12,9 @@ pub(super) fn describe(
     mode: TermMode,
     waiting: bool,
 ) -> Option<Choices> {
+    if crate::ai_agents::AgentKind::parse(program) == Some(crate::ai_agents::AgentKind::Claude) {
+        return super::claude::describe(screen, program, session_id, mode, waiting);
+    }
     if !waiting
         || crate::ai_agents::AgentKind::parse(program) != Some(crate::ai_agents::AgentKind::Codex)
     {
@@ -39,6 +42,8 @@ pub(super) fn describe(
     let mut replies = Vec::new();
     let mut first_row = None;
     let mut continuation = false;
+    let mut selected = None;
+    let mut other = None;
     for (ix, line) in context[..context.len() - 1].iter().enumerate() {
         let Some(captures) = row.captures(line) else {
             if continuation {
@@ -64,14 +69,17 @@ pub(super) fn describe(
             return None;
         }
         first_row.get_or_insert(ix);
+        if line.starts_with(['›', '❯', '>']) {
+            selected = Some(number);
+        }
         let label = captures[2].split_whitespace().collect::<Vec<_>>().join(" ");
         if label.chars().count() > 240 {
             return None;
         }
         if question {
-            // Codex's Other/notes path needs free text and cannot be answered
-            // by selecting an advertised option. Keep that path in the terminal.
+            // 数字选中 Other 会直接推进题目。自由回答先用方向键选中，再粘贴备注。
             if label.starts_with("Other") || label.starts_with("None of the above") {
+                other = Some(number);
                 continue;
             }
             replies.push(number.to_string());
@@ -99,6 +107,10 @@ pub(super) fn describe(
         question,
         labels,
         replies,
+        mode.contains(TermMode::BRACKETED_PASTE)
+            .then(|| other?.checked_sub(selected?).and_then(|steps| u16::try_from(steps).ok()))
+            .flatten()
+            .map(TextReply::Codex),
     ))
 }
 
@@ -134,7 +146,7 @@ mod tests {
     #[test]
     fn approval_uses_the_advertised_shortcut_and_rejects_unknown_controls() {
         let prompt = "Grant permissions?\n› 1. For this turn (y)\n2. Deny (d)\nPress enter to confirm or esc to cancel";
-        let (_, _, labels, replies) =
+        let (_, _, labels, replies, _) =
             describe(prompt, "codex", None, TermMode::empty(), true).unwrap();
         assert_eq!(labels, ["For this turn", "Deny"]);
         assert_eq!(replies, ["y", "d"]);
@@ -152,7 +164,7 @@ mod tests {
     #[test]
     fn wrapped_choice_descriptions_keep_their_text_without_terminal_column_padding() {
         let screen = "Question 1/1 (1 unanswered)\n选择预览主题。\n› 1. Light (Recommended)     Keeps the selected preview\n                            readable.\n  2. 深色                    适合低光环境并保持正\n                            常。\n  3. None of the above      Optionally, add details in\n                            notes (tab).\ntab to add notes | enter to submit answer | esc to interrupt";
-        let (_, question, labels, replies) =
+        let (_, question, labels, replies, _) =
             describe(screen, "codex", Some("s"), TermMode::empty(), true).unwrap();
         assert_eq!(question, "选择预览主题。");
         assert_eq!(
@@ -163,5 +175,27 @@ mod tests {
             ]
         );
         assert_eq!(replies, ["1", "2"]);
+    }
+
+    #[test]
+    fn other_text_is_bound_to_the_current_selection_and_bracketed_paste() {
+        let screen = QUESTION.replace(
+            "tab to add notes",
+            "  3. None of the above  Add details in notes\ntab to add notes",
+        );
+        let mut state = ConfirmationState::default();
+        let mode = TermMode::BRACKETED_PASTE;
+        let request = state.capture(&screen, "codex", Some("s"), mode, true).unwrap();
+        assert!(state.can_answer_text(request.id));
+        let moved = screen.replace("› 1.", "  1.").replace("  2.", "› 2.");
+        assert!(state.answer_text(request.id, &moved, "codex", Some("s"), mode, true).is_none());
+        assert_eq!(
+            state.answer_text(request.id, &screen, "codex", Some("s"), mode, true),
+            Some((TextReply::Codex(2), "Choose a scope.".to_owned()))
+        );
+        assert!(state.answer_text(request.id, &screen, "codex", Some("s"), mode, true).is_none());
+        let mut state = ConfirmationState::default();
+        let request = state.capture(&screen, "codex", Some("s"), TermMode::empty(), true).unwrap();
+        assert!(!state.can_answer_text(request.id));
     }
 }

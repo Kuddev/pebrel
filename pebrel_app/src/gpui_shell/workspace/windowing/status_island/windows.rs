@@ -6,6 +6,7 @@ use gpui_component::Root;
 use std::time::{Duration, Instant};
 
 use super::super::{WindowRegistry, WindowRole, WorkspaceTab, native_hwnd};
+use crate::gpui_shell::terminal::confirmation::{Confirmation, ConfirmationDelivery};
 use crate::gpui_shell::terminal::view::SidebarActivity;
 use crate::i18n::Message;
 use crate::platform::status_island::{self as native, WorkArea};
@@ -22,6 +23,9 @@ struct Task {
     detail: SharedString,
     activity: SidebarActivity,
     progress: TaskProgress,
+    question: Option<Confirmation>,
+    text_answer: bool,
+    text_delivery: Option<(u64, ConfirmationDelivery)>,
 }
 
 impl Task {
@@ -74,7 +78,7 @@ fn retry_later(cx: &mut App) {
     cx.global_mut::<StatusIsland>().retry_after = Some(retry_after);
 }
 
-fn snapshot(cx: &App) -> (Vec<Task>, Option<WorkArea>, bool) {
+fn snapshot(cx: &mut App) -> (Vec<Task>, Option<WorkArea>, bool) {
     let registry = cx.global::<WindowRegistry>();
     let mut entries = registry
         .entries
@@ -85,6 +89,7 @@ fn snapshot(cx: &App) -> (Vec<Task>, Option<WorkArea>, bool) {
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_activated));
     let language = crate::gpui_shell::config::ui_language(cx);
     let mut tasks = Vec::new();
+    let mut questions = Vec::new();
     let mut area = None;
     for entry in entries {
         if !native::is_minimized(entry.native_hwnd) {
@@ -124,18 +129,36 @@ fn snapshot(cx: &App) -> (Vec<Task>, Option<WorkArea>, bool) {
                 } else {
                     format!("{program} · {directory}")
                 };
+                if terminal.confirmation_waiting() {
+                    questions.push((tasks.len(), pane.view.clone()));
+                }
                 tasks.push(Task {
                     pane_id: pane.id,
                     title: title.into(),
                     detail: detail.into(),
                     activity,
                     progress: terminal.progress,
+                    question: None,
+                    text_answer: false,
+                    text_delivery: terminal.confirmation_text_delivery(),
                 });
             }
         }
         if tasks.len() > before && area.is_none() {
             area = native::work_area(entry.native_hwnd);
         }
+    }
+    // 收集完只读窗口快照再更新终端；请求身份仍由终端持有，动画帧不解析屏幕。
+    for (index, terminal) in questions {
+        let (question, text_answer) = terminal.update(cx, |terminal, _| {
+            let question = terminal.capture_confirmation();
+            let text_answer = question
+                .as_ref()
+                .is_some_and(|question| terminal.can_answer_confirmation_text(question.id));
+            (question, text_answer)
+        });
+        tasks[index].question = question;
+        tasks[index].text_answer = text_answer;
     }
     // 稳定排序保留同优先级的窗口 MRU 和 pane 顺序，不随每秒巡检跳动。
     tasks.sort_by_key(Task::priority);
