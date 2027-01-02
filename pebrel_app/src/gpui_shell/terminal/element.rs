@@ -154,8 +154,8 @@ impl gpui::IntoElement for TerminalElement {
 }
 
 impl Element for TerminalElement {
-    type RequestLayoutState = ();
     type PrepaintState = TermLayout;
+    type RequestLayoutState = ();
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -229,7 +229,8 @@ impl Element for TerminalElement {
             && TRACE_SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 256
         {
             crate::gpui_shell::try_write_stderr(format_args!(
-                "[nebula:resize-trace] prepaint pane={} origin=({:.2},{:.2}) content={:.2}x{:.2} cell={:.2}x{:.2} scale={:.2} viewport={}x{}",
+                "[nebula:resize-trace] prepaint pane={} origin=({:.2},{:.2}) content={:.2}x{:.2} \
+                 cell={:.2}x{:.2} scale={:.2} viewport={}x{}",
                 view.pane_id,
                 bounds.origin.x.as_f32(),
                 bounds.origin.y.as_f32(),
@@ -913,7 +914,11 @@ impl Element for TerminalElement {
             cx,
         );
 
-        let inline_images = self.view.update(cx, |view, _| view.inline_images.frame_images());
+        let inline_images = self.view.update(cx, |view, cx| {
+            let images = view.inline_images.frame_images();
+            view.inline_images.release_retired(Some(window), cx);
+            images
+        });
         let image_runs = math_frame.project_image_runs(&snap.image_runs, layout.cols);
         super::inline_image::paint(
             &inline_images,
@@ -1555,26 +1560,22 @@ fn paint_completion_popup(
     let visible = &items[popup.offset..(popup.offset + popup.rows).min(items.len())];
     let panel_bounds = popup.panel_bounds(bounds.origin);
     let panel_radius = px(6.0);
-    window.paint_drop_shadows(
-        panel_bounds,
-        panel_radius.into(),
-        &[
-            gpui::BoxShadow {
-                color: colors.panel_shadow,
-                offset: point(px(0.0), px(20.0)),
-                blur_radius: px(45.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            gpui::BoxShadow {
-                color: colors.panel_shadow.opacity(0.62),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ],
-    );
+    window.paint_drop_shadows(panel_bounds, panel_radius.into(), &[
+        gpui::BoxShadow {
+            color: colors.panel_shadow,
+            offset: point(px(0.0), px(20.0)),
+            blur_radius: px(45.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: colors.panel_shadow.opacity(0.62),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]);
     window.paint_quad(fill(panel_bounds, colors.panel_bg).corner_radii(panel_radius));
     window.paint_quad(
         outline(panel_bounds, colors.panel_border, gpui::BorderStyle::Solid)

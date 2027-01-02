@@ -434,6 +434,7 @@ impl TerminalView {
             }),
         ];
 
+        cx.on_release(|view, cx| view.inline_images.clear(cx)).detach();
         let mut view = Self {
             _history_subscription: cx
                 .observe_global::<crate::gpui_shell::completion_history::ClearState>(|view, cx| {
@@ -640,17 +641,15 @@ mod tests {
             Some(directory.path())
         );
         assert_eq!(
-            startup_history_directory(
-                &options,
-                &crate::display::SuggestEnv::Wsl { distro: "Debian".into() }
-            ),
+            startup_history_directory(&options, &crate::display::SuggestEnv::Wsl {
+                distro: "Debian".into()
+            }),
             None
         );
         assert_eq!(
-            startup_history_directory(
-                &options,
-                &crate::display::SuggestEnv::Ssh { destination: "example".into() }
-            ),
+            startup_history_directory(&options, &crate::display::SuggestEnv::Ssh {
+                destination: "example".into()
+            }),
             None
         );
         options.working_directory = None;
