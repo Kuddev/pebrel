@@ -114,10 +114,12 @@ jobs:
       - name: Install native dependencies
         if: ${{ runner.os == 'Linux' }}
         run: |
-          # 首选 Ubuntu 主归档，无法取得索引或软件包时使用 Azure 归档。
-          printf '%s\tpriority:%s\n' \
-            'https://archive.ubuntu.com/ubuntu/' 1 \
-            'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
+          # x64 使用主归档与 Azure 镜像；ARM 保留 runner 自带的 Ubuntu ports 源。
+          if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
+            printf '%s\tpriority:%s\n' \
+              'https://archive.ubuntu.com/ubuntu/' 1 \
+              'https://azure.archive.ubuntu.com/ubuntu/' 2 | sudo tee /etc/apt/apt-mirrors.txt
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config zsh gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
@@ -147,6 +149,15 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $compiler -notcontains 'host: aarch64-pc-windows-msvc') {
             throw 'The Windows ARM job must compile and run ARM64 tests.'
           }
+      - name: Require a native Linux compiler
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          expected_architecture=x86_64
+          if [[ '${{ matrix.os }}' == ubuntu-24.04-arm ]]; then
+            expected_architecture=aarch64
+          fi
+          test "$(uname -m)" = "$expected_architecture"
+          rustc -vV | grep -Fx "host: $expected_architecture-unknown-linux-gnu"
       - name: Install the pinned native test runner
         uses: taiki-e/install-action@v2
         with:
@@ -190,7 +201,7 @@ jobs:
         if: ${{ always() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@v4
         with:
-          name: linux-desktop-lifecycle
+          name: linux-desktop-lifecycle-${{ matrix.os }}
           path: ${{ runner.temp }}/pebrel-desktop-evidence
           if-no-files-found: warn
           retention-days: 14

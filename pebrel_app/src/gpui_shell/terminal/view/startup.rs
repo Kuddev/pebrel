@@ -434,6 +434,7 @@ impl TerminalView {
             }),
         ];
 
+        cx.on_release(|view, cx| view.inline_images.clear(cx)).detach();
         let mut view = Self {
             _history_subscription: cx
                 .observe_global::<crate::gpui_shell::completion_history::ClearState>(|view, cx| {

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
-use gpui::{Bounds, ContentMask, Corners, Pixels, RenderImage, Window, point, px, size};
+use gpui::{App, Bounds, ContentMask, Corners, Pixels, RenderImage, Window, point, px, size};
 use image::{Frame, ImageFormat};
 use pebrel_terminal::inline_image::{ImageLayout, ImagePlacement, ImageRun};
 
@@ -33,6 +33,7 @@ impl ImageData {
             Self::Transfer { .. } => 0,
         }
     }
+
     fn available(&self) -> bool {
         match self {
             Self::Encoded(_) | Self::Sixel { .. } => true,
@@ -62,9 +63,47 @@ pub(super) struct InlineImageStore {
     next_sequence: u64,
     images: VecDeque<(u64, InlineImage)>,
     decoded_bytes: usize,
+    retired: Vec<Arc<RenderImage>>,
 }
 
 impl InlineImageStore {
+    fn prune_images(&mut self) {
+        self.images.retain(|(_, image)| {
+            if image.placement.is_alive() {
+                true
+            } else {
+                self.retired.push(image.image.clone());
+                false
+            }
+        });
+        self.decoded_bytes = self.images.iter().map(|(_, image)| image.decoded_bytes).sum();
+    }
+
+    pub fn release_retired(&mut self, window: Option<&mut Window>, cx: &mut App) {
+        let images = std::mem::take(&mut self.retired);
+        if let Some(window) = window {
+            for image in images {
+                cx.drop_image(image, Some(window));
+            }
+        } else if !images.is_empty() {
+            // 窗格销毁或解码回调可能发生在窗口更新栈内；延后到窗口归还 App 后释放 atlas。
+            cx.defer(move |cx| {
+                for image in images {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut App) {
+        self.retired.extend(self.images.drain(..).map(|(_, image)| image.image));
+        self.queued.clear();
+        self.queued_bytes = 0;
+        self.decoding = None;
+        self.decoded_bytes = 0;
+        self.release_retired(None, cx);
+    }
+
     fn prune_queued(&mut self) {
         self.queued.retain(|pending| pending.placement.is_alive() && pending.data.available());
         self.queued_bytes = self.queued.iter().map(|pending| pending.data.encoded_bytes()).sum();
@@ -248,13 +287,13 @@ impl InlineImageStore {
             return Err("decoded terminal image exceeds 64 MiB".to_owned());
         }
 
-        self.images.retain(|(_, image)| image.placement.is_alive());
-        self.decoded_bytes = self.images.iter().map(|(_, image)| image.decoded_bytes).sum();
+        self.prune_images();
         while self.images.len() >= MAX_CACHED_IMAGES
             || self.decoded_bytes.saturating_add(image.decoded_bytes) > MAX_CACHE_BYTES
         {
             let Some((_, evicted)) = self.images.pop_front() else { break };
             self.decoded_bytes = self.decoded_bytes.saturating_sub(evicted.decoded_bytes);
+            self.retired.push(evicted.image);
         }
         self.decoded_bytes += image.decoded_bytes;
         self.images.push_back((sequence, image));
@@ -263,8 +302,7 @@ impl InlineImageStore {
 
     /// Grid erasure invalidates both queued jobs and decoded cache entries.
     pub fn frame_images(&mut self) -> Vec<InlineImage> {
-        self.images.retain(|(_, image)| image.placement.is_alive());
-        self.decoded_bytes = self.images.iter().map(|(_, image)| image.decoded_bytes).sum();
+        self.prune_images();
         self.images.iter().map(|(_, image)| image.clone()).collect()
     }
 }
@@ -1041,6 +1079,82 @@ mod tests {
         drop(owner);
         assert!(store.frame_images().is_empty());
         assert_eq!(store.decoded_bytes, 0);
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn erasure_eviction_and_pane_release_remove_uploaded_atlas_entries(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Styled as _, canvas};
+
+        let (view, window, _) = super::super::view::startup_tests::open(cx);
+        let mut owners = Vec::new();
+        let mut uploaded = Vec::new();
+        for sequence in 0..MAX_CACHED_IMAGES + 1 {
+            let owner = ImageIdentity::new();
+            let render = Arc::new(RenderImage::new(vec![
+                Frame::new(image::RgbaImage::new(2, 2)),
+                Frame::new(image::RgbaImage::new(2, 2)),
+            ]));
+            view.update(window, |view, cx| {
+                view.inline_images
+                    .finish(Ok((
+                        sequence as u64,
+                        InlineImage {
+                            image: render.clone(),
+                            placement: placement(&owner),
+                            decoded_bytes: 32,
+                        },
+                    )))
+                    .unwrap();
+                view.inline_images.release_retired(None, cx);
+            });
+            // 用真实 paint 上传所有帧，不能仅凭 Arc 强引用消失判断 GPU 生命周期。
+            for frame in 0..render.frame_count() {
+                let render = render.clone();
+                window.draw(point(px(0.0), px(0.0)), size(px(16.0), px(16.0)), |_, _| {
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            window
+                                .paint_image(
+                                    bounds,
+                                    bounds,
+                                    Corners::default(),
+                                    render,
+                                    frame,
+                                    false,
+                                )
+                                .unwrap();
+                        },
+                    )
+                    .size(px(16.0))
+                });
+            }
+            window.update(|window, _| assert!(window.has_image_atlas_entry(&render)));
+            owners.push(owner);
+            uploaded.push(render);
+        }
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(!window.has_image_atlas_entry(&uploaded[0]), "cache eviction");
+            drop(owners.remove(1));
+            view.update(cx, |view, cx| {
+                view.inline_images.frame_images();
+                view.inline_images.release_retired(Some(window), cx);
+            });
+            assert!(!window.has_image_atlas_entry(&uploaded[1]), "grid erasure");
+            assert!(window.has_image_atlas_entry(uploaded.last().unwrap()));
+            drop(view);
+        });
+        window.run_until_parked();
+        window.update(|window, _| {
+            assert!(
+                uploaded.iter().all(|image| !window.has_image_atlas_entry(image)),
+                "pane release"
+            );
+        });
     }
 
     #[test]
