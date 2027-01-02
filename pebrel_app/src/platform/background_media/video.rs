@@ -9,16 +9,12 @@ mod native;
 
 use anyhow::{Result, ensure};
 use gpui::{StreamImageBudgets, StreamImageLease, StreamImagePreparationLease};
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, SyncSender, sync_channel},
-    },
-    thread::{self, ThreadId},
-    time::Duration,
-};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 pub struct Frame {
     pub width: u32,
@@ -279,6 +275,71 @@ mod tests {
     use gpui::StreamImageBudget;
     use std::sync::mpsc::channel;
     use std::time::Instant;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires native H.264 fixtures in PEBREL_VIDEO_FIXTURE_DIR"]
+    fn native_h264_scaling_keeps_frame_budgets_loops_and_cancellation() {
+        let root =
+            PathBuf::from(std::env::var_os("PEBREL_VIDEO_FIXTURE_DIR").expect("fixture directory"));
+        for (name, expected) in [("1080p.mp4", (1280, 720)), ("540p.mp4", (960, 540))] {
+            let local = StreamImageBudget::with_allocation_limit(32 * 1024 * 1024, 8);
+            let global = StreamImageBudget::with_allocation_limit(96 * 1024 * 1024, 16);
+            let jobs = StreamImageBudget::with_allocation_limit(1, 1);
+            let mut cursor = Cursor::start(
+                root.join(name),
+                StreamImageBudgets::new(local.clone(), global.clone()),
+                StreamImageBudgets::new(
+                    StreamImageBudget::with_allocation_limit(1, 1),
+                    jobs.clone(),
+                ),
+                thread::current().id(),
+                Arc::default(),
+            )
+            .unwrap();
+            let exited = cursor.exit_witness();
+            thread::spawn(move || {
+                let mut front = None;
+                let mut last = None;
+                for sequence in 1..=24 {
+                    let frame = cursor.next_looping().unwrap();
+                    assert_eq!((frame.width, frame.height), expected);
+                    assert_eq!(frame.pixels.len(), (frame.width * frame.height * 4) as usize);
+                    assert_eq!(frame.sequence, sequence);
+                    if let Some((loops, pts)) = last {
+                        assert!(frame.loops > loops || frame.pts_100ns > pts);
+                    }
+                    last = Some((frame.loops, frame.pts_100ns));
+                    // 夹具左右两块纯色为独立像素参照，覆盖缩放及带 padding 的 540p。
+                    for (x, rgb) in
+                        [(frame.width / 4, [0u8, 0, 255]), (frame.width * 3 / 4, [255u8, 0, 0])]
+                    {
+                        let index = ((frame.height / 2 * frame.width + x) * 4) as usize;
+                        assert!(
+                            frame.pixels[index..index + 3]
+                                .iter()
+                                .zip(rgb)
+                                .all(|(actual, expected)| actual.abs_diff(expected) <= 4)
+                        );
+                        assert_eq!(frame.pixels[index + 3], 255);
+                    }
+                    front = Some(frame);
+                }
+                assert!(front.as_ref().unwrap().loops >= 3);
+                cursor.close();
+                assert!(cursor.next_looping().is_err());
+            })
+            .join()
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !exited.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline, "native worker did not exit");
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(local.peak() <= 32 * 1024 * 1024);
+            assert_eq!((local.used(), global.used(), jobs.preparations()), (0, 0, 0));
+        }
+    }
 
     #[cfg(feature = "gif-background")]
     #[test]

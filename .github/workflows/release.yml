@@ -83,6 +83,8 @@ jobs:
       asset_version: ${{ steps.metadata.outputs.asset_version }}
       include_android: ${{ steps.metadata.outputs.include_android }}
       rpm_asset: ${{ steps.metadata.outputs.rpm_asset }}
+      linux_matrix: ${{ steps.metadata.outputs.linux_matrix }}
+      include_linux_arm64: ${{ steps.metadata.outputs.include_linux_arm64 }}
       main_source: ${{ steps.source.outputs.main_source }}
     steps:
       - uses: actions/checkout@v4
@@ -130,7 +132,9 @@ jobs:
           PY
           python3 - <<'PY'
           from pathlib import Path
+          from scripts.ci_plan import linux_package_matrix
           from scripts.stable_release import expected_asset_names, validate_changelog, validate_notes
+          import json
           import os
           import subprocess
           version = subprocess.check_output(
@@ -141,9 +145,12 @@ jobs:
           validate_changelog(Path("CHANGELOG.md"), version)
           include_android = any(name.endswith(".apk") for name in expected_asset_names(version))
           rpm_asset = next((name for name in expected_asset_names(version) if name.endswith(".rpm")), "")
+          include_linux_arm64 = any("-linux-arm64-" in name for name in expected_asset_names(version))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"include_android={str(include_android).lower()}\n")
               output.write(f"rpm_asset={rpm_asset}\n")
+              output.write(f"include_linux_arm64={str(include_linux_arm64).lower()}\n")
+              output.write("linux_matrix=" + json.dumps(linux_package_matrix(arm64=include_linux_arm64), separators=(",", ":")) + "\n")
           PY
           {
             echo "version=$version"
@@ -173,16 +180,21 @@ jobs:
           python3 -m py_compile scripts/stable_release.py scripts/preview_release.py
 
   linux:
-    name: Linux x86_64 stable package
+    name: Linux ${{ matrix.architecture }} stable package
     if: ${{ !inputs.windows_only }}
     needs: prepare
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.linux_matrix) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE_ARCHITECTURE: ${{ matrix.asset_architecture }}
       RPM_ASSET: ${{ needs.prepare.outputs.rpm_asset }}
       LINUXDEPLOY_VERSION: 1-alpha-20251107-1
-      LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+      LINUXDEPLOY_SHA256: ${{ matrix.linuxdeploy_sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -210,7 +222,10 @@ jobs:
           target: target/release
           legacy-key: linux
       - name: Build GPUI release binary
-        run: cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell --timings
+        run: |
+          test "$(uname -m)" = "${{ matrix.architecture }}"
+          rustc -vV | grep -Fx "host: ${{ matrix.architecture }}-unknown-linux-gnu"
+          cargo build --locked --release -p pebrel --bin pebrel -p pebrel_hook --bin pebrel-hook --features pebrel/gpui-shell --timings
       - name: Save compiled workload
         if: ${{ always() && steps.rust-cache.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -219,11 +234,11 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-key }}
       - name: Download pinned linuxdeploy
         env:
-          LINUXDEPLOY: ${{ runner.temp }}/linuxdeploy-x86_64.AppImage
+          LINUXDEPLOY: ${{ runner.temp }}/linuxdeploy-${{ matrix.architecture }}.AppImage
         run: |
           curl --fail --location --retry 3 --retry-all-errors --show-error \
             --output "$LINUXDEPLOY" \
-            "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-${{ matrix.architecture }}.AppImage"
           echo "$LINUXDEPLOY_SHA256  $LINUXDEPLOY" | sha256sum --check --strict
           chmod 0755 "$LINUXDEPLOY"
           echo "LINUXDEPLOY=$LINUXDEPLOY" >>"$GITHUB_ENV"
@@ -232,7 +247,7 @@ jobs:
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$GITHUB_SHA")"
           export SOURCE_DATE_EPOCH
           rpm_args=()
-          if [[ -n "$RPM_ASSET" ]]; then
+          if [[ -n "$RPM_ASSET" && "$PACKAGE_ARCHITECTURE" == x64 ]]; then
             rpm_args=(--with-rpm)
           fi
           bash scripts/package-linux.sh \
@@ -249,9 +264,9 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1600x1000x24" \
             python3 scripts/conformance/run.py \
-              --app "dist/Pebrel-v$PACKAGE_VERSION-linux-x64.AppImage" \
-              --platform linux-x86_64-appimage \
-              --output dist/conformance/linux-appimage-report.json
+              --app "dist/Pebrel-v$PACKAGE_VERSION-linux-$PACKAGE_ARCHITECTURE.AppImage" \
+              --platform linux-${{ matrix.architecture }}-appimage \
+              --output dist/conformance/${{ matrix.report_prefix }}-appimage-report.json
       - name: Run AppImage conformance under Wayland
         env:
           PEBREL_RESIZE_TRACE: "1"
@@ -262,7 +277,7 @@ jobs:
           chmod 0700 "$runtime_directory"
           XDG_RUNTIME_DIR="$runtime_directory" weston --backend=x11-backend.so \
             --use-pixman --no-config --socket=wayland-pebrel --width=1600 --height=1000 \
-            --idle-time=0 --log=dist/conformance/weston.log &
+            --idle-time=0 --log=dist/conformance/${{ matrix.report_prefix }}-weston.log &
           weston_pid=$!
           trap 'kill "$weston_pid" >/dev/null 2>&1 || true; wait "$weston_pid" >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 100); do
@@ -273,25 +288,25 @@ jobs:
           test -S "$runtime_directory/wayland-pebrel"
           DISPLAY='' XDG_RUNTIME_DIR="$runtime_directory" WAYLAND_DISPLAY=wayland-pebrel \
             python3 scripts/conformance/run.py \
-              --app "dist/Pebrel-v$PACKAGE_VERSION-linux-x64.AppImage" \
-              --platform linux-x86_64-appimage-wayland \
-              --output dist/conformance/linux-appimage-wayland-report.json
+              --app "dist/Pebrel-v$PACKAGE_VERSION-linux-$PACKAGE_ARCHITECTURE.AppImage" \
+              --platform linux-${{ matrix.architecture }}-appimage-wayland \
+              --output dist/conformance/${{ matrix.report_prefix }}-appimage-wayland-report.json
           WAYLAND_SESSION
       - name: Install and run Debian conformance
         env:
           PEBREL_RESIZE_TRACE: "1"
         run: |
-          sudo apt-get install -y "./dist/Pebrel-v$PACKAGE_VERSION-linux-x64.deb"
+          sudo apt-get install -y "./dist/Pebrel-v$PACKAGE_VERSION-linux-$PACKAGE_ARCHITECTURE.deb"
           test "$(dpkg-query -W -f='${Status}' pebrel)" = "install ok installed"
           xvfb-run -a -s "-screen 0 1600x1000x24" \
             python3 scripts/conformance/run.py --app /usr/bin/pebrel \
-              --platform linux-x86_64-deb --output dist/conformance/linux-deb-report.json
+              --platform linux-${{ matrix.architecture }}-deb --output dist/conformance/${{ matrix.report_prefix }}-deb-report.json
       - name: Upload Linux stable assets
         if: always()
         uses: actions/upload-artifact@v4
         with:
           compression-level: 0
-          name: stable-package-linux-x64
+          name: stable-package-linux-${{ matrix.asset_architecture }}
           path: |
             dist/*.AppImage
             dist/*.deb
@@ -304,7 +319,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           compression-level: 0
-          name: stable-evidence-linux-x64
+          name: stable-evidence-linux-${{ matrix.asset_architecture }}
           path: dist/conformance
           if-no-files-found: warn
           retention-days: 14
@@ -701,6 +716,7 @@ jobs:
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
       INCLUDE_ANDROID: ${{ needs.prepare.outputs.include_android }}
+      INCLUDE_LINUX_ARM64: ${{ needs.prepare.outputs.include_linux_arm64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -724,7 +740,8 @@ jobs:
           import os
           from pathlib import Path
           from scripts.preview_release import validate_evidence
-          validate_evidence(Path("stable-evidence"), os.environ["SOURCE_COMMIT"], windows_arm64=True)
+          validate_evidence(Path("stable-evidence"), os.environ["SOURCE_COMMIT"], windows_arm64=True,
+                            linux_arm64=os.environ["INCLUDE_LINUX_ARM64"] == "true")
           PY
           if [[ "$INCLUDE_ANDROID" == true ]]; then
             python3 scripts/android_release.py --version "$PACKAGE_VERSION" --commit "$SOURCE_COMMIT" \

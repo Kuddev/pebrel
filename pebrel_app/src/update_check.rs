@@ -103,13 +103,16 @@ enum UpdateDelivery {
 }
 
 impl UpdateCheckResult {
-    pub(crate) fn from_cached(asset: UpdateAsset) -> Self {
-        Self {
+    pub(crate) fn from_cached(asset: UpdateAsset) -> Option<Self> {
+        if !can_install_version(&asset.version).unwrap_or(false) {
+            return None;
+        }
+        Some(Self {
             current: env!("CARGO_PKG_VERSION").into(),
             latest: asset.version.clone(),
             update_available: true,
             delivery: UpdateDelivery::InApp(asset),
-        }
+        })
     }
 
     fn from_release(release: LatestRelease, portable: bool) -> Result<Self, String> {
@@ -231,16 +234,14 @@ pub fn spawn_gpui_once(sender: std::sync::mpsc::Sender<crate::gpui_shell::GpuiSh
                 crate::update_download::status(&asset),
                 crate::update_download::DownloadStatus::InstallFailed(_)
             );
-            if (failed || can_install_version(&asset.version).unwrap_or(false))
+            if let Some(result) = UpdateCheckResult::from_cached(asset.clone())
                 && (should_prompt(&asset.version)
                     || (failed
                         && crate::update_download::installation_failure_unseen(
                             &update_state_path(),
                         )))
             {
-                let _ = sender.send(crate::gpui_shell::GpuiShellEvent::UpdateAvailable(
-                    UpdateCheckResult::from_cached(asset),
-                ));
+                let _ = sender.send(crate::gpui_shell::GpuiShellEvent::UpdateAvailable(result));
             }
         }
         if !pebrel_settings::RuntimeSettings::load().auto_check_updates {
@@ -474,6 +475,14 @@ pub(crate) fn can_install_version(latest: &str) -> Result<bool, String> {
     Ok(version_is_installable(latest, env!("CARGO_PKG_VERSION"), rehearsal))
 }
 
+pub(crate) fn require_installable_version(latest: &str) -> Result<(), String> {
+    if can_install_version(latest)? {
+        Ok(())
+    } else {
+        Err("This update version is no longer installable".into())
+    }
+}
+
 fn version_is_installable(latest: &str, current: &str, rehearsal: bool) -> bool {
     is_newer(latest, current) || (rehearsal && latest == current)
 }
@@ -597,6 +606,25 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_cached_assets_never_become_available_updates() {
+        for version in ["0.0.0", env!("CARGO_PKG_VERSION"), "99.0.0"] {
+            let asset = super::UpdateAsset {
+                version: version.into(),
+                name: "fixture".into(),
+                download_url: String::new(),
+                size: None,
+                sha256: None,
+            };
+            let result = super::UpdateCheckResult::from_cached(asset);
+            assert_eq!(result.is_some(), super::can_install_version(version).unwrap());
+            if let Some(result) = result {
+                assert!(result.update_available);
+                assert_eq!(result.latest, version);
+            }
+        }
+    }
+
+    #[test]
     fn version_comparison_is_numeric_per_segment() {
         assert!(is_newer("0.7.1", "0.7.0"));
         assert!(is_newer("0.10.0", "0.9.9"));
@@ -669,7 +697,8 @@ mod tests {
         let portable_hash = "fedcba0987654321".repeat(4);
         let installer = "NebulaTerminal-1.4.0-windows-x64-setup.exe";
         let body = format!(
-            "**SHA256**\n- `NebulaTerminal-v1.4.0-windows-x64.zip`: `{portable_hash}`\n- `{installer}`: `{hash}`"
+            "**SHA256**\n- `NebulaTerminal-v1.4.0-windows-x64.zip`: `{portable_hash}`\n- \
+             `{installer}`: `{hash}`"
         );
 
         assert_eq!(checksum_from_release_body(&body, installer).as_deref(), Some(hash.as_str()));

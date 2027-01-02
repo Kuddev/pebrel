@@ -28,6 +28,11 @@ RUNTIME_REPORTS = {
     "macos-aarch64-report.json": "macos-aarch64",
     "macos-x86_64-report.json": "macos-x86_64",
 }
+LINUX_ARM64_REPORTS = {
+    "linux-aarch64-appimage-report.json": "linux-aarch64-appimage",
+    "linux-aarch64-appimage-wayland-report.json": "linux-aarch64-appimage-wayland",
+    "linux-aarch64-deb-report.json": "linux-aarch64-deb",
+}
 
 
 class ManifestError(ValueError):
@@ -48,7 +53,7 @@ def verify_binary_freshness(binary: Path, repo: Path) -> None:
 
 
 def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = False,
-                      development: bool = False) -> None:
+                      linux_arm64: bool = False, development: bool = False) -> None:
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -57,6 +62,8 @@ def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = Fal
     golden = Path(__file__).resolve().parent / "conformance/golden"
     reports = []
     required_reports = dict(RUNTIME_REPORTS)
+    if linux_arm64:
+        required_reports.update(LINUX_ARM64_REPORTS)
     if development:
         if windows_arm64:
             raise ManifestError('stable evidence must include Intel macOS')
@@ -194,6 +201,9 @@ def expected_asset_names(version: str, preview_id: str) -> tuple[str, ...]:
         f"Pebrel-v{release}-linux-x86_64.AppImage",
         f"Pebrel-v{release}-linux-x86_64.deb",
         f"Pebrel-v{release}-linux-x86_64.tar.gz",
+        f"Pebrel-v{release}-linux-aarch64.AppImage",
+        f"Pebrel-v{release}-linux-aarch64.deb",
+        f"Pebrel-v{release}-linux-aarch64.tar.gz",
         f"Pebrel-v{release}-macos-aarch64.dmg",
         f"Pebrel-v{release}-macos-x86_64.dmg",
     )
@@ -299,7 +309,7 @@ def preview_notes(
 
 ### Added
 
-- Added automated Preview packages for Linux x86_64: AppImage, Debian package, and portable tar archive.
+- Added automated Preview packages for Linux x86_64 and arm64: AppImage, Debian package, and portable tar archive.
 - Added native macOS Preview disk images for Apple Silicon and Intel.
 
 ### Verification
@@ -319,7 +329,7 @@ def preview_notes(
 
 ### 新增
 
-- 新增由 CI 自动构建的 Linux x86_64 Preview 包：AppImage、Debian 安装包和便携 tar 归档。
+- 新增由 CI 自动构建的 Linux x86_64 和 arm64 Preview 包：AppImage、Debian 安装包和便携 tar 归档。
 - 新增 Apple Silicon 和 Intel 两种原生 macOS Preview 磁盘映像。
 
 ### 验证
@@ -397,7 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.evidence_dir:
             if not args.commit:
                 raise ManifestError("--evidence-dir requires --commit")
-            validate_evidence(args.evidence_dir.resolve(), args.commit, development=args.development_check)
+            validate_evidence(args.evidence_dir.resolve(), args.commit, linux_arm64=True,
+                              development=args.development_check)
         if args.directory is None or not args.version or not args.preview_id:
             raise ManifestError(
                 "asset validation requires directory, --version, and --preview-id"

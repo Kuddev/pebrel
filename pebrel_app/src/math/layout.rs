@@ -663,8 +663,9 @@ impl LayoutBuilder<'_> {
         }
         if let Some(subscript) = subscript {
             let plan = self.plans[subscript.0 as usize];
-            self.place(subscript, script_x, sub_shift);
-            include_child(&mut metrics, plan.metrics, script_x, sub_shift);
+            // 斜体修正补偿字形顶部的右倾；下标不能跟随上标向右偏移。
+            self.place(subscript, base_plan.metrics.width, sub_shift);
+            include_child(&mut metrics, plan.metrics, base_plan.metrics.width, sub_shift);
             script_width = script_width.max(plan.metrics.width);
         }
         if subscript.is_some() || superscript.is_some() {
@@ -1468,7 +1469,8 @@ mod tests {
             let (brace_left, brace_right) = ink_bounds(&layout, true);
             assert!(
                 brace_left <= left + 1.0 && brace_right >= right - 1.0,
-                "{body}: brace ink {brace_left:.1}..{brace_right:.1} misses body {left:.1}..{right:.1}",
+                "{body}: brace ink {brace_left:.1}..{brace_right:.1} misses body \
+                 {left:.1}..{right:.1}",
             );
         }
 
@@ -1504,7 +1506,8 @@ mod tests {
             let (label_left, label_right) = ink_bounds(&layout, |y| y != 0.0);
             assert!(
                 arrow_left < label_left && arrow_right > label_right,
-                "{source}: arrow ink {arrow_left:.1}..{arrow_right:.1} is inside label ink {label_left:.1}..{label_right:.1}",
+                "{source}: arrow ink {arrow_left:.1}..{arrow_right:.1} is inside label ink \
+                 {label_left:.1}..{label_right:.1}",
             );
         }
     }
@@ -1600,7 +1603,8 @@ mod tests {
         let top_left = top.x + top_metrics.x_min;
         assert!(
             top_left > hat_right,
-            "superscript should clear the hat horizontally: hat_right={hat_right}, top_left={top_left}"
+            "superscript should clear the hat horizontally: hat_right={hat_right}, \
+             top_left={top_left}"
         );
         assert!(
             (accented.metrics.height - unaccented.metrics.height).abs() < 0.01,
@@ -1621,5 +1625,27 @@ mod tests {
         let wide_hat =
             layout_formula(&formula(r"\widehat{ab}", false), 20.0, 1.0, DEFAULT_LIMITS).unwrap();
         assert_ne!(narrow_hat.glyphs[0].glyph_id, wide_hat.glyphs[0].glyph_id);
+    }
+
+    #[test]
+    fn integral_subscript_does_not_inherit_superscript_italic_correction() {
+        let layout =
+            layout_formula(&formula(r"\int_0^1", false), 20.0, 1.0, DEFAULT_LIMITS).unwrap();
+        let font = MathFont::load().unwrap();
+        let lower = layout
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.glyph_id == font.glyph_id('0').unwrap().0)
+            .unwrap();
+        let upper = layout
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.glyph_id == font.glyph_id('1').unwrap().0)
+            .unwrap();
+        let base = layout.glyphs.iter().find(|glyph| glyph.baseline_y == 0.0).unwrap();
+        let correction =
+            font.glyph_metrics(GlyphId(base.glyph_id), base.pixel_size).unwrap().italic_correction;
+        assert!(correction > 0.0);
+        assert!((upper.x - lower.x - correction).abs() < 0.01);
     }
 }

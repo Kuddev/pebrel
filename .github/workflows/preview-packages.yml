@@ -66,6 +66,7 @@ jobs:
       preview_id: ${{ steps.metadata.outputs.preview_id }}
       asset_version: ${{ steps.metadata.outputs.asset_version }}
       macos_matrix: ${{ steps.metadata.outputs.macos_matrix }}
+      linux_matrix: ${{ steps.metadata.outputs.linux_matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,13 +93,14 @@ jobs:
           VERSION="$version" PREVIEW_ID="$preview_id" python3 - <<'PY'
           import json
           import os
-          from scripts.ci_plan import preview_macos_matrix
+          from scripts.ci_plan import linux_package_matrix, preview_macos_matrix
           from scripts.preview_release import validate_labels
 
           validate_labels(os.environ["VERSION"], os.environ["PREVIEW_ID"])
           macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print('macos_matrix=' + json.dumps(macs, separators=(',', ':')), file=output)
+              print('linux_matrix=' + json.dumps(linux_package_matrix(), separators=(',', ':')), file=output)
           PY
 
           {
@@ -145,16 +147,21 @@ jobs:
         run: bash -n scripts/package-linux.sh scripts/package-macos.sh
 
   linux:
-    name: Linux x86_64 Preview
+    name: Linux ${{ matrix.architecture }} Preview
     needs: prepare
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.linux_matrix) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
       PREVIEW_ID: ${{ needs.prepare.outputs.preview_id }}
       ASSET_VERSION: ${{ needs.prepare.outputs.asset_version }}
+      PACKAGE_ARCHITECTURE: ${{ matrix.architecture }}
       LINUXDEPLOY_VERSION: 1-alpha-20251107-1
-      LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+      LINUXDEPLOY_SHA256: ${{ matrix.linuxdeploy_sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -184,7 +191,10 @@ jobs:
           cache-on-failure: true
 
       - name: Test workspace natively
-        run: cargo test --locked --workspace
+        run: |
+          test "$(uname -m)" = "${{ matrix.architecture }}"
+          rustc -vV | grep -Fx "host: ${{ matrix.architecture }}-unknown-linux-gnu"
+          cargo test --locked --workspace
 
       - name: Test real Bash and Zsh startup contracts
         run: python3 -m unittest scripts.tests.test_shell_integration -v
@@ -197,11 +207,11 @@ jobs:
 
       - name: Download pinned linuxdeploy
         env:
-          LINUXDEPLOY: ${{ runner.temp }}/linuxdeploy-x86_64.AppImage
+          LINUXDEPLOY: ${{ runner.temp }}/linuxdeploy-${{ matrix.architecture }}.AppImage
         run: |
           curl --fail --location --retry 3 --retry-all-errors --show-error \
             --output "$LINUXDEPLOY" \
-            "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-${{ matrix.architecture }}.AppImage"
           echo "$LINUXDEPLOY_SHA256  $LINUXDEPLOY" | sha256sum --check --strict
           chmod 0755 "$LINUXDEPLOY"
           echo "LINUXDEPLOY=$LINUXDEPLOY" >>"$GITHUB_ENV"
@@ -220,8 +230,8 @@ jobs:
 
       - name: Verify portable archive layout
         run: |
-          archive="dist/Pebrel-v$ASSET_VERSION-linux-x86_64.tar.gz"
-          root="Pebrel-v$ASSET_VERSION-linux-x86_64"
+          archive="dist/Pebrel-v$ASSET_VERSION-linux-$PACKAGE_ARCHITECTURE.tar.gz"
+          root="Pebrel-v$ASSET_VERSION-linux-$PACKAGE_ARCHITECTURE"
           tar -tzf "$archive" "$root/AppRun"
           tar -tzf "$archive" "$root/usr/share/applications/io.github.kuddev.pebrel.preview.desktop"
 
@@ -231,9 +241,9 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1600x1000x24" \
             python3 scripts/conformance/run.py \
-              --app "dist/Pebrel-v$ASSET_VERSION-linux-x86_64.AppImage" \
-              --platform linux-x86_64-appimage \
-              --output dist/conformance/linux-appimage-report.json
+              --app "dist/Pebrel-v$ASSET_VERSION-linux-$PACKAGE_ARCHITECTURE.AppImage" \
+              --platform linux-${{ matrix.architecture }}-appimage \
+              --output dist/conformance/${{ matrix.report_prefix }}-appimage-report.json
 
       - name: Run AppImage conformance under Wayland
         env:
@@ -254,7 +264,7 @@ jobs:
               --width=1600 \
               --height=1000 \
               --idle-time=0 \
-              --log=dist/conformance/weston.log &
+              --log=dist/conformance/${{ matrix.report_prefix }}-weston.log &
           weston_pid=$!
           cleanup_weston() {
             kill "$weston_pid" >/dev/null 2>&1 || true
@@ -278,9 +288,9 @@ jobs:
           XDG_RUNTIME_DIR="$runtime_directory" \
           WAYLAND_DISPLAY=wayland-pebrel \
             python3 scripts/conformance/run.py \
-              --app "dist/Pebrel-v$ASSET_VERSION-linux-x86_64.AppImage" \
-              --platform linux-x86_64-appimage-wayland \
-              --output dist/conformance/linux-appimage-wayland-report.json
+              --app "dist/Pebrel-v$ASSET_VERSION-linux-$PACKAGE_ARCHITECTURE.AppImage" \
+              --platform linux-${{ matrix.architecture }}-appimage-wayland \
+              --output dist/conformance/${{ matrix.report_prefix }}-appimage-wayland-report.json
           WAYLAND_SESSION
 
       - name: Install and run Debian package conformance under X11
@@ -288,20 +298,20 @@ jobs:
           PEBREL_RESIZE_TRACE: "1"
         run: |
           sudo apt-get install -y \
-            "./dist/Pebrel-v$ASSET_VERSION-linux-x86_64.deb"
+            "./dist/Pebrel-v$ASSET_VERSION-linux-$PACKAGE_ARCHITECTURE.deb"
           test "$(dpkg-query -W -f='${Status}' pebrel-preview)" = \
             "install ok installed"
           xvfb-run -a -s "-screen 0 1600x1000x24" \
             python3 scripts/conformance/run.py \
               --app /usr/bin/pebrel \
-              --platform linux-x86_64-deb \
-              --output dist/conformance/linux-deb-report.json
+              --platform linux-${{ matrix.architecture }}-deb \
+              --output dist/conformance/${{ matrix.report_prefix }}-deb-report.json
 
       - name: Upload Linux Preview packages
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: preview-package-linux-x86_64
+          name: preview-package-linux-${{ matrix.architecture }}
           path: |
             dist/*.AppImage
             dist/*.deb
@@ -313,7 +323,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: preview-evidence-linux-x86_64
+          name: preview-evidence-linux-${{ matrix.architecture }}
           path: dist/conformance
           if-no-files-found: warn
           retention-days: 14

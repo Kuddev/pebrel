@@ -4,8 +4,11 @@
 //! scrollback, cursor positions, selections, or copied text. It only replaces
 //! visible delimiter spans during the final paint pass.
 
+#[path = "terminal_math/evidence.rs"]
+mod evidence;
 #[path = "terminal_math/scan.rs"]
 mod scan;
+use evidence::*;
 pub(crate) use scan::scan_visible;
 use scan::*;
 
@@ -66,30 +69,15 @@ const FORMULA_INSET: f32 = 2.0;
 /// what an AI answer's `$$` block is normally surrounded by; taking more would
 /// start moving the formula visibly away from the text it belongs to.
 const MAX_ABSORBED_BLANK_ROWS: usize = 2;
+// 两侧各借两行时，必须看见最多四行空白另一端的公式，才能划分同一段空白。
+const MAX_FORMULA_NEIGHBOUR_ROWS: usize = MAX_ABSORBED_BLANK_ROWS * 2 + 1;
 /// Sliver of a lent blank row kept free, in rows, so the ink never reaches the
 /// row past it.
 const BLANK_ROW_MARGIN: f32 = 0.1;
 /// Neighbour state before [`apply_layout_hints`] has looked at the grid: the
-/// whole row counts as occupied, so an overlay that somehow skipped the scan
-/// gets the line gap and nothing more.
+/// whole row counts as occupied, so an overlay that skipped the scan cannot
+/// borrow space from an unmeasured neighbor.
 const NEIGHBOUR_UNKNOWN: Option<(usize, usize)> = Some((0, usize::MAX));
-/// Bleed budget when the neighbouring row holds text right under the formula:
-/// the natural line gap plus the sliver a monospace glyph leaves inside its
-/// cell. Sized so an inline fraction at [`crate::math::MIN_SCRIPT_SCALE`] —
-/// the tallest thing that routinely shares a row with prose — still renders
-/// whole. Anything larger starts landing on the neighbour's glyphs; an
-/// unconditional allowance here is what once produced formulas painted over
-/// adjacent text.
-const BLEED_INTO_PROSE: f32 = 0.2;
-/// Display math should read as a separate block. It may use less of an
-/// occupied prose row's internal leading than inline math, leaving a small but
-/// visible boundary without requiring the emitter to add blank terminal rows.
-const DISPLAY_BLEED_INTO_PROSE: f32 = 0.18;
-/// Height a formula may overrun its budget by, as a fraction of that budget,
-/// before it is scaled down. Sized so an inline fraction — the tallest thing
-/// that routinely appears inside one prose row — keeps the terminal font size:
-/// its overrun lands in the line gap and the clip trims what is left.
-const HEIGHT_OVERRUN_TOLERANCE: f32 = 0.12;
 
 /// Per-pane state. Layout data is intentionally discarded when a pane state is
 /// cloned: cloned UI metadata can outlive a renderer/font scale, while layouts
@@ -540,6 +528,7 @@ impl PersistedFormula {
         FormulaOverlay {
             source: Arc::clone(&self.source),
             display: self.display,
+            standalone: false,
             formula_id: self.formula_id,
             spans,
             viewport_rows,
@@ -547,8 +536,8 @@ impl PersistedFormula {
             fallback: Vec::new(),
             neighbours_above: [NEIGHBOUR_UNKNOWN; MAX_ABSORBED_BLANK_ROWS],
             neighbours_below: [NEIGHBOUR_UNKNOWN; MAX_ABSORBED_BLANK_ROWS],
-            formula_neighbours_above: [false; MAX_ABSORBED_BLANK_ROWS],
-            formula_neighbours_below: [false; MAX_ABSORBED_BLANK_ROWS],
+            formula_neighbours_above: [false; MAX_FORMULA_NEIGHBOUR_ROWS],
+            formula_neighbours_below: [false; MAX_FORMULA_NEIGHBOUR_ROWS],
             widen_right_to: None,
             reflow_limit: None,
             reflow_content_end: None,
@@ -600,6 +589,9 @@ pub(crate) struct RowSpan {
 pub(crate) struct FormulaOverlay {
     source: Arc<str>,
     display: bool,
+    /// 完整可见的源码行没有其他正文时，可在自己的行内调整基线。
+    /// 这不是 display style：定界符、横向压缩和复制语义仍保持原样。
+    standalone: bool,
     formula_id: u64,
     spans: Vec<RowSpan>,
     pub(super) viewport_rows: usize,
@@ -614,11 +606,10 @@ pub(crate) struct FormulaOverlay {
     /// [`prepare_overlays`], which knows the rendered width.
     neighbours_above: [Option<(usize, usize)>; MAX_ABSORBED_BLANK_ROWS],
     neighbours_below: [Option<(usize, usize)>; MAX_ABSORBED_BLANK_ROWS],
-    /// Whether the corresponding occupied neighbour row holds another formula
-    /// or non-text content. These cannot lend even the prose antialiasing sliver:
-    /// two adjacent math clips must meet at the row boundary, not overlap it.
-    formula_neighbours_above: [bool; MAX_ABSORBED_BLANK_ROWS],
-    formula_neighbours_below: [bool; MAX_ABSORBED_BLANK_ROWS],
+    /// Formula rows bound shared blank space even when source columns differ:
+    /// centering or compaction can move the displayed ink into the same columns.
+    formula_neighbours_above: [bool; MAX_FORMULA_NEIGHBOUR_ROWS],
+    formula_neighbours_below: [bool; MAX_FORMULA_NEIGHBOUR_ROWS],
     /// Right edge (in grid columns) available to a display formula whose rows
     /// hold nothing after the source.
     widen_right_to: Option<usize>,
@@ -680,20 +671,28 @@ impl FormulaOverlay {
             .flatten()
     }
 
+    fn layout_rows(&self, screen_lines: usize) -> Option<(i32, i32)> {
+        if self.display || self.standalone {
+            Some((self.spans.first()?.row, self.spans.last()?.row))
+        } else {
+            let span = self.inline_span_in(screen_lines)?;
+            Some((span.row, span.row))
+        }
+    }
+
     fn bounds(&self, size: &SizeInfo) -> Option<FormulaBounds> {
-        let (first_row, last_row, left_col, right_col) =
-            if let Some(span) = self.inline_span_in(size.screen_lines()) {
-                if span.row < 0 || span.row >= size.screen_lines() as i32 {
-                    return None;
-                }
-                (span.row, span.row, span.start, span.end)
-            } else {
-                let first = self.spans.first()?;
-                let last = self.spans.last()?;
-                let left_col = self.spans.iter().map(|span| span.start).min()?;
-                let right_col = self.spans.iter().map(|span| span.end).max()?;
-                (first.row, last.row, left_col, right_col)
-            };
+        let (first_row, last_row) = self.layout_rows(size.screen_lines())?;
+        let (left_col, right_col) = if let Some(span) = self.inline_span_in(size.screen_lines()) {
+            if span.row < 0 || span.row >= size.screen_lines() as i32 {
+                return None;
+            }
+            (span.start, span.end)
+        } else {
+            (
+                self.spans.iter().map(|span| span.start).min()?,
+                self.spans.iter().map(|span| span.end).max()?,
+            )
+        };
         let left = size.padding_x() + left_col as f32 * size.cell_width();
         let right = size.padding_x() + right_col as f32 * size.cell_width();
         let top = size.padding_y() + first_row as f32 * size.cell_height();
@@ -703,37 +702,30 @@ impl FormulaOverlay {
 
     /// Per-side vertical room past `bounds()`, in pixels, given how many
     /// neighbouring rows the formula's ink is allowed to reach into. A lent
-    /// row keeps a sliver free so antialiasing never touches the row past it;
-    /// a row that stays occupied lends only the natural line gap — terminal
-    /// glyph ink does not fill the whole cell — because anything larger lands
-    /// on that neighbour's glyphs. The fitted size and the clip consume these
+    /// row keeps a sliver free so antialiasing never touches the row past it.
+    /// Occupied rows lend no space: a fixed fraction cannot predict font ink.
+    /// Adjacent formulas divide the intervening free rows at their midpoint.
+    /// The fitted size and the clip consume these
     /// same numbers, which is the invariant that keeps formula ink off
     /// adjacent text: whatever the fit could not absorb, the clip crops.
     fn vertical_bleed(&self, size: &SizeInfo, absorbed: (usize, usize)) -> (f32, f32) {
-        let budget = |rows: usize, formula_neighbour: bool| {
-            size.cell_height()
-                * if rows == 0 {
-                    if formula_neighbour {
-                        0.0
-                    } else if self.display {
-                        DISPLAY_BLEED_INTO_PROSE
-                    } else {
-                        BLEED_INTO_PROSE
-                    }
-                } else {
-                    rows as f32 - BLANK_ROW_MARGIN
-                }
+        let budget = |rows: usize, neighbours: &[bool; MAX_FORMULA_NEIGHBOUR_ROWS]| {
+            let shared = neighbours
+                .iter()
+                .position(|present| *present)
+                .map_or(rows as f32, |gap| (gap as f32 * 0.5).min(rows as f32));
+            size.cell_height() * (shared - BLANK_ROW_MARGIN).max(0.0)
         };
         (
-            budget(absorbed.0, self.formula_neighbours_above[0]),
-            budget(absorbed.1, self.formula_neighbours_below[0]),
+            budget(absorbed.0, &self.formula_neighbours_above),
+            budget(absorbed.1, &self.formula_neighbours_below),
         )
     }
 
     /// How many neighbouring rows per side the ink may reach into: the run of
-    /// nearest rows whose own ink does not overlap `columns`. Inline math
-    /// expands symmetrically — it shares its row with prose, and a one-sided
-    /// expansion would visibly lift it off that text's baseline.
+    /// nearest rows whose own ink does not overlap `columns`. Math sharing a
+    /// row with prose expands symmetrically so its baseline stays with that
+    /// text. A standalone formula may use the free room on either side.
     fn absorbable_rows(&self, columns: (usize, usize)) -> (usize, usize) {
         let free = |rows: &[Option<(usize, usize)>; MAX_ABSORBED_BLANK_ROWS]| {
             rows.iter()
@@ -743,7 +735,11 @@ impl FormulaOverlay {
                 .count()
         };
         let (above, below) = (free(&self.neighbours_above), free(&self.neighbours_below));
-        if self.display { (above, below) } else { (above.min(below), above.min(below)) }
+        if self.display || self.standalone {
+            (above, below)
+        } else {
+            (above.min(below), above.min(below))
+        }
     }
 }
 
@@ -1084,23 +1080,11 @@ fn quantized_visual_cells(width: f32, cell_width: f32, remaining_columns: usize)
 
 /// Largest uniform scale at which `metrics` fits the given room, capped at 1.
 ///
-/// Height is allowed to overrun by [`HEIGHT_OVERRUN_TOLERANCE`] before the
-/// size gives way. Formulas of the same kind reading at the same size is what
-/// users actually notice; a few percent of height costs the outermost row of
-/// antialiasing, which the clip trims at the budget anyway. Width gets no such
-/// tolerance — what overruns there is a real symbol at the right edge, and
-/// cropping it loses content.
-/// A formula-to-formula boundary is a hard clip: unlike a prose gap it cannot
-/// absorb a nominal overrun without cutting a neighbouring superscript.
-fn fit_ratio(
-    metrics: &MathMetrics,
-    available_width: f32,
-    available_height: f32,
-    height_overrun_tolerance: f32,
-) -> f32 {
+/// Fit the complete ink into the same budget used by the clip. A nominal
+/// height overrun would either crop a script or paint into a neighbouring row.
+fn fit_ratio(metrics: &MathMetrics, available_width: f32, available_height: f32) -> f32 {
     let total_height = (metrics.height + metrics.depth).max(1.0);
     let height_fit = available_height / total_height;
-    let height_fit = if height_fit >= 1.0 - height_overrun_tolerance { 1.0 } else { height_fit };
     (available_width / metrics.width.max(1.0)).min(height_fit).min(1.0)
 }
 
@@ -1195,19 +1179,9 @@ pub(crate) fn prepare_overlays(
             // Vertical room is the bounds plus each side's budget. Rows the
             // ink may reach into effectively hand a formula their whole
             // height, so `$$` blocks render at the terminal font size like the
-            // prose around them; a formula truly hemmed in by text only gets
-            // the line gap.
+            // prose around them; a formula hemmed in by text must fit its own row.
             let (bleed_top, bleed_bottom) = overlay.vertical_bleed(size, absorbed);
-            // 相邻公式共享的是硬边界，不能沿用正文行的 12% 容差，否则上标会先被裁掉。
-            let formula_boundary = (absorbed.0 == 0 && overlay.formula_neighbours_above[0])
-                || (absorbed.1 == 0 && overlay.formula_neighbours_below[0]);
-            let height_overrun_tolerance =
-                if formula_boundary { 0.0 } else { HEIGHT_OVERRUN_TOLERANCE };
-            // 2026-08-05 裁定（用户两次实测后）：字号一致优先于呼吸感。这里
-            // 曾经先扣一条"留白边距"再去 fit，结果被长正文夹住的 `$$` 掉到
-            // 74–76%，而前后有空行的同款仍是 100%——同组两个尺寸，正是要消
-            // 除的现象。固定行高里造不出高度，留白只能靠 emitter 在 `$$` 前
-            // 后留空行。别再加回来。
+            // 不额外扣装饰性留白；可用高度只取实际独占区域，完整上/下标优先于名义字号。
             let available_height = (bounds.height() + bleed_top + bleed_bottom).max(1.0);
 
             // Style ladder before size ladder. A `$$` block wedged between two
@@ -1230,12 +1204,7 @@ pub(crate) fn prepare_overlays(
                     )
                     .ok()?
                     .metrics;
-                let fit = fit_ratio(
-                    &metrics,
-                    available_width,
-                    available_height,
-                    height_overrun_tolerance,
-                );
+                let fit = fit_ratio(&metrics, available_width, available_height);
                 if fit >= 1.0 {
                     best = Some((display_style, font_pixel_size));
                     break;

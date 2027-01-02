@@ -4,6 +4,9 @@
 
 Implemented for new process launches. Live-shell input behavior remains a separate acceptance item.
 
+The versioned-script root requirement is superseded by
+[restoration after temporary-root changes](2027-01-02-restored-bootstrap-root-changes.md).
+
 ## Context
 
 Session launch identities retain the resolved shell executable and arguments.

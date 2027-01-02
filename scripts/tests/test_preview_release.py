@@ -22,6 +22,7 @@ from scripts.preview_release import (
     verify_release,
     sha256,
     RUNTIME_REPORTS,
+    LINUX_ARM64_REPORTS,
 )
 
 
@@ -134,7 +135,7 @@ class PreviewReleaseTests(unittest.TestCase):
             for name in expected_asset_names("1.5.0", "42"):
                 write_fake_asset(directory / name)
             assets = validate_assets(directory, "1.5.0", "42")
-            self.assertEqual(len(assets), 5)
+            self.assertEqual(len(assets), 8)
 
     def test_development_assets_are_not_a_complete_preview(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,7 +143,7 @@ class PreviewReleaseTests(unittest.TestCase):
             for name in expected_asset_names('1.5.0', '42'):
                 if not name.endswith('-macos-x86_64.dmg'):
                     write_fake_asset(root / name)
-            self.assertEqual(len(validate_assets(root, '1.5.0', '42', development=True)), 4)
+            self.assertEqual(len(validate_assets(root, '1.5.0', '42', development=True)), 7)
             with self.assertRaisesRegex(ManifestError, 'macos-x86_64'):
                 validate_assets(root, '1.5.0', '42')
             (root / 'Pebrel-v1.5.0-preview.42-macos-aarch64.dmg').unlink()
@@ -235,6 +236,19 @@ class PreviewReleaseTests(unittest.TestCase):
                 }), encoding="utf-8")
             validate_evidence(root, "a" * 40)
             with self.assertRaises(FileNotFoundError):
+                validate_evidence(root, "a" * 40, linux_arm64=True)
+            for filename, platform in LINUX_ARM64_REPORTS.items():
+                report["platform"] = platform
+                (root / filename).write_text(json.dumps(report), encoding="utf-8")
+            validate_evidence(root, "a" * 40, linux_arm64=True)
+            arm_linux = root / "linux-aarch64-deb-report.json"
+            report["platform"] = "linux-x86_64-deb"
+            arm_linux.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ManifestError, "wrong platform"):
+                validate_evidence(root, "a" * 40, linux_arm64=True)
+            report["platform"] = "linux-aarch64-deb"
+            arm_linux.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
                 validate_evidence(root, "a" * 40, windows_arm64=True)
             arm_report = root / "windows-arm64-report.json"
             report["platform"] = "windows-aarch64"
@@ -270,7 +284,7 @@ class PreviewReleaseTests(unittest.TestCase):
                                '--evidence-dir', str(root), '--development-check',
                                '--write-checksums', str(assets / 'SHA256SUMS')])
             self.assertEqual(result, 0)
-            self.assertEqual(len((assets / 'SHA256SUMS').read_text().splitlines()), 4)
+            self.assertEqual(len((assets / 'SHA256SUMS').read_text(encoding='utf-8').splitlines()), 7)
             self.assertFalse((assets / 'PREVIEW_NOTES.md').exists())
             with self.assertRaises(FileNotFoundError):
                 validate_evidence(root, 'a' * 40)

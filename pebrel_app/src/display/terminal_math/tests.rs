@@ -149,7 +149,8 @@ fn stray_display_opener_in_prose_does_not_swallow_following_formulas() {
     let screen = [
         "行内，$$,\\[等公式都输出一些",
         "",
-        "• 行内公式：质能方程 (E = mc^2)，二次方程的求根公式是 (x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a})。",
+        "• 行内公式：质能方程 (E = mc^2)，二次方程的求根公式是 \
+         (x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a})。",
         "单美元符号行内公式：欧拉公式 $e^{ix}=\\cos x+i\\sin x$。",
         "双美元符号块级公式：",
         "$$",
@@ -387,10 +388,9 @@ fn tui_paragraph_gap_inside_a_bare_bracket_block_is_bridged() {
 
 /// 用户 09-03 截图（图 #10，Claude Code 输出）里七个 `$$` 块在终端网格上的
 /// 原样。Claude Code 的 Markdown 渲染器留下两种形状：
-/// * 独占一行的 `=` 是 setext 标题下划线，被吃掉后只剩一行空行（傅里叶、
-///   Attention）；
-/// * 反斜杠转义被消费：`\\` 变成 `\`（cases / pmatrix / aligned 的行尾），
-///   `\,` 变成 `,`（高斯、傅里叶）。
+/// * 独占一行的 `=` 是 setext 标题下划线，被吃掉后只剩一行空行（傅里叶、 Attention）；
+/// * 反斜杠转义被消费：`\\` 变成 `\`（cases / pmatrix / aligned 的行尾）， `\,` 变成
+///   `,`（高斯、傅里叶）。
 /// 前者的 `=` 在网格里已不存在，这里只要求块被完整配对并能编译；后者的
 /// 行尾单 `\` 必须仍能编译成换行。
 #[test]
@@ -744,8 +744,32 @@ fn explicit_delimiters_still_require_content_evidence() {
 #[test]
 fn escaped_parentheses_render_uppercase_variables_with_numeric_subscripts() {
     assert_eq!(sources(&[r"│ \(R_0\)，大半径 │"]), vec![("R_0".into(), false)]);
-    for literal in [r"\(PATH_0\)", "$R_0$", "(R_0)"] {
+    assert_eq!(sources(&["$R_0$"]), vec![("R_0".into(), false)]);
+    for literal in [r"\(PATH_0\)", "(R_0)"] {
         assert!(sources(&[literal]).is_empty(), "{literal} should stay literal");
+    }
+}
+
+#[test]
+fn compact_scientific_variables_groups_and_sets_render_without_shell_false_positives() {
+    for source in ["I_L", "A_1", "LC", "(1-D)^{2}", "x = (1-d)y", r"\{1,2\}"] {
+        assert_eq!(sources(&[&format!("${source}$")]), vec![(source.into(), false)]);
+        assert_eq!(sources(&[&format!("$${source}$$")]), vec![(source.into(), true)]);
+    }
+    for literal in [
+        "$HOME$",
+        "$LONG_VARIABLE$",
+        "$PATH_0$",
+        "$USD$",
+        "$USD 20$",
+        "$foo^bar$",
+        "$PATH=/tmp$",
+        "$(echo hello)^2$",
+        "$(1-D))^2$",
+        "$(1-D^2$",
+        r"$\$20$",
+    ] {
+        assert!(sources(&[literal]).is_empty(), "{literal}");
     }
 }
 
@@ -959,7 +983,8 @@ fn display_formula_is_clipped_on_its_first_frame_at_either_viewport_edge() {
 
     for (open, close) in [(r"\[", r"\]"), ("$$", "$$")] {
         let mut term = mock_term(&format!(
-            "a line of ordinary terminal output\r\nprose\r\n{open}\r\nx^2 + \\frac{{1}}{{2}}\r\n{close}\r\ntail\r\nprompt"
+            "a line of ordinary terminal output\r\nprose\r\n{open}\r\nx^2 + \
+             \\frac{{1}}{{2}}\r\n{close}\r\ntail\r\nprompt"
         ));
         for (origin, lines, first_row, last_row) in [(1, 3, 1, 3), (3, 3, -1, 1), (3, 1, -1, 1)] {
             term.set_presentation_origin(Some(Line(origin)));
@@ -1055,7 +1080,8 @@ fn clipped_closer_does_not_consume_the_next_display_formula() {
     use pebrel_terminal::term::test::mock_term;
 
     let mut term = mock_term(
-        "ordinary terminal output\r\n$$\r\nx^2\r\n$$\r\ny^2 + z^2\r\n$$\r\na^2 + b^2\r\n$$\r\nprompt",
+        "ordinary terminal output\r\n$$\r\nx^2\r\n$$\r\ny^2 + z^2\r\n$$\r\na^2 + \
+         b^2\r\n$$\r\nprompt",
     );
     term.set_presentation_origin(Some(Line(3)));
     let size = test_size(term.columns() as f32, 5.0);
@@ -1145,12 +1171,10 @@ fn display_math_size_does_not_depend_on_how_many_rows_the_source_used() {
 }
 
 /// A row hemmed in on both sides by prose that reaches under the formula
-/// is the one case where the budget really is a single line gap. The
-/// formula must then trade layout style — and only as a last resort a few
-/// percent of size — for staying inside it, because the clip crops exactly
-/// what the fit could not absorb.
+/// has exactly its own row available. Try compact layout before reducing size,
+/// and fit the complete ink without relying on neighboring font leading.
 #[test]
-fn tall_formula_hemmed_in_by_prose_stays_inside_the_line_gap_budget() {
+fn tall_formula_hemmed_in_by_prose_stays_inside_its_own_row() {
     let rows = &[
         "prose above that runs under the formula",
         r"$$\frac{x^2+1}{y-1}$$                  ",
@@ -1164,26 +1188,19 @@ fn tall_formula_hemmed_in_by_prose_stays_inside_the_line_gap_budget() {
     let mut state = TerminalMathState::default();
     let prepared = prepare_overlays(&mut state, &overlays, &size, TEST_FONT_PX, 1.0);
     let prepared = prepared[0].expect("formula must render");
+    assert_eq!(prepared.bleed_top, 0.0, "the occupied row above cannot lend presumed font leading",);
     assert_eq!(
-        prepared.bleed_top,
-        size.cell_height() * DISPLAY_BLEED_INTO_PROSE,
-        "display math should leave a small prose clearance above",
-    );
-    assert_eq!(
-        prepared.bleed_bottom,
-        size.cell_height() * DISPLAY_BLEED_INTO_PROSE,
-        "display math should leave a small prose clearance below",
+        prepared.bleed_bottom, 0.0,
+        "the occupied row below cannot lend presumed font leading",
     );
     assert!(!prepared.display_style, "the compact style must be tried before any size is given up",);
     assert!(
-        prepared.fitted_pixel_size >= TEST_FONT_PX * 0.9,
-        "compact style should cost at most a few percent, got {}",
+        prepared.fitted_pixel_size >= MIN_READABLE_MATH_PX,
+        "fitting must preserve the readable lower bound, got {}",
         prepared.fitted_pixel_size,
     );
 
-    // The invariant behind the whole scheme: re-laid-out ink stays inside
-    // bounds plus the prose-side budgets and the deliberate overrun
-    // tolerance, so the clip only ever trims an antialiasing edge.
+    // Re-laid-out ink must fit the same exclusive area as its clip.
     let layout = state
         .layout(
             overlays[0].formula_id,
@@ -1193,9 +1210,7 @@ fn tall_formula_hemmed_in_by_prose_stays_inside_the_line_gap_budget() {
             prepared.display_style,
         )
         .expect("fitted layout");
-    let budget = size.cell_height()
-        * (1.0 + DISPLAY_BLEED_INTO_PROSE * 2.0)
-        * (1.0 + HEIGHT_OVERRUN_TOLERANCE);
+    let budget = size.cell_height();
     assert!(
         layout.metrics.height + layout.metrics.depth <= budget + 0.5,
         "fitted ink {} must fit the prose budget {}",
@@ -1205,12 +1220,11 @@ fn tall_formula_hemmed_in_by_prose_stays_inside_the_line_gap_budget() {
 }
 
 #[test]
-fn display_math_uses_a_smaller_prose_bleed_than_inline_math() {
+fn occupied_prose_rows_never_lend_formula_clip_space() {
     let display_grid = TextGrid::from_rows(&["above", "$$x^2$$", "below"]);
     let display_overlays = scan_grid_with_hints(&display_grid);
     let display_size = test_size(display_grid.columns as f32, display_grid.rows.len() as f32);
     let display_overlay = &display_overlays[0];
-    let display_bounds = display_overlay.bounds(&display_size).expect("display bounds");
     let display_bleed = display_overlay.vertical_bleed(&display_size, (0, 0));
 
     let inline_grid = TextGrid::from_rows(&["value $x^2$ grows"]);
@@ -1221,9 +1235,63 @@ fn display_math_uses_a_smaller_prose_bleed_than_inline_math() {
 
     assert!(display_overlay.display);
     assert!(!inline_overlay.display);
-    assert!(display_bleed.0 < inline_bleed.0);
-    assert!(display_bleed.1 < inline_bleed.1);
-    assert_eq!(display_bleed.0, display_bounds.height() * DISPLAY_BLEED_INTO_PROSE);
+    assert_eq!(display_bleed, (0.0, 0.0));
+    assert_eq!(inline_bleed, (0.0, 0.0));
+}
+
+#[test]
+fn standalone_inline_formulas_keep_complete_ink_inside_their_owned_rows() {
+    let cases: &[(&[&str], f32, usize)] = &[
+        (&[r"$n! \approx \sqrt{2\pi n}\left(\dfrac{n}{e}\right)^n$", "", "prompt"], 16.0, 0),
+        (
+            &[
+                r"$\dfrac{\partial \sigma_i}{\partial z_j} = \sigma_i\delta_{ij} - \sigma_i\sigma_j$",
+                "",
+                "prompt",
+            ],
+            16.0,
+            0,
+        ),
+        (&[r"$x^2$", r"$\displaystyle\int_0^1 x^2,dx", r"  = \dfrac{1}{3}$", "prompt"], 18.0, 1),
+    ];
+    for &(rows, cell_height, first_owned_row) in cases {
+        let grid = TextGrid::from_rows(rows);
+        let overlays = scan_grid_with_hints(&grid);
+        let size = SizeInfo::new(
+            grid.columns as f32 * 8.0,
+            grid.rows.len() as f32 * cell_height,
+            8.0,
+            cell_height,
+            0.0,
+            0.0,
+            false,
+        );
+        let mut state = TerminalMathState::default();
+        let prepared = prepare_overlays(&mut state, &overlays, &size, 16.0, 1.0);
+        let overlay = overlays.last().expect("standalone formula");
+        let fitted = prepared.last().unwrap().expect("readable standalone formula");
+        let plan = plan_overlay_draw(&mut state, overlay, &fitted, &size, 1.0).unwrap();
+        let metrics = state
+            .layout(overlay.formula_id, &overlay.source, fitted.fitted_pixel_size, 1.0, false)
+            .unwrap()
+            .metrics;
+        assert!(fitted.fitted_pixel_size >= MIN_READABLE_MATH_PX);
+        assert!(plan.clip_top >= first_owned_row as f32 * cell_height);
+        assert!(plan.clip_bottom <= (rows.len() - 1) as f32 * cell_height);
+        assert!(plan.baseline_y - metrics.height >= plan.clip_top - 0.5);
+        assert!(plan.baseline_y + metrics.depth <= plan.clip_bottom + 0.5);
+    }
+
+    // 同行还有正文时，即使下方空白也不能单侧抬高或下移公式基线。
+    let grid = TextGrid::from_rows(&["value $x^2$ grows", "", "prompt"]);
+    let overlays = scan_grid_with_hints(&grid);
+    let size = test_size(grid.columns as f32, grid.rows.len() as f32);
+    let mut state = TerminalMathState::default();
+    let prepared = prepare_overlays(&mut state, &overlays, &size, TEST_FONT_PX, 1.0);
+    let plan =
+        plan_overlay_draw(&mut state, &overlays[0], &prepared[0].unwrap(), &size, 1.0).unwrap();
+    assert_eq!(plan.clip_top, 0.0);
+    assert_eq!(plan.clip_bottom, size.cell_height());
 }
 
 /// Prose that stops well before the formula's columns is not in the way:
@@ -1307,12 +1375,58 @@ fn adjacent_formula_rows_do_not_share_vertical_clip_budget() {
     }
 }
 
-/// The acceptance rule: formulas with the same delimiter should read at one size;
-/// at one size. Groups may differ from each other — an inline fraction is
-/// meant to be more compact than a block one — but within a group a reader
-/// scanning an answer must not see one formula shrunk against the others.
 #[test]
-fn formulas_of_the_same_kind_render_at_one_size() {
+fn display_formulas_partition_blank_rows_even_when_source_columns_differ() {
+    for blank_rows in 0..=4 {
+        let mut rows = vec![r"$$\frac{a^2}{b_1}$$".to_owned()];
+        rows.extend(std::iter::repeat_n(String::new(), blank_rows));
+        rows.push(r"                    $$\frac{c^2}{d_1}$$".into());
+        let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+        let grid = TextGrid::from_rows(&rows);
+        let overlays = scan_grid_with_hints(&grid);
+        assert_eq!(overlays.len(), 2);
+        let size = test_size(grid.columns as f32, grid.rows.len() as f32);
+        let mut state = TerminalMathState::default();
+        let prepared = prepare_overlays(&mut state, &overlays, &size, TEST_FONT_PX, 1.0);
+        let plans: Vec<_> = overlays
+            .iter()
+            .zip(&prepared)
+            .map(|(overlay, prepared)| {
+                plan_overlay_draw(
+                    &mut state,
+                    overlay,
+                    &prepared.expect("readable formula"),
+                    &size,
+                    1.0,
+                )
+                .unwrap()
+            })
+            .collect();
+        assert!(plans[0].clip_bottom <= plans[1].clip_top, "{blank_rows} shared rows: {plans:?}");
+        for (overlay, prepared) in overlays.iter().zip(&prepared) {
+            let prepared = prepared.unwrap();
+            let metrics = state
+                .layout(
+                    overlay.formula_id,
+                    &overlay.source,
+                    prepared.fitted_pixel_size,
+                    1.0,
+                    prepared.display_style,
+                )
+                .unwrap()
+                .metrics;
+            assert!(
+                metrics.height + metrics.depth
+                    <= size.cell_height() + prepared.bleed_top + prepared.bleed_bottom + 0.5
+            );
+        }
+    }
+}
+
+/// Dense groups retain readable complete formulas without borrowing occupied
+/// rows. A nominal size floor cannot justify overlapping or clipped scripts.
+#[test]
+fn dense_formula_groups_remain_readable_inside_their_clip_budgets() {
     let rows = &[
         "核心想法：与其硬选一个 prompt，不如软组合一堆 prompt 组件。      ",
         "                                                              ",
@@ -1342,6 +1456,23 @@ fn formulas_of_the_same_kind_render_at_one_size() {
     let mut sizes: BTreeMap<bool, Vec<(String, f32)>> = BTreeMap::new();
     for (overlay, prepared) in overlays.iter().zip(&prepared) {
         let prepared = prepared.expect("every formula in the sample must render");
+        let bounds = overlay.bounds(&size).unwrap();
+        let metrics = state
+            .layout(
+                overlay.formula_id,
+                &overlay.source,
+                prepared.fitted_pixel_size,
+                1.0,
+                prepared.display_style,
+            )
+            .unwrap()
+            .metrics;
+        assert!(
+            metrics.height + metrics.depth
+                <= bounds.height() + prepared.bleed_top + prepared.bleed_bottom + 0.5,
+            "{} must keep every script inside its clip",
+            overlay.source
+        );
         sizes
             .entry(overlay.display)
             .or_default()
@@ -1350,11 +1481,11 @@ fn formulas_of_the_same_kind_render_at_one_size() {
     assert_eq!(sizes.len(), 2, "sample must exercise both kinds");
     for (display, group) in sizes {
         assert!(group.len() >= 4, "each kind needs several samples, got {group:?}");
-        // A hard formula boundary may require a small local reduction to
+        // A hard formula boundary may require a local reduction to
         // keep a script intact; unconstrained neighbours remain at the
         // terminal size and no formula is allowed to become unreadably small.
         assert!(
-            group.iter().all(|(_, size)| *size >= TEST_FONT_PX * 0.9),
+            group.iter().all(|(_, size)| *size >= MIN_READABLE_MATH_PX),
             "{} formulas must stay readable: {group:?}",
             if display { "block" } else { "inline" },
         );
@@ -1580,9 +1711,11 @@ fn diagnose_sizes() {
         (
             "display 长正文夹住 sum",
             vec![
-                "单行块紧贴正文：- 来一张图片，用 query 对所有组件算注意力权重，然后加权求和出一组 prompt：",
+                "单行块紧贴正文：- 来一张图片，用 query \
+                 对所有组件算注意力权重，然后加权求和出一组 prompt：",
                 r"$$\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$$",
-                "下面继续说明。- 来一张图片，用 query 对所有组件算注意力权重，然后加权求和出一组 prompt：",
+                "下面继续说明。- 来一张图片，用 query 对所有组件算注意力权重，然后加权求和出一组 \
+                 prompt：",
             ],
             false,
         ),
@@ -1691,10 +1824,14 @@ fn measure_scan_and_compile_cost() {
         r"e^{i\pi}+1=0",
         r"\int_{-\infty}^{+\infty} e^{-x^2},dx=\sqrt{\pi}",
         "\\widehat{f}(\\xi)\n\n\\int_{-\\infty}^{+\\infty}\nf(x)e^{-2\\pi i x\\xi},dx",
-        "\\operatorname{Attention}(Q,K,V)\n\n\\operatorname{softmax}\\left(\n\\frac{QK^{\\mathsf T}}{\\sqrt{d_k}}\n\\right)V",
+        "\\operatorname{Attention}(Q,K,V)\n\n\\operatorname{softmax}\\left(\n\\frac{QK^{\\mathsf \
+         T}}{\\sqrt{d_k}}\n\\right)V",
         "\\phi(x)=\n\\begin{cases}\nx, & x\\ge 0,\\\n\\alpha(e^x-1), & x<0.\n\\end{cases}",
-        "A=\n\\begin{pmatrix}\na_{11} & a_{12} & \\cdots & a_{1n}\\\na_{21} & a_{22} & \\cdots & a_{2n}\\\n\\vdots & \\vdots & \\ddots & \\vdots\\\na_{m1} & a_{m2} & \\cdots & a_{mn}\n\\end{pmatrix}",
-        "\\begin{aligned}\n(a+b)^3\n&=(a+b)(a+b)^2\\\n&=(a+b)(a^2+2ab+b^2)\\\n&=a^3+3a^2b+3ab^2+b^3\n\\end{aligned}",
+        "A=\n\\begin{pmatrix}\na_{11} & a_{12} & \\cdots & a_{1n}\\\na_{21} & a_{22} & \\cdots & \
+         a_{2n}\\\n\\vdots & \\vdots & \\ddots & \\vdots\\\na_{m1} & a_{m2} & \\cdots & \
+         a_{mn}\n\\end{pmatrix}",
+        "\\begin{aligned}\n(a+b)^3\n&=(a+b)(a+b)^2\\\n&=(a+b)(a^2+2ab+b^2)\\\n&\
+         =a^3+3a^2b+3ab^2+b^3\n\\end{aligned}",
     ];
     for source in screenshot {
         let start = Instant::now();

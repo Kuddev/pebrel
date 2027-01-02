@@ -103,7 +103,7 @@ class NativeSuiteTests(unittest.TestCase):
         install = linux.split("sudo apt-get install", 1)[1].split("\n      - ", 1)[0]
         for tool in ("rpm", "rpm2cpio", "cpio", "diffutils"):
             self.assertIn(tool, install.split())
-        upload = linux.split("name: stable-package-linux-x64", 1)[1].split("if-no-files-found:", 1)[0]
+        upload = linux.split("name: stable-package-linux-${{ matrix.asset_architecture }}", 1)[1].split("if-no-files-found:", 1)[0]
         self.assertIn("dist/*.rpm", upload)
 
         smoke = aggregate.split("--mark-platform-previews", 1)[1].split("Upload complete stable release set", 1)[0]
@@ -144,8 +144,10 @@ class NativeSuiteTests(unittest.TestCase):
                 names = expected_asset_names(version)
                 env = {"PATH": "", "PACKAGE_VERSION": version, "LINUXDEPLOY": "linuxdeploy",
                        "INCLUDE_ANDROID": str(any(name.endswith(".apk") for name in names)).lower(),
-                       "RPM_ASSET": next((name for name in names if name.endswith(".rpm")), "")}
+                       "RPM_ASSET": next((name for name in names if name.endswith(".rpm")), ""),
+                       "PACKAGE_ARCHITECTURE": "x64"}
                 self.assertEqual(arguments(build, env).count("--with-rpm"), int(bool(env["RPM_ASSET"])))
+                self.assertNotIn("--with-rpm", arguments(build, {**env, "PACKAGE_ARCHITECTURE": "arm64"}))
                 expected = [f"release-dist/{name}" for name in (*names, "SHA256SUMS")]
                 available = [*expected, "release-dist/RELEASE_NOTES.md"]
                 actual = []

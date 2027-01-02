@@ -61,14 +61,9 @@ impl SettingsPane {
             crate::i18n::Message::SettingsAboutGpuAcceleratedTerminal,
             &[("platform", desktop_platform_name())],
         );
-        let cached_update = crate::update_download::cached_asset().filter(|asset| {
-            !managed
-                && (crate::update_check::is_newer(&asset.version, env!("CARGO_PKG_VERSION"))
-                    || matches!(
-                        crate::update_download::status(asset),
-                        crate::update_download::DownloadStatus::InstallFailed(_)
-                    ))
-        });
+        let cached_update = crate::update_download::cached_asset()
+            .filter(|_| !managed)
+            .and_then(crate::update_check::UpdateCheckResult::from_cached);
         let checking = matches!(self.about_update, AboutUpdateState::Checking);
         let (status, status_color): (SharedString, Hsla) = match &self.about_update {
             AboutUpdateState::Idle => {
@@ -172,15 +167,13 @@ impl SettingsPane {
             )
             .child(v_flex().gap_2().flex_shrink_0().child(update_button).when_some(
                 cached_update,
-                |actions, asset| {
+                |actions, result| {
                     actions.child(
                         Button::new("about-cached-update")
                             .label(language.text(crate::i18n::Message::UpdateViewDetails))
                             .on_click(move |_, window, cx| {
                                 crate::gpui_shell::workspace::open_update_dialog(
-                                    crate::update_check::UpdateCheckResult::from_cached(
-                                        asset.clone(),
-                                    ),
+                                    result.clone(),
                                     window,
                                     cx,
                                 );
