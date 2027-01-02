@@ -667,18 +667,22 @@ pub(super) fn formula_uses_reasoning_style(overlay: &FormulaOverlay) -> bool {
 /// this one decision so the numbers behind fit and clip always agree.
 pub(super) fn apply_layout_hints(overlay: &mut FormulaOverlay, grid: &TextGrid) {
     overlay.viewport_rows = grid.viewport.len();
+    // 只有整段源码都在视口内且独占各行时，才允许借单侧空白或自己的多行高度。
+    // 否则仍锚定最后可见行，保留混排正文与滚动裁切时的既有基线。
+    overlay.standalone = !overlay.spans.is_empty()
+        && overlay.spans.iter().all(|span| {
+            let Ok(row) = usize::try_from(span.row + grid.viewport.start as i32) else {
+                return false;
+            };
+            grid.viewport.contains(&row)
+                && grid.span_is_blank(row, 0, span.start)
+                && grid.span_is_blank(row, span.end, grid.columns)
+        });
     // Record what the neighbouring rows hold; `prepare_overlays` decides how
     // much of it is actually in the way once it knows the rendered width.
-    let (first, last) = if let Some(span) = overlay.inline_span() {
-        (span, span)
-    } else {
-        let (Some(&first), Some(&last)) = (overlay.spans.first(), overlay.spans.last()) else {
-            return;
-        };
-        (first, last)
-    };
-    let first_row = first.row + grid.viewport.start as i32;
-    let last_row = last.row + grid.viewport.start as i32;
+    let Some((first, last)) = overlay.layout_rows(grid.viewport.len()) else { return };
+    let first_row = first + grid.viewport.start as i32;
+    let last_row = last + grid.viewport.start as i32;
     let display = overlay.display;
     overlay.neighbours_above = neighbour_rows(grid, first_row, -1, display);
     overlay.neighbours_below = neighbour_rows(grid, last_row, 1, display);
@@ -1033,16 +1037,7 @@ fn suffix_content_end(grid: &TextGrid, row: usize, from: usize, limit: usize) ->
 pub(super) fn mark_formula_neighbours(overlays: &mut [FormulaOverlay]) {
     let rows: Vec<(i32, i32)> = overlays
         .iter()
-        .map(|overlay| {
-            if let Some(span) = overlay.inline_span() {
-                (span.row, span.row)
-            } else {
-                (
-                    overlay.spans.first().map_or(0, |span| span.row),
-                    overlay.spans.last().map_or(0, |span| span.row),
-                )
-            }
-        })
+        .map(|overlay| overlay.layout_rows(overlay.viewport_rows).unwrap_or((0, 0)))
         .collect();
     for (index, overlay) in overlays.iter_mut().enumerate() {
         let (first, last) = rows[index];
@@ -1741,6 +1736,7 @@ pub(super) fn make_overlay(
     FormulaOverlay {
         source: Arc::from(source),
         display,
+        standalone: false,
         formula_id,
         spans: grid.spans_for(open, after, display),
         viewport_rows: grid.rows.len(),

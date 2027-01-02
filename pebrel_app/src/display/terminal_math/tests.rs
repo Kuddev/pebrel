@@ -1239,6 +1239,61 @@ fn occupied_prose_rows_never_lend_formula_clip_space() {
     assert_eq!(inline_bleed, (0.0, 0.0));
 }
 
+#[test]
+fn standalone_inline_formulas_keep_complete_ink_inside_their_owned_rows() {
+    let cases: &[(&[&str], f32, usize)] = &[
+        (&[r"$n! \approx \sqrt{2\pi n}\left(\dfrac{n}{e}\right)^n$", "", "prompt"], 16.0, 0),
+        (
+            &[
+                r"$\dfrac{\partial \sigma_i}{\partial z_j} = \sigma_i\delta_{ij} - \sigma_i\sigma_j$",
+                "",
+                "prompt",
+            ],
+            16.0,
+            0,
+        ),
+        (&[r"$x^2$", r"$\displaystyle\int_0^1 x^2,dx", r"  = \dfrac{1}{3}$", "prompt"], 18.0, 1),
+    ];
+    for &(rows, cell_height, first_owned_row) in cases {
+        let grid = TextGrid::from_rows(rows);
+        let overlays = scan_grid_with_hints(&grid);
+        let size = SizeInfo::new(
+            grid.columns as f32 * 8.0,
+            grid.rows.len() as f32 * cell_height,
+            8.0,
+            cell_height,
+            0.0,
+            0.0,
+            false,
+        );
+        let mut state = TerminalMathState::default();
+        let prepared = prepare_overlays(&mut state, &overlays, &size, 16.0, 1.0);
+        let overlay = overlays.last().expect("standalone formula");
+        let fitted = prepared.last().unwrap().expect("readable standalone formula");
+        let plan = plan_overlay_draw(&mut state, overlay, &fitted, &size, 1.0).unwrap();
+        let metrics = state
+            .layout(overlay.formula_id, &overlay.source, fitted.fitted_pixel_size, 1.0, false)
+            .unwrap()
+            .metrics;
+        assert!(fitted.fitted_pixel_size >= MIN_READABLE_MATH_PX);
+        assert!(plan.clip_top >= first_owned_row as f32 * cell_height);
+        assert!(plan.clip_bottom <= (rows.len() - 1) as f32 * cell_height);
+        assert!(plan.baseline_y - metrics.height >= plan.clip_top - 0.5);
+        assert!(plan.baseline_y + metrics.depth <= plan.clip_bottom + 0.5);
+    }
+
+    // 同行还有正文时，即使下方空白也不能单侧抬高或下移公式基线。
+    let grid = TextGrid::from_rows(&["value $x^2$ grows", "", "prompt"]);
+    let overlays = scan_grid_with_hints(&grid);
+    let size = test_size(grid.columns as f32, grid.rows.len() as f32);
+    let mut state = TerminalMathState::default();
+    let prepared = prepare_overlays(&mut state, &overlays, &size, TEST_FONT_PX, 1.0);
+    let plan =
+        plan_overlay_draw(&mut state, &overlays[0], &prepared[0].unwrap(), &size, 1.0).unwrap();
+    assert_eq!(plan.clip_top, 0.0);
+    assert_eq!(plan.clip_bottom, size.cell_height());
+}
+
 /// Prose that stops well before the formula's columns is not in the way:
 /// the ink of a centred block lands where those rows are empty, so it may
 /// use their height and keep both the display style and the font size.

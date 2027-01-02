@@ -528,6 +528,7 @@ impl PersistedFormula {
         FormulaOverlay {
             source: Arc::clone(&self.source),
             display: self.display,
+            standalone: false,
             formula_id: self.formula_id,
             spans,
             viewport_rows,
@@ -588,6 +589,9 @@ pub(crate) struct RowSpan {
 pub(crate) struct FormulaOverlay {
     source: Arc<str>,
     display: bool,
+    /// 完整可见的源码行没有其他正文时，可在自己的行内调整基线。
+    /// 这不是 display style：定界符、横向压缩和复制语义仍保持原样。
+    standalone: bool,
     formula_id: u64,
     spans: Vec<RowSpan>,
     pub(super) viewport_rows: usize,
@@ -667,20 +671,28 @@ impl FormulaOverlay {
             .flatten()
     }
 
+    fn layout_rows(&self, screen_lines: usize) -> Option<(i32, i32)> {
+        if self.display || self.standalone {
+            Some((self.spans.first()?.row, self.spans.last()?.row))
+        } else {
+            let span = self.inline_span_in(screen_lines)?;
+            Some((span.row, span.row))
+        }
+    }
+
     fn bounds(&self, size: &SizeInfo) -> Option<FormulaBounds> {
-        let (first_row, last_row, left_col, right_col) =
-            if let Some(span) = self.inline_span_in(size.screen_lines()) {
-                if span.row < 0 || span.row >= size.screen_lines() as i32 {
-                    return None;
-                }
-                (span.row, span.row, span.start, span.end)
-            } else {
-                let first = self.spans.first()?;
-                let last = self.spans.last()?;
-                let left_col = self.spans.iter().map(|span| span.start).min()?;
-                let right_col = self.spans.iter().map(|span| span.end).max()?;
-                (first.row, last.row, left_col, right_col)
-            };
+        let (first_row, last_row) = self.layout_rows(size.screen_lines())?;
+        let (left_col, right_col) = if let Some(span) = self.inline_span_in(size.screen_lines()) {
+            if span.row < 0 || span.row >= size.screen_lines() as i32 {
+                return None;
+            }
+            (span.start, span.end)
+        } else {
+            (
+                self.spans.iter().map(|span| span.start).min()?,
+                self.spans.iter().map(|span| span.end).max()?,
+            )
+        };
         let left = size.padding_x() + left_col as f32 * size.cell_width();
         let right = size.padding_x() + right_col as f32 * size.cell_width();
         let top = size.padding_y() + first_row as f32 * size.cell_height();
@@ -711,9 +723,9 @@ impl FormulaOverlay {
     }
 
     /// How many neighbouring rows per side the ink may reach into: the run of
-    /// nearest rows whose own ink does not overlap `columns`. Inline math
-    /// expands symmetrically — it shares its row with prose, and a one-sided
-    /// expansion would visibly lift it off that text's baseline.
+    /// nearest rows whose own ink does not overlap `columns`. Math sharing a
+    /// row with prose expands symmetrically so its baseline stays with that
+    /// text. A standalone formula may use the free room on either side.
     fn absorbable_rows(&self, columns: (usize, usize)) -> (usize, usize) {
         let free = |rows: &[Option<(usize, usize)>; MAX_ABSORBED_BLANK_ROWS]| {
             rows.iter()
@@ -723,7 +735,11 @@ impl FormulaOverlay {
                 .count()
         };
         let (above, below) = (free(&self.neighbours_above), free(&self.neighbours_below));
-        if self.display { (above, below) } else { (above.min(below), above.min(below)) }
+        if self.display || self.standalone {
+            (above, below)
+        } else {
+            (above.min(below), above.min(below))
+        }
     }
 }
 
