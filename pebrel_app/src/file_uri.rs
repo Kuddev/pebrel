@@ -407,7 +407,39 @@ pub fn extract_link_target(raw: &str) -> &str {
         let inside = &unpunct[1..unpunct.len() - 1];
         return trim_target_punctuation(inside);
     }
+    if is_bracketed_web_value(trimmed) {
+        return trimmed;
+    }
     trim_target_punctuation(trimmed)
+}
+
+// ASCII parentheses are legal in URLs. Only recognize a numeric line count.
+pub(crate) fn is_line_count_note(note: &str) -> bool {
+    let Some(count) = note.strip_suffix('行') else { return false };
+    let count = count.trim_end();
+    !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+}
+
+// A pair immediately following a query or fragment delimiter is the value
+// itself. Dropping only its closing mark would also corrupt the open target.
+pub(crate) fn is_bracketed_web_value(text: &str) -> bool {
+    let Some(close) = text.chars().next_back() else { return false };
+    let open = match close {
+        '）' => '（',
+        '】' => '【',
+        '》' => '《',
+        '”' => '“',
+        '’' => '‘',
+        _ => return false,
+    };
+    let Some((base, value)) = text[..text.len() - close.len_utf8()].rsplit_once(open) else {
+        return false;
+    };
+    base.ends_with(['=', '?', '#'])
+        && base.contains(['?', '#'])
+        && !value.contains(close)
+        && (base.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+            || base.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")))
 }
 
 /// Strip sentence-ending punctuation from outer strings while preserving structural parentheses/brackets.
