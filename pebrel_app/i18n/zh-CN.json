@@ -177,7 +177,18 @@
     "write_answer": "填写其他答案",
     "answer_placeholder": "输入答案 · Shift+Enter 换行",
     "send_answer": "发送答案",
-    "sending_answer": "正在发送答案…"
+    "sending_answer": "正在发送答案…",
+    "recent_output": "最近内容",
+    "no_output": "暂无输出",
+    "write_message": "补充要求",
+    "message_placeholder": "补充要求 · Shift+Enter 换行",
+    "send_message": "发送到会话",
+    "message_sent": "消息已发送到会话",
+    "stop": "停止",
+    "stop_sent": "停止请求已发送",
+    "session_changed": "会话已变化，请重新打开预览。",
+    "input_unavailable": "未发送，请打开会话查看当前状态。",
+    "hide_temporarily": "隐藏 10 秒"
   },
   "notification": {
     "bell": "终端响铃",

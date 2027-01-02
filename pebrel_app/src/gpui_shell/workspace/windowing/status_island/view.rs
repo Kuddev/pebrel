@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Entity, Focusable as _, FontWeight, Hsla, IntoElement, Render,
-    Subscription, TransformationMatrix, Window, canvas, div, point, px, relative, size,
+    App, Bounds, Context, Entity, Focusable as _, FontWeight, Hsla, IntoElement, MouseButton,
+    Render, Subscription, TransformationMatrix, Window, canvas, div, point, px, relative, size,
 };
 
 use super::Task;
@@ -14,6 +14,10 @@ use crate::i18n::Message;
 use crate::motion::{MotionClock, MotionPolicy, MotionRole, Tween, ValueTween};
 use crate::platform::status_island::{self as native, Geometry, WorkArea};
 use crate::taskbar::TaskProgress;
+
+#[path = "interaction.rs"]
+mod interaction;
+use interaction::SessionPeek;
 
 struct AnswerDraft {
     pane_id: u64,
@@ -33,11 +37,18 @@ pub(super) struct IslandView {
     hover_generation: u64,
     closing: bool,
     failed: bool,
+    hidden: bool,
+    announced_question: u64,
+    peek_candidate: Option<u64>,
+    peek_generation: u64,
+    peek_refresh: Option<gpui::Task<()>>,
+    peek: Option<SessionPeek>,
     dimensions: ValueTween<[f32; 2]>,
     reveal: Tween,
     clock: MotionClock,
     started: Instant,
     pending_frame: bool,
+    frame_generation: u64,
     reply_feedback: Option<(u64, u64, ConfirmationDelivery)>,
     draft: Option<AnswerDraft>,
 }
@@ -57,11 +68,18 @@ impl IslandView {
             hover_generation: 0,
             closing: false,
             failed: false,
+            hidden: false,
+            announced_question: 0,
+            peek_candidate: None,
+            peek_generation: 0,
+            peek_refresh: None,
+            peek: None,
             dimensions: ValueTween::new(area.fit([330.0, 60.0])),
             reveal,
             clock: MotionClock::default(),
             started: cx.background_executor().now(),
             pending_frame: false,
+            frame_generation: 0,
             reply_feedback: None,
             draft: None,
         }
@@ -70,6 +88,7 @@ impl IslandView {
     pub(super) fn mount(&mut self, hwnd: isize, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.hwnd = hwnd;
         self.place(window, cx);
+        self.announce_question(window, cx);
         self.arm_frame(window, cx);
     }
 
@@ -84,6 +103,9 @@ impl IslandView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.hidden {
+            return;
+        }
         if self.closing {
             self.closing = false;
             self.reveal.animate_role(1.0, MotionRole::Enter, motion_policy(cx));
@@ -128,6 +150,14 @@ impl IslandView {
             }
             self.tasks = tasks;
             self.area = area;
+            if self
+                .peek
+                .as_ref()
+                .is_some_and(|peek| !self.tasks.iter().any(|task| task.pane_id == peek.pane_id))
+            {
+                self.clear_peek();
+            }
+            self.announce_question(window, cx);
             self.resize(window, cx);
             cx.notify();
         }
@@ -135,6 +165,10 @@ impl IslandView {
     }
 
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.hidden {
+            window.remove_window();
+            return;
+        }
         if self.closing {
             return;
         }
@@ -159,7 +193,12 @@ impl IslandView {
                         })
                     })
                     .sum::<f32>();
-            [430.0, 104.0 + rows.min(456.0)]
+            let editor = if self.draft.is_some() { 120.0 } else { 0.0 };
+            let preview = self
+                .peek
+                .as_ref()
+                .map_or(0.0, |peek| 232.0 + if peek.draft.is_some() { 116.0 } else { 0.0 });
+            [430.0, 104.0 + (rows + editor + preview).min(560.0)]
         } else {
             [330.0, 60.0]
         })
@@ -177,6 +216,9 @@ impl IslandView {
             return;
         }
         self.expanded = expanded;
+        if !expanded {
+            self.clear_peek();
+        }
         self.resize(window, cx);
         cx.notify();
     }
@@ -193,9 +235,12 @@ impl IslandView {
                 timer.await;
                 let _ = view.update_in(cx, |view, window, cx| {
                     // 短暂越过圆角或原生 resize 边界不触发收起，旧回调不能覆盖重新进入。
-                    let editing = view.draft.as_ref().is_some_and(|draft| {
-                        draft.input.read(cx).focus_handle(cx).is_focused(window)
-                    });
+                    let editing =
+                        view.draft.as_ref().is_some_and(|draft| {
+                            draft.input.read(cx).focus_handle(cx).is_focused(window)
+                        }) || view.peek.as_ref().and_then(|peek| peek.draft.as_ref()).is_some_and(
+                            |draft| draft.input.read(cx).focus_handle(cx).is_focused(window),
+                        );
                     if view.hover_generation == generation
                         && !view.hovered
                         && !view.pinned
@@ -210,6 +255,9 @@ impl IslandView {
     }
 
     fn place(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.hidden {
+            return;
+        }
         let geometry = self.area.geometry(self.dimensions.value(), self.reveal.value());
         if self.geometry == Some(geometry) {
             return;
@@ -221,7 +269,9 @@ impl IslandView {
         cx.spawn_in(window, async move |view, cx| {
             // detached 任务可能晚于窗口关闭；检查完成后释放借用，原生调用仍在借用外。
             let current = view
-                .update_in(cx, |view, _, _| !view.failed && view.geometry == Some(geometry))
+                .update_in(cx, |view, _, _| {
+                    !view.failed && !view.hidden && view.geometry == Some(geometry)
+                })
                 .unwrap_or(false);
             if !current {
                 return;
@@ -253,6 +303,7 @@ impl IslandView {
 
     fn arm_frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.failed
+            || self.hidden
             || self.pending_frame
             || (!self.moving() && (!self.running() || cx.reduce_motion()))
         {
@@ -260,10 +311,17 @@ impl IslandView {
         }
         // on_next_frame 已跟随显示帧；再加 timer 会串联等待并为每帧分配异步任务。
         self.pending_frame = true;
+        let generation = self.frame_generation;
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |view, cx| {
+                if view.frame_generation != generation {
+                    return;
+                }
                 view.pending_frame = false;
+                if view.hidden {
+                    return;
+                }
                 let moving = view.moving();
                 let frame = view.clock.tick();
                 view.dimensions.step(frame);
@@ -353,9 +411,6 @@ impl IslandView {
                 });
             });
         let feedback = self.reply_feedback.filter(|(pane, _, _)| *pane == pane_id);
-        if task.question.is_none() && feedback.is_none() {
-            return header.into_any_element();
-        }
         let mut card = v_flex()
             .id(("cli-island-question", pane_id))
             .w_full()
@@ -363,6 +418,9 @@ impl IslandView {
             .rounded(px(12.0))
             .bg(theme.muted.opacity(0.35))
             .mb(px(6.0))
+            .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
+                view.hover_task(pane_id, *hovered, window, cx);
+            }))
             .child(header);
         if let Some(question) = &task.question {
             let request_id = question.id;
@@ -478,6 +536,9 @@ impl IslandView {
                     .child(language.text(message)),
             );
         }
+        if let Some(peek) = self.peek.as_ref().filter(|peek| peek.pane_id == pane_id) {
+            card = card.child(self.peek_content(peek, task.question.is_none(), cx));
+        }
         card.into_any_element()
     }
 
@@ -508,6 +569,9 @@ impl IslandView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(peek) = self.peek.as_mut() {
+            peek.draft = None;
+        }
         let language = crate::gpui_shell::config::ui_language(cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -578,7 +642,7 @@ impl Render for IslandView {
         // Windows 的离开通知只刷新窗口，元素命中测试仍保留最后一个鼠标坐标。
         // 整个岛以原生窗口 hover 为准，避免 on_hover 卡在旧命中结果上。
         let hovered = window.is_window_hovered();
-        if self.hovered != hovered {
+        if !self.hidden && self.hovered != hovered {
             self.hover(hovered, window, cx);
         }
         self.arm_frame(window, cx);
@@ -612,6 +676,13 @@ impl Render for IslandView {
             .text_color(theme.foreground)
             .font_family(crate::gpui_shell::typography::UI_FONT_FAMILY)
             .opacity(self.reveal.value())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.hide_temporarily(window, cx);
+                }),
+            )
             .child(
                 h_flex()
                     .id("cli-island-summary")
@@ -692,7 +763,17 @@ impl Render for IslandView {
                         .w_full()
                         .text_size(px(11.0))
                         .text_color(theme.muted_foreground)
-                        .child(language.text(Message::CliIslandReturnHint)),
+                        .justify_between()
+                        .child(language.text(Message::CliIslandReturnHint))
+                        .child(
+                            Button::new("cli-island-hide")
+                                .label(language.text(Message::CliIslandHideTemporarily))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.hide_temporarily(window, cx)
+                                })),
+                        ),
                 );
         }
         surface

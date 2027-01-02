@@ -9,8 +9,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsIconic, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    SetWindowPos,
+    IsIconic, IsWindow, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,6 +136,21 @@ pub(crate) fn place(hwnd: isize, geometry: Geometry) -> io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+pub(crate) fn set_visible(hwnd: isize, visible: bool) -> io::Result<()> {
+    // 隐藏真实窗口才能把点击交给其他进程；恢复时保持前台键盘归属。
+    let flags = SWP_NOACTIVATE
+        | SWP_NOZORDER
+        | SWP_NOOWNERZORDER
+        | SWP_NOMOVE
+        | SWP_NOSIZE
+        | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+    if unsafe { SetWindowPos(hwnd as _, std::ptr::null_mut(), 0, 0, 0, 0, flags) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ use view::IslandView;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Task {
+    window_id: u64,
     pane_id: u64,
     title: SharedString,
     detail: SharedString,
@@ -51,6 +52,7 @@ struct IslandWindow {
 struct StatusIsland {
     window: Option<IslandWindow>,
     retry_after: Option<Instant>,
+    hidden_until: Option<Instant>,
 }
 
 impl Global for StatusIsland {}
@@ -103,7 +105,7 @@ fn snapshot(cx: &mut App) -> (Vec<Task>, Option<WorkArea>, bool) {
             for pane in panes {
                 let terminal = pane.view.read(cx);
                 let activity = terminal.sidebar_activity();
-                if activity == SidebarActivity::Idle {
+                if activity == SidebarActivity::Idle && terminal.runtime_chat_agent().is_none() {
                     continue;
                 }
                 let title = pane
@@ -133,6 +135,7 @@ fn snapshot(cx: &mut App) -> (Vec<Task>, Option<WorkArea>, bool) {
                     questions.push((tasks.len(), pane.view.clone()));
                 }
                 tasks.push(Task {
+                    window_id: entry.runtime_window_id,
                     pane_id: pane.id,
                     title: title.into(),
                     detail: detail.into(),
@@ -206,6 +209,10 @@ pub(super) fn sync(cx: &mut App) {
         cx.global_mut::<StatusIsland>().window = None;
     }
     if cx.global::<StatusIsland>().retry_after.is_some_and(|at| cx.background_executor().now() < at)
+        || cx
+            .global::<StatusIsland>()
+            .hidden_until
+            .is_some_and(|at| cx.background_executor().now() < at)
     {
         return;
     }

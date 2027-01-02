@@ -177,7 +177,18 @@
     "write_answer": "Write a different answer",
     "answer_placeholder": "Your answer · Shift+Enter for a new line",
     "send_answer": "Send answer",
-    "sending_answer": "Sending answer…"
+    "sending_answer": "Sending answer…",
+    "recent_output": "Recent output",
+    "no_output": "No output yet",
+    "write_message": "Add an instruction",
+    "message_placeholder": "Add context · Shift+Enter for a new line",
+    "send_message": "Send to session",
+    "message_sent": "Message sent to the session",
+    "stop": "Stop",
+    "stop_sent": "Stop request sent",
+    "session_changed": "The session changed. Reopen the preview to continue.",
+    "input_unavailable": "Input was not sent. Open the session to check its current state.",
+    "hide_temporarily": "Hide for 10s"
   },
   "notification": {
     "bell": "Terminal bell",
