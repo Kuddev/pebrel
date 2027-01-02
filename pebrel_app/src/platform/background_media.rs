@@ -27,3 +27,24 @@ impl std::fmt::Display for MissingVideoCodec {
 }
 
 impl std::error::Error for MissingVideoCodec {}
+
+#[derive(Debug)]
+pub(crate) enum VideoAdmissionError {
+    FileSize,
+    Resolution,
+    Format,
+    FrameRate,
+}
+
+impl std::fmt::Display for VideoAdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::FileSize => "video file exceeds 32 MiB",
+            Self::Resolution => "video source dimensions exceed 1920x1080",
+            Self::Format => "video source must use H.264",
+            Self::FrameRate => "video source frame rate must be positive and at most 60 fps",
+        })
+    }
+}
+
+impl std::error::Error for VideoAdmissionError {}
