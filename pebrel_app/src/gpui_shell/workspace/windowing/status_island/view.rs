@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FontWeight, Hsla, IntoElement, Render, Task as GpuiTask,
-    TransformationMatrix, Window, canvas, div, point, px, relative, size,
+    App, Bounds, Context, FontWeight, Hsla, IntoElement, Render, TransformationMatrix, Window,
+    canvas, div, point, px, relative, size,
 };
 
 use super::Task;
@@ -29,7 +29,7 @@ pub(super) struct IslandView {
     reveal: Tween,
     clock: MotionClock,
     started: Instant,
-    pending_frame: Option<GpuiTask<()>>,
+    pending_frame: bool,
 }
 
 impl IslandView {
@@ -51,7 +51,7 @@ impl IslandView {
             reveal,
             clock: MotionClock::default(),
             started: cx.background_executor().now(),
-            pending_frame: None,
+            pending_frame: false,
         }
     }
 
@@ -190,43 +190,37 @@ impl IslandView {
 
     fn arm_frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.failed
-            || self.pending_frame.is_some()
+            || self.pending_frame
             || (!self.moving() && (!self.running() || cx.reduce_motion()))
         {
             return;
         }
-        let delay = if self.moving() { 16 } else { 33 };
-        let timer = cx.background_executor().timer(Duration::from_millis(delay));
-        self.pending_frame = Some(cx.spawn_in(window, async move |view, cx| {
-            timer.await;
-            let _ = view.update_in(cx, |_, window, cx| {
-                let view = cx.weak_entity();
-                window.on_next_frame(move |window, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.pending_frame = None;
-                        let moving = view.moving();
-                        let frame = view.clock.tick();
-                        view.dimensions.step(frame);
-                        view.reveal.step(frame);
-                        if view.closing && !view.reveal.is_active() {
-                            window.remove_window();
-                            return;
-                        }
-                        if moving {
-                            view.place(window, cx);
-                            cx.notify();
-                        } else if !cx.reduce_motion() {
-                            // 主窗口最小化后自己的帧链已停止；岛只推进自身保留的 SVG 弧。
-                            if !window.advance_svg_rotations(view.phase(cx)) {
-                                // 合成器接管或没有可见弧时停止；下一次真实重绘再探测。
-                                return;
-                            }
-                        }
-                        view.arm_frame(window, cx);
-                    });
-                });
+        // on_next_frame 已跟随显示帧；再加 timer 会串联等待并为每帧分配异步任务。
+        self.pending_frame = true;
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.pending_frame = false;
+                let moving = view.moving();
+                let frame = view.clock.tick();
+                view.dimensions.step(frame);
+                view.reveal.step(frame);
+                if view.closing && !view.reveal.is_active() {
+                    window.remove_window();
+                    return;
+                }
+                if moving {
+                    view.place(window, cx);
+                    cx.notify();
+                } else if !cx.reduce_motion() {
+                    // 合成器接管或没有可见弧时停止；下一次真实重绘再探测。
+                    if !window.advance_svg_rotations(view.phase(cx)) {
+                        return;
+                    }
+                }
+                view.arm_frame(window, cx);
             });
-        }));
+        });
     }
 
     fn task_row(&self, task: &Task, cx: &Context<'_, Self>) -> impl IntoElement {

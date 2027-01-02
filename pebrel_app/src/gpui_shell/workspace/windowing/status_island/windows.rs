@@ -201,6 +201,7 @@ fn open(tasks: Vec<Task>, area: WorkArea, cx: &mut App) {
         kind: WindowKind::PopUp,
         focus: false,
         activate_on_click: false,
+        animate_when_inactive: true,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,

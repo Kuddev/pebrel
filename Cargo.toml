@@ -78,7 +78,7 @@ toml_edit = "0.24.0"
 # GPUI v1.16.1 把平台启动入口拆到独立 crate。它必须与 `gpui` 使用完全相同
 # 的 Git URL 和 rev，否则 Cargo 会把同名类型解析成两套互不兼容的 crate。
 # Without font-kit, the macOS platform uses NoopTextSystem and renders no text.
-gpui_platform = { git = "https://github.com/Kuddev/zed", rev = "be24dd546db29d31580032e52e886292ce05b387", version = "=0.1.0", features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/Kuddev/zed", rev = "76167e7b10b6bd6d79869f1509e4b2db69a6401c", version = "=0.1.0", features = ["font-kit"] }
 
 # TODO: Drop this pin and return to the crates.io release once the fix ships there.
 [patch.crates-io]
@@ -214,9 +214,9 @@ pulldown-latex = { git = "https://github.com/Carlosted/pulldown-latex.git", rev 
 # See architecture/notes/pebrel_app/gpui_shell/workspace/2026-12-29-retained-activity-motion.md.
 # Windows 辅助窗可接收首次点击而不激活；普通窗口保持默认行为。
 # 依据与撤销条件见 architecture/notes/pebrel_app/gpui_shell/workspace/2027-01-02-minimized-cli-status-island.md。
-gpui = { git = "https://github.com/Kuddev/zed", rev = "be24dd546db29d31580032e52e886292ce05b387", version = "=0.2.2" }
+gpui = { git = "https://github.com/Kuddev/zed", rev = "76167e7b10b6bd6d79869f1509e4b2db69a6401c", version = "=0.2.2" }
 # Native inputs share rendered text's device-pixel line height and expose a
 # post-paint point lookup. Window selection ends on release even when a child
 # consumes MouseUp or the platform reports the next move without a held button.
-gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "a01b4c3c1bb6eeda10f988b9f25129efb72b90d8", version = "=0.5.2" }
-gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "a01b4c3c1bb6eeda10f988b9f25129efb72b90d8", version = "=0.5.1" }
+gpui-component = { git = "https://github.com/Kuddev/gpui-component", rev = "8f4dc8ce535fe3e483091b483733ece61f106f41", version = "=0.5.2" }
+gpui-component-assets = { git = "https://github.com/Kuddev/gpui-component", rev = "8f4dc8ce535fe3e483091b483733ece61f106f41", version = "=0.5.1" }
