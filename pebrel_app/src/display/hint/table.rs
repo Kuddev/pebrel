@@ -18,6 +18,49 @@ fn web_url(text: &str) -> bool {
     text.starts_with("https://") || text.starts_with("http://")
 }
 
+// A note may contain spaces, so recognize a paired suffix before scanning for
+// word boundaries. Brackets inside a path or before a query remain literal.
+fn link_prefix(text: &str) -> &str {
+    let text = without_notes(text);
+    let first = text
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '，' | '。' | '；' | '：' | '！' | '？' | '、')
+        })
+        .next()
+        .unwrap_or_default();
+    // A second description may follow a complete note, e.g. `path【注】 后文`.
+    if first.len() < text.len() { without_notes(first) } else { first }
+}
+
+fn without_notes(mut text: &str) -> &str {
+    loop {
+        let trimmed =
+            text.trim_end_matches(['.', ',', ';', '!', '?', '。', '，', '；', '！', '？']);
+        let Some(close) = trimmed.chars().next_back() else { break };
+        let open = match close {
+            ')' => '(',
+            '）' => '（',
+            '】' => '【',
+            '》' => '《',
+            '”' => '“',
+            '’' => '‘',
+            _ => break,
+        };
+        let Some((base, note)) = trimmed[..trimmed.len() - close.len_utf8()].rsplit_once(open)
+        else {
+            break;
+        };
+        if close == ')' && !crate::file_uri::is_line_count_note(note) {
+            break;
+        }
+        if note.trim().is_empty() || note.contains(close) || base.ends_with(['=', '?', '#']) {
+            break;
+        }
+        text = base;
+    }
+    text
+}
+
 fn cell<T>(term: &Term<T>, line: Line, left: usize, right: usize) -> Option<CellText> {
     if line < term.topmost_line()
         || line > term.bottommost_line()
@@ -28,38 +71,46 @@ fn cell<T>(term: &Term<T>, line: Line, left: usize, right: usize) -> Option<Cell
     }
     let start =
         (left + 1..right).find(|&col| term.grid()[Point::new(line, Column(col))].c != ' ')?;
-    let end = (start..right).rfind(|&col| term.grid()[Point::new(line, Column(col))].c != ' ')?;
+    let end = (start..right).rfind(|&col| {
+        let cell = &term.grid()[Point::new(line, Column(col))];
+        cell.c != ' ' || cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+    })?;
     let mut text = String::new();
     for col in start..=end {
         let value = &term.grid()[Point::new(line, Column(col))];
         if value.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
-        if value.c.is_whitespace()
-            || value.c.is_control()
-            || matches!(
-                value.c,
-                '│' | '┃'
-                    | '║'
-                    | '─'
-                    | '━'
-                    | '═'
-                    | '┼'
-                    | '┬'
-                    | '┴'
-                    | '，'
-                    | '。'
-                    | '；'
-                    | '：'
-                    | '！'
-                    | '？'
-                    | '、'
-            )
+        if value.c.is_control()
+            || matches!(value.c, '│' | '┃' | '║' | '─' | '━' | '═' | '┼' | '┬' | '┴')
         {
             return None;
         }
         text.push(value.c);
     }
+    let len = link_prefix(&text).len();
+    if len == 0 {
+        return None;
+    }
+    // UTF-8 byte offsets are not terminal columns. Include the spacer of the
+    // last wide character, but never the padding or the annotation.
+    let end = if len < text.len() {
+        text.truncate(len);
+        let mut bytes = 0;
+        (start..=end).find(|&col| {
+            let value = &term.grid()[Point::new(line, Column(col))];
+            if value.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                return false;
+            }
+            if bytes == len {
+                return true;
+            }
+            bytes += value.c.len_utf8();
+            false
+        })? - 1
+    } else {
+        end
+    };
     Some(CellText { bounds: Point::new(line, Column(start))..=Point::new(line, Column(end)), text })
 }
 
