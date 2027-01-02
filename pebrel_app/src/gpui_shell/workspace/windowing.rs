@@ -4,7 +4,6 @@
 //! `NebulaWorkspace`。所有外部启动和 runtime 命令先在这里选择窗口，再把
 //! 变更投递到对应 workspace，避免多个 receiver 竞争消费同一事件流。
 
-mod status_island;
 mod window_toggle;
 pub(crate) use window_toggle::{reveal_shortcut_hidden_windows, toggle_regular_window};
 
@@ -24,11 +23,12 @@ mod update_recovery;
 use update_recovery::{open_update_windows, ready_update_windows};
 
 #[cfg(windows)]
-mod quick_window;
+#[path = "windowing/native_windows.rs"]
+mod native;
 #[cfg(not(windows))]
-#[path = "windowing/quick_window_unix.rs"]
-mod quick_window;
-pub(super) use quick_window::{
+#[path = "windowing/native_unix.rs"]
+mod native;
+pub(super) use native::{
     observe_window_bounds, quick_terminal_bounds_changed, quick_terminal_hidden,
 };
 
@@ -81,7 +81,7 @@ pub(super) fn report_global_shortcut_failure(error: &str, cx: &mut App) -> bool 
 }
 
 pub(crate) fn toggle_quick_terminal_window_with_token(cx: &mut App, token: Option<&str>) {
-    quick_window::toggle_quick_terminal_window(cx);
+    native::toggle_quick_terminal_window(cx);
     let Some(token) = token else { return };
     let handle = if pebrel_settings::RuntimeSettings::load().quick_terminal_mode
         == pebrel_settings::QuickTerminalMode::Existing
@@ -309,7 +309,7 @@ pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeH
         quick_size_dirty: None,
         _subscriptions: Vec::new(),
     });
-    status_island::initialize(cx);
+    native::initialize(cx);
 
     let quit_subscription = cx.on_app_quit(|cx| {
         persist_quick_size(cx);
@@ -330,7 +330,8 @@ pub(crate) fn initialize(cx: &mut App, runtime_hub: crate::runtime_api::RuntimeH
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            cx.update(status_island::tick);
+            cx.update(autosave_tick);
+            cx.update(native::tick);
         }
     })
     .detach();

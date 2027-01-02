@@ -1,5 +1,5 @@
 //! Unix 快速终端仍使用共享窗口注册、会话归属和大小持久化。
-use super::*;
+use super::super::*;
 
 pub(in crate::gpui_shell::workspace) fn quick_terminal_hidden(
     workspace: &NebulaWorkspace,

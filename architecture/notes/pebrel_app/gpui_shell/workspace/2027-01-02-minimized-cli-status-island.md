@@ -30,6 +30,9 @@ another application, and it must not keep the process alive after workspaces clo
   and persisted sessions. Only minimized, visible Regular windows contribute tasks.
 - Project TerminalView state during the existing one-second process tick. Do not
   add process discovery, Agent lifecycle inference or completion latching.
+- Reuse the windowing module's Windows/Unix selection for native capabilities.
+  Quick-terminal ownership remains separate; session autosave and island updates
+  each use the existing process tick without adding scattered platform branches.
 - Order confirmation, failure and input requests before running/completed tasks.
   Keep equal-priority order stable. Anchor to the most recently active eligible
   window's monitor and use its work area and DPI, including negative coordinates.

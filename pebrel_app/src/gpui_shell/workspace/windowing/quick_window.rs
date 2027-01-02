@@ -1,6 +1,7 @@
 //! Dedicated quick-window lifecycle and explicit recall of regular windows.
 
-use super::*;
+use super::super::*;
+use crate::gpui_shell::workspace::quick_terminal;
 
 pub(in crate::gpui_shell::workspace) fn observe_window_bounds(
     id: u64,
@@ -40,12 +41,8 @@ pub(in crate::gpui_shell::workspace) fn quick_terminal_bounds_changed(
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     let resized = quick.geometry.width != width || quick.geometry.height != height;
-    quick.geometry = super::super::quick_terminal::QuickTerminalGeometry {
-        x: rect.left,
-        y: rect.top,
-        width,
-        height,
-    };
+    quick.geometry =
+        quick_terminal::QuickTerminalGeometry { x: rect.left, y: rect.top, width, height };
     if resized {
         let scale = window.scale_factor().max(1.0);
         cx.global_mut::<WindowRegistry>().quick_size_dirty =
@@ -106,13 +103,13 @@ pub(crate) fn toggle_quick_terminal_window(cx: &mut App) {
         // 对齐旧壳：完整隐藏后从屏幕外的 1.0 位置重新开始；若用户在退场
         // 中反向切换，则保留当前进度，不跳回起点。
         if !motion_active {
-            if !super::super::quick_terminal::slide_native_window(hwnd, geometry, 1.0) {
+            if !quick_terminal::slide_native_window(hwnd, geometry, 1.0) {
                 log::warn!("quick terminal could not prepare its hidden position");
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                 cx.global_mut::<WindowRegistry>().quick_terminal = None;
                 return;
             }
-            super::super::quick_terminal::show_native_window(hwnd);
+            quick_terminal::show_native_window(hwnd);
         }
         // 显式热键显示与旧壳 `focus_window` 相同，激活发生在动画开始前。
         let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -163,7 +160,7 @@ fn quick_terminal_anchor_hwnd(cx: &mut App) -> isize {
 fn open_quick_terminal_window(cx: &mut App) {
     persist_quick_size(cx);
     let anchor_hwnd = quick_terminal_anchor_hwnd(cx);
-    let Some(geometry) = super::super::quick_terminal::native_geometry(
+    let Some(geometry) = quick_terminal::native_geometry(
         anchor_hwnd,
         pebrel_settings::RuntimeSettings::load().quick_terminal_size,
     ) else {
@@ -196,12 +193,7 @@ fn open_quick_terminal_window(cx: &mut App) {
     // 首次显示前在屏幕外完成唯一一次 native 尺寸同步。窗口此时已经使用
     // QuickTerminal 的 GPUI bounds 构造，且 workspace 不再排队普通网格
     // resize；WM_SIZE/ResizeBuffers 会在用户看见任何像素之前完成。
-    if !super::super::quick_terminal::configure_native_window(
-        entry.native_hwnd,
-        geometry,
-        1.0,
-        true,
-    ) {
+    if !quick_terminal::configure_native_window(entry.native_hwnd, geometry, 1.0, true) {
         log::warn!("quick terminal initial native configuration failed");
         let _ = entry.handle.update(cx, |_, window, _| window.remove_window());
         return;
@@ -261,14 +253,14 @@ fn quick_terminal_animation_tick(generation: u64, window: &mut Window, cx: &mut 
         frame
     };
     let (hwnd, geometry, hidden, target_visible, active) = frame;
-    if !super::super::quick_terminal::slide_native_window(hwnd, geometry, hidden) {
+    if !quick_terminal::slide_native_window(hwnd, geometry, hidden) {
         log::warn!("quick terminal native positioning failed");
         window.remove_window();
         cx.global_mut::<WindowRegistry>().quick_terminal = None;
         return false;
     }
     if !active && !target_visible {
-        super::super::quick_terminal::hide_native_window(hwnd);
+        quick_terminal::hide_native_window(hwnd);
         sync_quick_terminal_activity(cx);
     }
     active
@@ -292,12 +284,7 @@ fn quick_output_stays_live_until_exit_finishes(cx: &mut gpui::TestAppContext) {
             runtime_window_id: id,
             handle: entry.handle,
             native_hwnd: 0,
-            geometry: super::super::quick_terminal::QuickTerminalGeometry {
-                x: 0,
-                y: 0,
-                width: 800,
-                height: 400,
-            },
+            geometry: quick_terminal::QuickTerminalGeometry { x: 0, y: 0, width: 800, height: 400 },
             target_visible: true,
             motion: Tween::new(0.0),
             motion_clock: MotionClock::default(),
