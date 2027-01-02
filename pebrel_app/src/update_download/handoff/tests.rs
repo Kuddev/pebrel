@@ -125,6 +125,7 @@ fn update_restore_tickets_cover_success_rollback_and_acknowledgement() {
     assert!(!acknowledge_restore(3), "unrelated windows do not acknowledge the ticket");
     assert!(acknowledge_restore(1));
     if crate::platform::Platform::current() == crate::platform::Platform::Windows {
+        obsolete_update_records(&mut plan, &directory, &update_root);
         scheduled_snapshot_scope();
     }
     if plan.elevated {
@@ -143,16 +144,83 @@ fn update_restore_tickets_cover_success_rollback_and_acknowledgement() {
     }
 }
 
+fn obsolete_update_records(plan: &mut Plan, directory: &Path, update_root: &Path) {
+    use super::super::{DownloadStatus, cache, cached_asset, hydrate, session};
+
+    let asset_for = |version: &str| {
+        let name = crate::update_check::assets::native_names(version)[0].clone();
+        UpdateAsset {
+            version: version.into(),
+            download_url: format!(
+                "https://github.com/Kuddev/pebrel/releases/download/v{version}/{name}"
+            ),
+            name,
+            size: Some(2),
+            sha256: Some("a".repeat(64)),
+        }
+    };
+    let failure = DownloadStatus::InstallFailed("another participant is not ready".into());
+    for version in ["0.0.0", env!("CARGO_PKG_VERSION")] {
+        let asset = asset_for(version);
+        plan.asset = asset.clone();
+        cache::save(&asset, &failure).unwrap();
+        std::fs::write(directory.join("plan.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        std::fs::write(
+            directory.join("result.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "transaction": plan.transaction, "success": false, "error": "old failure"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(failed_update().is_none());
+        assert!(cache::load().is_none());
+        *session() = None;
+        hydrate();
+        assert!(cached_asset().is_none(), "obsolete failures must not reappear after startup");
+        assert!(super::super::begin(&asset).is_err());
+        super::super::begin_download_session(&asset).unwrap();
+        session().as_mut().unwrap().status =
+            DownloadStatus::Ready { path: update_root.join(&asset.name), bytes: 2 };
+        assert!(super::super::ready_path(&asset).is_err());
+        assert!(schedule(&asset, &[]).is_err());
+    }
+
+    let newer = asset_for("99.0.0");
+    cache::save(&newer, &failure).unwrap();
+    // 使旧 handoff 比有效缓存更新，确认不是文件时间恰好替我们排除了它。
+    std::fs::write(
+        directory.join("result.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "transaction": plan.transaction, "success": false, "error": "old failure"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    *session() = None;
+    hydrate();
+    assert_eq!(cached_asset(), Some(newer.clone()));
+    assert!(matches!(super::super::status(&newer), DownloadStatus::InstallFailed(_)));
+    std::fs::remove_file(update_root.join("download.json")).unwrap();
+    plan.asset = newer.clone();
+    std::fs::write(directory.join("plan.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+    *session() = None;
+    hydrate();
+    assert_eq!(cached_asset(), Some(newer), "a genuine newer failed handoff stays visible");
+    *session() = None;
+}
+
 fn scheduled_snapshot_scope() {
     let elevated = crate::platform::elevation::is_elevated().unwrap();
-    let ordinary = Session::new(
-        0,
-        vec![crate::session::TabSession::single("ordinary-only".into(), None, None)],
-    );
+    let ordinary = Session::new(0, vec![crate::session::TabSession::single(
+        "ordinary-only".into(),
+        None,
+        None,
+    )]);
     crate::session::save_to(&crate::display::nebula_data_dir().join("session.json"), &ordinary)
         .unwrap();
     let update_root = super::super::state_directory("").unwrap();
-    let version = env!("CARGO_PKG_VERSION");
+    let version = "99.0.0";
     let name = crate::update_check::assets::native_names(version)[0].clone();
     let asset = UpdateAsset {
         version: version.into(),
@@ -166,14 +234,16 @@ fn scheduled_snapshot_scope() {
     let _job = super::super::begin_download_session(&asset).unwrap();
     super::super::session().as_mut().unwrap().status =
         super::super::DownloadStatus::Ready { path: update_root.join(name), bytes: 2 };
-    let before = Session::new(
-        0,
-        vec![crate::session::TabSession::single("administrator-before".into(), None, None)],
-    );
-    let after = Session::new(
-        0,
-        vec![crate::session::TabSession::single("administrator-after".into(), None, None)],
-    );
+    let before = Session::new(0, vec![crate::session::TabSession::single(
+        "administrator-before".into(),
+        None,
+        None,
+    )]);
+    let after = Session::new(0, vec![crate::session::TabSession::single(
+        "administrator-after".into(),
+        None,
+        None,
+    )]);
     schedule(&asset, &[before.clone()]).unwrap();
     assert_eq!(checkpoint_scheduled(&after).unwrap(), elevated);
     let actual = scheduled_windows().unwrap();

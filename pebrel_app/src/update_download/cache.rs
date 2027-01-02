@@ -68,6 +68,7 @@ pub(super) fn load() -> Option<(UpdateAsset, DownloadStatus)> {
     }
     let record: Record = serde_json::from_reader(file.take(64 * 1024)).ok()?;
     validate_asset(&record.asset).ok()?;
+    crate::update_check::require_installable_version(&record.asset.version).ok()?;
     let status = if let Some(error) = record.failure {
         if record.installation {
             DownloadStatus::InstallFailed(error)
