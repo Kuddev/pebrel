@@ -18,6 +18,12 @@ rendered glyphs over the same columns. Each previously borrowed nearly a full
 blank row. The former height tolerance could accept more ink than the clip,
 cutting scripts even where neighboring formulas were recognized.
 
+The native GPUI suite also exposed three inline regressions after tightening that
+budget. A standalone formula at the viewport top could not use a blank row below,
+and a multiline inline source lost the height of its own earlier rows. Both were
+being treated as if they shared a baseline with prose; fitting then crossed the
+existing readable-size floor and preserved literal source instead of a bitmap.
+
 ## Decision
 
 Mark neighboring formula rows independently of source columns. Inspect far
@@ -26,6 +32,12 @@ Divide shared blank rows at the midpoint, retaining the existing small margin;
 occupied rows contribute zero presumed font-leading space. Fitting uses the
 same strict height budget as clipping, tries compact style before reducing size,
 and retains the minimum readable size and literal fallback.
+
+When every source span is fully visible and has no other text on its row, retain
+its complete row extent and allow one-sided free space. Mixed prose and partially
+visible inline sources keep the existing last-visible-row anchor and symmetric
+borrowing. Fitting, clipping and neighboring-formula ownership use the same row
+extent; delimiter style, horizontal projection and copied source do not change.
 
 The recognition evidence rules move into their own module because content
 classification is separate from grid scanning and persistent positions.
@@ -58,6 +70,11 @@ height and actual draw-plan clips, differing source columns, occupied prose,
 scientific variable examples and non-math controls. The math layout regression
 separately verifies that integral subscripts do not inherit the superscript's
 italic correction, consistent with OpenType MATH and KaTeX side-script rules.
+
+The complete existing GPUI overlay group passes on Windows (34 tests), including
+the three native-CI regressions. The shared terminal-math group passes 82 tests
+with one opt-in timing probe ignored. Its standalone cases measure the complete
+re-laid-out ink against the owned clips, and preserve the mixed-prose baseline.
 
 ## Supersedes
 
