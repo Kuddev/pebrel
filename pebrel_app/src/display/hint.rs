@@ -1124,6 +1124,68 @@ mod tests {
     }
 
     #[test]
+    fn table_notes_end_the_link_without_discarding_the_final_fragment() {
+        let first = "https://example.org/pebrel/nebula_ap";
+        let tail = "p/src/config/ui_config.rs";
+        let config = UiConfig::default();
+        for border in ['│', '┃', '║'] {
+            for note in
+                [" 说明", "，说明", "【说明】", "（说明）", "《说明》", "(121 行)", "(121行)"]
+            {
+                let padding = first.len()
+                    - tail.len()
+                    - note.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+                let source = format!(
+                    "{border} {first} {border}\r\n{border} {tail}{note}{} {border}",
+                    " ".repeat(padding)
+                );
+                let term = mock_term(&source);
+                for (line, width) in [(0, first.len()), (1, tail.len())] {
+                    for col in [2, width + 1] {
+                        let point = Point::new(Line(line), Column(col));
+                        let hit =
+                            highlighted_at(&term, &config, point, ModifiersState::CONTROL).unwrap();
+                        assert_eq!(hit.text(&term).unwrap(), format!("{first}{tail}"));
+                        for col in tail.len() + 2..=first.len() + 3 {
+                            let gap = Point::new(Line(1), Column(col));
+                            assert!(!hit.should_highlight(gap, None));
+                            assert!(
+                                highlighted_at(&term, &config, gap, ModifiersState::CONTROL)
+                                    .is_none()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn table_notes_keep_bracketed_values_and_wide_character_spacers() {
+        let first = "https://example.org/pebrel/nebula_ap";
+        for (tail, columns) in [("p/中文", 6), ("p?q=【词】", 10), ("p#（章节）", 10)] {
+            for note in ["【说明】 后文", "（说明，次要）", "（121 行）"] {
+                let padding = first.len()
+                    - columns
+                    - note.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+                let term =
+                    mock_term(&format!("│ {first} │\r\n│ {tail}{note}{} │", " ".repeat(padding)));
+                for point in
+                    [Point::new(Line(0), Column(2)), Point::new(Line(1), Column(columns + 1))]
+                {
+                    let hit =
+                        highlighted_at(&term, &UiConfig::default(), point, ModifiersState::CONTROL)
+                            .unwrap();
+                    let target = hit.text(&term).unwrap();
+                    assert_eq!(target, format!("{first}{tail}"));
+                    assert_eq!(crate::file_uri::extract_link_target(&target), target.as_ref());
+                    assert!(!hit.should_highlight(Point::new(Line(1), Column(columns + 2)), None));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn table_record_boundaries_and_new_urls_are_not_joined() {
         let first = "https://example.com/123456";
         for (label, suffix) in [("next", "7"), ("", "https://example.org/67890")] {
