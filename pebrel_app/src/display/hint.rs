@@ -967,6 +967,15 @@ impl<'a, T> HintPostProcessor<'a, T> {
             ) {
                 break;
             }
+            // Local filenames can end in paired CJK punctuation. Only the opener
+            // may consult the filesystem and decide whether the suffix is a note.
+            if matches!(c, '）' | '】' | '》' | '”' | '’')
+                && crate::file_uri::has_literal_local_suffix(
+                    &term.bounds_to_string(start, iter.point()),
+                )
+            {
+                break;
+            }
 
             match iter.prev() {
                 Some(indexed) => c = indexed.cell.c,

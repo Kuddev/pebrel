@@ -134,6 +134,10 @@ pub fn classify_link_target(raw: &str) -> LinkTargetKind {
 
 /// Classify a link target with an optional working directory for relative path resolution.
 pub fn classify_link_target_with_cwd(raw: &str, cwd: Option<&Path>) -> LinkTargetKind {
+    classify_target(raw, cwd, true)
+}
+
+fn classify_target(raw: &str, cwd: Option<&Path>, bare: bool) -> LinkTargetKind {
     let target = extract_link_target(raw);
     if target.is_empty() || target.starts_with('#') {
         return LinkTargetKind::Unrecognized(raw.to_string());
@@ -145,7 +149,9 @@ pub fn classify_link_target_with_cwd(raw: &str, cwd: Option<&Path>) -> LinkTarge
         let is_unc = path.to_str().map_or(false, |s| s.starts_with(r"\\"));
         if is_unc || path.exists() {
             return LinkTargetKind::LocalExisting(path);
-        } else if let Some(base) = path_without_line_count(&path).filter(|base| base.exists()) {
+        } else if bare
+            && let Some(base) = path_without_annotation(&path).filter(|base| base.exists())
+        {
             return LinkTargetKind::LocalExisting(base);
         } else {
             return LinkTargetKind::LocalMissing(path);
@@ -202,13 +208,13 @@ pub fn classify_osc8_link_target_with_cwd(
     repaired_uri: Option<&str>,
     cwd: Option<&Path>,
 ) -> LinkTargetKind {
-    match classify_link_target_with_cwd(raw, cwd) {
+    match classify_target(raw, cwd, false) {
         LinkTargetKind::LocalMissing(missing)
             if strip_scheme(extract_link_target(raw)).is_some()
                 && missing.to_string_lossy().contains('\u{FFFD}') =>
         {
             if let Some(candidate) = repaired_uri {
-                match classify_link_target_with_cwd(candidate, cwd) {
+                match classify_target(candidate, cwd, false) {
                     LinkTargetKind::LocalExisting(repaired) => {
                         return LinkTargetKind::LocalExisting(repaired);
                     },
@@ -230,19 +236,63 @@ pub fn classify_osc8_link_target_with_cwd(
 
 // A bare hint can stop at the space in `(121 行)`, leaving only `(121`.
 // Only a missing target may fall back; literal filenames retain priority.
-fn path_without_line_count(path: &Path) -> Option<PathBuf> {
-    let (base, suffix) = path.to_str()?.rsplit_once('(')?;
-    let number = suffix.strip_suffix(" 行)").unwrap_or(suffix);
+fn path_without_annotation(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let base = if let Some(base) = before_paired_note(name) {
+        base
+    } else {
+        let (base, suffix) = if let Some(suffix) = name.strip_suffix("行)") {
+            suffix.rsplit_once('(')?
+        } else {
+            name.rsplit_once(['(', '（'])?
+        };
+        let number = suffix.trim_end();
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        base
+    };
     let base = base.trim_end();
-    if number.is_empty()
-        || !number.bytes().all(|byte| byte.is_ascii_digit())
-        || base.is_empty()
-        || base.ends_with('/')
-        || base.ends_with('\\')
-    {
+    if matches!(base, "" | "." | "..") || base.contains(['/', '\\', ':']) {
         return None;
     }
-    Some(PathBuf::from(base))
+    Some(path.with_file_name(base))
+}
+
+/// Conservative hit area until the background lookup checks the literal filename.
+pub(crate) fn local_annotation_start(raw: &str) -> Option<usize> {
+    if !is_drive_prefixed(raw) && !raw.starts_with("file:") && !raw.starts_with("~/") {
+        return None;
+    }
+    let path = Path::new(raw);
+    let base = path_without_annotation(path)?;
+    let suffix = path.file_name()?.to_str()?.strip_prefix(base.file_name()?.to_str()?)?;
+    Some(raw.strip_suffix(suffix)?.len())
+}
+
+/// Use the opener's literal-first decision. This must run off the UI thread.
+pub(crate) fn local_hover_prefix(raw: &str) -> Option<usize> {
+    let prefix = local_annotation_start(raw)?;
+    let base = file_uri_to_local_path(&raw[..prefix])?;
+    (classify_link_target(raw) == LinkTargetKind::LocalExisting(base)).then_some(prefix)
+}
+
+pub(crate) fn has_literal_local_suffix(text: &str) -> bool {
+    before_paired_note(text).is_some() && !is_web_or_protocol_uri(text)
+}
+
+fn before_paired_note(text: &str) -> Option<&str> {
+    let close = text.chars().next_back()?;
+    let open = match close {
+        '）' => '（',
+        '】' => '【',
+        '》' => '《',
+        '”' => '“',
+        '’' => '‘',
+        _ => return None,
+    };
+    let (base, note) = text.strip_suffix(close)?.rsplit_once(open)?;
+    (!note.trim().is_empty() && !note.contains(close)).then_some(base)
 }
 
 /// Whether the string starts with a recognized network or protocol URI scheme.
@@ -397,7 +447,12 @@ pub fn extract_link_target(raw: &str) -> &str {
                 let is_quote_or_bracket = |c: char| {
                     matches!(c, '<' | '>' | '"' | '\'' | '‘' | '’' | '“' | '”' | '《' | '》')
                 };
-                let clean = target.trim().trim_matches(is_quote_or_bracket);
+                let clean = target.trim();
+                let clean = if clean.starts_with(is_quote_or_bracket) {
+                    clean.trim_matches(is_quote_or_bracket)
+                } else {
+                    clean
+                };
                 return trim_target_punctuation(clean);
             }
         }
@@ -439,7 +494,11 @@ fn trim_target_punctuation(s: &str) -> &str {
     let mut end = s.len();
     while end > 0 {
         let c = s[..end].chars().next_back().unwrap();
-        // Always strip trailing CJK sentence delimiters
+        // Preserve literal paired filename characters until the exact path has been tested.
+        if has_literal_local_suffix(&s[..end]) {
+            break;
+        }
+        // Strip trailing CJK sentence delimiters.
         if matches!(c, '。' | '，' | '、' | '；' | '！' | '？' | '）' | '】' | '》' | '”' | '’')
         {
             end -= c.len_utf8();
@@ -959,6 +1018,61 @@ mod tests {
     }
 
     #[test]
+    fn local_annotations_only_fall_back_when_the_literal_name_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("目录（测试）");
+        std::fs::create_dir(&parent).unwrap();
+        let base = parent.join("清单.md");
+        std::fs::write(&base, "base").unwrap();
+        let native = base.to_string_lossy().replace('\\', "/");
+        let uri = format!("file:/{}", native.trim_start_matches('/'));
+        for suffix in [
+            "（121 行）",
+            "（121行）",
+            "（121",
+            "(121行)",
+            "【说明】",
+            "《说明》",
+            "“说明”",
+            "‘说明’",
+            "（草案）",
+        ] {
+            let text = format!("{uri}{suffix}");
+            assert_eq!(local_annotation_start(&text), Some(uri.len()));
+            assert_eq!(local_hover_prefix(&text), Some(uri.len()), "{text}");
+            assert_eq!(
+                classify_link_target(&text),
+                LinkTargetKind::LocalExisting(base.clone()),
+                "{text}"
+            );
+            assert!(matches!(classify_target(&text, None, false), LinkTargetKind::LocalMissing(_)));
+            let literal = parent.join(format!("清单.md{suffix}"));
+            std::fs::write(&literal, "literal").unwrap();
+            assert_eq!(local_hover_prefix(&text), None, "{text}");
+            assert_eq!(
+                classify_link_target(&text),
+                LinkTargetKind::LocalExisting(literal),
+                "{text}"
+            );
+        }
+        for suffix in
+            ["【未闭合", "（未闭合", "（12abc", "【说明】.bak", "【】", "【错配）", "（1）/missing"]
+        {
+            assert!(
+                matches!(
+                    classify_link_target(&format!("{uri}{suffix}")),
+                    LinkTargetKind::LocalMissing(_)
+                ),
+                "{suffix}"
+            );
+        }
+        assert!(matches!(
+            classify_link_target(&format!("{uri}.missing【说明】")),
+            LinkTargetKind::LocalMissing(_)
+        ));
+    }
+
+    #[test]
     fn terminal_line_count_annotations_open_the_unannotated_file() {
         use pebrel_terminal::index::{Column, Line, Point};
         use pebrel_terminal::term::test::mock_term;
@@ -969,7 +1083,9 @@ mod tests {
         std::fs::write(&path, "fixture").unwrap();
         let native = path.to_string_lossy().replace('\\', "/");
         let uri = format!("file:/{}", native.trim_start_matches('/'));
-        for suffix in [" (121 行)", "(121 行)"] {
+        for suffix in
+            [" (121 行)", "(121 行)", "（121 行）", "【说明】", "《说明》", "“说明”", "‘说明’"]
+        {
             let term = mock_term(&format!("{uri}{suffix}"));
             let hit = crate::display::hint::highlighted_at(
                 &term,
@@ -979,6 +1095,9 @@ mod tests {
             )
             .unwrap();
             let target = hit.text(&term).unwrap();
+            if !suffix.contains(' ') {
+                assert_eq!(target.as_ref(), format!("{uri}{suffix}"));
+            }
             assert_eq!(
                 classify_link_target(&target),
                 LinkTargetKind::LocalExisting(path.clone()),

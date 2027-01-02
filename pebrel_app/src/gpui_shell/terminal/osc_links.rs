@@ -34,6 +34,7 @@ pub(super) fn link_modifier(mods: &gpui::Modifiers) -> bool {
 pub(super) struct LinkHover {
     pub hint: HintMatch,
     pub preview: String,
+    pub local_candidate: Option<(String, usize)>,
     pub anchor_row: u16,
     pub anchor_col: u16,
 }
@@ -164,6 +165,16 @@ pub(super) fn hover_from_hint<T: EventListener>(
         point_to_viewport_from(origin, start).filter(|vp| vp.line < rows && vp.column.0 < cols);
     let (anchor_row, anchor_col) =
         vp.map(|vp| (vp.line as u16, vp.column.0 as u16)).unwrap_or((0, 0));
+    let local_candidate = (hint.hyperlink().is_none()
+        && hint.action() == &HintAction::Command(default_hint_command()))
+        .then(|| crate::file_uri::local_annotation_start(&raw))
+        .flatten()
+        .map(|start| (raw.clone(), start));
+    let preview = link_preview(uri, cols, language);
+    Some(LinkHover { hint, preview, anchor_row, anchor_col, local_candidate })
+}
+
+pub(super) fn link_preview(uri: &str, cols: usize, language: UiLanguage) -> String {
     let gesture = language.text(match Platform::current() {
         Platform::MacOS => Message::CommonLinkCommandClick,
         Platform::Windows | Platform::Linux => Message::CommonLinkCtrlClick,
@@ -172,7 +183,7 @@ pub(super) fn hover_from_hint<T: EventListener>(
     let target = crate::display::strip_file_scheme(uri);
     let budget = cols.saturating_sub(width(gesture) + width(" · ") + 1);
     let target = crate::display::fit_tail(&target, budget);
-    Some(LinkHover { hint, preview: format!("{target} · {gesture}"), anchor_row, anchor_col })
+    format!("{target} · {gesture}")
 }
 
 pub(super) fn open_hint_match(
@@ -252,6 +263,31 @@ mod path_tests {
         // A host-form cwd (before the first guest report) and host panes keep the host path.
         assert_eq!(link_base_directory(r"D:\host", Some("Debian"), host), host());
         assert_eq!(link_base_directory("/home/dev", None, host), host());
+    }
+
+    #[test]
+    fn only_bare_default_file_hints_request_annotation_lookup() {
+        use pebrel_terminal::event::VoidListener;
+        use pebrel_terminal::index::{Column, Line};
+        use pebrel_terminal::term::{Config, test::TermSize};
+        use pebrel_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+        let base = "file:///D:/目录/清单.md";
+        for (stream, expected) in [
+            (format!("{base}（121 行）"), Some(base.len())),
+            (format!("{base}【说明】"), Some(base.len())),
+            (format!("\x1b]8;;{base}【说明】\x1b\\file\x1b]8;;\x1b\\"), None),
+            ("https://example.org/a【说明】".into(), None),
+        ] {
+            let mut term = Term::new(Config::default(), &TermSize::new(120, 4), VoidListener);
+            Processor::<StdSyncHandler>::default().advance(&mut term, stream.as_bytes());
+            let mods = gpui::Modifiers { control: true, ..Default::default() };
+            let hint =
+                highlighted_at(&term, &UiConfig::default(), Point::new(Line(0), Column(2)), &mods)
+                    .unwrap();
+            let hover = hover_from_hint(&term, hint, 4, 120, UiLanguage::ZhCn).unwrap();
+            assert_eq!(hover.local_candidate.map(|(_, start)| start), expected, "{stream}");
+        }
     }
 
     #[test]
